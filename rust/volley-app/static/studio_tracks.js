@@ -1020,7 +1020,7 @@
       });
       picker.append(create);
     });
-    heading.append(title,add);
+    heading.append(title,add,picker);
     const refreshReferences=node("button","secondary players-sidebar-refresh","Обновить признаки");
     refreshReferences.type="button";
     refreshReferences.title="Сопоставить подтверждённые Track ID с фотографиями игроков и сохранить новые непохожие эталоны";
@@ -1127,7 +1127,7 @@
         resetLinks.disabled=false;state.busy=false;unlock();
       }
     });
-    sidebar.append(heading,sidebarNote,picker,refreshReferences,refreshStatus,sidebarCards,resetLinks);
+    sidebar.append(heading,sidebarNote,refreshReferences,refreshStatus,sidebarCards,resetLinks);
     add.setAttribute("aria-expanded","false");
     const closePicker=()=>{picker.hidden=true;add.setAttribute("aria-expanded","false");};
     document.addEventListener("pointerdown",event=>{

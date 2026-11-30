@@ -81,3 +81,12 @@ assert.ok(hover,"The entire player card must highlight on hover");
 assert.match(hover[1],/border-color\s*:\s*#[0-9a-f]{6}/i,"Hover changes the existing border color");
 assert.match(hover[1],/box-shadow\s*:\s*inset\s+0\s+0\s+0\s+1px/i,"The hover outline is inset, preserving card dimensions");
 assert.doesNotMatch(hover[1],/\b(?:padding|margin|border-width|transform|width|height)\s*:/,"Hover must not change card geometry");
+
+
+const pickerRule=css.match(/#studio-players-view \.players-sidebar-picker:not\(\[hidden\]\)\{([^}]+)\}/)?.[1]??"";
+assert.match(css,/#studio-players-view \.players-sidebar-heading\{[^}]*position:relative/,"The picker is anchored to the add button heading");
+assert.match(tracks,/heading\.append\(title,add,picker\)/,"The picker belongs to the add button heading");
+assert.match(pickerRule,/position:absolute;right:0;top:calc\(100% \+ 6px\);width:100%/,"The menu expands left and below the add button without reflow");
+assert.doesNotMatch(pickerRule,/\bbottom:/,"The menu must not open above the sidebar");
+assert.match(pickerRule,/overflow-y:auto/,"Long player lists remain scrollable");
+assert.match(css,/#studio-players-view \.players-sidebar-column:has\(\.players-sidebar-picker:not\(\[hidden\]\)\)\{z-index:30\}/,"The open picker stays above neighboring player cards");
