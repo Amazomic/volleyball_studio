@@ -193,11 +193,52 @@ async fn quick_gpu_model(
     .await
 }
 
+pub(super) fn camera_track_for_clip(
+    points: &[Option<[f64; 2]>],
+    start: u64,
+    end: u64,
+) -> Result<Vec<volley_media::montage::CameraPoint>, String> {
+    use volley_media::montage::{CameraPoint, ANALYSIS_FPS};
+    let slice = points
+        .get(start as usize..=end as usize)
+        .filter(|_| start <= end)
+        .ok_or("Quick Reel camera interval outside stabilized trajectory")?;
+    let track = slice
+        .iter()
+        .enumerate()
+        .filter_map(|(frame, point)| {
+            let [x, y] = (*point)?;
+            if !x.is_finite()
+                || !y.is_finite()
+                || !(0.0..=1.0).contains(&x)
+                || !(0.0..=1.0).contains(&y)
+            {
+                return None;
+            }
+            Some(CameraPoint {
+                time_sec: frame as f64 / ANALYSIS_FPS,
+                x,
+                y,
+            })
+        })
+        .collect::<Vec<_>>();
+    if track.is_empty() {
+        return Err("Quick Reel: no stabilized ball points in selected clip".into());
+    }
+    if track.len() <= 100 {
+        return Ok(track);
+    }
+    Ok((0..100)
+        .map(|i| track[i * (track.len() - 1) / 99].clone())
+        .collect())
+}
+
 async fn quick_montage(
     work: &RunWorkspace,
     run: &PreparedRun,
     videos: &[Value],
     clips: Vec<SelectedClip>,
+    camera_tracks: Option<Vec<Vec<volley_media::montage::CameraPoint>>>,
     cancelled: &watch::Receiver<bool>,
 ) -> Result<Value, String> {
     if *cancelled.borrow() {
@@ -219,6 +260,7 @@ async fn quick_montage(
             Ok::<_, String>(videos[index]["ball_rally_evidence"]["original_source"].clone())
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let layout = run.layout.montage_layout();
     let Json(start) = montage::start_native_montage(
         State(work.app.clone()),
         HeaderMap::new(),
@@ -230,11 +272,11 @@ async fn quick_montage(
             audio_file: Some(audio),
             audio_volume: 40.0,
             encoder: Some("auto".into()),
-            layout: VideoLayout::Vertical,
+            layout,
             include_recognition_data: false,
             target_duration_sec: Some(run.audio_duration),
-            camera_zoom: 1.25,
-            camera_tracks: None,
+            camera_zoom: 1.0,
+            camera_tracks,
             verified_highlights: None,
             report_outro: None,
         }),
@@ -302,7 +344,9 @@ async fn quick_montage(
         .ok_or("Quick Reel montage output receipt missing")?;
     if receipt["schema"] != "volley-rust-montage/1"
         || receipt["render_source"] != "original_recording"
-        || receipt["layout"] != "vertical"
+        || receipt["layout"] != json!(layout)
+        || (layout == VideoLayout::VerticalFollow
+            && receipt["camera_tracking_sha_verified"] != true)
         || receipt["source_clips_native_resolution_verified"] != true
         || receipt["mp4_quality"]["has_audio"] != true
         || receipt["project_id"].as_str() != Some(work.project_id.as_str())
@@ -343,7 +387,9 @@ async fn quick_montage(
     }
     Ok(json!({
         "file":"quick_reel.mp4","size_bytes":filesize,
-        "render_source":"original_recording","layout":"vertical",
+        "render_source":"original_recording","layout":layout,
+        "quality_policy":receipt["quality_policy"],
+        "camera_tracking_sha_verified":receipt["camera_tracking_sha_verified"],
         "mp4_quality":receipt["mp4_quality"],"montage_job_id":job_id,
         "native_original_clips_verified":true,
         "duration_sec":receipt["duration_sec"],
@@ -372,6 +418,7 @@ pub(super) async fn run_native_pipeline(
             .map_err(reason)?;
     let count = workspace.aliases.len();
     let mut candidates = Vec::<RankedRally>::new();
+    let mut trajectories = Vec::with_capacity(count);
     let _gpu_permit = original
         .inference_limit
         .acquire()
@@ -398,7 +445,7 @@ pub(super) async fn run_native_pipeline(
         let video = alias.clone();
         let job = ball.clone();
         let cancellation = cancelled.clone();
-        let (intervals, evidence_sha, original_source) = tokio::task::spawn_blocking(move || {
+        let (analysis, evidence_sha, original_source) = tokio::task::spawn_blocking(move || {
             let evidence = crate::inference_fusion::verified_ball_samples(
                 &state,
                 &project,
@@ -406,14 +453,20 @@ pub(super) async fn run_native_pipeline(
                 &job,
                 || *cancellation.borrow(),
             )?;
-            let intervals = inference_full::quick_rally_intervals(&evidence)?;
-            Ok::<_, String>((intervals, evidence.sha256, evidence.original_source))
+            let analysis = inference_full::quick_rally_analysis(&evidence)?;
+            Ok::<_, String>((analysis, evidence.sha256, evidence.original_source))
         })
         .await
         .map_err(|e| format!("Quick Reel rally detection task: {e}"))??;
         if *cancelled.borrow() {
             return Err("cancelled".into());
         }
+        let intervals = analysis.intervals;
+        trajectories.push(if run.layout == QuickReelLayout::VerticalFollow {
+            analysis.points
+        } else {
+            Vec::new()
+        });
         videos[index]["state"] = json!("cpu_complete");
         videos[index]["progress"] = json!(100.0);
         videos[index]["ball_rally_evidence"] = json!({
@@ -442,6 +495,7 @@ pub(super) async fn run_native_pipeline(
         return Err("Quick Reel: no reliable ball-motion rallies; no MP4 published".into());
     }
     let mut ordered = Vec::new();
+    let mut camera_tracks = (run.layout == QuickReelLayout::VerticalFollow).then(Vec::new);
     let mut selected_frames = 0u64;
     for row in &actually_selected {
         let index = workspace
@@ -454,6 +508,13 @@ pub(super) async fn run_native_pipeline(
             return Err("Quick Reel rally source mismatch".into());
         }
         selected_frames += row.end - row.start + 1;
+        if let Some(tracks) = camera_tracks.as_mut() {
+            tracks.push(camera_track_for_clip(
+                &trajectories[index],
+                row.start,
+                row.end,
+            )?);
+        }
         ordered.push(SelectedClip {
             video: row.video.clone(),
             start_frame: row.start,
@@ -462,13 +523,14 @@ pub(super) async fn run_native_pipeline(
         });
     }
     stage_status(run, &videos, "Montage", 4, 85.0)?;
-    let mut outcome = quick_montage(&workspace, run, &videos, ordered, &cancelled).await?;
+    let mut outcome =
+        quick_montage(&workspace, run, &videos, ordered, camera_tracks, &cancelled).await?;
     if *cancelled.borrow() {
         let _ = fs::remove_file(run.root.join("quick_reel.mp4"));
         return Err("cancelled".into());
     }
     let receipt = json!({
-        "schema":"volley-native-quick-reel/3","id":run.id,
+        "schema":"volley-native-quick-reel/4","id":run.id,"layout":run.layout,
         "source_type":"fresh_native_gpu_cpu",
         "reused_artifacts":["video_preparation_only"],
         "project_created":false,

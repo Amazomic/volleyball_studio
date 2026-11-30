@@ -1086,12 +1086,15 @@ mod tests {
             original_source: serde_json::Value::Null,
         };
         assert_eq!(
-            super::super::quick_rally_intervals(&evidence).unwrap(),
+            super::super::quick_rally_analysis(&evidence)
+                .unwrap()
+                .intervals,
             mask.merged
         );
         evidence.samples.clear();
-        assert!(super::super::quick_rally_intervals(&evidence)
+        assert!(super::super::quick_rally_analysis(&evidence)
             .unwrap()
+            .intervals
             .is_empty());
     }
 

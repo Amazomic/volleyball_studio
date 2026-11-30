@@ -888,6 +888,8 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             "output_fps":final_profile.2,
             "quality_policy":if plan.layout==VideoLayout::VerticalFollow {
                 "portrait_follow_sha_verified_ball_crop_lanczos_h264"
+            }else if plan.layout==VideoLayout::VerticalBlur {
+                "portrait_9x16_fit_blurred_source_background_lanczos_h264"
             }else if plan.layout==VideoLayout::Vertical {
                 "portrait_9x16_fit_letterbox_lanczos_h264_crf15_nvenc_cq17"
             }else{

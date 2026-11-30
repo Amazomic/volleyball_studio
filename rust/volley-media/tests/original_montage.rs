@@ -247,6 +247,57 @@ fn identical_native_fps_and_size_uses_lossless_stream_copy_for_concat_stage() {
 }
 
 #[test]
+fn blurred_portrait_preserves_full_width_and_uses_video_instead_of_black_borders() {
+    assert!(ffmpeg_ready(), "FFmpeg fixture requires codec tools");
+    let root = temp_root();
+    let wide = source(&root, "wide.mp4", 640, 360, 30);
+    let format = native_clip_format(&wide).unwrap();
+    let profile =
+        output_profile_for_layout(std::slice::from_ref(&format), VideoLayout::VerticalBlur)
+            .unwrap();
+    let output = root.join("blur.mp4");
+    let args = compose_args_for_layout(
+        &[wide],
+        &[format],
+        &output,
+        None,
+        false,
+        VideoLayout::VerticalBlur,
+    )
+    .unwrap();
+    command("ffmpeg", &args);
+    let quality = verify_mp4_quality(&output, profile, 2.0, false).unwrap();
+    assert_eq!((quality.width, quality.height), (202, 360));
+    let frame = command(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-i",
+            output.to_str().unwrap(),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>(),
+    )
+    .stdout;
+    let stride = 202 * 3;
+    assert_eq!(frame.len(), stride * 360);
+    let top = &frame[..stride * 80];
+    let bottom = &frame[stride * 280..];
+    assert!(top.iter().map(|&v| u64::from(v)).sum::<u64>() > top.len() as u64 * 20);
+    assert!(bottom.iter().map(|&v| u64::from(v)).sum::<u64>() > bottom.len() as u64 * 20);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn vertical_rally_export_and_looped_music_preserve_original_full_frame_and_audio_sync() {
     if !ffmpeg_ready() {
         eprintln!("SKIP stage77 vertical/audio FFmpeg integration: codec tools unavailable");

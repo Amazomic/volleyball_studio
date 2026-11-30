@@ -158,6 +158,11 @@
               <label class="field-label" for="studio-quick-music">Музыка для рилса (10–600 секунд)</label>
               <input id="studio-quick-music" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus,audio/*">
               <p class="panel-note">Загрузите музыку перед запуском. Используются параметры профиля по умолчанию, без повторного использования GPU-результатов.</p>
+              <label class="field-label" for="studio-quick-layout">Формат вертикального кадра</label>
+              <select id="studio-quick-layout">
+                <option value="vertical_blur" selected>Весь кадр · размытый фон</option>
+                <option value="vertical_follow">Слежение за мячом · кадрирование</option>
+              </select>
               <button id="studio-quick-start" type="button" class="primary full" disabled>Создать быстрый рилс</button>
             </section>
             <section class="quick-card" aria-label="Ход создания рилса">

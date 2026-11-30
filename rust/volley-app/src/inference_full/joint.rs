@@ -10,9 +10,14 @@ use crate::rally_handoff::{
 };
 pub(crate) use rally_mask::PrimaryRallySettings;
 use rally_mask::{RallyDetection, RallyMask};
-pub(crate) fn quick_rally_intervals(
+pub(crate) struct QuickRallyAnalysis {
+    pub intervals: Vec<(u64, u64)>,
+    pub points: Vec<Option<[f64; 2]>>,
+}
+
+pub(crate) fn quick_rally_analysis(
     evidence: &crate::inference_fusion::VerifiedBallSamples,
-) -> Result<Vec<(u64, u64)>, String> {
+) -> Result<QuickRallyAnalysis, String> {
     let settings = volley_core::ball_interpolation::BallStabilizerSettings::default();
     let trajectory = RallyMask::stabilize(&evidence.samples, evidence.frames, settings)?;
     let detection = RallyMask::detect_with_touch_progress(
@@ -24,10 +29,14 @@ pub(crate) fn quick_rally_intervals(
         &AtomicBool::new(false),
         |_| Ok(()),
     )?;
-    if detection.mask.fallback_reason.is_some() {
-        return Ok(Vec::new());
-    }
-    Ok(detection.mask.merged)
+    Ok(QuickRallyAnalysis {
+        intervals: if detection.mask.fallback_reason.is_some() {
+            Vec::new()
+        } else {
+            detection.mask.merged
+        },
+        points: trajectory.points,
+    })
 }
 
 use std::cell::RefCell;

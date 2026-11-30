@@ -32,7 +32,7 @@ class Element {
 }
 const ids=[
   "drop","browser","files","sources","selection-count","clear","music",
-  "start","cancel","progress","percent","status","stages",
+  "layout","start","cancel","progress","percent","status","stages",
   "videos","download","error"
 ];
 const job="c".repeat(32), linked="a".repeat(32), copied="b".repeat(32);
@@ -43,6 +43,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   nodes.set("studio-quick-open",new Element("button"));
   const $=key=>nodes.get("studio-quick-"+key);
   $("stages").children=[new Element(),new Element(),new Element(),new Element()];
+  $("layout").value="vertical_blur";
   const requestLog=[];let state=initial;
 
   const fetch=async(url,opts={})=>{
@@ -84,6 +85,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
       assert.deepEqual(payload.selection_ids,[linked]);
       assert.equal(payload.audio_file,"track_"+"d".repeat(32)+".wav");
       assert.equal(payload.project_id,undefined);
+      assert.equal(payload.layout,$("layout").value);
       state="running";
       return body({id:job,status:"queued",stage_total:4});
     }
@@ -129,12 +131,15 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   $("music").files=[{name:"music.wav",size:1500}];
   $("music").dispatch("change");
   assert.equal($("start").disabled,false);
+  $("layout").value="vertical_follow";
   await $("start").dispatch("click");
+  $("layout").value="vertical_follow";
   await $("start").dispatch("click");
   $("drop").dispatch("click");
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/start").length,1);
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/pick").length,1);
   assert.equal($("cancel").classList.contains("hidden"),false);
+  assert.equal($("layout").disabled,true);
   assert.equal($("progress").value,33);
   assert.match(a.launch.attributes.get("aria-label"),/GPU/);
   assert.equal(a.launch.dataset.reelState,"running");
@@ -147,6 +152,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   assert.equal($("cancel").classList.contains("hidden"),true);
   assert.equal($("download").classList.contains("hidden"),true);
   assert.equal(a.timers.size,0,"Cancellation stops status interval");
+  assert.equal($("layout").disabled,false);
 }
 {
   const a=await scene();
@@ -192,6 +198,14 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   await a.pulse();
   assert.equal(a.$("download").classList.contains("hidden"),false);
   assert.equal(a.timers.size,0);
+}
+{
+  const a=await scene();
+  await a.$("browser").dispatch("click");
+  a.$("music").files=[{name:"track.wav",size:20}];
+  a.$("music").dispatch("change");
+  await a.$("start").dispatch("click");
+  assert.equal(JSON.parse(a.requestLog.find(r=>r.url==="/api/quick-reel/native/start").opts.body).layout,"vertical_blur");
 }
 console.log("Quick Reel UI: original linking, upload/drop/release, GPU progress, cancel, reconnect and MP4 passed");
 const pipeline=readFileSync(join(root,"rust/volley-app/src/quick_reel_pipeline.rs"),"utf8");

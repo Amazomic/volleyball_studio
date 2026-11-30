@@ -17,7 +17,7 @@ use axum::{
 };
 #[cfg(any(unix, windows))]
 pub(crate) use joint::{
-    quick_rally_intervals, run_joint_pair, JointProgressData, PrimaryRallySettings,
+    quick_rally_analysis, run_joint_pair, JointProgressData, PrimaryRallySettings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

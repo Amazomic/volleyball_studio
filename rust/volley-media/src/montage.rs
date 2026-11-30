@@ -15,6 +15,7 @@ pub enum VideoLayout {
     #[default]
     Original,
     Vertical,
+    VerticalBlur,
     /// Portrait crop, following a source-verified moving ball trajectory.
     VerticalFollow,
 }
@@ -433,6 +434,25 @@ pub fn compose_args_for_layout(
         let mut filters = Vec::new();
         let mut refs = String::new();
         for (index, _) in clips.iter().enumerate() {
+            if layout == VideoLayout::VerticalBlur {
+                let (w, h, _, _) = formats[index];
+                let base = format!("[{index}:v:0]setpts=PTS-STARTPTS,fps={target_fps:.8},setsar=1");
+                if u64::from(w) * u64::from(max_height) == u64::from(h) * u64::from(max_width) {
+                    filters.push(format!("{base},scale={max_width}:{max_height}:flags=lanczos,format=yuv420p[v{index}]"));
+                } else {
+                    let bg_w = (max_width / 16 * 2).max(2);
+                    let bg_h = (max_height / 16 * 2).max(2);
+                    let sigma = (f64::from(bg_h) / 18.0).max(1.0);
+                    filters.push(format!(
+                        "{base},split=2[bg{index}][fg{index}];\
+                         [bg{index}]scale={bg_w}:{bg_h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={bg_w}:{bg_h},gblur=sigma={sigma:.2}:steps=2,scale={max_width}:{max_height}:flags=bilinear,setsar=1[b{index}];\
+                         [fg{index}]scale={max_width}:{max_height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[f{index}];\
+                         [b{index}][f{index}]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,format=yuv420p[v{index}]"
+                    ));
+                }
+                refs.push_str(&format!("[v{index}]"));
+                continue;
+            }
             let fit = if layout == VideoLayout::Vertical {
                 format!("scale={max_width}:{max_height}:force_original_aspect_ratio=decrease:flags=lanczos,")
             } else {

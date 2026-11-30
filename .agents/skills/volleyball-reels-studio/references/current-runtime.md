@@ -49,7 +49,7 @@ Quick Reel — отдельный сценарий свежего анализа
 
 - POST /api/quick-reel/native/select с paths, либо pick/upload для выбора или загрузки файлов; сохрани выданные сервером selection_ids.
 - Загрузи выбранную пользователем музыку через montage/native/audio; возьми подтверждённый audio_file.
-- POST /api/quick-reel/native/start с selection_ids и обязательным audio_file.
+- POST /api/quick-reel/native/start с selection_ids, обязательным audio_file и необязательным layout: vertical_blur (по умолчанию, весь кадр с размытым фоном) или vertical_follow (кадр 9:16 со слежением за мячом по уже стабилизированной траектории).
 - GET /api/quick-reel/native/status с id; отмена — POST /api/quick-reel/native/cancel с id. После complete проверь output.file=quick_reel.mp4, output.native_original_clips_verified=true и output.mp4_quality.has_audio=true, затем используй GET /api/quick-reel/native/media с подтверждённым id. При failed, cancelled или interrupted заверши ожидание; MP4 не считается готовым.
 
 Quick Reel не переиспользует инференс проекта. Только VBallNet → Ball Stabilizer → первичный Rally Detector без геометрии площадки → монтаж самых длинных розыгрышей. Последний отрезок обрезается по длительности аудио; при нехватке материала рилс короче, без повторов. Длительность связана с аудиодорожкой; отдельные target_duration_sec, player_id, count, events, style и VFX не входят в StartRequest и не должны добавляться к нему.
