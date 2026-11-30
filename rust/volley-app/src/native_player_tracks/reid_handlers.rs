@@ -759,6 +759,7 @@ pub(crate) async fn reid_review_with_crops(
     shared: Option<&SharedReidCrops>,
 ) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
+    let progress = Arc::new(super::reference_refresh::RefreshProgress::start(&headers)?);
     if matches!(
         req.action.as_str(),
         "auto_assign" | "postprocess_auto_assign"
@@ -791,8 +792,10 @@ pub(crate) async fn reid_review_with_crops(
             headers,
             req.clone(),
             shared,
+            &progress,
         )
         .await?;
+        progress.update("save_matches", None);
         let result = tokio::task::spawn_blocking(move || {
             save_automatic_photo_links(&state, &req, &comparison)
         })
@@ -806,6 +809,7 @@ pub(crate) async fn reid_review_with_crops(
             headers,
             req.clone(),
             shared,
+            &progress,
         )
         .await?;
         let result = tokio::task::spawn_blocking(move || {
@@ -817,7 +821,8 @@ pub(crate) async fn reid_review_with_crops(
     }
     if req.action == "compare_photos" {
         return Ok(Json(
-            super::photo_comparison::compare_with_crops(state, headers, req, shared).await?,
+            super::photo_comparison::compare_with_crops(state, headers, req, shared, &progress)
+                .await?,
         ));
     }
     if !matches!(req.action.as_str(), "read" | "merge" | "split")

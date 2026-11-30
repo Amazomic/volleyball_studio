@@ -554,6 +554,27 @@
   const rallyStageState=(id,entry,run)=>window.VolleyStudioChain.call(6,{kind:"state",id,entry,blocks:run?.rally_stage_progress});
   const rallyStageHistory=(stages,run)=>window.VolleyStudioChain.call(6,{kind:"history",stages,blocks:run?.rally_stage_progress,now:Date.now()});
   const stageResultText=(id,entry,run,now,done,running)=>{
+    if(id==="identity"){
+      const progress=entry?.reid_progress;
+      if(progress?.stage==="failed")return "Ошибка автопривязки";
+      if(done||progress?.stage==="complete"){
+        const count=run?.automatic_identity?.automatic_count;
+        return Number.isSafeInteger(count)?count.toLocaleString("ru-RU")+" ID привязано":"Завершено";
+      }
+      if(!running)return "—";
+      const names={prepare:"Подготовка ReID",track_crops:"Кадры партии Track ID",compare_tracks:"Признаки Track ID",
+        compare_photos:"Признаки фотографий",prepare_samples:"Подготовка дополнительных кадров",
+        sample_crops:"Дополнительные кадры",sample_features:"Признаки дополнительных кадров",
+        cache_features:"Сохранение признаков",verify_matches:"Проверка совпадений",save_matches:"Сохранение привязок"};
+      const name=names[progress?.stage]||"Подготовка ReID";
+      const {completed,total}=progress||{};
+      const count=Number.isSafeInteger(completed)&&Number.isSafeInteger(total)&&total>0?
+        " · "+completed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU"):"";
+      const ms=entry?.reid_remaining_ms;
+      const seconds=Number.isFinite(ms)&&ms>0?Math.ceil(ms/1000):null;
+      const eta=seconds===null?"":" · ≈ "+(seconds>=60?Math.floor(seconds/60)+" мин "+seconds%60+" с":seconds+" с");
+      return name+count+eta;
+    }
     if(id==="touch_detector"){
       const count=run?.project_queue?.touch_detector_count??run?.touch_detector_count;
       if(!Number.isSafeInteger(count)||count<0)return "—";
@@ -1032,7 +1053,8 @@
       const running=focused||otherRuns.length>0;
       const recorded=seen.get(id);
       const currentPass=focused&&id===currentId&&currentId!=="players";
-      const entry=currentPass?recorded:rallyStageEntry(id,recorded,run);
+      const parallelReid=id==="identity"&&!focused&&otherRuns.length===1?otherRuns[0].reid_stage:null;
+      const entry=parallelReid||(currentPass?recorded:rallyStageEntry(id,recorded,run));
       const blockState=currentPass?null:rallyStageState(id,entry,run);
       const done=!running&&(blockState!==null?blockState==="complete":!!entry&&(entry.finished_ms!=null||complete)||
         (id==="boxes"&&!!run?.primary_tracking?.replay_id&&!cached)||
@@ -1050,7 +1072,7 @@
       node.dataset.status=node.classList.contains("is-failed")?"failed":
         node.classList.contains("is-skipped")?"idle":running?"running":done||reused?"complete":"idle";
       const inputFrames=id==="ball"?ballInput?.frames:null;
-      const pct=stageProgressPercent(inputFrames||(running&&!focused?null:entry),running||blockState==="waiting",done);
+      const pct=stageProgressPercent(inputFrames||(running&&!focused&&!parallelReid?null:entry),running||blockState==="waiting",done);
       node.style.setProperty("--stage-progress",(pct??0)+"%");
       node.classList.toggle("is-progress-unknown",!!running&&pct===null);
       const heading=node.querySelector(".analysis-flow-node-title");
@@ -1061,7 +1083,7 @@
       if(stats?.classList.contains("analysis-flow-node-stats")){
         const statusText=(id==="touch_detector"||id==="touches")?stageResultText(id,entry,run,Date.now(),done||reused,running):
           inputFrames?stageResultText(id,{...(focused?entry:null),...inputFrames},run,Date.now(),false,true):
-          running&&!focused?
+          running&&!focused&&!parallelReid?
           window.VolleyballUi.translate("Выполняется")+(otherVideos.length?" · "+otherVideos.join(", "):""):
           reused&&id!=="pose"?window.VolleyballUi.translate("Из кэша"):
           node.classList.contains("is-skipped")?window.VolleyballUi.translate("Пропущено"):
@@ -1258,10 +1280,13 @@
     const currentStatus=activeQueue&&source.status==="complete"?"running":source.status;
     const elapsed=activeQueue?(queue.elapsed_ms??source.elapsed_ms):source.elapsed_ms??source.duration_ms;
     const started=Number(activeQueue?(queue.started_ms??source.started_ms):source.started_ms);
-    const remaining=multiVideo?queue.remaining_ms:(source.remaining_ms??(activeQueue?queue.remaining_ms:null));
+    const reidRunning=(run)=>run?.status==="running"&&(run.stage_id==="identity"||
+      String(run.stage||"").startsWith("Ожидание очереди ReID"));
+    const reidActive=reidRunning(source)||(activeQueue&&queue.videos?.some(reidRunning));
+    const remaining=reidActive?null:multiVideo?queue.remaining_ms:(source.remaining_ms??(activeQueue?queue.remaining_ms:null));
     const showRemaining=!source.live_stale&&!source.cancel_requested&&
       ["queued","running"].includes(currentStatus);
-    const eta=showRemaining?(Number.isFinite(remaining)&&remaining>0?
+    const eta=showRemaining?(reidActive?" · Осталось: нет надёжной оценки":Number.isFinite(remaining)&&remaining>0?
       " \u00b7 \u041e\u0441\u0442\u0430\u043b\u043e\u0441\u044c \u2248 "+historyDuration(remaining):
       " \u00b7 \u041e\u0441\u0442\u0430\u043b\u043e\u0441\u044c: \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442\u0441\u044f"):"";
     const timestamp=Number.isFinite(started)&&started>0?

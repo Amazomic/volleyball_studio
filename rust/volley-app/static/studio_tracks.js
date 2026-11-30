@@ -1047,9 +1047,10 @@
         const labels={prepare:"Подготовка",track_features:"Признаки подтверждённых ID",
           album_features:"Признаки альбомов",select_references:"Выбор непохожих эталонов",
           save_references:"Сохранение эталонов",filter_references:"Фильтрация альбомов",
-          compare_tracks:"Признаки непривязанных ID",compare_photos:"Признаки фотографий",
+          track_crops:"Кадры партии Track ID",compare_tracks:"Признаки непривязанных ID",compare_photos:"Признаки фотографий",
           sample_crops:"Дополнительные кадры ID",sample_features:"Признаки дополнительных кадров",
-          verify_matches:"Проверка совпадений"};
+          prepare_samples:"Подготовка дополнительных кадров",cache_features:"Сохранение признаков",
+          verify_matches:"Проверка совпадений",save_matches:"Сохранение привязок"};
         let stopped=false,timer;
         const poll=async()=>{
           try{

@@ -1175,6 +1175,130 @@ fn progress_with_frames(
     }
     save(path, status)
 }
+fn record_reid_progress(status: &mut Value, snapshot: Value, now: u64) -> bool {
+    let Some(stage) = status["stages"]
+        .as_array_mut()
+        .and_then(|rows| rows.last_mut())
+    else {
+        return false;
+    };
+    if stage["id"] != "identity" || stage["reid_progress"] == snapshot {
+        return false;
+    }
+    let counts = snapshot["completed"]
+        .as_u64()
+        .zip(snapshot["total"].as_u64())
+        .filter(|(done, total)| *total > 0 && done <= total);
+    let same_operation = stage["reid_progress"]["stage"] == snapshot["stage"]
+        && stage["reid_progress"]["total"] == snapshot["total"];
+    stage["reid_rate"] = match counts {
+        Some((done, _))
+            if matches!(
+                snapshot["stage"].as_str(),
+                Some("track_crops" | "compare_photos" | "sample_crops" | "sample_features")
+            ) =>
+        {
+            if same_operation
+                && stage["reid_rate"]["completed"]
+                    .as_u64()
+                    .is_some_and(|previous| done > previous)
+            {
+                let mut rate = stage["reid_rate"].clone();
+                rate["completed"] = json!(done);
+                rate["sample_ms"] = json!(now);
+                rate
+            } else {
+                json!({"baseline":done,"started_ms":now,"completed":done,"sample_ms":now})
+            }
+        }
+        _ => Value::Null,
+    };
+    stage["progress_percent"] =
+        json!(counts.map(|(done, total)| 100.0 * done as f64 / total as f64));
+    stage["reid_progress"] = snapshot;
+    true
+}
+
+fn reid_operation_remaining(stage: &Value, now: u64) -> Option<u64> {
+    let rate = &stage["reid_rate"];
+    let done = rate["completed"].as_u64()?;
+    let total = stage["reid_progress"]["total"].as_u64()?;
+    let delta = done.checked_sub(rate["baseline"].as_u64()?)?;
+    let sample = rate["sample_ms"].as_u64()?;
+    let span = sample.checked_sub(rate["started_ms"].as_u64()?)?;
+    if delta == 0 || span < 2000 || done >= total {
+        return None;
+    }
+    let estimate = span.saturating_mul(total - done) / delta;
+    let age = now.saturating_sub(sample);
+    if estimate > 7 * 24 * 3_600_000 || age >= estimate.min(20_000) {
+        return None;
+    }
+    Some(estimate.saturating_sub(age).max(1000))
+}
+
+fn reid_stage_for_display(stage: &Value, now: u64) -> Value {
+    let mut entry = stage.clone();
+    entry["reid_remaining_ms"] = json!(reid_operation_remaining(stage, now));
+    entry
+}
+
+#[cfg(test)]
+#[test]
+fn reid_stage_counts_use_actual_work_and_clear_on_unmeasured_operations() {
+    let mut status = json!({"status":"running","stage_id":"identity","progress_percent":98.0,
+        "started_ms":1000,"stages":[{"id":"identity"}]});
+    assert!(record_reid_progress(
+        &mut status,
+        json!({"stage":"sample_crops","completed":0,"total":160}),
+        1000
+    ));
+    assert!(record_reid_progress(
+        &mut status,
+        json!({"stage":"sample_crops","completed":32,"total":160}),
+        5000
+    ));
+    assert_eq!(status["stages"][0]["progress_percent"], 20.0);
+    assert_eq!(status["progress_percent"], 98.0);
+    assert_eq!(
+        reid_operation_remaining(&status["stages"][0], 5000),
+        Some(16000)
+    );
+    assert_eq!(
+        reid_operation_remaining(&status["stages"][0], 20000),
+        Some(1000)
+    );
+    assert_eq!(reid_operation_remaining(&status["stages"][0], 21000), None);
+    assert!(!record_reid_progress(
+        &mut status,
+        json!({"stage":"sample_crops","completed":32,"total":160}),
+        5000
+    ));
+    assert!(record_reid_progress(
+        &mut status,
+        json!({"stage":"save_matches","completed":null,"total":null}),
+        7000
+    ));
+    assert!(status["stages"][0]["progress_percent"].is_null());
+    assert!(reid_eta_unavailable(&status));
+    assert!(reid_operation_remaining(&status["stages"][0], 7000).is_none());
+    assert!(progress_remaining(59000, 98.0).is_some());
+    let queue = queue_progress(&[status], true, 60000);
+    assert!(queue["remaining_ms"].is_null());
+    assert_eq!(
+        queue["videos"][0]["reid_stage"]["reid_progress"]["stage"],
+        "save_matches"
+    );
+}
+
+fn reid_eta_unavailable(status: &Value) -> bool {
+    status["status"] == "running"
+        && (status["stage_id"] == "identity"
+            || status["stage"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Ожидание очереди ReID")))
+}
+
 fn tracking_progress(
     path: &Path,
     status: &mut Value,
@@ -3086,9 +3210,15 @@ async fn pipeline(
         "Постобработка · автоматическая привязка игроков",
         98.0,
     )?;
-    let identity_result = crate::native_player_tracks::reid_review_with_crops(
+    let refresh_id = Uuid::new_v4().simple().to_string();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-volley-refresh-id",
+        refresh_id.parse().map_err(|_| "Invalid ReID progress ID")?,
+    );
+    let identity = crate::native_player_tracks::reid_review_with_crops(
         State(app.clone()),
-        HeaderMap::new(),
+        headers,
         Json(crate::native_player_tracks::ReidReviewRequest {
             project_id: request.project_id.clone(),
             video: request.video.clone(),
@@ -3104,9 +3234,27 @@ async fn pipeline(
             reid_device: request.post.reid_device,
         }),
         Some(&shared_reid_crops),
-    )
-    .await;
+    );
+    tokio::pin!(identity);
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    let identity_result = loop {
+        tokio::select! {
+            result = &mut identity => break result,
+            _ = tick.tick() => {
+                if let Some(snapshot) = crate::native_player_tracks::refresh_progress_snapshot(&refresh_id) {
+                    if record_reid_progress(status, snapshot, epoch_ms()) {
+                        save(path, status)?;
+                    }
+                }
+            }
+        }
+    };
     drop(reid_permit);
+    record_reid_progress(
+        status,
+        json!({"stage":if identity_result.is_ok() {"complete"} else {"failed"}}),
+        epoch_ms(),
+    );
     status["reid_shared_crops"] = shared_reid_crops.stats();
     let identities = match identity_result {
         Ok(Json(value)) => value,
@@ -4162,6 +4310,7 @@ fn queue_progress(rows: &[Value], active: bool, now: u64) -> Value {
             "touch_detector_count":row["touch_detector_count"],
             "touch_attribution_count":row["touch_attribution_count"],
             "stage":row["stage"],"stage_id":row["stage_id"],
+            "reid_stage":row["stages"].as_array().and_then(|stages| stages.last()).filter(|stage| state == "running" && stage["id"] == "identity").map(|stage| reid_stage_for_display(stage, now)),
             "rally_stage_progress":if state == "running" { row["rally_stage_progress"].clone() } else { Value::Null },
             "profile":{"gpu":{"person_detector":row["profile"]["gpu"]["person_detector"]}},
             "rallies_completed":row["rally_stage_progress"]["pose"]["rallies_completed"],
@@ -4186,6 +4335,7 @@ fn queue_progress(rows: &[Value], active: bool, now: u64) -> Value {
         None
     };
     let remaining = if active
+        && !rows.iter().any(reid_eta_unavailable)
         && rows.iter().all(|row| {
             matches!(
                 row["status"].as_str(),
@@ -4337,7 +4487,16 @@ pub async fn status(
         let end = result["finished_ms"].as_u64().unwrap_or(now);
         result["elapsed_ms"] = json!(end.saturating_sub(start));
     }
-    if ["queued", "running", "cancelling"].contains(&result["status"].as_str().unwrap_or(""))
+    if result["status"] == "running" && result["stage_id"] == "identity" {
+        if let Some(stage) = result["stages"]
+            .as_array_mut()
+            .and_then(|rows| rows.last_mut())
+        {
+            *stage = reid_stage_for_display(stage, now);
+        }
+    }
+    if !reid_eta_unavailable(&result)
+        && ["queued", "running", "cancelling"].contains(&result["status"].as_str().unwrap_or(""))
         && result["stages"]
             .as_array()
             .is_some_and(|items| !items.is_empty())
@@ -4352,7 +4511,8 @@ pub async fn status(
                 stage_aware_remaining(&result, &history, now).map_or(Value::Null, |ms| json!(ms));
         }
     }
-    if matches!(result["status"].as_str(), Some("queued" | "running"))
+    if !reid_eta_unavailable(&result)
+        && matches!(result["status"].as_str(), Some("queued" | "running"))
         && result["remaining_ms"].is_null()
     {
         result["remaining_ms"] = json!(result["elapsed_ms"]

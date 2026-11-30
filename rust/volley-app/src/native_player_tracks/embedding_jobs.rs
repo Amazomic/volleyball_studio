@@ -155,7 +155,7 @@ pub async fn embeddings(
     headers: HeaderMap,
     Json(req): Json<EmbeddingRequest>,
 ) -> ApiResult<Value> {
-    embeddings_with_crops(State(state), headers, Json(req), None).await
+    embeddings_with_crops(State(state), headers, Json(req), None, None).await
 }
 
 pub(super) async fn embeddings_with_crops(
@@ -163,6 +163,11 @@ pub(super) async fn embeddings_with_crops(
     headers: HeaderMap,
     Json(req): Json<EmbeddingRequest>,
     shared: Option<&SharedReidCrops>,
+    progress: Option<(
+        &Arc<super::reference_refresh::RefreshProgress>,
+        usize,
+        usize,
+    )>,
 ) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
     if !valid_sha(&req.expected_source_sha256)
@@ -308,15 +313,26 @@ pub(super) async fn embeddings_with_crops(
             crop,
         })
         .collect();
+    let crop_total = crops.len().saturating_sub(cached_count);
+    if let Some((progress, _, _)) = progress {
+        progress.update("track_crops", Some((0, crop_total)));
+    }
     let prepared = prepare_track_crops(
         &source_file,
         source_stamp,
         analysis_offset,
         shared,
         requests,
-        |_| {},
+        |done| {
+            if let Some((progress, _, _)) = progress {
+                progress.update("track_crops", Some((done, crop_total)));
+            }
+        },
     )
     .await?;
+    if let Some((progress, base, total)) = progress {
+        progress.update("compare_tracks", Some((base + cached_count, total)));
+    }
     let mut frames = Vec::with_capacity(prepared.len());
     for PreparedCrop {
         tag: (id, frame),
@@ -337,13 +353,23 @@ pub(super) async fn embeddings_with_crops(
                 "Native OpenVINO C runtime is not configured: set VOLLEY_OPENVINO_C_LIB",
             )
         })?;
+        let feature_progress =
+            progress.map(|(progress, base, total)| (Arc::clone(progress), base, total));
         tokio::task::spawn_blocking(move || -> Result<Vec<(u64, Vec<f32>)>, ApiError> {
             let inputs: Vec<&[f32]> = frames.iter().map(|(_, _, chw)| chw.as_slice()).collect();
-            let vectors = volley_inference::reid_openvino::infer_batch_on(
+            let vectors = volley_inference::reid_openvino::infer_batch_on_with_progress(
                 &repo,
                 Path::new(&library),
                 &inputs,
                 reid_device,
+                |done| {
+                    if let Some((progress, base, total)) = &feature_progress {
+                        progress.update(
+                            "compare_tracks",
+                            Some((*base + cached_count + done, *total)),
+                        );
+                    }
+                },
             )
             .map_err(storage::bad_request)?;
             Ok(frames

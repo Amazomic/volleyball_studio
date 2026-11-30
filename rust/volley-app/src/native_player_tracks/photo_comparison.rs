@@ -495,13 +495,13 @@ pub(super) async fn compare_with_crops(
     headers: HeaderMap,
     req: ReidReviewRequest,
     shared: Option<&SharedReidCrops>,
+    progress: &Arc<super::reference_refresh::RefreshProgress>,
 ) -> Result<Value, ApiError> {
     if req.rally_run_id.as_deref().is_some_and(|id| !opaque_id(id)) {
         return Err(storage::bad_request(
             "Invalid rally run for photo comparison",
         ));
     }
-    let progress = super::reference_refresh::RefreshProgress::start(&headers)?;
     let cloned = state.clone();
     let query = req.clone();
     let reid_device = req.reid_device;
@@ -567,6 +567,7 @@ pub(super) async fn compare_with_crops(
                 reid_device: req.reid_device,
             }),
             shared,
+            Some((progress, snap.vectors.len(), ids.len())),
         )
         .await?;
         if result["model_fingerprint"] != snap.model {
@@ -695,7 +696,7 @@ pub(super) async fn compare_with_crops(
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| storage::internal("Reference ReID vectors incomplete"))?;
-    progress.update("verify_matches", None);
+    progress.update("prepare_samples", None);
     let check_state = state.clone();
     let check_req = req.clone();
     let current = tokio::task::spawn_blocking(move || snapshot(&check_state, &check_req))
@@ -844,7 +845,9 @@ pub(super) async fn compare_with_crops(
             })
             .collect::<Vec<_>>();
         if !decoded.is_empty() {
-            progress.update("sample_features", None);
+            let total = decoded.len();
+            progress.update("sample_features", Some((0, total)));
+            let feature_progress = Arc::clone(progress);
             let repo = state.repository_root.clone();
             let library = std::env::var("VOLLEY_OPENVINO_C_LIB")
                 .map_err(|_| storage::bad_request("Native OpenVINO C runtime is not configured"))?;
@@ -855,11 +858,12 @@ pub(super) async fn compare_with_crops(
                         .iter()
                         .map(|(_, _, _, input)| input.as_slice())
                         .collect();
-                    let vectors = volley_inference::reid_openvino::infer_batch_on(
+                    let vectors = volley_inference::reid_openvino::infer_batch_on_with_progress(
                         &repo,
                         Path::new(&library),
                         &refs,
                         reid_device,
+                        |done| feature_progress.update("sample_features", Some((done, total))),
                     )
                     .map_err(storage::bad_request)?;
                     Ok(decoded
@@ -870,6 +874,7 @@ pub(super) async fn compare_with_crops(
                 })
                 .await
                 .map_err(|e| storage::internal(format!("ReID independent crop worker: {e}")))??;
+            progress.update("cache_features", None);
             if inference_stream::source_stamp(&source).map_err(storage::bad_request)?
                 != source_stamp
                 || volley_inference::reid_openvino::fingerprint(&state.repository_root)

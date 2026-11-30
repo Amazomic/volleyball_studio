@@ -56,6 +56,10 @@ impl Drop for RefreshProgress {
     }
 }
 
+pub(crate) fn refresh_progress_snapshot(id: &str) -> Option<Value> {
+    refresh_progress().lock().ok()?.get(id).cloned()
+}
+
 #[derive(Deserialize)]
 pub struct RefreshProgressQuery {
     id: String,

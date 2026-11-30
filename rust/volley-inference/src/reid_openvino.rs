@@ -423,6 +423,16 @@ pub fn infer_batch_on(
     inputs: &[&[f32]],
     device: ReidDevice,
 ) -> Result<Vec<Vec<f32>>, String> {
+    infer_batch_on_with_progress(repository, library, inputs, device, |_| {})
+}
+
+pub fn infer_batch_on_with_progress(
+    repository: &Path,
+    library: &Path,
+    inputs: &[&[f32]],
+    device: ReidDevice,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<Vec<f32>>, String> {
     use std::sync::{Mutex, OnceLock};
     static GPU: OnceLock<Result<Mutex<ort::session::Session>, String>> = OnceLock::new();
     if inputs.iter().any(|input| !valid_input(input)) {
@@ -461,6 +471,7 @@ pub fn infer_batch_on(
             match result {
                 Ok(vectors) => {
                     output.extend(vectors);
+                    progress(output.len());
                     continue;
                 }
                 Err(error) if device == ReidDevice::Gpu => return Err(error),
@@ -476,6 +487,7 @@ pub fn infer_batch_on(
         };
         for input in chunk {
             output.push(encoder.infer(input)?);
+            progress(output.len());
         }
     }
     Ok(output)
