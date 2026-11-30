@@ -82,9 +82,10 @@ for(const columns of [8,7,4,3,2,1]){
 
 console.log("PASS: arrows stay outside cards at wide, tablet and narrow layouts");
 const visible=vm.runInNewContext(definition("const graphEdgeVisible=","const drawGraphEdges=")+"graphEdgeVisible;");
-assert.equal(visible({local:true,state:"available",focus:"players",focused:false,input:true}),true,
-  "The live VBallNet input remains visible while another stage is focused");
+assert.equal(visible({local:true,state:"available",focus:"players",focused:false,input:true}),false,
+  "The live VBallNet input is hidden while an unrelated stage is focused");
 assert.equal(visible({local:true,state:"disabled",focus:"players",focused:false,input:true}),false);
+assert.equal(visible({local:false,state:"available",input:true}),true);
 assert.equal(visible({local:true,state:"available"}),true);
 assert.equal(visible({local:false,state:"available"}),false);
 assert.equal(visible({local:false,state:"optional",focus:"pose",focused:true}),true);
@@ -125,5 +126,16 @@ for(const [from,to] of [["ball_stabilizer","touch_detector"],["touch_detector","
   const edge=mockEdges.find(edge=>edge.dataset.edgeSource===from&&edge.dataset.edgeTarget===to);
   assert.ok(edge.d,from+" -> "+to+" must be visible on focus");
   assert.equal(edge.classList["is-highlighted"],true);
-  assert.equal(edge.classList["is-outgoing"],false);
+  assert.equal(Boolean(edge.classList["is-outgoing"]),false);
+}
+
+for(const edge of mockEdges)edge.classList.contains=name=>name==="is-active"||name==="is-input-active"&&edge.dataset.edgeSource==="video";
+for(const [id] of stages){
+  mockTarget.dataset.focusStage=id;
+  draw(mockTarget);
+  for(const edge of mockEdges){
+    const incoming=edge.dataset.edgeTarget===id&&edge.dataset.state!=="disabled";
+    assert.equal(Boolean(edge.d),incoming,edge.dataset.edgeSource+" -> "+edge.dataset.edgeTarget+" on focus "+id);
+    assert.equal(Boolean(edge.classList["is-highlighted"]),edge.dataset.edgeTarget===id);
+  }
 }

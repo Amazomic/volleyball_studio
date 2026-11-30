@@ -857,7 +857,7 @@
     });
   };
   const graphEdgeVisible=({local,state,focus,focused,active=false,input=false})=>
-    state!=="disabled"&&(input||(focus?focused:local||active));
+    state!=="disabled"&&(focus?focused:local||active||input);
   const drawGraphEdges=target=>{
     const svg=target.querySelector(".analysis-flow-arrows");
     if(!svg||!target.clientWidth)return;
@@ -881,11 +881,10 @@
       const handoff=edgeSource===handoffSource&&edgeTarget==="tracking";
       const publication=a.t===b.t&&(edgeSource==="touches"&&edgeTarget==="publish"||
         edgeSource==="publish"&&edgeTarget==="identity");
-      const focused=focus===edgeSource||focus===edgeTarget;
+      const focused=focus===edgeTarget;
       const visible=(!crossPhase||!!focus||handoff)&&graphEdgeVisible({local:consecutive||handoff||publication,state,focus,focused,
         active:edge.classList.contains("is-active"),input:edge.classList.contains("is-input-active")});
       edge.classList.toggle("is-highlighted",focused);
-      edge.classList.toggle("is-outgoing",focus===edgeSource);
       if(!visible)edge.removeAttribute("d");
       return visible;
     });
