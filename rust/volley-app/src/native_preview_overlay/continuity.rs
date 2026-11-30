@@ -1,12 +1,15 @@
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Track(u64),
     Athlete(String),
 }
 
+#[cfg(test)]
 fn key(
     player: &Value,
     owners: &BTreeMap<u64, String>,
@@ -21,6 +24,7 @@ fn key(
     )
 }
 
+#[cfg(test)]
 fn blend(a: &Value, b: &Value, t: f64, size: usize) -> Option<Value> {
     let a = a.as_array().filter(|v| v.len() == size)?;
     let b = b.as_array().filter(|v| v.len() == size)?;
@@ -35,6 +39,7 @@ fn blend(a: &Value, b: &Value, t: f64, size: usize) -> Option<Value> {
     Some(json!(values))
 }
 
+#[cfg(test)]
 fn joints(a: &Value, b: &Value, t: f64) -> Option<Value> {
     let a = a.as_array().filter(|v| v.len() == 17)?;
     let b = b.as_array().filter(|v| v.len() == 17)?;
@@ -50,6 +55,7 @@ fn joints(a: &Value, b: &Value, t: f64) -> Option<Value> {
     Some(json!(points))
 }
 
+#[cfg(test)]
 pub(super) fn context(start: u64, end: u64, intervals: &[(u64, u64)]) -> (u64, u64) {
     intervals
         .iter()
@@ -59,8 +65,10 @@ pub(super) fn context(start: u64, end: u64, intervals: &[(u64, u64)]) -> (u64, u
         })
 }
 
+#[cfg(test)]
 const MAX_TORSO_MISSING_FRAMES: usize = 2 * 30;
 
+#[cfg(test)]
 pub(super) fn fill_torso_points(frames: &mut [Value], intervals: &[(u64, u64)]) {
     for &(start, end) in intervals {
         let lo = frames.partition_point(|row| row["frame"].as_u64().unwrap_or(u64::MAX) < start);
@@ -199,6 +207,7 @@ pub(super) fn append_poses(frames: &mut [Value]) {
 /// Two independent interpolations can fill the same missing body in the same
 /// frame when measured Track IDs alternated. Never collapse real detections:
 /// the saved replay and athlete assignments remain authoritative.
+#[cfg(test)]
 fn same_synthetic_body(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (super::box_norm(a), super::box_norm(b)) else {
         return false;
@@ -218,6 +227,7 @@ fn same_synthetic_body(a: &Value, b: &Value) -> bool {
 /// Keep the locally best supported interpolated track, not whichever athlete
 /// happens to sort first. This operates on preview-only rows; measured source
 /// rows are never changed and IDs with distinct physical boxes stay separate.
+#[cfg(test)]
 fn remove_synthetic_duplicates(rows: &mut [Value], support: &BTreeMap<(usize, u64), usize>) {
     for (frame, row) in rows.iter_mut().enumerate() {
         let Some(players) = row["players"].as_array_mut() else {
@@ -265,6 +275,7 @@ fn remove_synthetic_duplicates(rows: &mut [Value], support: &BTreeMap<(usize, u6
     }
 }
 
+#[cfg(test)]
 pub(super) fn fill(
     frames: &mut [Value],
     intervals: &[(u64, u64)],

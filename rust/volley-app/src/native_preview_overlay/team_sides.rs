@@ -1,5 +1,7 @@
 use super::{for_each_verified_scoped_frame, overlay_players};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -64,6 +66,7 @@ pub(crate) fn rally_sides(
     Ok(sides)
 }
 
+#[cfg(test)]
 pub(super) fn annotate(
     frames: &mut [Value],
     source: (&Path, &str, u64),

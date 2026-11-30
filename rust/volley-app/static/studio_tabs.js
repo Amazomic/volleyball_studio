@@ -468,6 +468,7 @@
     ["pose","Позы по стабилизированным рамкам","gpu",1],
     ["tracking","Трекинг ID","cpu",2],
     ["touches","Touch Attribution","cpu",2],
+    ["rally_score","Rally Score","cpu",2],
     ["publish","Публикация розыгрышей","output",2],
     ["identity","Привязка игроков","mixed",2],
   ];
@@ -486,6 +487,7 @@
       touch_detector:["Touch Detector","algorithm"],
       rallies:["Rally Detector","algorithm"],
       touches:["Touch Attribution","algorithm"],
+      rally_score:["Rally Score","algorithm"],
     identity:["ReID","mixed"]
     };
     return known[id]||null;
@@ -500,6 +502,7 @@
     boxes:[["rect",{x:3,y:3,width:18,height:18,rx:2}],["path",{d:"M7 7h10v10H7z"}]],
     tracking:[["rect",{x:2,y:3,width:20,height:18,rx:3}],["circle",{cx:8,cy:9,r:2}],["path",{d:"M4 17c1-3 7-3 8 0m4-9h4m-4 5h4m-4 5h3"}]],
     touches:[["path",{d:"M8 22V11a2 2 0 0 1 4 0V5a2 2 0 0 1 4 0v6a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7h-2a8 8 0 0 1-6-3l-3-4a2 2 0 0 1 3-3l3 3"}]],
+    rally_score:[["rect",{x:3,y:3,width:18,height:18,rx:3}],["path",{d:"M7 12l3 3 7-7"}]],
     publish:[["path",{d:"M4 12h16m-6-6 6 6-6 6"}]],
     identity:[["path",{d:"M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2m3 5a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2"}]],
   };
@@ -625,9 +628,10 @@
     ["rallies","touches"],
     ["touch_detector","touches"],
     ["pose","touches","pose"],
-    ["rallies","publish"],
-    ["tracking","publish"],
-    ["touches","publish"],
+    ["rallies","rally_score"],
+    ["tracking","rally_score"],
+    ["touches","rally_score"],
+    ["rally_score","publish"],
     ["video","identity"],
     ["tracking","identity"],
     ["publish","identity"],
@@ -664,7 +668,8 @@
     tracking:"Сохраняет устойчивые Track ID, определённые по движению рамок до RTMPose. При наличии измеренных поз прикрепляет их к готовым трекам, не меняя ID и рамки.",
     touch_detector:"По стабилизированной траектории мяча находит кандидаты касаний.",
     touches:"По траектории мяча, стабилизированным рамкам и точкам RTMPose уточняет контакт, привязывает событие к Track ID и определяет тип касания. Если признаков недостаточно, тип остаётся unknown_touch. Достоверный контакт тела может опровергнуть кандидата пола. ReID выполняется позднее.",
-    publish:"Публикует границы первичных розыгрышей и касания с Track ID и типами из Touch Attribution для выбранной версии CPU replay.",
+    rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
+    publish:"Сохраняет готовые границы, касания, команды и результаты розыгрышей без повторного анализа.",
     identity:"Подготавливает фотографии игроков из исходных кадров, сравнивает признаки внешности с библиотекой и автоматически привязывает Track ID к игрокам внутри опубликованных розыгрышей.",
     cache:"Готовый GPU-анализ переиспользуется при совместимых настройках."
   };
@@ -679,12 +684,13 @@
     pose:"Определяет положение тела игроков.",
     tracking:"Закрепляет устойчивые ID игроков и связывает рамки с позами.",
     touches:"Определяет игрока и тип касания мяча.",
+    rally_score:"Определяет команду, получившую очко.",
     publish:"Сохраняет розыгрыши и их события для просмотра.",
     identity:"Сравнивает фотографии и связывает треки с известными игроками."
   };
   const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",rallies:"CPU",
     players:"GPU",boxes:"CPU",touch_detector:"CPU",pose:"GPU",tracking:"CPU",
-    touches:"CPU",publish:"CPU",identity:"GPU/CPU"};
+    touches:"CPU",rally_score:"CPU",publish:"CPU",identity:"GPU/CPU"};
   let graphMoved=[],graphFocus=null,graphHintTarget=null;
   const graphDialog=$("analysis-flow-dialog");
   const graphHint=document.createElement("div");
@@ -879,7 +885,8 @@
       const crossPhase=pipelineStages.find(stage=>stage[0]===edgeSource)?.[3]!==
         pipelineStages.find(stage=>stage[0]===edgeTarget)?.[3];
       const handoff=edgeSource===handoffSource&&edgeTarget==="tracking";
-      const publication=a.t===b.t&&(edgeSource==="touches"&&edgeTarget==="publish"||
+      const publication=a.t===b.t&&(edgeSource==="touches"&&edgeTarget==="rally_score"||
+        edgeSource==="rally_score"&&edgeTarget==="publish"||
         edgeSource==="publish"&&edgeTarget==="identity");
       const focused=focus===edgeTarget;
       const visible=(!crossPhase||!!focus||handoff)&&graphEdgeVisible({local:consecutive||handoff||publication,state,focus,focused,
@@ -1014,7 +1021,7 @@
     const savedCpu={
       boxes:run?.cpu_runs?.tracking,tracking:run?.cpu_runs?.tracking,ball_stabilizer:run?.ball_stabilizer,
       touches:run?.cpu_runs?.touches,
-      publish:run?.cpu_runs?.rallies,identity:run?.automatic_identity||run?.automatic_identity_available
+      rally_score:run?.cpu_runs?.rallies,publish:run?.cpu_runs?.rallies,identity:run?.automatic_identity||run?.automatic_identity_available
     };
     for(const node of target.querySelectorAll(".analysis-flow-node")){
       const id=node.dataset.stageId;

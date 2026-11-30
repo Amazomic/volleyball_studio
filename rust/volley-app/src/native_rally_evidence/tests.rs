@@ -1044,3 +1044,25 @@ fn corruption_or_wrong_source_sha_blocks_entire_preview() {
     .is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn preview_reads_published_timeline_and_never_rebuilds_missing_contacts() {
+    let (run, root) = fixture();
+    fs::write(root.join("manifest.json"), b"{}").unwrap();
+    let legacy = generate_saved(&run, Choice::Timeline).unwrap().value;
+    assert_eq!(legacy["rallies"].as_array().unwrap().len(), 3);
+    assert_eq!(legacy["touch_annotations"], json!([]));
+    let sha = save_analysis_timeline(&run, &root).unwrap();
+    fs::write(
+        root.join("manifest.json"),
+        serde_json::to_vec(&json!({"analysis_timeline_sha256":sha})).unwrap(),
+    )
+    .unwrap();
+    let saved = generate_saved(&run, Choice::Timeline).unwrap().value;
+    assert!(!saved["touch_annotations"].as_array().unwrap().is_empty());
+    fs::write(&run.touch_file, b"").unwrap();
+    assert_eq!(generate_saved(&run, Choice::Timeline).unwrap().value, saved);
+    fs::write(root.join("analysis_timeline.json"), b"{}").unwrap();
+    assert!(generate_saved(&run, Choice::Timeline).is_err());
+    fs::remove_dir_all(root).unwrap();
+}

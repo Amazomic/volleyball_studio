@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const read = path => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
+const pipeline = read("rust/volley-app/src/studio_pipeline.rs");
+const preview = read("rust/volley-app/src/native_rally_preview.rs");
+const tabs = read("rust/volley-app/static/studio_tabs.js");
+assert.match(pipeline, /progress\(path, status, "Rally Score",/);
+assert.match(tabs, /\["touches","rally_score"\]/);
+assert.match(tabs, /\["rally_score","publish"\]/);
+assert.doesNotMatch(preview, /fill_legacy_metadata|fill_legacy_track_counts|fill_saved_initial_serves|score_landing\(|refresh_floor_winner/);

@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "court_line_ball_radius_evidence_v5";
+pub const RALLY_SCORE_VERSION: &str = "court_line_ball_radius_evidence_v6";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,

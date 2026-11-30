@@ -1080,6 +1080,8 @@ fn pipeline_stage_id(name: &str) -> &'static str {
         || name.contains("физические касания")
     {
         "touches"
+    } else if name == "Rally Score" {
+        "rally_score"
     } else if name.contains("Публикация розыгрышей") {
         "publish"
     } else if name.contains("автоматическая привязка") {
@@ -2215,18 +2217,6 @@ async fn cpu<T: Send + 'static>(
         .map_err(|e| format!("CPU worker: {e}"))?
         .map_err(reason)
 }
-async fn cpu_cancel<T: Send + 'static>(
-    app: Arc<AppState>,
-    request: T,
-    cancel: Arc<AtomicBool>,
-    handler: impl FnOnce(&AppState, &T, &AtomicBool) -> Result<Value, ApiError> + Send + 'static,
-) -> Result<Value, String> {
-    tokio::task::spawn_blocking(move || handler(&app, &request, &cancel))
-        .await
-        .map_err(|e| format!("CPU worker: {e}"))?
-        .map_err(reason)
-}
-
 async fn begin_publication(turn: &mut VideoTurn, cancel: &AtomicBool) -> Result<(), String> {
     turn.wait_detector(cancel).await?;
     turn.finish_detector();
@@ -3030,26 +3020,36 @@ async fn pipeline(
         return Err("cancelled".into());
     }
 
-    progress(path, status, "Публикация розыгрышей", 96.0)?;
+    progress(path, status, "Rally Score", 95.0)?;
     log_native(
         path,
-        "Первичные розыгрыши",
-        "cpu_rallies::publish_primary_with_cancel",
+        "Rally Score",
+        "cpu_rallies::score_then_publish_primary",
         json!({"project_id":request.project_id,"video":request.video,"primary_ball_job_id":primary.ball_job_id,"touch_id":touch_id}),
     )?;
-    let rallies = cpu_cancel(
-        app.clone(),
-        cpu_rallies::RallyRequest {
-            project_id: request.project_id.clone(),
-            video: request.video.clone(),
-            replay_id: replay_id.clone(),
-            touch_id,
-            settings: Some(request.post.rallies),
-        },
-        cancel.clone(),
-        cpu_rallies::publish_primary_with_cancel,
-    )
-    .await?;
+    let rallies = tokio::task::block_in_place(|| {
+        cpu_rallies::score_then_publish_primary(
+            app,
+            &cpu_rallies::RallyRequest {
+                project_id: request.project_id.clone(),
+                video: request.video.clone(),
+                replay_id: replay_id.clone(),
+                touch_id,
+                settings: Some(request.post.rallies),
+            },
+            cancel,
+            &mut || {
+                log_event(
+                    path,
+                    "Rally Score",
+                    "success",
+                    "Результаты розыгрышей рассчитаны",
+                )?;
+                progress(path, status, "Публикация розыгрышей", 97.0)
+            },
+        )
+    })
+    .map_err(reason)?;
     let rally_id = require_id(&rallies, "rally_run_id")?;
     status["cpu_runs"]["rallies"] = json!(rally_id);
     status["postprocessing_id"] = json!(rally_id);
@@ -4779,6 +4779,7 @@ mod tests {
             pipeline_stage_id("Постобработка · касания в первичных розыгрышах"),
             "touches"
         );
+        assert_eq!(pipeline_stage_id("Rally Score"), "rally_score");
         assert_eq!(pipeline_stage_id("Публикация розыгрышей"), "publish");
         assert_eq!(
             pipeline_stage_id("Постобработка · автоматическая привязка игроков"),

@@ -1,5 +1,8 @@
 use crate::{
-    native_rally_evidence::{generate, inspect_project, read_manifest, Choice, ValidatedRun},
+    native_rally_evidence::{
+        generate, generate_saved, inspect_project, read_manifest, saved_analysis_timeline, Choice,
+        ValidatedRun,
+    },
     project_guard, projects,
     storage::{self, safe_file, safe_folder, ApiError},
     AppState,
@@ -18,9 +21,98 @@ pub(crate) struct MaterialBinding {
 }
 
 pub(crate) fn montage_material(state: &AppState, run: &ValidatedRun) -> Result<Value, ApiError> {
-    let mut timeline = generate(run, Choice::Timeline)
-        .map_err(storage::bad_request)?
-        .value;
+    let timeline = match saved_analysis_timeline(run).map_err(storage::bad_request)? {
+        Some(value) => value,
+        None => {
+            generate(run, Choice::Timeline)
+                .map_err(storage::bad_request)?
+                .value
+        }
+    };
+    assemble_montage_material(state, run, timeline)
+}
+
+pub(crate) fn saved_montage_material(
+    state: &AppState,
+    run: &ValidatedRun,
+) -> Result<Value, ApiError> {
+    let timeline = match saved_analysis_timeline(run).map_err(storage::bad_request)? {
+        Some(value) => value,
+        None => {
+            if let Some(value) = legacy_saved_material(run)? {
+                return Ok(value);
+            }
+            generate_saved(run, Choice::Timeline)
+                .map_err(storage::bad_request)?
+                .value
+        }
+    };
+    assemble_montage_material(state, run, timeline)
+}
+
+fn legacy_saved_material(run: &ValidatedRun) -> Result<Option<Value>, ApiError> {
+    let parent = run
+        .rally_file
+        .parent()
+        .ok_or_else(|| storage::bad_request("Missing rally folder"))?
+        .join("montage_timelines");
+    if !parent.exists() {
+        return Ok(None);
+    }
+    safe_folder(&parent).map_err(storage::bad_request)?;
+    let mut candidates = fs::read_dir(&parent)
+        .map_err(|e| storage::internal(e.to_string()))?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_stem()?.to_str()?;
+            if path.extension()?.to_str()? != "json"
+                || name.len() != 64
+                || !name.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            Some((meta.modified().ok()?, path))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, path) in candidates {
+        let revision = path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let checked = safe_file(&parent, &format!("{revision}.json"), 128 * 1024 * 1024)
+            .map_err(storage::bad_request)?;
+        let bytes = fs::read(checked).map_err(|e| storage::internal(e.to_string()))?;
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|e| storage::bad_request(e.to_string()))?;
+        let mut content = value.clone();
+        let saved_revision = content
+            .as_object_mut()
+            .and_then(|obj| obj.remove("material_revision"));
+        let digest = serde_json::to_vec(&content).map_err(|e| storage::internal(e.to_string()))?;
+        if saved_revision.as_ref().and_then(Value::as_str) != Some(revision)
+            || crate::versioned_store::revision(Some(&digest)) != revision
+            || value["project_id"] != run.project_id
+            || value["rally_run_id"] != run.run_id
+            || value["video"] != run.video
+            || value["source_rallies_sha256"] != run.rally_sha
+            || value["source_touches_sha256"] != run.touch_sha
+            || value["source_replay_sha256"] != run.replay_sha
+        {
+            continue;
+        }
+        return Ok(Some(value));
+    }
+    Ok(None)
+}
+
+fn assemble_montage_material(
+    state: &AppState,
+    run: &ValidatedRun,
+    mut timeline: Value,
+) -> Result<Value, ApiError> {
     let manifest = read_manifest(
         run.rally_file
             .parent()
