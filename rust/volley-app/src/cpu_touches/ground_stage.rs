@@ -214,6 +214,85 @@ pub(crate) fn net_contact(
     volley_core::motion::classify_net_deflection(&observed, impact, court, width, height)
 }
 
+pub(crate) fn reconcile_terminal_net_returns(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    court: &CourtTransform,
+    intervals: &[(u64, u64)],
+    touches: &[u64],
+    ground: &mut Vec<volley_core::motion::GroundContact>,
+    net: &mut Vec<volley_core::motion::NetContact>,
+) -> Result<(), String> {
+    ground.sort_unstable_by_key(|contact| contact.frame);
+    net.sort_unstable_by_key(|contact| contact.frame);
+    let mut additional_ground = Vec::new();
+    let mut additional_net = Vec::new();
+    for &(start, end) in intervals {
+        let first = ground.partition_point(|c| c.frame < start);
+        let existing_floor = ground.get(first).filter(|c| c.frame <= end);
+        let cutoff = existing_floor.map_or(end.saturating_add(1), |c| c.frame);
+        let last = touches.partition_point(|&frame| frame < cutoff);
+        let Some(touch) = last
+            .checked_sub(1)
+            .and_then(|i| touches.get(i))
+            .copied()
+            .filter(|&f| f >= start)
+        else {
+            continue;
+        };
+        let Some((contact, floor)) = volley_core::motion::terminal_net_return_contacts(
+            &motion.points,
+            &motion.interpolated,
+            court,
+            touch,
+            end,
+        ) else {
+            continue;
+        };
+        if existing_floor
+            .is_some_and(|c| c.frame <= contact.frame || c.frame.abs_diff(floor.frame) > 6)
+        {
+            continue;
+        }
+        let floor_frame = existing_floor.map_or(floor.frame, |c| c.frame);
+        if touches
+            .get(last)
+            .is_some_and(|&f| f <= floor.frame.max(floor_frame))
+        {
+            continue;
+        }
+        let existing_net = net
+            .iter()
+            .rev()
+            .find(|c| touch < c.frame && c.frame < floor_frame);
+        let net_frame = existing_net.map_or(contact.frame, |c| c.frame);
+        if floor_frame >= motion.points.len() as u64
+            || floor_frame >= motion.interpolated.len() as u64
+            || net.iter().any(|c| c.frame == floor_frame)
+            || !volley_core::rally_score::failed_net_return(
+                court,
+                &motion.points[net_frame as usize..=floor_frame as usize],
+                &motion.interpolated[net_frame as usize..=floor_frame as usize],
+            )
+        {
+            continue;
+        }
+        if existing_net.is_none() {
+            additional_net.push(contact);
+        }
+        if existing_floor.is_none() {
+            additional_ground.push(floor);
+        }
+    }
+    if ground.len() + net.len() + additional_ground.len() + additional_net.len() > LIMIT {
+        return Err("Surface contact count exceeds limit".into());
+    }
+    ground.extend(additional_ground);
+    net.extend(additional_net);
+    ground.sort_unstable_by_key(|contact| contact.frame);
+    net.sort_unstable_by_key(|contact| contact.frame);
+    Ok(())
+}
+
 pub(crate) fn publish(
     folder: &Path,
     contacts: &[volley_core::motion::GroundContact],
@@ -450,6 +529,86 @@ pub(crate) fn prepare_touch_detection(
 mod tests {
     use super::*;
 
+    #[test]
+    fn terminal_net_return_merges_surfaces_without_overwriting_floor_or_touches() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let [a, b] = court.zones().unwrap().ground_divider;
+        let floor_y = (a[1] + b[1]) / 2.0;
+        let mut points = Vec::new();
+        for i in 0..=6 {
+            points.push(Some([0.48 + 0.003 * i as f64, 0.31 - 0.009 * i as f64]));
+        }
+        for i in 1..=5 {
+            points.push(Some([0.498 + 0.0004 * i as f64, 0.268 + 0.001 * i as f64]));
+        }
+        for i in 1..=12 {
+            points.push(Some([
+                0.50,
+                0.273 + (floor_y + 0.02 - 0.273) * i as f64 / 12.0,
+            ]));
+        }
+        for i in 1..=6 {
+            points.push(Some([
+                0.50 - 0.001 * i as f64,
+                floor_y + 0.02 - 0.002 * i as f64,
+            ]));
+        }
+        let mut joined = points.clone();
+        joined.extend(points.iter().copied());
+        let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; joined.len()],
+            points: joined,
+            rejected_frames: Vec::new(),
+            confidence_frames: 60,
+            observed_frames: 60,
+        };
+        let original = volley_core::motion::GroundContact {
+            frame: 21,
+            position: points[21].unwrap(),
+            landing: "far_half".into(),
+        };
+        let mut ground = vec![original.clone()];
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 29), (30, 59)],
+            &[0, 30],
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert_eq!(ground[0], original);
+        assert_eq!(ground[1].frame, 53);
+        assert_eq!(net.iter().map(|c| c.frame).collect::<Vec<_>>(), vec![6, 36]);
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 29), (30, 59)],
+            &[0, 30],
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert_eq!(ground.len(), 2);
+        assert_eq!(net.len(), 2);
+        let mut ground = vec![original];
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 29), (30, 59)],
+            &[0, 12, 30, 45],
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert_eq!(ground.len(), 1);
+        assert!(net.is_empty());
+    }
     #[test]
     fn short_rally_tail_has_observation_context_after_preliminary_end() {
         let court =

@@ -3613,6 +3613,7 @@ fn detect_stream_with_pose(
     let mut motion_candidates: u64 = 0;
     let mut pending: Option<PhysicalTouchCandidate> = None;
     let mut previous_touch = None;
+    let mut emitted_touch_frames = Vec::new();
     let mut initial_serves = Vec::<InitialServeProposal>::new();
     let mut ground_contacts = Vec::<volley_core::motion::GroundContact>::new();
     let mut net_contacts = Vec::<volley_core::motion::NetContact>::new();
@@ -4086,6 +4087,7 @@ fn detect_stream_with_pose(
 
                 if let Some(last) = select_pending_touch(&mut pending, event, separation) {
                     snap_initial_serve(&mut initial_serves, &last);
+                    emitted_touch_frames.push(last.frame_index);
                     let typed = emit_contextual_touch(
                         &mut writer,
                         &mut output_hash,
@@ -4232,6 +4234,7 @@ fn detect_stream_with_pose(
     }
     if let Some(last) = pending {
         snap_initial_serve(&mut initial_serves, &last);
+        emitted_touch_frames.push(last.frame_index);
         let typed = emit_contextual_touch(
             &mut writer,
             &mut output_hash,
@@ -4257,7 +4260,17 @@ fn detect_stream_with_pose(
         .get_ref()
         .sync_all()
         .map_err(|e| format!("Sync physical touch candidates: {e}"))?;
-    if preliminary_intervals.is_some() {
+    if let Some(intervals) = preliminary_intervals {
+        if let (Some(stabilized), Some(court)) = (stabilized, court) {
+            ground_stage::reconcile_terminal_net_returns(
+                &stabilized.motion,
+                court,
+                intervals,
+                &emitted_touch_frames,
+                &mut ground_contacts,
+                &mut net_contacts,
+            )?;
+        }
         let path = output.with_file_name("initial_serve_proposals.partial.json");
         fs::write(
             &path,
@@ -4716,6 +4729,8 @@ fn process_with_ball_scope_and_rally_settings_report(
         record["touch_side_attribution_version"] =
             json!(court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION);
         record["ground_detector_version"] = json!(volley_core::motion::GROUND_DETECTOR_VERSION);
+        record["terminal_net_return_version"] =
+            json!(volley_core::motion::TERMINAL_NET_RETURN_VERSION);
         record["ground_contact_count"] = json!(ground_contacts.as_array().map_or(0, Vec::len));
         record["net_contact_count"] = json!(net_contacts.as_array().map_or(0, Vec::len));
         record["initial_serve_proposal_count"] =
