@@ -5,9 +5,10 @@
 mod ground_detector;
 mod touch_detector;
 pub use ground_detector::{
-    classify_ground_contact, classify_ground_contact_with_observed, classify_net_deflection,
-    rolling_ground_contacts, terminal_ground_contacts, terminal_ground_contacts_with_context,
-    terminal_loss_ground_contacts, GroundContact, NetContact, GROUND_DETECTOR_VERSION,
+    classify_ground_contact, classify_ground_contact_with_context,
+    classify_ground_contact_with_observed, classify_net_deflection, rolling_ground_contacts,
+    terminal_ground_contacts, terminal_ground_contacts_with_context, terminal_loss_ground_contacts,
+    GroundContact, NetContact, GROUND_DETECTOR_VERSION,
 };
 pub use touch_detector::{
     downward_to_upward_breaks, trajectory_breaks, trajectory_breaks_configured,
