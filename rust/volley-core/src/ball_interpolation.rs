@@ -176,7 +176,7 @@ pub struct StabilizedBallMotion {
     pub observed_frames: usize,
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v18";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v19";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -877,7 +877,7 @@ fn reject_unsupported_weak_branches(
     }
 }
 
-fn recover_slow_reception_gaps(
+fn recover_supported_reception_gaps(
     raw: &[Option<[f64; 2]>],
     points: &mut [Option<[f64; 2]>],
     scores: &[f32],
@@ -899,9 +899,16 @@ fn recover_slow_reception_gaps(
             left += 1;
             continue;
         };
+        let weak_plateau = right - left >= 4
+            && raw[left + 1].is_some_and(|anchor| {
+                raw[left + 1..right]
+                    .iter()
+                    .all(|p| p.is_some_and(|point| distance(point, anchor) <= 0.012))
+            })
+            && scores[left + 1..right].iter().all(|&s| s < 0.45);
         if raw[right..right + 4].iter().any(Option::is_none)
             || scores[right..right + 4].iter().any(|&s| s < 0.45)
-            || points[left + 1..right].iter().all(Option::is_some)
+            || (!weak_plateau && points[left + 1..right].iter().all(Option::is_some))
         {
             left += 1;
             continue;
@@ -962,7 +969,7 @@ fn recover_slow_reception_gaps(
                 (error <= 0.025
                     && valid_point(joint)
                     && joint[1] > begin[1].max(end[1]) + 0.008
-                    && distance(first, incoming) <= 0.008
+                    && distance(first, incoming) <= if weak_plateau { 0.012 } else { 0.008 }
                     && distance(second, outgoing) <= 0.008
                     && first[0].hypot(first[1]).max(second[0].hypot(second[1]))
                         <= settings.max_step_fraction)
@@ -973,6 +980,24 @@ fn recover_slow_reception_gaps(
             left += 1;
             continue;
         };
+        if weak_plateau {
+            let contradictions = (left + 1..right)
+                .filter(|&i| {
+                    let expected_y = if i <= impact {
+                        begin[1]
+                            + (joint[1] - begin[1]) * (i - left) as f64 / (impact - left) as f64
+                    } else {
+                        joint[1]
+                            + (end[1] - joint[1]) * (i - impact) as f64 / (right - impact) as f64
+                    };
+                    raw[i].is_some_and(|p| (p[1] - expected_y).abs() >= 0.014)
+                })
+                .count();
+            if contradictions < 2 {
+                left += 1;
+                continue;
+            }
+        }
         points[left + 1..right].fill(None);
         for i in left + 1..right {
             let (origin, target, elapsed, span) = if i <= impact {
@@ -993,6 +1018,73 @@ fn recover_slow_reception_gaps(
         left = right;
     }
     repairs
+}
+
+fn recover_single_flight_gaps(
+    raw: &[Option<[f64; 2]>],
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    interpolated: &mut [bool],
+    settings: BallStabilizerSettings,
+) -> Vec<usize> {
+    let mut restored = Vec::new();
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let norm = |v: [f64; 2]| v[0].hypot(v[1]);
+    let aligned = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1] >= 0.95 * norm(a) * norm(b);
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    for i in 2..points.len().saturating_sub(3) {
+        if points[i].is_some()
+            || interpolated[i - 2..=i + 3].iter().any(|&v| v)
+            || scores[i - 1] < 0.35
+            || scores[i + 1..=i + 3].iter().any(|&v| v < 0.35)
+        {
+            continue;
+        }
+        let (Some(a0), Some(a), Some(b), Some(b1), Some(b2)) = (
+            points[i - 2],
+            points[i - 1],
+            points[i + 1],
+            points[i + 2],
+            points[i + 3],
+        ) else {
+            continue;
+        };
+        let incoming = sub(a, a0);
+        let outgoing = [(b2[0] - b[0]) * 0.5, (b2[1] - b[1]) * 0.5];
+        let chord = [(b[0] - a[0]) * 0.5, (b[1] - a[1]) * 0.5];
+        let speed = norm(chord);
+        if speed < 0.025
+            || speed > max_step
+            || !aligned(incoming, chord)
+            || !aligned(outgoing, chord)
+            || !(0.35..=1.8).contains(&(norm(incoming) / speed))
+            || !(0.6..=1.6).contains(&(norm(outgoing) / speed))
+            || norm(sub(sub(b1, b), sub(b2, b1))) > 0.012
+        {
+            continue;
+        }
+        let estimate = sub(b, outgoing);
+        let connects = |p: [f64; 2]| {
+            valid_point(p)
+                && norm(sub(p, a)) <= max_step
+                && norm(sub(b, p)) <= max_step
+                && aligned(sub(p, a), chord)
+                && aligned(sub(b, p), chord)
+        };
+        if !connects(estimate) {
+            continue;
+        }
+        if let Some(observed) =
+            raw[i].filter(|&p| scores[i] >= 0.35 && norm(sub(p, estimate)) <= 0.012 && connects(p))
+        {
+            points[i] = Some(observed);
+            restored.push(i);
+        } else {
+            points[i] = Some(estimate);
+            interpolated[i] = true;
+        }
+    }
+    restored
 }
 
 pub fn stabilize_ball_motion(
@@ -1139,14 +1231,13 @@ pub fn stabilize_ball_motion(
     let weak_repairs = reject_weak_rebound_islands(&mut points, &scores, settings.max_gap_frames);
     reject_unsupported_weak_branches(&mut points, &scores, settings);
     let reception_repairs =
-        recover_slow_reception_gaps(&raw_points, &mut points, &scores, settings);
-    let rejected_frames: Vec<_> = raw_points
+        recover_supported_reception_gaps(&raw_points, &mut points, &scores, settings);
+    let mut rejected_frames: Vec<_> = raw_points
         .iter()
         .zip(&points)
         .enumerate()
         .filter_map(|(frame, (raw, point))| (raw.is_some() && point.is_none()).then_some(frame))
         .collect();
-    let observed_frames = confidence_frames - rejected_frames.len();
     let mut interpolated = interpolate_short_gaps_bounded(&mut points, settings.max_gap_frames);
     for (start, estimates) in weak_repairs {
         for (offset, point) in estimates.into_iter().enumerate() {
@@ -1165,6 +1256,15 @@ pub fn stabilize_ball_motion(
         interpolated[frame] = true;
     }
     interpolate_stabilizer_rebounds(&mut points, &mut interpolated, settings.max_gap_frames);
+    let restored = recover_single_flight_gaps(
+        &raw_points,
+        &mut points,
+        &scores,
+        &mut interpolated,
+        settings,
+    );
+    rejected_frames.retain(|frame| restored.binary_search(frame).is_err());
+    let observed_frames = confidence_frames - rejected_frames.len();
     Ok(StabilizedBallMotion {
         points,
         interpolated,
@@ -1676,6 +1776,157 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_continuous_flight_repairs_single_gap_despite_noisy_incoming_velocity() {
+        let coords = [
+            Some([0.910, 0.934]),
+            Some([0.902, 0.896]),
+            None,
+            Some([0.852, 0.722]),
+            Some([0.830, 0.660]),
+            Some([0.809, 0.594]),
+            Some([0.793, 0.535]),
+            Some([0.768, 0.472]),
+            Some([0.748, 0.431]),
+            Some([0.732, 0.385]),
+        ];
+        let samples = coords
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, p)| {
+                Some(ScoredBallSample {
+                    frame,
+                    point: (*p)?,
+                    confidence: 0.6,
+                })
+            })
+            .collect::<Vec<_>>();
+        let result = stabilize_ball_motion(&samples, coords.len(), Default::default()).unwrap();
+        assert!(result.interpolated[2], "{:?}", result.points);
+        let point = result.points[2].unwrap();
+        assert!((point[0] - 0.876).abs() < 0.01 && (point[1] - 0.785).abs() < 0.015);
+        assert_eq!(result.points[3], coords[3]);
+        let mut unrelated = samples.clone();
+        for sample in unrelated.iter_mut().filter(|s| s.frame >= 3) {
+            sample.point[0] += 0.09;
+        }
+        let result = stabilize_ball_motion(&unrelated, coords.len(), Default::default()).unwrap();
+        assert!(!result.interpolated[2]);
+    }
+
+    #[test]
+    fn fast_rebound_replaces_weak_stationary_island_and_recovers_outbound_observations() {
+        let coords = [
+            (0.412, 0.226, 0.64),
+            (0.414, 0.229, 0.64),
+            (0.416, 0.236, 0.63),
+            (0.420, 0.243, 0.64),
+            (0.420, 0.253, 0.67),
+            (0.422, 0.267, 0.66),
+            (0.426, 0.278, 0.61),
+            (0.430, 0.295, 0.68),
+            (0.432, 0.309, 0.64),
+            (0.436, 0.330, 0.61),
+            (0.439, 0.351, 0.65),
+            (0.443, 0.375, 0.56),
+            (0.447, 0.396, 0.55),
+            (0.449, 0.417, 0.55),
+            (0.451, 0.451, 0.47),
+            (0.459, 0.483, 0.49),
+            (0.459, 0.486, 0.38),
+            (0.459, 0.486, 0.25),
+            (0.459, 0.486, 0.28),
+            (0.457, 0.486, 0.30),
+            (0.438, 0.417, 0.57),
+            (0.430, 0.382, 0.60),
+            (0.424, 0.354, 0.58),
+            (0.416, 0.333, 0.65),
+            (0.412, 0.306, 0.59),
+            (0.404, 0.278, 0.53),
+            (0.402, 0.267, 0.57),
+            (0.395, 0.243, 0.62),
+            (0.391, 0.233, 0.61),
+            (0.385, 0.222, 0.67),
+            (0.381, 0.212, 0.69),
+            (0.377, 0.201, 0.65),
+        ];
+        let samples = coords
+            .iter()
+            .enumerate()
+            .map(|(frame, &(x, y, confidence))| ScoredBallSample {
+                frame,
+                point: [x, y],
+                confidence,
+            })
+            .collect::<Vec<_>>();
+        let result = stabilize_ball_motion(&samples, coords.len(), Default::default()).unwrap();
+        assert!(
+            result.points[13..=25].iter().all(Option::is_some),
+            "{:?}",
+            result.points
+        );
+        assert!(result.interpolated[16..20].iter().all(|&flag| flag));
+        assert_eq!(result.points[20], Some([0.438, 0.417]));
+        assert_eq!(result.points[21], Some([0.430, 0.382]));
+        assert!(!result.interpolated[20] && !result.interpolated[21]);
+        assert!(result.points[16..20].iter().flatten().any(|p| p[1] > 0.50));
+        assert!((16..20).all(|i| result.rejected_frames.contains(&i)));
+        use crate::touch_pipeline::{
+            detect_ball_trajectory_touches, TouchBall, TouchFrame, INTERPOLATED_BALL_SOURCE,
+        };
+        let frames = result
+            .points
+            .iter()
+            .enumerate()
+            .map(|(frame, p)| TouchFrame {
+                frame_index: frame as u64,
+                players: Vec::new(),
+                selected_ball: p.map(|[x, y]| TouchBall {
+                    source_model: if result.interpolated[frame] {
+                        INTERPOLATED_BALL_SOURCE
+                    } else {
+                        "vballnet"
+                    }
+                    .into(),
+                    score: 0.8,
+                    bbox_xyxy_norm: [x - 0.005, y - 0.005, x + 0.005, y + 0.005],
+                }),
+            })
+            .collect::<Vec<_>>();
+        let events = detect_ball_trajectory_touches(
+            &frames,
+            3840,
+            2160,
+            0,
+            frames.len() as u64,
+            Default::default(),
+            None,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.frame_index.abs_diff(16) <= 2 && e.ball_occluded_at_contact),
+            "{events:?}"
+        );
+
+        let raw = samples.iter().map(|s| Some(s.point)).collect::<Vec<_>>();
+        let scores = samples.iter().map(|s| s.confidence).collect::<Vec<_>>();
+        let mut accepted = raw.clone();
+        let repairs =
+            recover_supported_reception_gaps(&raw, &mut accepted, &scores, Default::default());
+        assert!((16..20).all(|i| repairs.iter().any(|(frame, _)| *frame == i)));
+
+        let mut unrelated = samples.clone();
+        for sample in &mut unrelated[20..] {
+            sample.point[0] += 0.18;
+        }
+        let result = stabilize_ball_motion(&unrelated, coords.len(), Default::default()).unwrap();
+        assert!(!(16..20).all(|i| result.interpolated[i] && result.rejected_frames.contains(&i)));
+    }
 
     #[test]
     fn slow_reception_recovers_after_weak_foreign_ball() {
