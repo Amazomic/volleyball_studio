@@ -2284,6 +2284,7 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
 #studio-preview-view:not(.training-workspace) .video-timeline-playhead::before{width:14px;height:14px;border:0;background:#ff7900;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%)}
 #studio-preview-view:not(.training-workspace) .viewer-head{align-items:center;gap:12px}
 #studio-preview-view:not(.training-workspace) .viewer-head>strong{flex:0 0 auto;white-space:nowrap}
+#studio-rally-total::before{content:" · "}
 #studio-preview-view:not(.training-workspace) #studio-video-time{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #studio-preview-view:not(.training-workspace) .viewer-layout{overflow-anchor:none}
 @media(min-width:781px){

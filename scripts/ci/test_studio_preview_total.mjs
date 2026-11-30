@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
+
+const js=readFileSync(new URL("../../rust/volley-app/static/studio.js",import.meta.url),"utf8");
+const html=readFileSync(new URL("../../rust/volley-app/static/studio.html",import.meta.url),"utf8");
+assert.match(html,/studio-preview-caption[^>]*>[^<]*<\/span>\s*<span id="studio-rally-total"/);
+const from=js.indexOf("  const projectRallyTotalLabel=");
+const to=js.indexOf("  const cards=()=>{",from);
+assert.ok(from>=0&&to>from);
+const format=js.slice(js.indexOf("  const timeLabel="),js.indexOf("  const timelineDuration="));
+const context={};
+const total=runInNewContext(format+js.slice(from,to)+"\nprojectRallyTotalLabel",context);
+const a={fps:30,rows:[{start_frame:0,end_frame:29},{start_frame:100,end_frame:159}]};
+const b={fps:60,rows:[{start_frame:120,end_frame:359}]};
+assert.equal(total([a,b]),"00:07");
+assert.equal(total([a,{fps:60}]),"—");
+assert.equal(total([]),"—");
+assert.equal(total([{fps:30,rows:[]}]),"00:00");
+assert.equal(total([{fps:30,rows:[{start_frame:1,end_frame:108000}]}]),"1:00:00");
+assert.match(js,/ui\.rallyTotal\.textContent=projectRallyTotalLabel\(s\.projectRallies/);
+console.log("PASS: full rally duration, mixed FPS, gaps, loading and zero.");
