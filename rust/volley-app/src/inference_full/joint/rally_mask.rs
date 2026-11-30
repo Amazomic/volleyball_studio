@@ -5,6 +5,7 @@ use volley_core::ball_interpolation::{
     stabilize_ball_motion, BallStabilizerSettings, ScoredBallSample, StabilizedBallMotion,
     BALL_STABILIZER_ALGORITHM_VERSION,
 };
+use volley_core::rally_reconstruction::ball_hold::{BALL_HOLD_VERSION, HOLD_FRAMES};
 use volley_core::rally_reconstruction::serve_flight::{ServeFlightDetector, SERVE_FLIGHT_VERSION};
 use volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION;
 use volley_core::{
@@ -180,6 +181,8 @@ pub(super) struct RallyMask {
     touch_timeout_intervals: Vec<(u64, u64)>,
     under_net_version: &'static str,
     under_net_intervals: Vec<(u64, u64)>,
+    ball_hold_version: &'static str,
+    ball_hold_intervals: Vec<(u64, u64)>,
     context_seconds: f64,
     observed_ball_frames: usize,
     ball_stabilizer: RallyBallStabilizer,
@@ -525,7 +528,7 @@ impl RallyMask {
                     && end - start + 1 < minimum
             })
             .collect::<Vec<_>>();
-        let short_under_net_candidates = grounded_intervals
+        let short_terminal_candidates = grounded_intervals
             .iter()
             .copied()
             .filter(|&(start, end)| {
@@ -536,12 +539,13 @@ impl RallyMask {
                         detector
                             .first_under_net_crossing(trajectory, start, end)
                             .is_some()
+                            || detector.first_ball_hold(trajectory, start, end).is_some()
                     })
             })
             .collect::<Vec<_>>();
         let mut merged = crate::cpu_retrack::ball_track::filter_short_rallies(grounded_intervals);
         merged.extend(short_timeout_candidates.iter().copied());
-        merged.extend(short_under_net_candidates.iter().copied());
+        merged.extend(short_terminal_candidates.iter().copied());
         merged.extend(short_grounded.iter().copied());
         merged.extend(short_lost.iter().copied());
         merged.sort_unstable();
@@ -549,6 +553,7 @@ impl RallyMask {
         let mut rejected_no_serve = Vec::new();
         let mut touch_timeout_intervals = Vec::new();
         let mut under_net_intervals = Vec::new();
+        let mut ball_hold_intervals = Vec::new();
         if let Some(detector) = serve_detector {
             let mut earliest = 0;
             merged.retain_mut(|interval| {
@@ -590,7 +595,19 @@ impl RallyMask {
                     .filter(|&frame| {
                         frame < end && timeout.is_none_or(|deadline| frame <= deadline)
                     });
-                let end = if let Some(frame) = under_net {
+                let hold = detector
+                    .first_ball_hold(trajectory, serve_crossing, end)
+                    .filter(|&frame| {
+                        frame <= end
+                            && timeout.is_none_or(|deadline| frame < deadline)
+                            && under_net.is_none_or(|crossing| frame < crossing)
+                            && (ground_frames.binary_search(&end).is_err()
+                                || frame.saturating_add(HOLD_FRAMES as u64) < end)
+                    });
+                let end = if let Some(frame) = hold {
+                    ball_hold_intervals.push((opening, frame));
+                    frame
+                } else if let Some(frame) = under_net {
                     under_net_intervals.push((opening, frame));
                     frame
                 } else if let Some(frame) = timeout {
@@ -599,8 +616,9 @@ impl RallyMask {
                 } else {
                     end
                 };
-                if under_net.is_none()
-                    && short_under_net_candidates.contains(&(start, original_end))
+                if hold.is_none()
+                    && under_net.is_none()
+                    && short_terminal_candidates.contains(&(start, original_end))
                     && !short_timeout_candidates.contains(&(start, original_end))
                     && !short_grounded.contains(&(start, original_end))
                     && !short_lost.contains(&(start, original_end))
@@ -622,6 +640,7 @@ impl RallyMask {
             short_lost.sort_unstable();
             touch_timeout_intervals.sort_unstable();
             under_net_intervals.sort_unstable();
+            ball_hold_intervals.sort_unstable();
         }
         let padded = pad_rally_intervals(
             &merged,
@@ -639,6 +658,8 @@ impl RallyMask {
                         && ground_frames.binary_search(&end).is_ok())
                     || (under_net_intervals.binary_search(&(start, end)).is_ok()
                         && end - start + 1 >= confirmed_minimum)
+                    || (ball_hold_intervals.binary_search(&(start, end)).is_ok()
+                        && end - start + 1 >= confirmed_minimum)
                     || (touch_timeout_intervals.binary_search(&(start, end)).is_ok()
                         && end - start + 1 >= confirmed_minimum)
                     || (short_lost.binary_search(&(start, end)).is_ok()
@@ -650,9 +671,11 @@ impl RallyMask {
             merged.binary_search(interval).is_ok()
                 && touch_timeout_intervals.binary_search(interval).is_err()
                 && under_net_intervals.binary_search(interval).is_err()
+                && ball_hold_intervals.binary_search(interval).is_err()
         });
         touch_timeout_intervals.retain(|interval| merged.binary_search(interval).is_ok());
         under_net_intervals.retain(|interval| merged.binary_search(interval).is_ok());
+        ball_hold_intervals.retain(|interval| merged.binary_search(interval).is_ok());
         let mut rally_intervals = pad_rally_intervals(
             &merged,
             frames,
@@ -662,6 +685,7 @@ impl RallyMask {
         for (interval, padded) in merged.iter().zip(&mut rally_intervals) {
             if touch_timeout_intervals.binary_search(interval).is_ok()
                 || under_net_intervals.binary_search(interval).is_ok()
+                || ball_hold_intervals.binary_search(interval).is_ok()
             {
                 padded.1 = interval.1;
             }
@@ -763,6 +787,8 @@ impl RallyMask {
             touch_timeout_intervals,
             under_net_version: UNDER_NET_VERSION,
             under_net_intervals,
+            ball_hold_version: BALL_HOLD_VERSION,
+            ball_hold_intervals,
             context_seconds: CONTEXT_FRAMES as f64 / 30.0,
             observed_ball_frames,
             ball_stabilizer: RallyBallStabilizer {
@@ -1665,6 +1691,119 @@ mod tests {
         .unwrap();
         assert_eq!(short_mask.under_net_intervals, mask.under_net_intervals);
         assert_eq!(short_mask.rally_intervals[0].1, end);
+    }
+
+    #[test]
+    fn observed_ball_hold_ends_rally_at_catch_and_excludes_later_throw() {
+        let project = |[x, y, z]: [f64; 3]| {
+            [
+                (0.5 + 0.03 * x + 0.04 * y) / (1.0 + 0.05 * x),
+                (0.5 - 0.01 * x - 0.09 * z) / (1.0 + 0.05 * x),
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_net(Some([[0., -4.5, 2.43], [0., 4.5, 2.43]].map(project)))
+        .unwrap();
+        let detector = ServeFlightDetector::new(&court).unwrap();
+        let incoming = |t: f64| project([-3. + 1.5 * t, 0.3 * t, 2.9 - 4.905 * t * t]);
+        let caught = incoming(0.6);
+        let mut points = vec![None; 360];
+        for (frame, point) in points.iter_mut().enumerate().take(241).skip(30) {
+            *point = Some(match frame {
+                30..=70 => {
+                    let t = (frame - 30) as f64 / 30.;
+                    project([9. - 12. * t, t, 2.2 + 5.5 * t - 4.905 * t * t])
+                }
+                120..=137 => incoming((frame - 120) as f64 / 30.),
+                138..=154 => caught,
+                155..=184 => {
+                    let t = (frame - 155) as f64 / 30.;
+                    project([-2.1 + 6. * t, 0.18, 1.1342 + 6. * t - 4.905 * t * t])
+                }
+                _ => [
+                    0.32 + (frame - 70) as f64 * 0.002,
+                    0.56 + (frame - 70) as f64 * 0.0007,
+                ],
+            });
+        }
+        let mut trajectory = StabilizedBallMotion {
+            observed_frames: 211,
+            confidence_frames: 211,
+            interpolated: vec![false; points.len()],
+            rejected_frames: Vec::new(),
+            points,
+        };
+        let mask = RallyMask::from_stabilized_with_contacts(
+            &trajectory,
+            PrimaryRallySettings::default(),
+            BallStabilizerSettings::default(),
+            Some(&detector),
+            |_, _| Ok((Vec::new(), Some(vec![90, 120, 155, 195]))),
+        )
+        .unwrap();
+        assert_eq!(mask.merged.len(), 1);
+        let end = mask.merged[0].1;
+        assert!((137..=139).contains(&end), "{:?}", mask.merged);
+        assert_eq!(mask.ball_hold_intervals, mask.merged);
+        assert_eq!(mask.rally_intervals[0].1, end);
+        assert!(mask.terminal_loss_intervals.is_empty());
+        assert!(mask.under_net_intervals.is_empty());
+        let serialized = serde_json::to_value(&mask).unwrap();
+        assert_eq!(serialized["ball_hold_version"], BALL_HOLD_VERSION);
+        let floor = RallyMask::from_stabilized(
+            &trajectory,
+            PrimaryRallySettings::default(),
+            BallStabilizerSettings::default(),
+            Some(&detector),
+            |_, _| Ok(vec![125]),
+        )
+        .unwrap();
+        assert_eq!(floor.merged[0].1, 125);
+        assert!(floor.ball_hold_intervals.is_empty());
+        let timeout = RallyMask::from_stabilized_with_contacts(
+            &trajectory,
+            PrimaryRallySettings::default(),
+            BallStabilizerSettings::default(),
+            Some(&detector),
+            |_, _| Ok((Vec::new(), Some(Vec::new()))),
+        )
+        .unwrap();
+        assert_eq!(timeout.merged[0].1, 120);
+        assert!(timeout.ball_hold_intervals.is_empty());
+        let mut short = trajectory.clone();
+        short.points.truncate(180);
+        short.points[155..].fill(None);
+        short.interpolated.truncate(180);
+        short.observed_frames = 125;
+        short.confidence_frames = 125;
+        let short_mask = RallyMask::from_stabilized(
+            &short,
+            PrimaryRallySettings::default(),
+            BallStabilizerSettings::default(),
+            Some(&detector),
+            |_, _| Ok(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(short_mask.ball_hold_intervals, mask.ball_hold_intervals);
+        trajectory.interpolated[139..=154].fill(true);
+        let ambiguous = RallyMask::from_stabilized(
+            &trajectory,
+            PrimaryRallySettings::default(),
+            BallStabilizerSettings::default(),
+            Some(&detector),
+            |_, _| Ok(Vec::new()),
+        )
+        .unwrap();
+        assert!(ambiguous.ball_hold_intervals.is_empty());
     }
 
     #[test]

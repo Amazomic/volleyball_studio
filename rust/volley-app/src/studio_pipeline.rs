@@ -1607,6 +1607,8 @@ fn gpu_lineage_valid(
                 != json!(request.post.ball_stabilizer)
             || saved["gpu_rally_mask"]["serve_flight_version"]
                 != volley_core::rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION
+            || saved["gpu_rally_mask"]["ball_hold_version"]
+                != volley_core::rally_reconstruction::ball_hold::BALL_HOLD_VERSION
             || saved["gpu_rally_mask"]["under_net_version"]
                 != volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION
             || saved["gpu_rally_mask"]["ground_boundary_version"] != "ground_ends_rally_v10"
@@ -6569,6 +6571,7 @@ mod branching_tests {
                 "movement_filter_version":crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION,
                 "min_rally_seconds":5.0,
                 "serve_flight_version":volley_core::rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION,
+                "ball_hold_version":volley_core::rally_reconstruction::ball_hold::BALL_HOLD_VERSION,
                 "under_net_version":volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION,
                 "ground_boundary_version":"ground_ends_rally_v10",
                 "max_without_touch_frames":request.gpu.primary_rallies.max_without_touch_frames,

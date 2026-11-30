@@ -17,6 +17,15 @@ impl ServeFlightDetector {
         Some(Self { projection })
     }
 
+    pub fn first_ball_hold(
+        &self,
+        trajectory: &StabilizedBallMotion,
+        start: u64,
+        end: u64,
+    ) -> Option<u64> {
+        super::ball_hold::first_hold(&self.projection, trajectory, start, end)
+    }
+
     pub fn first_under_net_crossing(
         &self,
         trajectory: &StabilizedBallMotion,
@@ -360,6 +369,33 @@ mod tests {
         assert!(!detector.supports_opening(&low, (0, 39), 0));
         let in_court = trajectory([3.0, 0.0, 2.2], [-8.0, 0.0, 5.5]);
         assert!(detector.supports_opening(&in_court, (0, 39), 0));
+    }
+
+    #[test]
+    fn ball_hold_requires_observed_airborne_stop_and_rejects_apex_and_occlusion() {
+        let detector = detector();
+        let mut motion = trajectory([-3.0, 0.0, 2.9], [1.5, 0.3, 0.0]);
+        let caught = motion.points[18];
+        motion.points[18..=34].fill(caught);
+        let hold = detector.first_ball_hold(&motion, 0, 34).unwrap();
+        assert!((17..=19).contains(&hold), "{hold}");
+        let mut carried = motion.clone();
+        let center = caught.unwrap();
+        for (i, point) in carried.points[18..=34].iter_mut().enumerate() {
+            *point = Some([center[0] + i as f64 * 0.0012, center[1] + i as f64 * 0.0007]);
+        }
+        let hold = detector.first_ball_hold(&carried, 0, 34).unwrap();
+        assert!((17..=19).contains(&hold), "{hold}");
+        let mut hidden = motion.clone();
+        hidden.interpolated[19..=34].fill(true);
+        assert_eq!(detector.first_ball_hold(&hidden, 0, 34), None);
+        let mut short = motion.clone();
+        short.points[25..=34].fill(None);
+        assert_eq!(detector.first_ball_hold(&short, 0, 34), None);
+        let apex = trajectory([-3.0, 0.0, 1.5], [0.0, 0.0, 5.5]);
+        assert_eq!(detector.first_ball_hold(&apex, 0, 39), None);
+        let rest = trajectory([-3.0, 0.0, 0.1], [1.5, 0.0, 0.0]);
+        assert_eq!(detector.first_ball_hold(&rest, 0, 39), None);
     }
 
     #[test]
