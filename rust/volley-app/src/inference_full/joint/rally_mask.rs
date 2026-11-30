@@ -1073,6 +1073,29 @@ mod tests {
     }
 
     #[test]
+    fn quick_reel_uses_primary_rallies_without_player_scope_or_padding() {
+        let mut samples = moving_samples(60, 250);
+        samples.extend(moving_samples(450, 660));
+        let mask =
+            RallyMask::from_ball_samples(&samples, 900, PrimaryRallySettings::default()).unwrap();
+        assert_eq!(mask.merged.len(), 2);
+        let mut evidence = crate::inference_fusion::VerifiedBallSamples {
+            samples,
+            frames: 900,
+            sha256: String::new(),
+            original_source: serde_json::Value::Null,
+        };
+        assert_eq!(
+            super::super::quick_rally_intervals(&evidence).unwrap(),
+            mask.merged
+        );
+        evidence.samples.clear();
+        assert!(super::super::quick_rally_intervals(&evidence)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn missing_ball_does_not_select_full_video() {
         let mask = RallyMask::from_ball_samples(&[], 600, PrimaryRallySettings::default()).unwrap();
         assert_eq!(mask.fallback_reason, Some("insufficient_ball_observations"));

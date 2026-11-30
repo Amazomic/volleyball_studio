@@ -49,12 +49,12 @@ async function scene(initial="idle"){
     if(url.startsWith("/api/quick-reel/native/status")){
       if(state==="idle")return body({status:"idle",stage_total:4});
       if(state==="running")return body({id:job,status:"running",stage_index:2,
-        stage:"GPU RF-DETR 1",progress:33,videos:[{video:"rally.mp4",state:"gpu",gpu_percent:40}]});
+        stage:"GPU VballNetV4c: 1",progress:33,videos:[{video:"rally.mp4",state:"gpu",gpu_percent:40}]});
       if(state==="complete")return body({
         id:job,status:"complete",stage_index:4,progress:100,
         output:invalidOutput?{file:"quick_reel.mp4",mp4_quality:{has_audio:false}}:{
           file:"quick_reel.mp4",native_original_clips_verified:true,
-          mp4_quality:{has_audio:true}
+          mp4_quality:{has_audio:true},shortage_sec:3.2
         }
       });
       return body({id:job,status:"cancelled",stage_index:2,progress:34});
@@ -176,9 +176,13 @@ async function scene(initial="idle"){
   assert.equal($("download").href,
     "/api/quick-reel/native/media?id="+job);
   assert.equal(a.timers.size,0);
+  assert.match($("status").textContent,/Розыгрышей не хватило.*3.2/);
   a.setInvalid(true);
   await $("refresh").dispatch("click");
   assert.equal($("download").classList.contains("hidden"),true,
     "No completed audio/source verification means no download");
 }
 console.log("Quick Reel UI: original linking, upload/drop/release, GPU progress, cancel, reconnect and MP4 passed");
+const pipeline=readFileSync(join(root,"rust/volley-app/src/quick_reel_pipeline.rs"),"utf8");
+assert.doesNotMatch(pipeline,/ModelKind::Players|inference_fusion::do_fusion|cpu_retrack::process|cpu_touches::process_discovery|cpu_rallies::process/);
+assert.match(pipeline,/target_duration_sec: Some\(run\.audio_duration\)/);

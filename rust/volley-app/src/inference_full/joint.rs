@@ -10,6 +10,26 @@ use crate::rally_handoff::{
 };
 pub(crate) use rally_mask::PrimaryRallySettings;
 use rally_mask::{RallyDetection, RallyMask};
+pub(crate) fn quick_rally_intervals(
+    evidence: &crate::inference_fusion::VerifiedBallSamples,
+) -> Result<Vec<(u64, u64)>, String> {
+    let settings = volley_core::ball_interpolation::BallStabilizerSettings::default();
+    let trajectory = RallyMask::stabilize(&evidence.samples, evidence.frames, settings)?;
+    let detection = RallyMask::detect_with_touch_progress(
+        &trajectory,
+        PrimaryRallySettings::default(),
+        settings,
+        None,
+        (0, 0),
+        &AtomicBool::new(false),
+        |_| Ok(()),
+    )?;
+    if detection.mask.fallback_reason.is_some() {
+        return Ok(Vec::new());
+    }
+    Ok(detection.mask.merged)
+}
+
 use std::cell::RefCell;
 use std::sync::OnceLock;
 use volley_media::nvdec::NvdecCodec;

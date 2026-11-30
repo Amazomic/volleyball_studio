@@ -3973,22 +3973,6 @@ pub(crate) fn process(state: &AppState, req: &TouchRequest) -> Result<Value, Api
     )
 }
 
-pub(crate) fn process_discovery(state: &AppState, req: &TouchRequest) -> Result<Value, ApiError> {
-    process_discovery_with_rally_settings(
-        state,
-        req,
-        volley_core::rally_reconstruction::RallySettings::default(),
-    )
-}
-
-pub(crate) fn process_discovery_with_rally_settings(
-    state: &AppState,
-    req: &TouchRequest,
-    rally_settings: volley_core::rally_reconstruction::RallySettings,
-) -> Result<Value, ApiError> {
-    process_with_ball_scope_and_rally_settings(state, req, &[], rally_settings)
-}
-
 pub(crate) fn process_with_ball_scope_and_rally_settings(
     state: &AppState,
     req: &TouchRequest,
