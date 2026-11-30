@@ -122,6 +122,23 @@ const ignore=content(".dockerignore");
 for(const secret of ["rust/target/","results/","project/","uploads/","*.mp4","*.mov"]){
   assert.ok(ignore.includes(secret),"Docker context must exclude "+secret);
 }
+const gitIgnore=content(".gitignore").split(/\r?\n/);
+const dockerIgnore=ignore.split(/\r?\n/);
+for(const dir of ["quick_reels","quick_reel_results","linked_sources","prepared",
+  "ui_previews","browser-fragments-v1","browser-playback-v1",
+  "primary-playback-v1","verified-original-sources-v1"]){
+  const pattern="**/"+dir+"/";
+  assert.ok(gitIgnore.includes(pattern),"Git must exclude private runtime directories: "+pattern);
+  assert.ok(dockerIgnore.includes(pattern),"Docker must exclude private runtime directories: "+pattern);
+}
+for(const dir of ["data","projects","players","training","analysis"]){
+  assert.ok(gitIgnore.includes("/"+dir+"/"),"Git must exclude root runtime directory "+dir);
+  assert.ok(dockerIgnore.includes(dir+"/"),"Docker must exclude root runtime directory "+dir);
+}
+for(const pattern of ["**/.env","**/.env.*","**/*.wav","**/*.mp4",
+  "rust/volley-app/static/volley_web.wasm"]){
+  assert.ok(dockerIgnore.includes(pattern),"Docker context must exclude "+pattern);
+}
 const staging=content("scripts/ci/build_rust_docker_local.sh");
 for(const fragment of ["--target prebuilt","mktemp -d","trap 'rm -rf",
   "cp \"$release\"","--locked --offline --release"]){

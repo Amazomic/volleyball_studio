@@ -114,3 +114,20 @@ models/rf-detr-medium-batch4.onnx
 models/rf-detr-medium-batch8-fp16.onnx
 
 /examples/
+
+**/quick_reels/
+**/quick_reel_results/
+**/linked_sources/
+**/prepared/
+**/ui_previews/
+**/browser-fragments-v1/
+**/browser-playback-v1/
+**/primary-playback-v1/
+**/verified-original-sources-v1/
+/data/
+/projects/
+/players/
+/training/
+/analysis/
+/analysis_profiles.json
+/benchmark_request.json
