@@ -7,7 +7,7 @@
     files:el("studio-quick-files"),sources:el("studio-quick-sources"),
     count:el("studio-quick-selection-count"),clear:el("studio-quick-clear"),
     music:el("studio-quick-music"),start:el("studio-quick-start"),
-    cancel:el("studio-quick-cancel"),refresh:el("studio-quick-refresh"),
+    cancel:el("studio-quick-cancel"),
     progress:el("studio-quick-progress"),percent:el("studio-quick-percent"),
     status:el("studio-quick-status"),stages:el("studio-quick-stages"),
     videos:el("studio-quick-videos"),download:el("studio-quick-download"),
@@ -39,7 +39,6 @@
     ui.drop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.cancel.classList.toggle("hidden",!s.active&&!s.transfer);
     ui.cancel.disabled=s.cancelRequested;
-    ui.refresh.disabled=s.polling||s.busy;
   };
   const renderSources=()=>{
     ui.sources.replaceChildren();
@@ -163,9 +162,12 @@
     s.active=status==="queued"||status==="running";
     if(!s.active)s.cancelRequested=false;
     controls();
-    if(s.active&&s.timer===null)s.timer=setInterval(()=>
-      poll().catch(e=>note("Ошибка обновления: "+msg(e),true)),1600);
+    if(s.active)ensurePolling();
     if(!s.active)stop();
+  };
+  const ensurePolling=()=>{
+    if(s.timer===null)s.timer=setInterval(()=>
+      poll().catch(e=>note("Ошибка обновления: "+msg(e),true)),1600);
   };
   const poll=async()=>{
     if(s.polling)return;
@@ -176,7 +178,8 @@
       const result=await api(path);
       if(s.jobId&&result.id!==s.jobId)throw Error("Статус другого рилса");
       renderStatus(result);
-    }finally{s.polling=false;controls();}
+    }catch(error){ensurePolling();throw error;}
+    finally{s.polling=false;controls();}
   };
   const start=async()=>{
     if(s.busy||s.active||!s.sources.length)return;
@@ -240,8 +243,6 @@
   ui.music.addEventListener("change",controls);
   ui.start.addEventListener("click",start);
   ui.cancel.addEventListener("click",cancel);
-  ui.refresh.addEventListener("click",()=>poll().catch(e=>
-    note("Состояние: "+msg(e),true)));
   renderSources();
   poll().catch(e=>note("Quick Reel недоступен: "+msg(e),true));
 })();

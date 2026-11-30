@@ -7,6 +7,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_quick_reel.js"),"utf8");
+assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-refresh"/);
 class Element {
   constructor(tag="div"){
     this.tagName=tag;this.listeners=new Map();this.children=[];
@@ -31,22 +32,23 @@ class Element {
 }
 const ids=[
   "drop","browser","files","sources","selection-count","clear","music",
-  "start","cancel","refresh","progress","percent","status","stages",
+  "start","cancel","progress","percent","status","stages",
   "videos","download","error"
 ];
 const job="c".repeat(32), linked="a".repeat(32), copied="b".repeat(32);
 const body=(data,status=200)=>({ok:status<400,status,json:async()=>data});
 const tick=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
-async function scene(initial="idle"){
+async function scene(initial="idle",invalidOutput=false,failStatus=0){
   const nodes=new Map(ids.map(k=>["studio-quick-"+k,new Element()]));
   nodes.set("studio-quick-open",new Element("button"));
   const $=key=>nodes.get("studio-quick-"+key);
   $("stages").children=[new Element(),new Element(),new Element(),new Element()];
-  const requestLog=[];let state=initial,invalidOutput=false;
+  const requestLog=[];let state=initial;
 
   const fetch=async(url,opts={})=>{
     requestLog.push({url,opts});
     if(url.startsWith("/api/quick-reel/native/status")){
+      if(failStatus>0){failStatus--;return body({error:"temporary unavailable"},503);}
       if(state==="idle")return body({status:"idle",stage_total:4});
       if(state==="running")return body({id:job,status:"running",stage_index:2,
         stage:"GPU VballNetV4c: 1",progress:33,videos:[{video:"rally.mp4",state:"gpu",gpu_percent:40}]});
@@ -112,7 +114,7 @@ async function scene(initial="idle"){
   vm.runInNewContext(source,context,{filename:"studio_quick_reel.js"});
   await tick();
   return {$,launch:nodes.get("studio-quick-open"),requestLog,timers,setState:value=>state=value,
-    setInvalid:value=>invalidOutput=value};
+    pulse:async()=>{for(const fn of [...timers.values()])await fn();await tick();}};
 }
 {
   const a=await scene();
@@ -171,16 +173,25 @@ async function scene(initial="idle"){
   assert.match(a.launch.attributes.get("aria-label"),/GPU/);
   assert.equal(a.launch.dataset.reelState,"running");
   a.setState("complete");
-  await $("refresh").dispatch("click");
+  await a.pulse();
   assert.equal($("download").classList.contains("hidden"),false);
   assert.equal($("download").href,
     "/api/quick-reel/native/media?id="+job);
   assert.equal(a.timers.size,0);
   assert.match($("status").textContent,/Розыгрышей не хватило.*3.2/);
-  a.setInvalid(true);
-  await $("refresh").dispatch("click");
-  assert.equal($("download").classList.contains("hidden"),true,
+  const invalid=await scene("complete",true);
+  assert.equal(invalid.$("download").classList.contains("hidden"),true,
     "No completed audio/source verification means no download");
+}
+{
+  const a=await scene("running",false,1);
+  assert.equal(a.timers.size,1,"Initial status failure retries automatically");
+  await a.pulse();
+  assert.equal(a.$("progress").value,33);
+  a.setState("complete");
+  await a.pulse();
+  assert.equal(a.$("download").classList.contains("hidden"),false);
+  assert.equal(a.timers.size,0);
 }
 console.log("Quick Reel UI: original linking, upload/drop/release, GPU progress, cancel, reconnect and MP4 passed");
 const pipeline=readFileSync(join(root,"rust/volley-app/src/quick_reel_pipeline.rs"),"utf8");
