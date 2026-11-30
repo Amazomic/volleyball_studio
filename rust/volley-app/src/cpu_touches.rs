@@ -407,6 +407,7 @@ pub(crate) fn verified_ball_trajectory(
                 | "ball_stabilizer_v18"
                 | "ball_stabilizer_v19"
                 | "ball_stabilizer_v20"
+                | "ball_stabilizer_v21"
         )
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
@@ -762,6 +763,8 @@ fn load_primary_ball_trajectory(
                     | "ball_stabilizer_v16"
                     | "ball_stabilizer_v17"
                     | "ball_stabilizer_v18"
+                    | "ball_stabilizer_v19"
+                    | "ball_stabilizer_v20"
             )
         ) {
             return Ok(None);
@@ -1050,25 +1053,34 @@ mod ball_stabilizer_postprocessing_tests {
         let job = Uuid::new_v4().simple().to_string();
         let folder = project.join("native_gpu_runs").join(&job);
         fs::create_dir_all(&folder).unwrap();
-        let evidence = serde_json::to_vec(&json!({
-            "ball_job_id":job,
-            "mask":{
-                "ball_stabilizer":{"algorithm":"ball_stabilizer_v18"},
-                "touch_detector_sha256":"a".repeat(64)
-            }
-        }))
-        .unwrap();
-        fs::write(folder.join("rally_mask.json"), &evidence).unwrap();
-        let replay = json!({
-            "player_frame_scope_ball_job_id":job,
-            "player_frame_scope_sha256":format!("{:x}", Sha256::digest(&evidence))
-        });
-        assert!(load_primary_ball_trajectory(&project, &replay, 30)
-            .unwrap()
-            .is_none());
-        assert!(read_primary_touch_breaks(&project, &replay, 1920, 1080, 30)
-            .unwrap()
-            .is_none());
+        for algorithm in [
+            "ball_stabilizer_v18",
+            "ball_stabilizer_v19",
+            "ball_stabilizer_v20",
+        ] {
+            let evidence = serde_json::to_vec(&json!({
+                "ball_job_id":job,
+                "mask":{
+                    "ball_stabilizer":{"algorithm":algorithm},
+                    "touch_detector_sha256":"a".repeat(64)
+                }
+            }))
+            .unwrap();
+            fs::write(folder.join("rally_mask.json"), &evidence).unwrap();
+            let replay = json!({
+                "player_frame_scope_ball_job_id":job,
+                "player_frame_scope_sha256":format!("{:x}", Sha256::digest(&evidence))
+            });
+            assert!(
+                load_primary_ball_trajectory(&project, &replay, 30)
+                    .unwrap()
+                    .is_none(),
+                "{algorithm}"
+            );
+            assert!(read_primary_touch_breaks(&project, &replay, 1920, 1080, 30)
+                .unwrap()
+                .is_none());
+        }
         fs::remove_dir_all(project).unwrap();
     }
 

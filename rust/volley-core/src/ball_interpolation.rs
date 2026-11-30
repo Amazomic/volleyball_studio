@@ -176,7 +176,7 @@ pub struct StabilizedBallMotion {
     pub observed_frames: usize,
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v20";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v21";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -1264,7 +1264,17 @@ pub fn stabilize_ball_motion(
         settings,
     );
     fill_remaining_short_motion_gaps(&mut points, &mut interpolated, settings);
-    rejected_frames.retain(|frame| restored.binary_search(frame).is_err());
+    recover_supported_contact_gaps(
+        &raw_points,
+        &mut points,
+        &scores,
+        &mut interpolated,
+        settings,
+    );
+    rejected_frames.retain(|frame| {
+        restored.binary_search(frame).is_err()
+            && (interpolated[*frame] || points[*frame] != raw_points[*frame])
+    });
     let observed_frames = confidence_frames - rejected_frames.len();
     Ok(StabilizedBallMotion {
         points,
@@ -1273,6 +1283,140 @@ pub fn stabilize_ball_motion(
         confidence_frames,
         observed_frames,
     })
+}
+
+fn recover_supported_contact_gaps(
+    raw: &[Option<[f64; 2]>],
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) {
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let norm = |v: [f64; 2]| v[0].hypot(v[1]);
+    let distance = |a, b| norm(sub(a, b));
+    let velocity =
+        |a: [f64; 2], b: [f64; 2], span: f64| [(b[0] - a[0]) / span, (b[1] - a[1]) / span];
+    let project = |p: [f64; 2], v: [f64; 2], t: f64| [p[0] + v[0] * t, p[1] + v[1] * t];
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let mut previous = None;
+    for right in 0..points.len() {
+        let observed = |i: usize| {
+            (!synthetic[i] && scores[i] >= 0.35 && points[i] == raw[i])
+                .then_some(points[i])
+                .flatten()
+        };
+        let Some(end) = observed(right) else { continue };
+        let left = previous.replace(right);
+        let Some(left) = left else { continue };
+        let missing = right - left - 1;
+        if !(2..=settings.max_gap_frames.min(10)).contains(&missing)
+            || left < 3
+            || right + 2 >= points.len()
+            || (left - 3..=left).any(|i| observed(i).is_none())
+            || (right..=right + 2).any(|i| observed(i).is_none())
+            || (left + 1..right).any(|i| points[i].is_some() && !synthetic[i])
+        {
+            continue;
+        }
+        let begin = points[left].unwrap();
+        let incoming = velocity(points[left - 3].unwrap(), begin, 3.0);
+        let outgoing = velocity(end, points[right + 2].unwrap(), 2.0);
+        let span = (right - left) as f64;
+        let chord = velocity(begin, end, span);
+        if incoming[1] < 0.015 || norm(incoming) > max_step || norm(outgoing) > max_step {
+            continue;
+        }
+        let peak = (left + 1..right)
+            .filter(|&i| scores[i] >= 0.35 && raw[i].is_some())
+            .max_by(|&a, &b| {
+                raw[a].unwrap()[1]
+                    .total_cmp(&raw[b].unwrap()[1])
+                    .then_with(|| b.cmp(&a))
+            });
+        if let Some(at) = peak {
+            let impact = raw[at].unwrap();
+            let elapsed = (at - left) as f64;
+            let remaining = (right - at) as f64;
+            let inbound = velocity(begin, impact, elapsed);
+            let outbound = velocity(impact, end, remaining);
+            let supported = outgoing[1] <= -0.015
+                && impact[1] - begin[1] >= 0.035
+                && impact[1] - end[1] >= 0.035
+                && distance(impact, project(begin, incoming, elapsed)) <= 0.045
+                && distance(impact, project(end, outgoing, -remaining)) <= 0.045
+                && norm(inbound).max(norm(outbound)) <= max_step
+                && (left + 1..right).all(|i| {
+                    scores[i] >= 0.35
+                        && raw[i].is_some_and(|p| {
+                            let expected = if i <= at {
+                                project(begin, inbound, (i - left) as f64)
+                            } else {
+                                project(impact, outbound, (i - at) as f64)
+                            };
+                            distance(p, expected) <= 0.055
+                        })
+                })
+                && (left + 1..right)
+                    .filter(|&i| distance(raw[i].unwrap(), impact) <= 0.025)
+                    .count()
+                    >= 2
+                && (left..right).all(|i| {
+                    let a = raw[i].unwrap();
+                    let b = raw[i + 1].unwrap();
+                    distance(a, b) <= max_step
+                        && if i < at {
+                            b[1] >= a[1] - 0.008
+                        } else {
+                            b[1] <= a[1] + 0.008
+                        }
+                });
+            if supported {
+                points[left + 1..right].copy_from_slice(&raw[left + 1..right]);
+                synthetic[left + 1..right].fill(false);
+                continue;
+            }
+        }
+        if chord[1] < 0.02
+            || norm(chord) > max_step
+            || incoming[0] * chord[0] + incoming[1] * chord[1] < 0.95 * norm(incoming) * norm(chord)
+            || !(0.55..=1.6).contains(&(norm(incoming) / norm(chord)))
+            || outgoing[1] < -0.005
+        {
+            continue;
+        }
+        let near_chord = |i: usize| {
+            raw[i].filter(|&p| {
+                scores[i] >= 0.35 && distance(p, project(begin, chord, (i - left) as f64)) <= 0.018
+            })
+        };
+        let support = (left + 1..right)
+            .filter(|&i| near_chord(i).is_some())
+            .count();
+        if support < 3 || support * 3 < missing * 2 {
+            continue;
+        }
+        let mut last = begin;
+        let mut repairs = Vec::with_capacity(missing);
+        for i in left + 1..right {
+            let observed =
+                near_chord(i).filter(|&p| p[1] >= last[1] - 0.004 && distance(p, last) <= max_step);
+            let point = observed.unwrap_or_else(|| project(begin, chord, (i - left) as f64));
+            repairs.push((point, observed.is_none()));
+            last = point;
+        }
+        if repairs.windows(2).any(|pair| {
+            distance(pair[0].0, pair[1].0) > max_step || pair[1].0[1] < pair[0].0[1] - 0.004
+        }) || distance(last, end) > max_step
+            || end[1] < last[1] - 0.004
+        {
+            continue;
+        }
+        for (offset, (point, inferred)) in repairs.into_iter().enumerate() {
+            points[left + 1 + offset] = Some(point);
+            synthetic[left + 1 + offset] = inferred;
+        }
+    }
 }
 
 fn fill_remaining_short_motion_gaps(
@@ -1867,6 +2011,77 @@ fn valid_point(point: [f64; 2]) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn supported_raw_rebound_is_not_replaced_by_a_shorter_synthetic_arc() {
+        let coords = [
+            [0.55, 0.34],
+            [0.55, 0.37],
+            [0.55, 0.40],
+            [0.55, 0.43],
+            [0.55, 0.46],
+            [0.55, 0.46],
+            [0.55, 0.50],
+            [0.55, 0.52],
+            [0.55, 0.52],
+            [0.54, 0.43],
+            [0.53, 0.40],
+            [0.52, 0.37],
+            [0.51, 0.34],
+        ];
+        let raw = coords.map(Some);
+        let mut points = raw;
+        let mut synthetic = [false; 13];
+        for i in 6..=8 {
+            points[i] = Some([0.55, 0.46]);
+            synthetic[i] = true;
+        }
+        let scores = [0.55; 13];
+        recover_supported_contact_gaps(
+            &raw,
+            &mut points,
+            &scores,
+            &mut synthetic,
+            BallStabilizerSettings::default(),
+        );
+        assert_eq!(&points[6..=8], &raw[6..=8]);
+        assert!(synthetic[6..=8].iter().all(|v| !v));
+    }
+
+    #[test]
+    fn supported_approach_gap_is_filled_before_visible_rebound() {
+        let coords = [
+            [0.40, 0.04],
+            [0.40, 0.07],
+            [0.40, 0.10],
+            [0.40, 0.13],
+            [0.40, 0.16],
+            [0.40, 0.20],
+            [0.41, 0.24],
+            [0.41, 0.28],
+            [0.41, 0.32],
+            [0.41, 0.32],
+            [0.42, 0.45],
+            [0.42, 0.44],
+            [0.42, 0.46],
+            [0.42, 0.48],
+            [0.42, 0.45],
+        ];
+        let raw = coords.map(Some);
+        let mut points = raw;
+        points[5..11].fill(None);
+        let mut synthetic = [false; 15];
+        let scores = [0.55; 15];
+        recover_supported_contact_gaps(
+            &raw,
+            &mut points,
+            &scores,
+            &mut synthetic,
+            BallStabilizerSettings::default(),
+        );
+        assert!(points[5..11].iter().all(Option::is_some));
+        assert_eq!(&points[5..9], &raw[5..9]);
+        assert!(synthetic[9] && synthetic[10]);
+    }
     #[test]
     fn fast_continuous_flight_repairs_single_gap_despite_noisy_incoming_velocity() {
         let coords = [
