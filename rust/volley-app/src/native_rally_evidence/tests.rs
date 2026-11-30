@@ -89,6 +89,30 @@ fn unlinked_ball_trajectory_touch_remains_a_valid_unknown_candidate() {
     let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
     assert!(!result.attributed);
     assert!(result.kind.is_none());
+
+    let event: NativeMotion = serde_json::from_value(json!({
+        "frame_index":651,
+        "provisional_track_id":238,
+        "probability":0.7,
+        "ball_x_px":955.0,
+        "ball_y_px":485.0,
+        "motion_frame_index":651,
+        "direction_change_deg":170.0,
+        "speed_before_px_frame":40.0,
+        "speed_after_px_frame":31.0,
+        "velocity_residual_px_frame":69.0,
+        "technique":"unknown_touch",
+        "physical_motion_supported":true,
+        "athlete_identity_verified":false,
+        "ball_occluded_at_contact":true,
+        "inferred_body_reach_supported":true
+    }))
+    .unwrap();
+    assert!(event.valid(700, 1920, 1080));
+    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    assert!(result.attributed);
+    assert!(!result.pose_supported);
+    assert!(result.kind.is_none());
 }
 
 #[cfg(test)]

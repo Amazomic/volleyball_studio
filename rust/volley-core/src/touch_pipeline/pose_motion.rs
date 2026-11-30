@@ -521,6 +521,114 @@ fn pose_contact_with_ball(
 }
 
 #[must_use]
+pub fn attribute_unique_rebound_without_pose(
+    event: &mut PhysicalTouchCandidate,
+    frames: &[TouchFrame],
+    source_frame: &TouchFrame,
+    poses: &[PosePlayer],
+    dimensions: (u32, u32),
+    settings: TouchSettings,
+    eligible: Option<&[u64]>,
+) -> bool {
+    if !event.physical_motion_supported
+        || event.provisional_track_id.is_some()
+        || event.body_contact_supported
+        || event.direction_change_deg < 120.0
+        || event.velocity_residual_px_frame < 18.0
+        || event.probability < 0.65
+        || event.motion_frame_index != event.frame_index
+        || source_frame.frame_index != event.frame_index
+    {
+        return false;
+    }
+    let Some(frame) = frames.iter().find(|f| f.frame_index == event.frame_index) else {
+        return false;
+    };
+    let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+    let point = [event.ball_x_px, event.ball_y_px];
+    if !event.ball_occluded_at_contact {
+        let Some(ball) = frame.selected_ball.as_ref().filter(|ball| {
+            ball.source_model == "vballnet" && ball.score >= settings.min_ball_score
+        }) else {
+            return false;
+        };
+        let [x1, y1, x2, y2] = pixel_bbox(ball.bbox_xyxy_norm, w, h);
+        if !(x1..=x2).contains(&point[0]) || !(y1..=y2).contains(&point[1]) {
+            return false;
+        }
+    }
+    let anchors = frames.iter().filter_map(|row| {
+        if row.frame_index.abs_diff(event.frame_index) > 9 || row.frame_index == event.frame_index {
+            return None;
+        }
+        let ball = row.selected_ball.as_ref().filter(|ball| {
+            ball.source_model == "vballnet" && ball.score >= settings.min_ball_score
+        })?;
+        let [x1, y1, x2, y2] = pixel_bbox(ball.bbox_xyxy_norm, w, h);
+        let radius = ((x2 - x1) + (y2 - y1)) * 0.25;
+        (radius.is_finite() && radius > 0.0).then_some((row.frame_index, radius))
+    });
+    let mut before = 0;
+    let mut after = 0;
+    let mut radius: f64 = 0.0;
+    for (at, r) in anchors {
+        if at < event.frame_index {
+            before += 1;
+        } else {
+            after += 1;
+        }
+        radius = radius.max(r);
+    }
+    if before < 2 || after < 2 {
+        return false;
+    }
+    let mut candidates = source_frame.players.iter().filter(|p| {
+        let [x1, y1, x2, y2] = pixel_bbox(p.bbox_xyxy_norm, w, h);
+        let height = y2 - y1;
+        height >= 26.0
+            && radius <= height * 0.20
+            && (x1..=x2).contains(&point[0])
+            && (y1..=y1 + 0.80 * height).contains(&point[1])
+    });
+    let Some(player) = candidates.next() else {
+        return false;
+    };
+    if candidates.next().is_some()
+        || eligible.is_some_and(|ids| !ids.contains(&player.track_id))
+        || !frame.players.iter().any(|p| p.track_id == player.track_id)
+    {
+        return false;
+    }
+    let height = (player.bbox_xyxy_norm[3] - player.bbox_xyxy_norm[1]) * h;
+    if source_frame.players.iter().any(|other| {
+        if other.track_id == player.track_id {
+            return false;
+        }
+        let [x1, y1, x2, y2] = pixel_bbox(other.bbox_xyxy_norm, w, h);
+        let dx = (x1 - point[0]).max(point[0] - x2).max(0.0);
+        let dy = (y1 - point[1]).max(point[1] - y2).max(0.0);
+        dx.hypot(dy) <= radius + 0.25 * height.max(y2 - y1)
+    }) || poses.iter().any(|pose| {
+        pose.track_id == player.track_id
+            && !pose.interpolated
+            && [9, 10].into_iter().all(|i| {
+                let [x, y, confidence] = pose.keypoints[i];
+                (0.0..=1.0).contains(&x)
+                    && (0.0..=1.0).contains(&y)
+                    && (settings.pose_min_confidence..=1.0).contains(&confidence)
+            })
+    }) {
+        return false;
+    }
+    event.provisional_track_id = Some(player.track_id);
+    event.inferred_body_reach_supported = event.ball_occluded_at_contact;
+    event.action_prediction = None;
+    event.contact_landmark = None;
+    event.contact_pose_sample_frame = None;
+    true
+}
+
+#[must_use]
 pub fn refine_occluded_touch(
     event: &mut PhysicalTouchCandidate,
     frames: &[TouchFrame],
@@ -1720,6 +1828,140 @@ mod tests {
             settings,
         )
         .is_none());
+    }
+
+    #[test]
+    fn unique_rebound_without_visible_wrists_stays_unknown_touch() {
+        let (mut frames, _) = sparse_rebound(true);
+        frames[32].selected_ball = None;
+        let mut event = PhysicalTouchCandidate {
+            frame_index: 32,
+            motion_frame_index: 32,
+            provisional_track_id: None,
+            probability: 0.70,
+            ball_x_px: 298.0,
+            ball_y_px: 131.4,
+            direction_change_deg: 170.0,
+            speed_before_px_frame: 40.0,
+            speed_after_px_frame: 30.0,
+            velocity_residual_px_frame: 69.0,
+            technique: "unknown_touch",
+            action_prediction: None,
+            court: None,
+            physical_motion_supported: true,
+            body_contact_supported: false,
+            contact_landmark: None,
+            contact_pose_sample_frame: None,
+            ball_occluded_at_contact: true,
+            inferred_body_reach_supported: false,
+            athlete_identity_verified: false,
+        };
+        let settings = TouchSettings::default();
+        let mut pose = PosePlayer {
+            track_id: 42,
+            keypoints: [[0.0; 3]; 17],
+            interpolated: false,
+        };
+        pose.keypoints[9] = [0.46, 0.4, 0.27];
+        pose.keypoints[10] = [0.47, 0.4, 0.26];
+        let mut ambiguous = event.clone();
+        let mut rival = frames.clone();
+        let mut other = rival[32].players[0].clone();
+        other.track_id = 17;
+        other.bbox_xyxy_norm = [0.48, 0.12, 0.70, 0.75];
+        rival[32].players.push(other);
+        assert!(!attribute_unique_rebound_without_pose(
+            &mut ambiguous,
+            &rival,
+            &rival[32],
+            &[pose.clone()],
+            (640, 360),
+            settings,
+            None,
+        ));
+        let mut weak = event.clone();
+        weak.direction_change_deg = 40.0;
+        assert!(!attribute_unique_rebound_without_pose(
+            &mut weak,
+            &frames,
+            &frames[32],
+            &[pose.clone()],
+            (640, 360),
+            settings,
+            None,
+        ));
+        let mut visible = pose.clone();
+        visible.keypoints[9][2] = 0.95;
+        visible.keypoints[10][2] = 0.95;
+        let mut contradicted = event.clone();
+        assert!(!attribute_unique_rebound_without_pose(
+            &mut contradicted,
+            &frames,
+            &frames[32],
+            &[visible],
+            (640, 360),
+            settings,
+            None,
+        ));
+        let mut ineligible = event.clone();
+        assert!(!attribute_unique_rebound_without_pose(
+            &mut ineligible,
+            &frames,
+            &frames[32],
+            &[pose.clone()],
+            (640, 360),
+            settings,
+            Some(&[17]),
+        ));
+        let mut no_after = frames.clone();
+        for row in &mut no_after[33..] {
+            row.selected_ball = None;
+        }
+        let mut unsupported = event.clone();
+        assert!(!attribute_unique_rebound_without_pose(
+            &mut unsupported,
+            &no_after,
+            &no_after[32],
+            &[pose.clone()],
+            (640, 360),
+            settings,
+            None,
+        ));
+        let mut observed = frames.clone();
+        observed[32].selected_ball = Some(super::super::TouchBall {
+            source_model: "vballnet".into(),
+            score: 0.9,
+            bbox_xyxy_norm: [0.45, 0.35, 0.48, 0.38],
+        });
+        let mut visible_ball = event.clone();
+        visible_ball.ball_occluded_at_contact = false;
+        assert!(attribute_unique_rebound_without_pose(
+            &mut visible_ball,
+            &observed,
+            &observed[32],
+            &[pose.clone()],
+            (640, 360),
+            settings,
+            None,
+        ));
+        assert_eq!(visible_ball.provisional_track_id, Some(42));
+        assert!(!visible_ball.inferred_body_reach_supported);
+        assert!(visible_ball.action_prediction.is_none());
+        assert!(attribute_unique_rebound_without_pose(
+            &mut event,
+            &frames,
+            &frames[32],
+            &[pose],
+            (640, 360),
+            settings,
+            None,
+        ));
+        assert_eq!(event.provisional_track_id, Some(42));
+        assert_eq!(event.technique, "unknown_touch");
+        assert!(event.inferred_body_reach_supported);
+        assert!(!event.body_contact_supported);
+        assert!(event.action_prediction.is_none());
+        assert!(event.contact_landmark.is_none());
     }
 
     #[test]

@@ -3992,6 +3992,39 @@ fn detect_stream_with_pose(
             }
             ground_contacts.extend(possible_ground);
             for mut event in events {
+                let at = event.frame_index;
+                if settings.algorithm == TouchAlgorithm::BallTrajectory
+                    && event.provisional_track_id.is_none()
+                    && !ground_contacts
+                        .iter()
+                        .any(|contact| contact.frame.abs_diff(at) <= 10)
+                    && !net_contacts
+                        .iter()
+                        .any(|contact| contact.frame.abs_diff(at) <= 3)
+                {
+                    let source_frame = at
+                        .checked_sub(first)
+                        .and_then(|offset| input.get(offset as usize));
+                    if source_frame.is_some_and(|source| {
+                        volley_core::touch_pipeline::attribute_unique_rebound_without_pose(
+                            &mut event,
+                            evidence_frames,
+                            source,
+                            refined.get(&at).map(Vec::as_slice).unwrap_or_default(),
+                            (width, height),
+                            settings,
+                            eligible_tracks.get(&at).map(Vec::as_slice),
+                        )
+                    }) {
+                        if let Some(calibration) = court {
+                            court_touch::annotate(
+                                std::slice::from_mut(&mut event),
+                                evidence_frames,
+                                calibration,
+                            );
+                        }
+                    }
+                }
                 if let Some(proposal) = initial_serves
                     .last()
                     .filter(|p| preliminary_intervals.is_some() && p.rally_start_frame == window.0)
@@ -4640,7 +4673,7 @@ fn process_with_ball_scope_and_rally_settings_report(
                 TouchAlgorithm::PoseMotion => "vballnet_trajectory_body_contact_v12",
                 TouchAlgorithm::Legacy => "vballnet_gravity_player_geometry_pose_contact_v11",
                 TouchAlgorithm::TrajectoryTcn => "vballnet_volley3d_tcn_v1",
-                TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v9",
+                TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v10",
             },
             "tcn_model_sha256":tcn_sha,
             "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,

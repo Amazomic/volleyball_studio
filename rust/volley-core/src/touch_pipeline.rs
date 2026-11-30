@@ -13,9 +13,10 @@ pub use ball_continuity::{
 };
 pub use player_gap::reconstruct as reconstruct_track_gaps;
 pub use pose_motion::{
-    evaluate_pose_block, observed_pose_motion, overlapping_overhead_release, pose_contact_at_frame,
-    pose_contact_from_nearby_sample, refine_observed_overhead_motion, refine_observed_pose_motion,
-    refine_occluded_touch, PoseFrame, PosePlayer,
+    attribute_unique_rebound_without_pose, evaluate_pose_block, observed_pose_motion,
+    overlapping_overhead_release, pose_contact_at_frame, pose_contact_from_nearby_sample,
+    refine_observed_overhead_motion, refine_observed_pose_motion, refine_occluded_touch, PoseFrame,
+    PosePlayer,
 };
 pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 
