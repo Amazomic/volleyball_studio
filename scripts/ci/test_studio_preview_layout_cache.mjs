@@ -98,4 +98,25 @@ assert.match(js, /ui\.list\.addEventListener\("scroll"/,
   "The rally rail must fetch more items on scroll");
 assert.match(js, /s\.items\.push\(\.\.\.raw\.items\)/,
   "Subsequent pages must append instead of replacing the rally list");
+assert.match(css, /@media\(min-width:781px\)\{\s*#studio-preview-view:not\(\.training-workspace\) \.rallies-panel\{height:auto;max-height:none;align-self:stretch;contain:size\}/, "Every two-column preview must size the rally rail from the grid row, even on short screens");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) \.viewer-layout\{overflow-anchor:none\}/, "Rally list changes must not anchor the outer scroll container");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) #studio-video-time\{[^}]*white-space:nowrap;[^}]*text-overflow:ellipsis/, "Changing rally timestamps must not change the header height");
+const railStart=js.indexOf("  const syncPreviewRailHeight=()=>{");
+const railEnd=js.indexOf('  window.addEventListener("resize",syncPreviewRailHeight)',railStart);
+assert.ok(railStart>=0&&railEnd>railStart);
+let geometryReads=0,railWrites=0,removed=0;
+const railContext={training:{active:false},window:{matchMedia:()=>({matches:false})},
+  previewPanel:{getBoundingClientRect(){geometryReads++;return {top:10};}},
+  previewFrame:{getBoundingClientRect(){geometryReads++;return {width:100,height:100,bottom:120};}},
+  previewRail:{style:{getPropertyValue:()=>"",setProperty(){railWrites++;},removeProperty(){removed++;}}}};
+runInNewContext(js.slice(railStart,railEnd)+"\nthis.sync=syncPreviewRailHeight;",railContext);
+railContext.sync();
+assert.equal(geometryReads,0,"Normal preview must not measure geometry to size the rail");
+assert.equal(railWrites,0,"Normal preview must never write measured heights");
+assert.equal(removed,1);
+railContext.training.active=true;
+railContext.sync();
+assert.equal(geometryReads,2,"Legacy training view still measures its own geometry");
+assert.equal(railWrites,1);
+
 console.log("Studio preview layout and cache: OK");

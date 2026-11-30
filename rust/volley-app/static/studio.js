@@ -3563,7 +3563,7 @@
   const previewRail=previewLayout?.querySelector(".rallies-panel");
   const syncPreviewRailHeight=()=>{
     if(!previewPanel||!previewFrame||!previewRail)return;
-    if(window.matchMedia("(max-width: 780px)").matches){
+    if(!training.active||window.matchMedia("(max-width: 780px)").matches){
       previewRail.style.removeProperty("--preview-rally-height");
       return;
     }
