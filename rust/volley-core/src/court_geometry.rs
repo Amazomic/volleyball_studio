@@ -213,7 +213,7 @@ impl CourtTransform {
         let dy = y.abs() - COURT_WIDTH_M / 2.0;
         Some(if dx > UNCERTAINTY_M || dy > UNCERTAINTY_M {
             "out"
-        } else if dx >= -UNCERTAINTY_M || dy >= -UNCERTAINTY_M {
+        } else if dx >= -UNCERTAINTY_M || dy >= -UNCERTAINTY_M || x.abs() <= UNCERTAINTY_M {
             "line_uncertain"
         } else if x < 0.0 {
             "near_half"
@@ -596,6 +596,20 @@ mod tests {
             far.observe(&court, [x - 0.02, 0.3, x + 0.02, 0.6]);
         }
         assert_eq!(far.side(), Some(CourtSide::Far));
+    }
+
+    #[test]
+    fn regression_0286_floor_near_divider_requires_footprint() {
+        let court =
+            CourtTransform::new([[0.10, 0.99], [0.35, 0.28], [0.65, 0.28], [0.90, 0.99]]).unwrap();
+        for x in [-0.12, 0.12] {
+            let point = court.floor_to_image([x, 0.0]).unwrap();
+            assert_eq!(court.tentative_landing(point), Some("line_uncertain"));
+        }
+        let far = court.floor_to_image([0.6, 0.0]).unwrap();
+        assert_eq!(court.tentative_landing(far), Some("far_half"));
+        let out = court.floor_to_image([0.1, 5.0]).unwrap();
+        assert_eq!(court.tentative_landing(out), Some("out"));
     }
 
     #[test]

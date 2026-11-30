@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use volley_core::{
     court_geometry::{CourtSide, CourtTransform},
-    rally_score::{scoring_landing, scoring_landing_with_observed_center, winning_side},
+    rally_score::{scoring_landing, scoring_landing_with_observed_box, winning_side},
 };
 
 pub(crate) fn score_landing<'a>(
@@ -43,7 +43,7 @@ pub(crate) fn score_landing<'a>(
                             && x1 < x2
                             && y1 < y2
                         {
-                            observed = Some([(x1 + x2) / 2.0, (y1 + y2) / 2.0]);
+                            observed = Some([x1, y1, x2, y2]);
                         }
                     }
                 }
@@ -51,7 +51,7 @@ pub(crate) fn score_landing<'a>(
             Ok(())
         },
     )?;
-    Ok(scoring_landing_with_observed_center(
+    Ok(scoring_landing_with_observed_box(
         outcome, position, court, observed,
     ))
 }

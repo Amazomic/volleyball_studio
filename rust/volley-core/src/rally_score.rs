@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "court_line_ball_radius_evidence_v4";
+pub const RALLY_SCORE_VERSION: &str = "court_line_ball_radius_evidence_v5";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -58,6 +58,54 @@ pub fn scoring_landing_with_observed_center<'a>(
         }
     }
     landing
+}
+
+pub fn scoring_landing_with_observed_box<'a>(
+    landing: &'a str,
+    position: Option<[f64; 2]>,
+    court: Option<&CourtTransform>,
+    observed: Option<[f64; 4]>,
+) -> &'a str {
+    let bbox = observed.filter(|&[x1, y1, x2, y2]| {
+        [x1, y1, x2, y2].iter().all(|v| (0.0..=1.0).contains(v)) && x1 < x2 && y1 < y2
+    });
+    let center = bbox.map(|[x1, y1, x2, y2]| [(x1 + x2) / 2.0, (y1 + y2) / 2.0]);
+    let result = scoring_landing_with_observed_center(landing, position, court, center);
+    if result != "line_uncertain" {
+        return result;
+    }
+    let evidence = || {
+        let court = court?;
+        let point = position?;
+        let center = center?;
+        let [_, _, _, bottom_y] = bbox?;
+        if (center[0] - point[0]).hypot(center[1] - point[1]) > 0.006 {
+            return None;
+        }
+        let [x, y] = court.to_court(point)?;
+        if x.abs() > 0.15 || y.abs() > crate::court_geometry::COURT_WIDTH_M / 2.0 {
+            return None;
+        }
+        let corrected = ball_center_footprint(court, point)?;
+        let measured = ball_center_footprint(court, center)?;
+        let lower_edge = court.to_court([center[0], bottom_y])?;
+        let in_court = |[cx, cy]: [f64; 2]| {
+            cx.abs() <= crate::court_geometry::COURT_LENGTH_M / 2.0
+                && cy.abs() <= crate::court_geometry::COURT_WIDTH_M / 2.0
+        };
+        let side = corrected[0].signum();
+        if corrected[0].abs() < 0.075
+            || measured[0].abs() < 0.075
+            || lower_edge[0].abs() < 0.25
+            || measured[0].signum() != side
+            || lower_edge[0].signum() != side
+            || ![corrected, measured, lower_edge].into_iter().all(in_court)
+        {
+            return None;
+        }
+        Some(if side < 0.0 { "near_half" } else { "far_half" })
+    };
+    evidence().unwrap_or(result)
 }
 
 fn ball_center_footprint(court: &CourtTransform, [u, v]: [f64; 2]) -> Option<[f64; 2]> {
@@ -154,6 +202,33 @@ mod tests {
                 Some(point),
                 Some(&court),
                 Some([0.8, 0.8])
+            ),
+            "line_uncertain"
+        );
+    }
+
+    #[test]
+    fn regression_0286_net_footprint_needs_consistent_measured_lower_edge() {
+        let court = CourtTransform::new([[0.1, 1.05], [0.38, 0.34], [0.62, 0.34], [0.9, 1.05]])
+            .unwrap()
+            .with_net(Some([[0.28, 0.325], [0.72, 0.325]]))
+            .unwrap();
+        let [u, v] = court.floor_to_image([0.12, -1.0]).unwrap();
+        assert_eq!(
+            scoring_landing_with_observed_box(
+                "line_uncertain",
+                Some([u, v]),
+                Some(&court),
+                Some([u - 0.008, v - 0.014, u + 0.008, v + 0.014]),
+            ),
+            "near_half"
+        );
+        assert_eq!(
+            scoring_landing_with_observed_box(
+                "line_uncertain",
+                Some([u, v]),
+                Some(&court),
+                Some([u - 0.001, v - 0.001, u + 0.001, v + 0.001]),
             ),
             "line_uncertain"
         );

@@ -877,9 +877,14 @@ fn descending_lateral_brakes(
         let speed_before = before[0].hypot(before[1]);
         let speed_after = after[0].hypot(after[1]);
         let tolerance = config.max_fit_error_px;
+        let lateral_impulse = config.min_turn_angle_deg <= 60.0
+            && before[0].abs() <= 2.0 * tolerance
+            && after[0].abs() >= 3.0 * tolerance
+            && (after[0] - before[0]).abs() >= 4.5 * tolerance
+            && speed_after <= speed_before * 1.1;
         if before[1] < 3.5 * tolerance
             || after[1] < tolerance
-            || speed_after > speed_before * 0.72
+            || (speed_after > speed_before * 0.72 && !lateral_impulse)
             || before[0] * after[0] >= 0.0
             || (last.x - first.x).abs().min((end.x - next.x).abs()) < 3.5 * tolerance
             || (contact.x - last.x).abs() > 3.0 * tolerance
@@ -1796,6 +1801,33 @@ mod tests {
         assert!(hits.iter().any(|e| e.frame.abs_diff(10) <= 2), "{hits:?}");
         let smooth = flight(false);
         assert!(trajectory_direction_breaks(&smooth, DirectionBreakConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn regression_0286_descending_lateral_impulse_without_strong_braking() {
+        let points = (0..=20)
+            .map(|frame| {
+                let t = frame as f64 - 10.0;
+                let (x, y) = if t <= 0.0 {
+                    (-5.8 * t, 34.0 * t + 0.3 * t * t)
+                } else {
+                    (15.0 * t, 27.0 * t - 0.25 * t * t)
+                };
+                BallObservation {
+                    frame,
+                    x: 1400.0 + (x / 7.5).round() * 7.5,
+                    y: 480.0 + (y / 7.5).round() * 7.5,
+                }
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| e.frame.abs_diff(10) <= 1),
+            "{events:?}"
+        );
+        assert!(
+            trajectory_direction_breaks(&flight(false), DirectionBreakConfig::default()).is_empty()
+        );
     }
 
     #[test]

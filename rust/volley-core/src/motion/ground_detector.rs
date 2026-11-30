@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v13";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v14";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -638,7 +638,7 @@ fn short_terminal_rebound(
     if !(3..=7).contains(&(end.frame - peak.frame))
         || after.len() < 3
         || after[0].frame - peak.frame > 2
-        || !(0.006..=0.024).contains(&rise)
+        || !(0.006..=0.027).contains(&rise)
         || rise > descent * 0.3
         || tail
             .get(n)
@@ -655,7 +655,7 @@ fn short_terminal_rebound(
     let incoming_speed =
         ((peak.x - start.x) / w).hypot(descent) / (peak.frame - start.frame) as f64;
     let outgoing_speed = ((end.x - peak.x) / w).hypot(rise) / (end.frame - peak.frame) as f64;
-    if outgoing_speed > incoming_speed * 0.8 {
+    if outgoing_speed > incoming_speed * 0.88 {
         return None;
     }
     let position = [peak.x / w, peak.y / h];
@@ -1130,6 +1130,37 @@ mod tests {
             p.y = 640.0 + (p.frame - 4) as f64 * 15.0;
         }
         assert!(terminal_ground_contacts(&points, &court(), 1000, 1000, 100).is_empty());
+    }
+
+    #[test]
+    fn regression_0286_short_floor_rebound_then_loss() {
+        let court =
+            CourtTransform::new([[0.05, 0.99], [0.33, 0.28], [0.62, 0.28], [0.92, 0.99]]).unwrap();
+        let mut points = (0..=15)
+            .map(|frame| BallObservation {
+                frame,
+                x: (0.41 + 0.0022 * frame as f64) * 3840.0,
+                y: (0.35 + 0.0072 * frame as f64) * 2160.0,
+            })
+            .collect::<Vec<_>>();
+        let peak = points[15];
+        for (frame, rise) in [(16, 0.004), (17, 0.020), (18, 0.0245), (19, 0.0245)] {
+            points.push(BallObservation {
+                frame,
+                x: peak.x,
+                y: peak.y - rise * 2160.0,
+            });
+        }
+        points.push(BallObservation {
+            frame: 100,
+            x: 2000.0,
+            y: 1200.0,
+        });
+        let hits = terminal_ground_contacts(&points, &court, 3840, 2160, 34);
+        assert!(hits.iter().any(|c| c.frame == 15), "{hits:?}");
+        let mut continuing = points.clone();
+        continuing.last_mut().unwrap().frame = 20;
+        assert!(terminal_ground_contacts(&continuing, &court, 3840, 2160, 34).is_empty());
     }
 
     #[test]

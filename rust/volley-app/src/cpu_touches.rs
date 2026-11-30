@@ -1523,6 +1523,11 @@ fn separate_ground_contacts(
     events.retain(|event| {
         !ground.iter().any(|contact| {
             contact.frame == event.frame_index
+                || (event.frame_index < contact.frame
+                    && contact.frame - event.frame_index <= 10
+                    && event.ball_occluded_at_contact
+                    && event.provisional_track_id.is_none()
+                    && !event.body_contact_supported)
                 || (event.frame_index > contact.frame
                     && event.frame_index - contact.frame <= 10
                     && !event.body_contact_supported)
@@ -5473,6 +5478,35 @@ mod tests {
         let normalized = published_touch_settings(Some(optional)).unwrap();
         assert!(!normalized.require_pose);
         assert_eq!(normalized.algorithm, TouchAlgorithm::BallTrajectory);
+    }
+
+    #[test]
+    fn regression_0286_unattributed_occluded_motion_before_floor_is_not_player_touch() {
+        let [mut attack, mut echo] = recorded_rebound_and_departure(100);
+        attack.contact_landmark = Some(volley_core::pose_contact::BodyContact {
+            joint_indices: [9, 9],
+            point_px: [496.25, 350.0],
+            distance_px: 0.0,
+            normalized_distance: 0.0,
+        });
+        attack.ball_occluded_at_contact = false;
+        echo.frame_index = 111;
+        echo.provisional_track_id = None;
+        echo.ball_occluded_at_contact = true;
+        let mut impact = echo.clone();
+        impact.frame_index = 120;
+        let mut touches = vec![attack, echo, impact];
+        let mut ground = vec![volley_core::motion::GroundContact {
+            frame: 120,
+            position: [0.4, 0.6],
+            landing: "near_half".into(),
+        }];
+        separate_ground_contacts(&mut touches, &mut ground);
+        assert_eq!(
+            touches.iter().map(|e| e.frame_index).collect::<Vec<_>>(),
+            vec![100]
+        );
+        assert_eq!(ground.len(), 1);
     }
 
     #[test]
