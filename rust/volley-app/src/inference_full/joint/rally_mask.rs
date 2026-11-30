@@ -15,6 +15,7 @@ use volley_core::{
 struct RallyBallStabilizer {
     algorithm: &'static str,
     settings: BallStabilizerSettings,
+    continuity: volley_core::ball_interpolation::RallyContinuityStats,
 }
 
 #[derive(Debug)]
@@ -683,6 +684,7 @@ impl RallyMask {
             ball_stabilizer: RallyBallStabilizer {
                 algorithm: BALL_STABILIZER_ALGORITHM_VERSION,
                 settings: stabilizer_settings,
+                continuity: trajectory.rally_continuity(&merged, stabilizer_settings)?,
             },
             detected,
             merged,
