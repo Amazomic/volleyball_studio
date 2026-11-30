@@ -1,8 +1,8 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v16";
-pub const TERMINAL_NET_RETURN_VERSION: &str = "measured_tape_stall_floor_rebound_v1";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v17";
+pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_floor_rebound_v2";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -92,14 +92,10 @@ pub fn classify_net_deflection(
 
 pub fn terminal_net_return_contacts(
     points: &[Option<[f64; 2]>],
-    interpolated: &[bool],
     court: &CourtTransform,
     touch_frame: u64,
     last_frame: u64,
 ) -> Option<(NetContact, GroundContact)> {
-    if points.len() != interpolated.len() {
-        return None;
-    }
     let [a, b, c, d] = court.zones()?.net_surface?;
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
@@ -115,9 +111,6 @@ pub fn terminal_net_return_contacts(
     let depth = |p| distance(p) * ground.signum();
     let along = |p: [f64; 2]| ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
     let measured = |i: usize| {
-        if *interpolated.get(i)? {
-            return None;
-        }
         points
             .get(i)
             .copied()
@@ -162,11 +155,8 @@ pub fn terminal_net_return_contacts(
             let Some(before) = measured(floor - 6) else {
                 continue;
             };
-            if !crate::rally_score::failed_net_return(
-                court,
-                &points[net..=floor],
-                &interpolated[net..=floor],
-            ) || depth(peak) - depth(before) < 0.04
+            if !crate::rally_score::failed_net_return(court, &points[net..=floor])
+                || depth(peak) - depth(before) < 0.04
                 || depth(peak) - depth(p) < 0.07
             {
                 continue;
@@ -1262,22 +1252,18 @@ mod tests {
                 floor_y + 0.02 - 0.002 * i as f64,
             ]));
         }
-        let measured = vec![false; points.len()];
-        let (net, floor) = terminal_net_return_contacts(&points, &measured, &court, 0, 29).unwrap();
+        let (net, floor) = terminal_net_return_contacts(&points, &court, 0, 29).unwrap();
         assert_eq!(net.frame, 6);
         assert_eq!(floor.frame, 23);
         let mut crossing = points.clone();
         crossing[6] = Some([0.498, 0.23]);
-        assert!(terminal_net_return_contacts(&crossing, &measured, &court, 0, 29).is_none());
+        assert!(terminal_net_return_contacts(&crossing, &court, 0, 29).is_none());
         let mut smooth = points.clone();
         for (i, p) in smooth.iter_mut().enumerate().skip(7) {
             p.as_mut().unwrap()[0] = 0.48 + 0.003 * i as f64;
         }
-        assert!(terminal_net_return_contacts(&smooth, &measured, &court, 0, 29).is_none());
-        let mut estimated = measured.clone();
-        estimated[23] = true;
-        assert!(terminal_net_return_contacts(&points, &estimated, &court, 0, 29).is_none());
-        assert!(terminal_net_return_contacts(&points, &measured, &court, 0, 22).is_none());
+        assert!(terminal_net_return_contacts(&smooth, &court, 0, 29).is_none());
+        assert!(terminal_net_return_contacts(&points, &court, 0, 22).is_none());
     }
 
     #[test]

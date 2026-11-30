@@ -129,7 +129,7 @@ pub fn overlapping_overhead_release(
     let ball = current
         .selected_ball
         .as_ref()
-        .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)?;
+        .filter(|b| b.passes_ball_score(settings.min_ball_score))?;
     let ball_norm = center(ball.bbox_xyxy_norm);
     let ball_px = [ball_norm[0] * w, ball_norm[1] * h];
     let radius = ((ball.bbox_xyxy_norm[2] - ball.bbox_xyxy_norm[0]) * w
@@ -149,8 +149,7 @@ pub fn overlapping_overhead_release(
                 f.frame_index > at
             }) && f.frame_index.abs_diff(at) >= 2
                 && f.selected_ball.as_ref().is_some_and(|b| {
-                    b.source_model == "vballnet"
-                        && b.score >= settings.min_ball_score
+                    b.passes_ball_score(settings.min_ball_score)
                         && center(b.bbox_xyxy_norm)[1] * h < ball_px[1] - radius * 0.5
                 })
         })
@@ -385,7 +384,7 @@ fn pose_contact_with_ball(
         let ball = current
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet")?;
+            .filter(|b| b.is_trajectory_point())?;
         let radius = ((ball.bbox_xyxy_norm[2] - ball.bbox_xyxy_norm[0]) * w
             + (ball.bbox_xyxy_norm[3] - ball.bbox_xyxy_norm[1]) * h)
             * 0.25;
@@ -425,8 +424,8 @@ fn pose_contact_with_ball(
                     return None;
                 }
                 let ball = frame.selected_ball.as_ref().filter(|b| {
-                    b.source_model == "vballnet"
-                        && (inferred_ball.is_none() || b.score >= settings.min_ball_score)
+                    b.is_trajectory_point()
+                        && (inferred_ball.is_none() || b.passes_ball_score(settings.min_ball_score))
                 })?;
                 let [x, y] = center(ball.bbox_xyxy_norm);
                 Some((at.abs_diff(sample.frame_index), [x * w, y * h]))
@@ -547,9 +546,11 @@ pub fn attribute_unique_rebound_without_pose(
     let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
     let point = [event.ball_x_px, event.ball_y_px];
     if !event.ball_occluded_at_contact {
-        let Some(ball) = frame.selected_ball.as_ref().filter(|ball| {
-            ball.source_model == "vballnet" && ball.score >= settings.min_ball_score
-        }) else {
+        let Some(ball) = frame
+            .selected_ball
+            .as_ref()
+            .filter(|ball| ball.passes_ball_score(settings.min_ball_score))
+        else {
             return false;
         };
         let [x1, y1, x2, y2] = pixel_bbox(ball.bbox_xyxy_norm, w, h);
@@ -561,9 +562,10 @@ pub fn attribute_unique_rebound_without_pose(
         if row.frame_index.abs_diff(event.frame_index) > 9 || row.frame_index == event.frame_index {
             return None;
         }
-        let ball = row.selected_ball.as_ref().filter(|ball| {
-            ball.source_model == "vballnet" && ball.score >= settings.min_ball_score
-        })?;
+        let ball = row
+            .selected_ball
+            .as_ref()
+            .filter(|ball| ball.passes_ball_score(settings.min_ball_score))?;
         let [x1, y1, x2, y2] = pixel_bbox(ball.bbox_xyxy_norm, w, h);
         let radius = ((x2 - x1) + (y2 - y1)) * 0.25;
         (radius.is_finite() && radius > 0.0).then_some((row.frame_index, radius))
@@ -694,9 +696,9 @@ pub fn refine_occluded_touch(
     }
     let Some((player, evidence, landmark, sample_frame)) = direct.or_else(|| {
         let observed = |row: &TouchFrame| {
-            row.selected_ball.as_ref().is_some_and(|ball| {
-                ball.source_model == "vballnet" && ball.score >= settings.min_ball_score
-            })
+            row.selected_ball
+                .as_ref()
+                .is_some_and(|ball| ball.passes_ball_score(settings.min_ball_score))
         };
         if !frames[..index].iter().rev().take(9).any(observed)
             || !frames[index + 1..].iter().take(9).any(observed)
@@ -850,7 +852,7 @@ pub fn pose_contact_from_nearby_sample(
     let ball = current
         .selected_ball
         .as_ref()
-        .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)?;
+        .filter(|b| b.passes_ball_score(settings.min_ball_score))?;
     let ball_point = center(ball.bbox_xyxy_norm);
     let ball_px = [ball_point[0] * w, ball_point[1] * h];
     let radius = ((ball.bbox_xyxy_norm[2] - ball.bbox_xyxy_norm[0]) * w
@@ -939,7 +941,7 @@ fn occluded_ball_impact(
     if frame
         .selected_ball
         .as_ref()
-        .is_some_and(|ball| ball.source_model == "vballnet")
+        .is_some_and(|ball| ball.is_trajectory_point())
         || index < 9
         || index + 9 >= frames.len()
     {
@@ -951,7 +953,7 @@ fn occluded_ball_impact(
         let ball = row
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)?;
+            .filter(|b| b.passes_ball_score(settings.min_ball_score))?;
         let p = center(ball.bbox_xyxy_norm);
         let radius = ((ball.bbox_xyxy_norm[2] - ball.bbox_xyxy_norm[0]) * w
             + (ball.bbox_xyxy_norm[3] - ball.bbox_xyxy_norm[1]) * h)
@@ -1055,7 +1057,7 @@ fn local_observed_velocity_break(
 ) -> Option<f64> {
     let point = |at: usize| -> Option<[f64; 2]> {
         let ball = frames.get(at)?.selected_ball.as_ref()?;
-        if ball.source_model != "vballnet" {
+        if !ball.is_trajectory_point() {
             return None;
         }
         let p = center(ball.bbox_xyxy_norm);
@@ -1085,7 +1087,7 @@ fn still_descending_after_pose_overlap(frames: &[TouchFrame], index: usize) -> b
     let Some(ball) = frames
         .get(index)
         .and_then(|f| f.selected_ball.as_ref())
-        .filter(|b| b.source_model == "vballnet")
+        .filter(|b| b.is_trajectory_point())
     else {
         return false;
     };
@@ -1095,7 +1097,7 @@ fn still_descending_after_pose_overlap(frames: &[TouchFrame], index: usize) -> b
         let Some(ball) = frame
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet")
+            .filter(|b| b.is_trajectory_point())
         else {
             continue;
         };
@@ -1167,9 +1169,7 @@ pub fn evaluate_pose_block(
         .iter()
         .filter_map(|f| {
             let ball = f.selected_ball.as_ref()?;
-            if ball.source_model != "vballnet"
-                && ball.source_model != super::INTERPOLATED_BALL_SOURCE
-            {
+            if !ball.is_trajectory_point() {
                 return None;
             }
             let p = center(ball.bbox_xyxy_norm);
@@ -1190,7 +1190,7 @@ pub fn evaluate_pose_block(
         let Some(ball) = frame
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet")
+            .filter(|b| b.is_trajectory_point())
         else {
             continue;
         };

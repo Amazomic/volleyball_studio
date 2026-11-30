@@ -24,8 +24,9 @@ pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 /// impact inside the bounded (at most ten-frame) missing-ball island.
 /// Occluded impacts retain observed flight anchors and a same-frame tracked player.
 pub const MAX_OBSERVED_TOUCH_OFFSET_FRAMES: u64 = 9;
-pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v17";
+pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v18";
 pub const INTERPOLATED_BALL_SOURCE: &str = "ball_stabilizer_interpolated";
+pub const STABILIZED_BALL_SOURCE: &str = "ball_stabilizer";
 
 use crate::{
     action_prediction::{self, ActionPrediction, CourtContext, PositionEvidence},
@@ -48,6 +49,18 @@ pub struct TouchBall {
     pub source_model: String,
     pub score: f64,
     pub bbox_xyxy_norm: [f64; 4],
+}
+impl TouchBall {
+    pub fn is_trajectory_point(&self) -> bool {
+        matches!(
+            self.source_model.as_str(),
+            "vballnet" | STABILIZED_BALL_SOURCE | INTERPOLATED_BALL_SOURCE
+        )
+    }
+
+    pub fn passes_ball_score(&self, minimum: f64) -> bool {
+        self.is_trajectory_point() && (self.source_model != "vballnet" || self.score >= minimum)
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -264,7 +277,7 @@ pub fn detect_ball_trajectory_touches(
             return Err("Noncontiguous trajectory Touch frames".into());
         }
         if let Some(ball) = &row.selected_ball {
-            if (ball.source_model != "vballnet" && ball.source_model != INTERPOLATED_BALL_SOURCE)
+            if !ball.is_trajectory_point()
                 || !valid_bbox(ball.bbox_xyxy_norm)
                 || !ball.score.is_finite()
                 || !(0.0..=1.0).contains(&ball.score)
@@ -309,39 +322,7 @@ pub fn detect_ball_trajectory_touches(
         let Some(row) = frames.get((frame - first) as usize) else {
             continue;
         };
-        let interpolated = row
-            .selected_ball
-            .as_ref()
-            .is_some_and(|ball| ball.source_model == INTERPOLATED_BALL_SOURCE);
-        if interpolated {
-            let at = (frame - first) as usize;
-            let observed = |row: &&TouchFrame| {
-                row.selected_ball
-                    .as_ref()
-                    .is_some_and(|ball| ball.source_model == "vballnet")
-            };
-            let before = frames[..at]
-                .iter()
-                .rev()
-                .take(14)
-                .filter(observed)
-                .take(2)
-                .collect::<Vec<_>>();
-            let after = frames[at + 1..]
-                .iter()
-                .take(14)
-                .filter(observed)
-                .take(2)
-                .collect::<Vec<_>>();
-            if before.len() != 2
-                || after.len() != 2
-                || after[0].frame_index - before[0].frame_index > 13
-                || before[0].frame_index - before[1].frame_index > 2
-                || after[1].frame_index - after[0].frame_index > 2
-            {
-                continue;
-            }
-        }
+        let missing_ball = row.selected_ball.is_none();
         if let Some(contact) = court_scope.and_then(|(court, rally_end_frame)| {
             crate::motion::classify_ground_contact(
                 &points,
@@ -378,7 +359,7 @@ pub fn detect_ball_trajectory_touches(
             body_contact_supported: false,
             contact_landmark: None,
             contact_pose_sample_frame: None,
-            ball_occluded_at_contact: !impact.contact_observed || interpolated,
+            ball_occluded_at_contact: missing_ball,
             inferred_body_reach_supported: false,
             athlete_identity_verified: false,
         });
@@ -565,7 +546,7 @@ pub fn evaluate_block(
             }
         }
         if let Some(ball) = &frame.selected_ball {
-            if (ball.source_model != "vballnet" && ball.source_model != INTERPOLATED_BALL_SOURCE)
+            if !ball.is_trajectory_point()
                 || !valid_bbox(ball.bbox_xyxy_norm)
                 || !ball.score.is_finite()
                 || !(0.0..=1.0).contains(&ball.score)
@@ -605,7 +586,7 @@ pub fn evaluate_block(
         let observed_ball = source
             .selected_ball
             .as_ref()
-            .filter(|ball| ball.source_model == "vballnet");
+            .filter(|ball| ball.is_trajectory_point());
         let ball = observed_ball.or_else(|| {
             candidate.ball_occluded_at_contact.then(|| {
                 frames[..candidate.frame]
@@ -613,7 +594,7 @@ pub fn evaluate_block(
                     .rev()
                     .take(10)
                     .filter_map(|row| row.selected_ball.as_ref())
-                    .find(|ball| ball.source_model == "vballnet")
+                    .find(|ball| ball.is_trajectory_point())
             })?
         });
         let (Some(player), Some(ball)) = (player, ball) else {
@@ -699,7 +680,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trajectory_detector_emits_a_bracketed_interpolated_rebound() {
+    fn trajectory_detector_uses_stabilized_rebound_independent_of_provenance() {
         let frames = (0..21_u64)
             .map(|frame_index| {
                 let t = frame_index as f64 - 10.0;
@@ -742,13 +723,15 @@ mod tests {
         let events = detect(&frames);
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].frame_index, 10);
-        assert!(events[0].ball_occluded_at_contact);
+        assert!(!events[0].ball_occluded_at_contact);
         assert!(events[0].provisional_track_id.is_none());
         let mut synthetic = frames;
         for row in &mut synthetic {
             row.selected_ball.as_mut().unwrap().source_model = INTERPOLATED_BALL_SOURCE.into();
         }
-        assert!(detect(&synthetic).is_empty());
+        let synthetic_events = detect(&synthetic);
+        assert_eq!(synthetic_events.len(), events.len());
+        assert_eq!(synthetic_events[0].frame_index, events[0].frame_index);
     }
     #[test]
     fn supplied_trajectory_breaks_replace_the_late_motion_scan() {

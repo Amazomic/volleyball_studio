@@ -210,6 +210,7 @@ pub(crate) fn measured_track_poses(raw: &TrackedFrame) -> Vec<PosePlayer> {
                     crate::cpu_retrack::POSE_REFINEMENT_POLICY
                         | crate::cpu_retrack::LEGACY_POSE_REFINEMENT_POLICY
                         | crate::cpu_retrack::PREVIOUS_POSE_REFINEMENT_POLICY
+                        | crate::cpu_retrack::PREVIOUS_STABLE_TRACK_POSE_REFINEMENT_POLICY
                         | crate::cpu_retrack::PRIOR_CROP_REFINEMENT_POLICY
                         | crate::cpu_retrack::PREVIOUS_TRACKED_CROP_REFINEMENT_POLICY
                 )
@@ -994,8 +995,8 @@ pub(crate) fn stabilize_replay_rows(
     Ok(motion)
 }
 
-/// Rewrite only the derived TouchFrame working copy. Synthetic observations
-/// support motion hypotheses; the emitter checks their provenance.
+/// Rewrite only the derived TouchFrame working copy. All accepted stabilized
+/// positions support the motion hypothesis; the original artifact retains provenance.
 fn use_stabilized_ball(
     block: &mut [TouchFrame],
     motion: &volley_core::ball_interpolation::StabilizedBallMotion,
@@ -1006,26 +1007,16 @@ fn use_stabilized_ball(
             frame.selected_ball = None;
             continue;
         };
-        if !motion.interpolated[index] && frame.selected_ball.is_none() {
-            continue;
-        }
         let (half_w, half_h) = frame.selected_ball.as_ref().map_or((0.005, 0.005), |ball| {
             let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
             ((x2 - x1) * 0.5, (y2 - y1) * 0.5)
         });
-        let observed = !motion.interpolated[index];
         frame.selected_ball = Some(TouchBall {
-            source_model: if observed {
-                "vballnet"
-            } else {
-                volley_core::touch_pipeline::INTERPOLATED_BALL_SOURCE
-            }
-            .into(),
-            score: if observed {
-                frame.selected_ball.as_ref().unwrap().score
-            } else {
-                f64::from(0.55f32)
-            },
+            source_model: volley_core::touch_pipeline::STABILIZED_BALL_SOURCE.into(),
+            score: frame
+                .selected_ball
+                .as_ref()
+                .map_or(f64::from(0.55f32), |ball| ball.score),
             bbox_xyxy_norm: [
                 (x - half_w).max(0.0),
                 (y - half_h).max(0.0),
@@ -1244,14 +1235,18 @@ mod ball_stabilizer_postprocessing_tests {
         let accepted = block[6].selected_ball.as_ref().unwrap();
         let center_x = (accepted.bbox_xyxy_norm[0] + accepted.bbox_xyxy_norm[2]) * 0.5;
         assert!((center_x - 0.15).abs() < 1e-9);
-        assert_eq!(accepted.source_model, "vballnet");
+        assert_eq!(
+            accepted.source_model,
+            volley_core::touch_pipeline::STABILIZED_BALL_SOURCE
+        );
+        assert!(accepted.passes_ball_score(0.67));
         assert_eq!(
             block[20].selected_ball.as_ref().unwrap().source_model,
-            "ball_stabilizer_interpolated"
+            volley_core::touch_pipeline::STABILIZED_BALL_SOURCE
         );
         assert_eq!(
             block[32].selected_ball.as_ref().unwrap().source_model,
-            "ball_stabilizer_interpolated"
+            volley_core::touch_pipeline::STABILIZED_BALL_SOURCE
         );
         assert_eq!(block[6].selected_ball.as_ref().unwrap().score, 0.49);
         assert!(
@@ -1260,6 +1255,14 @@ mod ball_stabilizer_postprocessing_tests {
         assert!(block[20].selected_ball.as_ref().unwrap().bbox_xyxy_norm[0] < 0.4);
         assert!(block[32].selected_ball.is_some());
         assert!(original[32].selected_ball.is_none());
+        let mut reflagged = canonical.clone();
+        reflagged.interpolated.fill(false);
+        let mut same_points = original.clone();
+        use_stabilized_ball(&mut same_points, &reflagged);
+        assert_eq!(
+            serde_json::to_value(&same_points).unwrap(),
+            serde_json::to_value(&block).unwrap()
+        );
         assert_eq!(
             original[24].selected_ball.as_ref().unwrap().score,
             block[24].selected_ball.as_ref().unwrap().score
@@ -2261,7 +2264,7 @@ pub(crate) struct InitialServeProposal {
     source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_flight_origin_v10";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_flight_origin_v11";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -2323,7 +2326,7 @@ fn visible_serve_strikers(
         (launch..launch.saturating_add(INITIAL_SERVE_CONTACT_FRAMES)).contains(&f.frame_index)
             && f.selected_ball
                 .as_ref()
-                .is_some_and(|b| b.source_model == "vballnet")
+                .is_some_and(|b| b.is_trajectory_point())
     }) {
         for player in &current.players {
             let id = player.track_id;
@@ -2380,7 +2383,7 @@ fn visible_serve_strikers(
                         && f.frame_index <= current.frame_index.saturating_add(8)
                 })
                 .filter_map(|f| f.selected_ball.as_ref())
-                .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)
+                .filter(|b| b.passes_ball_score(settings.min_ball_score))
                 .any(|b| {
                     let [x1, y1, x2, y2] = b.bbox_xyxy_norm;
                     let distance = ((x1 + x2) * 0.5 * w - contact.point_px[0])
@@ -2429,7 +2432,7 @@ fn calibrated_serve_flight(
             continue;
         };
         let synthetic = ball.source_model == volley_core::touch_pipeline::INTERPOLATED_BALL_SOURCE;
-        if !synthetic && (ball.source_model != "vballnet" || ball.score < min_score) {
+        if !ball.passes_ball_score(min_score) {
             continue;
         }
         let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
@@ -2531,9 +2534,10 @@ pub(crate) fn initial_serve_proposal(
     let first_ball = frames.iter().find(|frame| {
         frame.frame_index >= rally_start
             && frame.frame_index < rally_start.saturating_add(INITIAL_SERVE_SEARCH_FRAMES)
-            && frame.selected_ball.as_ref().is_some_and(|ball| {
-                ball.source_model == "vballnet" && ball.score >= settings.min_ball_score
-            })
+            && frame
+                .selected_ball
+                .as_ref()
+                .is_some_and(|ball| ball.passes_ball_score(settings.min_ball_score))
     });
     let origin = court.and_then(|court| {
         calibrated_serve_flight(frames, rally_start, court, settings.min_ball_score)
@@ -2896,7 +2900,7 @@ fn nearby_event_ball_radius(
             let b = f
                 .selected_ball
                 .as_ref()
-                .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)?;
+                .filter(|b| b.passes_ball_score(settings.min_ball_score))?;
             let [x1, y1, x2, y2] = b.bbox_xyxy_norm;
             let radius = ((x2 - x1) * w + (y2 - y1) * h) * 0.25;
             let d = ((x1 + x2) * w * 0.5 - event.ball_x_px)
@@ -3227,7 +3231,7 @@ fn refine_pose_events_policy(
         let Some(ball) = frame
             .selected_ball
             .as_ref()
-            .filter(|ball| ball.source_model == "vballnet")
+            .filter(|ball| ball.is_trajectory_point())
         else {
             continue;
         };
@@ -3468,7 +3472,7 @@ fn apply_training(
                 let ball = current
                     .selected_ball
                     .as_ref()
-                    .filter(|b| b.source_model == "vballnet")
+                    .filter(|b| b.is_trajectory_point())
                     .map(|b| {
                         let bb = b.bbox_xyxy_norm;
                         [(bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5]

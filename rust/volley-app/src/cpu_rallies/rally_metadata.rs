@@ -183,8 +183,7 @@ pub(crate) fn net_return_winner(
     let start = usize::try_from(net.frame_index).ok()?;
     let end = usize::try_from(floor.frame_index).ok()?;
     let points = motion.points.get(start..=end)?;
-    let estimated = motion.interpolated.get(start..=end)?;
-    if !volley_core::rally_score::failed_net_return(court, points, estimated) {
+    if !volley_core::rally_score::failed_net_return(court, points) {
         return None;
     }
     Some(team_label(volley_core::rally_score::opponent(side)))
@@ -287,6 +286,18 @@ mod tests {
             None
         );
         assert_eq!(winner(&[(2, None, "attack")]), None);
+        let mut recovered = motion.clone();
+        recovered.interpolated.fill(true);
+        assert_eq!(
+            net_return_winner(
+                &surfaces,
+                &[(2, Some(1), "attack")],
+                &sides,
+                &court,
+                &recovered
+            ),
+            Some("team_1")
+        );
         let mut clear = motion.clone();
         clear.points[8] = Some([0.45, 0.20]);
         assert_eq!(

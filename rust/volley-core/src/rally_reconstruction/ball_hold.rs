@@ -3,7 +3,7 @@ use crate::{
     ball_interpolation::StabilizedBallMotion,
 };
 
-pub const BALL_HOLD_VERSION: &str = "observed_airborne_ball_hold_v1";
+pub const BALL_HOLD_VERSION: &str = "stabilized_airborne_ball_hold_v2";
 const INCOMING_FRAMES: usize = 15;
 pub const HOLD_FRAMES: usize = 12;
 
@@ -19,16 +19,10 @@ pub(super) fn first_hold(
 ) -> Option<u64> {
     let start = usize::try_from(start).ok()?;
     let end = usize::try_from(end).ok()?;
-    if end >= trajectory.points.len()
-        || start > end
-        || trajectory.interpolated.len() != trajectory.points.len()
-    {
+    if end >= trajectory.points.len() || start > end {
         return None;
     }
-    let observed = |i: usize| {
-        trajectory.points[i]
-            .filter(|p| !trajectory.interpolated[i] && p.iter().all(|v| v.is_finite()))
-    };
+    let observed = |i: usize| trajectory.points[i].filter(|p| p.iter().all(|v| v.is_finite()));
     let last = end.min(trajectory.points.len().saturating_sub(HOLD_FRAMES + 1));
     for catch in start.saturating_add(INCOMING_FRAMES)..=last {
         let (Some(center), Some(tail), Some(before), Some(previous)) = (

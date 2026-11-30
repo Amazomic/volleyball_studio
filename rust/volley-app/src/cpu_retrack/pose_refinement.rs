@@ -14,7 +14,9 @@ use volley_media::raw_decoder::{decode_original_frames_in_range, AnalysisRange};
 mod early;
 pub(crate) use early::{CompletedRallies, EarlyPoseOptions, EarlyPoseWorker, RallyWorkerSender};
 
-pub(crate) const POLICY: &str = "original_rgb_stable_track_pose_attachment_v6";
+pub(crate) const POLICY: &str = "original_rgb_stable_track_pose_attachment_v7";
+pub(crate) const PREVIOUS_STABLE_TRACK_POLICY: &str =
+    "original_rgb_stable_track_pose_attachment_v6";
 pub(crate) const REJECTED_LEADING_POLICY: &str = "original_rgb_stabilized_track_crops_v4";
 pub(crate) const PREVIOUS_TRACKED_CROP_POLICY: &str = "original_rgb_stabilized_track_crops_v5";
 pub(crate) const PRIOR_CROP_POLICY: &str = "original_rgb_stabilized_track_crops_v3";
@@ -307,9 +309,6 @@ fn initial_serve_pose_points(
     let mut result = BTreeMap::new();
     let observed = |frame: u64| {
         let i = frame as usize;
-        if motion.interpolated.get(i).copied()? {
-            return None;
-        }
         motion.points.get(i).copied().flatten()
     };
     for &(start, end) in rallies {
@@ -1067,7 +1066,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serve_launch_pose_points_use_observed_ball_at_each_rally_start() {
+    fn serve_launch_pose_points_use_stabilized_ball_at_each_rally_start() {
         let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
             points: vec![None; 100],
             interpolated: vec![false; 100],
@@ -1082,7 +1081,12 @@ mod tests {
         let points = initial_serve_pose_points(&motion, &[(10, 40), (60, 90)]);
         assert_eq!(
             points.keys().copied().collect::<Vec<_>>(),
-            vec![12, 13, 16, 65, 68]
+            vec![10, 12, 13, 65, 68]
+        );
+        motion.interpolated.fill(true);
+        assert_eq!(
+            initial_serve_pose_points(&motion, &[(10, 40), (60, 90)]),
+            points
         );
     }
 

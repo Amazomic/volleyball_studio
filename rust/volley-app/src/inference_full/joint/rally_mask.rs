@@ -116,8 +116,7 @@ fn terminal_loss_end(trajectory: &StabilizedBallMotion, end: u64) -> Option<u64>
     }
     let point = trajectory.points.get(last).copied().flatten()?;
     let following = trajectory.points.get(last + 1..=last + 45)?;
-    (point[1] > 0.10 && !trajectory.interpolated[last] && following.iter().all(Option::is_none))
-        .then_some(last as u64)
+    (point[1] > 0.10 && following.iter().all(Option::is_none)).then_some(last as u64)
 }
 
 fn pad_rally_intervals(
@@ -1675,6 +1674,19 @@ mod tests {
         .unwrap();
         assert_eq!(floor.merged[0].1, 145);
         assert!(floor.under_net_intervals.is_empty());
+        let mut recovered = trajectory.clone();
+        recovered.interpolated[150..=171].fill(true);
+        recovered.observed_frames -= 22;
+        let recovered_mask = RallyMask::from_stabilized_with_contacts(
+            &recovered,
+            PrimaryRallySettings::default(),
+            BallStabilizerSettings::default(),
+            Some(&detector),
+            |_, _| Ok((Vec::new(), Some(vec![90, 150, 195]))),
+        )
+        .unwrap();
+        assert_eq!(recovered_mask.under_net_intervals, mask.under_net_intervals);
+        assert_eq!(recovered_mask.rally_intervals, mask.rally_intervals);
         let mut short = trajectory;
         short.points.truncate(180);
         short.points[172..].fill(None);
@@ -1803,7 +1815,7 @@ mod tests {
             |_, _| Ok(Vec::new()),
         )
         .unwrap();
-        assert!(ambiguous.ball_hold_intervals.is_empty());
+        assert_eq!(ambiguous.ball_hold_intervals, mask.ball_hold_intervals);
     }
 
     #[test]

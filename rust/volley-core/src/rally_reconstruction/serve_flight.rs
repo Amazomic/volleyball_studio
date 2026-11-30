@@ -4,7 +4,7 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v3";
+pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v4";
 const NET_HEIGHT_M: f64 = 2.43;
 
 pub struct ServeFlightDetector {
@@ -62,10 +62,7 @@ impl ServeFlightDetector {
         earliest: u64,
     ) -> Option<(u64, CourtSide, u64)> {
         let (start, end) = interval;
-        if start > end
-            || end >= trajectory.points.len() as u64
-            || trajectory.interpolated.len() != trajectory.points.len()
-        {
+        if start > end || end >= trajectory.points.len() as u64 {
             return None;
         }
         let first = start.saturating_sub(150).max(earliest);
@@ -79,7 +76,6 @@ impl ServeFlightDetector {
                 if launch + span <= end {
                     if let Some((side, crossing)) = self.flight_origin(
                         &trajectory.points[launch as usize..=(launch + span) as usize],
-                        &trajectory.interpolated[launch as usize..=(launch + span) as usize],
                         None,
                     ) {
                         regular = Some((launch, side, launch + crossing));
@@ -110,7 +106,7 @@ impl ServeFlightDetector {
         end: usize,
     ) -> Option<(u64, CourtSide, u64)> {
         let points = &trajectory.points;
-        let observed = |frame: usize| points[frame].filter(|_| !trajectory.interpolated[frame]);
+        let observed = |frame: usize| points[frame];
         for exit in first.saturating_add(8)..=last.saturating_add(28).min(end) {
             let (Some(upper), Some(before)) = (observed(exit), observed(exit - 6)) else {
                 continue;
@@ -126,16 +122,11 @@ impl ServeFlightDetector {
                     continue;
                 }
                 let hidden = exit + 1..entry;
-                if hidden
-                    .clone()
-                    .filter(|&frame| observed(frame).is_none())
-                    .count()
-                    * 2
-                    < hidden.len()
-                    || !hidden.clone().any(|frame| {
-                        frame + 5 <= entry
-                            && (frame..frame + 5).all(|index| observed(index).is_none())
-                    })
+                let outside_view = |frame: usize| points[frame].is_none_or(|p| p[1] <= 0.01);
+                if hidden.clone().filter(|&frame| outside_view(frame)).count() * 2 < hidden.len()
+                    || !hidden
+                        .clone()
+                        .any(|frame| frame + 5 <= entry && (frame..frame + 5).all(&outside_view))
                 {
                     continue;
                 }
@@ -149,7 +140,6 @@ impl ServeFlightDetector {
                         }
                         if let Some((side, crossing)) = self.flight_origin(
                             &points[launch..=finish],
-                            &trajectory.interpolated[launch..=finish],
                             Some((exit + 1 - launch, entry - launch)),
                         ) {
                             return Some((launch as u64, side, launch as u64 + crossing));
@@ -164,14 +154,9 @@ impl ServeFlightDetector {
     fn flight_origin(
         &self,
         points: &[Option<[f64; 2]>],
-        interpolated: &[bool],
         gap: Option<(usize, usize)>,
     ) -> Option<(CourtSide, u64)> {
-        let real = |range: std::ops::Range<usize>| {
-            range
-                .filter(|&i| points[i].is_some() && !interpolated[i])
-                .count()
-        };
+        let real = |range: std::ops::Range<usize>| range.filter(|&i| points[i].is_some()).count();
         let continuous = |slice: &[Option<[f64; 2]>]| {
             !slice
                 .windows(5)
@@ -372,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn ball_hold_requires_observed_airborne_stop_and_rejects_apex_and_occlusion() {
+    fn ball_hold_uses_stabilized_airborne_stop_and_rejects_apex_and_loss() {
         let detector = detector();
         let mut motion = trajectory([-3.0, 0.0, 2.9], [1.5, 0.3, 0.0]);
         let caught = motion.points[18];
@@ -388,7 +373,10 @@ mod tests {
         assert!((17..=19).contains(&hold), "{hold}");
         let mut hidden = motion.clone();
         hidden.interpolated[19..=34].fill(true);
-        assert_eq!(detector.first_ball_hold(&hidden, 0, 34), None);
+        assert_eq!(
+            detector.first_ball_hold(&hidden, 0, 34),
+            detector.first_ball_hold(&motion, 0, 34)
+        );
         let mut short = motion.clone();
         short.points[25..=34].fill(None);
         assert_eq!(detector.first_ball_hold(&short, 0, 34), None);
@@ -399,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn under_net_crossing_requires_observed_ballistic_flight_in_both_directions() {
+    fn under_net_crossing_uses_stabilized_ballistic_flight_in_both_directions() {
         let detector = detector();
         for direction in [-1.0, 1.0] {
             let low = trajectory([direction * 3.0, 0.0, 0.8], [-direction * 6.0, 0.0, 2.4]);
@@ -413,7 +401,10 @@ mod tests {
             assert_eq!(detector.first_under_net_crossing(&outside, 0, 29), None);
             let mut hidden = low;
             hidden.interpolated[10..=20].fill(true);
-            assert_eq!(detector.first_under_net_crossing(&hidden, 0, 29), None);
+            assert_eq!(
+                detector.first_under_net_crossing(&hidden, 0, 29),
+                Some(crossing)
+            );
         }
     }
     #[test]
@@ -500,13 +491,13 @@ mod tests {
     }
 
     #[test]
-    fn supported_interpolation_is_allowed_but_synthetic_only_crossing_is_not() {
+    fn opening_is_invariant_to_interpolation_provenance() {
         let detector = detector();
         let mut flight = trajectory([9.0, 0.0, 2.2], [-12.0, 1.0, 5.5]);
         flight.interpolated[17..22].fill(true);
         assert!(detector.supports_opening(&flight, (0, 39), 0));
         flight.interpolated.fill(true);
-        assert!(!detector.supports_opening(&flight, (0, 39), 0));
+        assert!(detector.supports_opening(&flight, (0, 39), 0));
         flight.interpolated.fill(false);
         flight.points[17..22].fill(None);
         assert!(!detector.supports_opening(&flight, (0, 39), 0));

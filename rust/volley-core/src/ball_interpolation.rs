@@ -2549,7 +2549,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| e.frame_index.abs_diff(16) <= 2 && e.ball_occluded_at_contact),
+                .any(|e| e.frame_index.abs_diff(16) <= 2 && !e.ball_occluded_at_contact),
             "{events:?}"
         );
 

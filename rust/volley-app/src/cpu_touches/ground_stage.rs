@@ -66,17 +66,6 @@ pub(crate) fn candidates(
                 })
             })
             .collect::<Vec<_>>();
-        let observed = points
-            .iter()
-            .copied()
-            .filter(|point| {
-                !motion
-                    .interpolated
-                    .get(point.frame as usize)
-                    .copied()
-                    .unwrap_or(true)
-            })
-            .collect::<Vec<_>>();
         let terminal = volley_core::motion::terminal_ground_contacts_with_context(
             &points,
             court,
@@ -88,32 +77,28 @@ pub(crate) fn candidates(
         .into_iter()
         .filter(|contact| {
             let frame = contact.frame as usize;
-            let measured = |i: usize| {
-                motion.points.get(i).is_some_and(Option::is_some)
-                    && !motion.interpolated.get(i).copied().unwrap_or(true)
-            };
-            let observed_impact = measured(frame)
+            let available = |i: usize| motion.points.get(i).is_some_and(Option::is_some);
+            let direct = available(frame)
                 && (frame.saturating_sub(4)..frame)
-                    .filter(|&i| measured(i))
+                    .filter(|&i| available(i))
                     .count()
                     >= 2;
-            let bracketed_impact = !measured(frame)
+            let bracketed = !available(frame)
                 && (frame.saturating_sub(5)..frame)
-                    .filter(|&i| measured(i))
+                    .filter(|&i| available(i))
                     .count()
                     >= 2
-                && (frame + 1..=frame + 4).filter(|&i| measured(i)).count() >= 2
-                && (frame.saturating_sub(3)..frame).any(measured)
-                && (frame + 1..=frame + 3).any(measured);
-            (observed_impact || bracketed_impact)
-                && (frame + 1..=frame + 14).filter(|&i| measured(i)).count() >= 2
+                && (frame + 1..=frame + 4).filter(|&i| available(i)).count() >= 2
+                && (frame.saturating_sub(3)..frame).any(available)
+                && (frame + 1..=frame + 3).any(available);
+            (direct || bracketed) && (frame + 1..=frame + 14).filter(|&i| available(i)).count() >= 2
         });
         for contact in
-            volley_core::motion::rolling_ground_contacts(&observed, court, width, height, end)
+            volley_core::motion::rolling_ground_contacts(&points, court, width, height, end)
                 .into_iter()
                 .chain(terminal)
                 .chain(volley_core::motion::terminal_loss_ground_contacts(
-                    &observed, court, width, height, end,
+                    &points, court, width, height, end,
                 ))
         {
             if !(start..=end).contains(&contact.frame) {
@@ -165,20 +150,9 @@ fn classify_impact(
             })
         })
         .collect::<Vec<_>>();
-    let observed = points
-        .iter()
-        .copied()
-        .filter(|point| {
-            !motion
-                .interpolated
-                .get(point.frame as usize)
-                .copied()
-                .unwrap_or(true)
-        })
-        .collect::<Vec<_>>();
     volley_core::motion::classify_ground_contact_with_context(
         &points,
-        &observed,
+        &points,
         impact,
         court,
         width,
@@ -200,9 +174,6 @@ pub(crate) fn net_contact(
             .saturating_add(10)
             .min(motion.points.len().checked_sub(1)?))
         .filter_map(|index| {
-            if motion.interpolated.get(index).copied().unwrap_or(true) {
-                return None;
-            }
             let [x, y] = motion.points.get(index).copied().flatten()?;
             Some(volley_core::motion::BallObservation {
                 frame: index as i64,
@@ -239,13 +210,9 @@ pub(crate) fn reconcile_terminal_net_returns(
         else {
             continue;
         };
-        let Some((contact, floor)) = volley_core::motion::terminal_net_return_contacts(
-            &motion.points,
-            &motion.interpolated,
-            court,
-            touch,
-            end,
-        ) else {
+        let Some((contact, floor)) =
+            volley_core::motion::terminal_net_return_contacts(&motion.points, court, touch, end)
+        else {
             continue;
         };
         if existing_floor
@@ -266,12 +233,10 @@ pub(crate) fn reconcile_terminal_net_returns(
             .find(|c| touch < c.frame && c.frame < floor_frame);
         let net_frame = existing_net.map_or(contact.frame, |c| c.frame);
         if floor_frame >= motion.points.len() as u64
-            || floor_frame >= motion.interpolated.len() as u64
             || net.iter().any(|c| c.frame == floor_frame)
             || !volley_core::rally_score::failed_net_return(
                 court,
                 &motion.points[net_frame as usize..=floor_frame as usize],
-                &motion.interpolated[net_frame as usize..=floor_frame as usize],
             )
         {
             continue;
@@ -853,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn weak_terminal_rebound_requires_measured_brackets() {
+    fn weak_terminal_rebound_uses_stabilized_brackets() {
         let court =
             CourtTransform::new([[0.06, 1.02], [0.34, 0.29], [0.60, 0.29], [0.89, 1.03]]).unwrap();
         let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
@@ -897,13 +862,13 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].frame, 15);
         motion.interpolated[17..=19].fill(true);
-        assert!(run(&motion).is_empty());
+        assert_eq!(run(&motion), hits);
         motion.interpolated[17..=19].fill(false);
         motion.interpolated[10..=12].fill(true);
-        assert!(run(&motion).is_empty());
+        assert_eq!(run(&motion), hits);
     }
     #[test]
-    fn short_roll_uses_interpolated_descent_but_requires_measured_tail() {
+    fn short_roll_uses_stabilized_descent_and_tail() {
         let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]]).unwrap();
         let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
             points: vec![None; 300],
@@ -928,7 +893,7 @@ mod tests {
         assert_eq!(contacts[0].frame, 104);
         motion.interpolated[105] = true;
         motion.interpolated[107] = true;
-        assert!(run(&motion).is_empty());
+        assert_eq!(run(&motion), contacts);
         motion.interpolated[105] = false;
         motion.interpolated[107] = false;
         motion.points[110] = Some([0.505, 0.58]);
@@ -963,7 +928,7 @@ mod tests {
         assert_eq!(contacts.len(), 1);
         assert_eq!(contacts[0].frame, 4);
         motion.interpolated[5..=18].fill(true);
-        assert!(run(&motion).is_empty());
+        assert_eq!(run(&motion), contacts);
     }
 
     #[test]

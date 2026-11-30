@@ -1,17 +1,14 @@
 //! CPU-only VBallNet trajectory input and strict, provisional neural peaks.
 //! An ONNX score is not a confirmed athlete touch or an autonomous rally event.
-use super::{PhysicalTouchCandidate, TouchFrame, TouchSettings, INTERPOLATED_BALL_SOURCE};
+use super::{PhysicalTouchCandidate, TouchFrame, TouchSettings};
 
 fn point(frame: &TouchFrame) -> Option<[f64; 2]> {
-    if frame.selected_ball.as_ref()?.source_model != "vballnet" {
-        return None;
-    }
     motion_point(frame)
 }
 
 fn motion_point(frame: &TouchFrame) -> Option<[f64; 2]> {
     let ball = frame.selected_ball.as_ref()?;
-    if (ball.source_model != "vballnet" && ball.source_model != INTERPOLATED_BALL_SOURCE)
+    if !ball.is_trajectory_point()
         || !ball
             .bbox_xyxy_norm
             .iter()
@@ -220,7 +217,7 @@ mod tests {
         assert_eq!(v[4][2], 0.0);
     }
     #[test]
-    fn trajectory_features_use_canonical_interpolation_without_confirming_it() {
+    fn trajectory_features_and_peaks_are_independent_of_interpolation_provenance() {
         let mut f = frames(true);
         f[14].selected_ball.as_mut().unwrap().source_model =
             "ball_stabilizer_interpolated".to_owned();
@@ -230,10 +227,22 @@ mod tests {
         let scores = (0..31)
             .map(|i| if i == 14 { 0.95 } else { 0.01 })
             .collect::<Vec<_>>();
-        assert!(
-            evaluate_tcn_peaks(&f, &scores, 1280, 720, 0, 31, TouchSettings::default())
-                .unwrap()
-                .is_empty()
+        let baseline = evaluate_tcn_peaks(
+            &frames(true),
+            &scores,
+            1280,
+            720,
+            0,
+            31,
+            TouchSettings::default(),
+        )
+        .unwrap();
+        let recovered =
+            evaluate_tcn_peaks(&f, &scores, 1280, 720, 0, 31, TouchSettings::default()).unwrap();
+        assert!(!baseline.is_empty());
+        assert_eq!(
+            baseline.iter().map(|e| e.frame_index).collect::<Vec<_>>(),
+            recovered.iter().map(|e| e.frame_index).collect::<Vec<_>>()
         );
     }
 

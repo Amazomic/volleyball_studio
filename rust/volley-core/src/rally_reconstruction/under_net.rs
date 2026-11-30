@@ -3,7 +3,7 @@ use crate::{
     ball_interpolation::StabilizedBallMotion,
 };
 
-pub const UNDER_NET_VERSION: &str = "calibrated_under_net_crossing_v1";
+pub const UNDER_NET_VERSION: &str = "calibrated_under_net_crossing_v2";
 
 pub(super) fn first_crossing(
     projection: &[[f64; 4]; 3],
@@ -13,10 +13,7 @@ pub(super) fn first_crossing(
 ) -> Option<u64> {
     let start = usize::try_from(start).ok()?;
     let end = usize::try_from(end).ok()?;
-    if end >= trajectory.points.len()
-        || trajectory.interpolated.len() != trajectory.points.len()
-        || end.saturating_sub(start) < 18
-    {
+    if end >= trajectory.points.len() || end.saturating_sub(start) < 18 {
         return None;
     }
     let mut first = None;
@@ -30,8 +27,7 @@ pub(super) fn first_crossing(
                 continue;
             }
             let points = &trajectory.points[left..=right];
-            let inferred = &trajectory.interpolated[left..=right];
-            let observed = |i: usize| points[i].filter(|_| !inferred[i]);
+            let observed = |i: usize| points[i].filter(|p| p.iter().all(|v| v.is_finite()));
             if observed(0).is_none()
                 || observed(span).is_none()
                 || (0..=span).filter(|&i| observed(i).is_some()).count() * 5 < (span + 1) * 4

@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "terminal_last_touch_fallback_v8";
+pub const RALLY_SCORE_VERSION: &str = "stabilized_terminal_last_touch_v9";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -126,12 +126,8 @@ fn ball_center_footprint(court: &CourtTransform, [u, v]: [f64; 2]) -> Option<[f6
     (x.is_finite() && y.is_finite()).then_some([x, y])
 }
 
-pub fn failed_net_return(
-    court: &CourtTransform,
-    points: &[Option<[f64; 2]>],
-    interpolated: &[bool],
-) -> bool {
-    if !(3..=31).contains(&points.len()) || points.len() != interpolated.len() {
+pub fn failed_net_return(court: &CourtTransform, points: &[Option<[f64; 2]>]) -> bool {
+    if !(3..=31).contains(&points.len()) {
         return false;
     }
     let Some([a, b, c, d]) = court.zones().and_then(|zones| zones.net_surface) else {
@@ -151,9 +147,7 @@ pub fn failed_net_return(
     let below = |p| distance(p) * ground.signum();
     let mut first = None;
     let mut last = None;
-    let mut measured = 0;
-    let mut gap = 0;
-    for (point, &estimated) in points.iter().zip(interpolated) {
+    for point in points {
         let Some(p) = *point else { return false };
         if !p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
             return false;
@@ -163,26 +157,14 @@ pub fn failed_net_return(
         if !(0.0..=1.0).contains(&along) || depth < 0.005 {
             return false;
         }
-        if estimated {
-            gap += 1;
-            if gap > 3 {
-                return false;
-            }
-        } else {
-            gap = 0;
-            measured += 1;
-        }
         first.get_or_insert(depth);
         last = Some(depth);
     }
-    measured >= 3
-        && gap == 0
-        && last
-            .zip(first)
-            .is_some_and(|(end, start)| end - start >= 0.015)
+    last.zip(first)
+        .is_some_and(|(end, start)| end - start >= 0.015)
 }
 
-pub fn upper_edge_flight(points: &[Option<[f64; 2]>], interpolated: &[bool], frame: usize) -> bool {
+pub fn upper_edge_flight(points: &[Option<[f64; 2]>], frame: usize) -> bool {
     let Some(start) = frame.checked_sub(3) else {
         return false;
     };
@@ -193,12 +175,6 @@ pub fn upper_edge_flight(points: &[Option<[f64; 2]>], interpolated: &[bool], fra
     else {
         return false;
     };
-    if interpolated
-        .get(start..=end)
-        .is_none_or(|flags| flags.iter().any(|&flag| flag))
-    {
-        return false;
-    }
     let samples = [*a, *b, *c, *d, *e, *f];
     let x_direction = (d[0] - a[0]).signum();
     samples.iter().flatten().all(|v| (0.0..=1.0).contains(v))
@@ -228,7 +204,7 @@ pub fn winning_side(landing: Option<&str>, last_touch: Option<CourtSide>) -> Opt
 #[cfg(test)]
 mod tests {
     #[test]
-    fn rising_measured_ball_at_upper_edge_is_not_a_player_deflection() {
+    fn rising_stabilized_ball_at_upper_edge_is_not_a_player_deflection() {
         let points = [
             Some([0.40, 0.065]),
             Some([0.41, 0.048]),
@@ -237,18 +213,15 @@ mod tests {
             Some([0.44, 0.008]),
             Some([0.45, 0.006]),
         ];
-        assert!(upper_edge_flight(&points, &[false; 6], 3));
-        let mut estimated = [false; 6];
-        estimated[4] = true;
-        assert!(!upper_edge_flight(&points, &estimated, 3));
+        assert!(upper_edge_flight(&points, 3));
         let mut rebound = points;
         rebound[4] = Some([0.44, 0.04]);
-        assert!(!upper_edge_flight(&rebound, &[false; 6], 3));
+        assert!(!upper_edge_flight(&rebound, 3));
         let mut lateral_rebound = points;
         lateral_rebound[4] = Some([0.39, 0.008]);
-        assert!(!upper_edge_flight(&lateral_rebound, &[false; 6], 3));
-        assert!(!upper_edge_flight(&points, &[false; 6], 2));
-        assert!(!upper_edge_flight(&points, &[false; 6], 4));
+        assert!(!upper_edge_flight(&lateral_rebound, 3));
+        assert!(!upper_edge_flight(&points, 2));
+        assert!(!upper_edge_flight(&points, 4));
     }
     #[test]
     fn failed_net_return_requires_continuous_downward_below_tape_flight() {
@@ -264,21 +237,16 @@ mod tests {
         let points = (0..10)
             .map(|i| Some([0.45 + f64::from(i) * 0.002, 0.35 + f64::from(i) * 0.009]))
             .collect::<Vec<_>>();
-        let mut interpolated = vec![false; 10];
-        interpolated[0] = true;
-        interpolated[1] = true;
-        assert!(failed_net_return(&court, &points, &interpolated));
+        assert!(failed_net_return(&court, &points));
         let mut over = points.clone();
         over[4] = Some([0.46, 0.20]);
-        assert!(!failed_net_return(&court, &over, &interpolated));
+        assert!(!failed_net_return(&court, &over));
         let mut missing = points.clone();
         missing[4] = None;
-        assert!(!failed_net_return(&court, &missing, &interpolated));
-        assert!(!failed_net_return(&court, &points, &[true; 10]));
+        assert!(!failed_net_return(&court, &missing));
         assert!(!failed_net_return(
             &court,
-            &points.iter().rev().copied().collect::<Vec<_>>(),
-            &interpolated
+            &points.iter().rev().copied().collect::<Vec<_>>()
         ));
     }
 

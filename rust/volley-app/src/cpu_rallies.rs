@@ -970,11 +970,7 @@ fn publish_primary_from_touches(
                 && !item.ball_occluded_at_contact
                 && motion.is_some_and(|motion| {
                     usize::try_from(item.frame_index).is_ok_and(|frame| {
-                        volley_core::rally_score::upper_edge_flight(
-                            &motion.points,
-                            &motion.interpolated,
-                            frame,
-                        )
+                        volley_core::rally_score::upper_edge_flight(&motion.points, frame)
                     })
                 })
             {

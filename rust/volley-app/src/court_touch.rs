@@ -25,7 +25,7 @@ pub(crate) fn filter_on_court(frames: &[TouchFrame], court: &CourtTransform) -> 
         .collect()
 }
 
-pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v5";
+pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v6";
 
 pub(crate) fn pre_crossing_tracks(
     events: &[PhysicalTouchCandidate],
@@ -94,7 +94,7 @@ pub(crate) fn pre_crossing_tracks(
             let Some(ball) = frame
                 .selected_ball
                 .as_ref()
-                .filter(|b| b.source_model == "vballnet")
+                .filter(|b| b.is_trajectory_point())
             else {
                 continue;
             };
@@ -209,7 +209,7 @@ pub(crate) fn attach_occluded_followups(
             let Some(ball) = row
                 .selected_ball
                 .as_ref()
-                .filter(|ball| ball.source_model == "vballnet")
+                .filter(|ball| ball.is_trajectory_point())
             else {
                 continue;
             };
@@ -501,7 +501,7 @@ pub(crate) fn prefer_teammate_underhand(
     let Some(ball) = frame
         .selected_ball
         .as_ref()
-        .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)
+        .filter(|b| b.passes_ball_score(settings.min_ball_score))
     else {
         return;
     };
@@ -680,7 +680,7 @@ pub(crate) fn recognize_jump_block(
         let ball = row
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)?;
+            .filter(|b| b.passes_ball_score(settings.min_ball_score))?;
         let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
         let radius = ((x2 - x1) * w + (y2 - y1) * h) * 0.25;
         (radius.is_finite() && radius > 0.0)

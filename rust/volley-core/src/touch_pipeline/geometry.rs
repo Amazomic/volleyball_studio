@@ -2,7 +2,7 @@
 //! Unlike confidence-only touch peaks, this path can recover contacts without neural Touch logits.
 //! It is deliberately conservative: a ball flight near a person alone is not a Touch.
 
-use super::{center, pixel_bbox, standing_height, TouchFrame, INTERPOLATED_BALL_SOURCE};
+use super::{center, pixel_bbox, standing_height, TouchFrame};
 use crate::motion::{BallObservation, MotionEvidence};
 
 #[derive(Clone, Copy, Debug)]
@@ -19,20 +19,10 @@ pub(super) struct GeometryContact {
 /// Do not interpret a switch to an unsupported ball source as an impact.
 pub(super) fn stable_ball_source(frames: &[TouchFrame], index: usize) -> bool {
     stable_ball_source_with_min_samples(frames, index, 3)
-        || (index >= 5
-            && index + 5 < frames.len()
-            && frames[index - 5..=index + 5].iter().any(|frame| {
-                frame
-                    .selected_ball
-                    .as_ref()
-                    .is_some_and(|ball| ball.source_model == INTERPOLATED_BALL_SOURCE)
-            })
-            && stable_ball_source_with_min_samples(frames, index, 2))
 }
 
-/// Pose-confirmed contacts can tolerate a few missing VballNet frames: two
-/// observations per side still give the motion fitter independent samples.
-/// Legacy geometry keeps the stricter three-per-side gate.
+/// Pose-confirmed contacts use two trajectory points per side;
+/// legacy geometry keeps the three-per-side gate.
 pub(super) fn stable_ball_source_with_min_samples(
     frames: &[TouchFrame],
     index: usize,
@@ -44,19 +34,15 @@ pub(super) fn stable_ball_source_with_min_samples(
     if !frames[index]
         .selected_ball
         .as_ref()
-        .is_some_and(|ball| ball.source_model == "vballnet")
+        .is_some_and(|ball| ball.is_trajectory_point())
     {
         return false;
     }
-    let source = "vballnet";
     let mut left = 0;
     let mut right = 0;
     for (relative, frame) in frames[index - 5..=index + 5].iter().enumerate() {
         if let Some(ball) = frame.selected_ball.as_ref() {
-            if ball.source_model == INTERPOLATED_BALL_SOURCE {
-                continue;
-            }
-            if ball.source_model != source {
+            if !ball.is_trajectory_point() {
                 return false;
             }
             if relative < 5 {
@@ -69,28 +55,25 @@ pub(super) fn stable_ball_source_with_min_samples(
     left >= min_samples && right >= min_samples
 }
 
-/// Pose-confirmed contact may span a short missing-ball island. Two actual
-/// observations on each side within nine frames remain mandatory.
+/// Pose-confirmed contact may span an actual missing-ball island. Two
+/// trajectory points on each side within nine frames remain mandatory.
 pub(super) fn stable_pose_ball_source(frames: &[TouchFrame], index: usize) -> bool {
     const WINDOW: usize = 9;
     if index < WINDOW || index + WINDOW >= frames.len() {
         return false;
     }
-    let Some(source) = frames[index]
+    if !frames[index]
         .selected_ball
         .as_ref()
-        .filter(|ball| ball.source_model == "vballnet")
-    else {
+        .is_some_and(|ball| ball.is_trajectory_point())
+    {
         return false;
     };
     let mut before = 0;
     let mut after = 0;
     for (relative, row) in frames[index - WINDOW..=index + WINDOW].iter().enumerate() {
         if let Some(ball) = &row.selected_ball {
-            if ball.source_model == INTERPOLATED_BALL_SOURCE {
-                continue;
-            }
-            if ball.source_model != source.source_model {
+            if !ball.is_trajectory_point() {
                 return false;
             }
             if relative < WINDOW {
@@ -239,7 +222,7 @@ fn settled_ball_after(frames: &[TouchFrame], index: usize, width: f64, height: f
     let Some(origin) = frames.get(index).and_then(|row| row.selected_ball.as_ref()) else {
         return false;
     };
-    if origin.source_model != "vballnet" {
+    if !origin.is_trajectory_point() {
         return false;
     }
     let point = center(origin.bbox_xyxy_norm);
@@ -250,7 +233,7 @@ fn settled_ball_after(frames: &[TouchFrame], index: usize, width: f64, height: f
         let Some(ball) = row
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet")
+            .filter(|b| b.is_trajectory_point())
         else {
             continue;
         };
@@ -298,7 +281,7 @@ pub(super) fn detect(
         let Some(ball) = frame
             .selected_ball
             .as_ref()
-            .filter(|ball| ball.source_model == "vballnet")
+            .filter(|ball| ball.is_trajectory_point())
         else {
             continue;
         };
@@ -374,7 +357,7 @@ pub(super) fn detect_observed_vertical_rebounds(
     }
     let observed = |index: usize| -> Option<[f64; 2]> {
         let ball = frames.get(index)?.selected_ball.as_ref()?;
-        if ball.source_model != "vballnet" || ball.score < 0.35 {
+        if !ball.passes_ball_score(0.35) {
             return None;
         }
         let p = center(ball.bbox_xyxy_norm);
@@ -492,7 +475,7 @@ fn witnessed_strike_before_gap(
         let Some(ball) = frames[anchor]
             .selected_ball
             .as_ref()
-            .filter(|ball| ball.source_model == "vballnet" && ball.score >= 0.35)
+            .filter(|ball| ball.passes_ball_score(0.35))
         else {
             continue;
         };
@@ -576,7 +559,7 @@ pub(super) fn detect_gap_rebounds(
     }
     let center_px = |i: usize| -> Option<[f64; 2]> {
         let ball = frames[i].selected_ball.as_ref()?;
-        if ball.source_model != "vballnet" {
+        if !ball.is_trajectory_point() {
             return None;
         }
         let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
@@ -593,12 +576,7 @@ pub(super) fn detect_gap_rebounds(
         let after =
             (before + 3..=(before + 10).min(frames.len() - 5)).find(|&i| center_px(i).is_some());
         let Some(after) = after else { continue };
-        if (before + 1..after).any(|i| {
-            frames[i]
-                .selected_ball
-                .as_ref()
-                .is_some_and(|ball| ball.source_model != INTERPOLATED_BALL_SOURCE)
-        }) {
+        if (before + 1..after).any(|i| frames[i].selected_ball.is_some()) {
             continue;
         }
         let Some(b) = center_px(after) else { continue };
@@ -1604,20 +1582,31 @@ mod gap_tests {
                 .is_some_and(|b| b.source_model == "vballnet")
         }));
         let mut interpolated = clean.clone();
-        for frame in 396..=401 {
-            interpolated[(frame - 380) as usize].selected_ball = Some(TouchBall {
-                source_model: INTERPOLATED_BALL_SOURCE.to_owned(),
-                score: 0.55,
-                bbox_xyxy_norm: [0.495, 0.35, 0.505, 0.37],
-            });
+        for row in &mut interpolated {
+            if let Some(ball) = &mut row.selected_ball {
+                ball.source_model = super::super::INTERPOLATED_BALL_SOURCE.to_owned();
+            }
         }
         let from_canonical =
             evaluate_block(&interpolated, 1280, 720, 380, 421, TouchSettings::default()).unwrap();
-        assert!(from_canonical.iter().any(|event| {
-            event.frame_index == 395
-                && (396..=401).contains(&event.motion_frame_index)
-                && event.physical_motion_supported
-        }));
+        assert_eq!(
+            from_canonical
+                .iter()
+                .map(|event| (
+                    event.frame_index,
+                    event.motion_frame_index,
+                    event.provisional_track_id
+                ))
+                .collect::<Vec<_>>(),
+            events
+                .iter()
+                .map(|event| (
+                    event.frame_index,
+                    event.motion_frame_index,
+                    event.provisional_track_id
+                ))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// A landmark at frame 475 and another at 477..=484 must not erase
