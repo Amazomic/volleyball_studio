@@ -295,6 +295,53 @@ pub(crate) fn independent_key(
     format!("{:x}", hash.finalize())
 }
 
+pub(crate) struct IndependentCropKeys {
+    seek: String,
+    shared: String,
+}
+
+impl IndependentCropKeys {
+    pub(crate) fn new(
+        scope: &CacheScope,
+        source: &Path,
+        stamp: (u64, u128),
+        offset: f64,
+        frame: u64,
+        crop: [u32; 4],
+    ) -> Self {
+        Self {
+            seek: independent_key(scope, source, stamp, offset, frame, crop, "seek_ffmpeg_v1"),
+            shared: independent_key(
+                scope,
+                source,
+                stamp,
+                offset,
+                frame,
+                crop,
+                "shared_rgb_bilinear_v1",
+            ),
+        }
+    }
+
+    pub(crate) fn cached<'a>(
+        &self,
+        cache: &'a BTreeMap<String, Vec<f32>>,
+    ) -> Option<(&str, &'a Vec<f32>)> {
+        cache
+            .get(&self.shared)
+            .map(|v| (self.shared.as_str(), v))
+            .or_else(|| cache.get(&self.seek).map(|v| (self.seek.as_str(), v)))
+    }
+
+    pub(crate) fn into_key(self, shared_rgb: bool) -> String {
+        if shared_rgb {
+            self.shared
+        } else {
+            self.seek
+        }
+    }
+}
+
 fn independent_path(root: &Path, scope: &CacheScope, create: bool) -> Result<PathBuf, String> {
     Ok(checked_path(root, scope, create)?.with_extension("independent.json"))
 }
@@ -408,6 +455,33 @@ mod tests {
         result[channel] = 1.0;
         result
     }
+    #[test]
+    fn both_reid_entrypoints_reuse_verified_crop_from_either_provider() {
+        let root = folder();
+        let scope = source();
+        let path = Path::new("match.mp4");
+        let stamp = (100, 200);
+        let crop = [10, 20, 80, 160];
+        let keys = || IndependentCropKeys::new(&scope, path, stamp, 0.0, 30, crop);
+        for shared in [true, false] {
+            let key = keys().into_key(shared);
+            let features = BTreeMap::from([(key.clone(), vector(0))]);
+            let expected = keys();
+            assert_eq!(expected.cached(&features), Some((key.as_str(), &vector(0))));
+            merge_independent(&root, &scope, &features).unwrap();
+        }
+        let restored = read_independent(&root, &scope).unwrap();
+        let shared_key = keys().into_key(true);
+        assert_eq!(keys().cached(&restored).unwrap().0, shared_key);
+        assert!(IndependentCropKeys::new(&scope, path, stamp, 0.0, 31, crop)
+            .cached(&restored)
+            .is_none());
+        assert!(IndependentCropKeys::new(&scope, path, stamp, 1.0, 30, crop)
+            .cached(&restored)
+            .is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn independent_features_survive_reload_and_reject_changed_provenance() {
         let root = folder();

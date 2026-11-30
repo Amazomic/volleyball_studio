@@ -17,7 +17,7 @@ pub struct EmbeddingRequest {
 
 const MAX_EMBEDDING_BATCH_TRACKS: usize = native_reid_cache::MAX_CACHE_BATCH_TRACKS;
 
-pub(super) async fn decode_track_crop(
+async fn decode_track_crop(
     source: &Path,
     best_frame: u64,
     [x, y, w, h]: [u32; 4],
@@ -74,6 +74,80 @@ pub(super) async fn decode_track_crop(
     let chw = volley_inference::reid_openvino::bgr24_to_nchw(&result.stdout)
         .map_err(storage::bad_request)?;
     Ok(chw)
+}
+
+const TRACK_CROP_WORKERS: usize = 4;
+
+pub(super) struct CropRequest<T> {
+    pub tag: T,
+    pub frame: u64,
+    pub crop: [u32; 4],
+}
+
+#[derive(Debug)]
+pub(super) struct CropInput {
+    pub chw: Vec<f32>,
+    pub shared_rgb: bool,
+}
+
+pub(super) struct PreparedCrop<T> {
+    pub tag: T,
+    pub input: Result<CropInput, ApiError>,
+}
+
+pub(super) async fn prepare_track_crops<T: Send + 'static>(
+    source: &Path,
+    stamp: (u64, u128),
+    offset: f64,
+    shared: Option<&SharedReidCrops>,
+    requests: Vec<CropRequest<T>>,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<PreparedCrop<T>>, ApiError> {
+    let mut decoders = tokio::task::JoinSet::new();
+    let mut completed = Vec::with_capacity(requests.len());
+    for (position, request) in requests.into_iter().enumerate() {
+        let CropRequest { tag, frame, crop } = request;
+        if let Some(chw) = shared.and_then(|buffer| buffer.get(source, stamp, offset, frame, crop))
+        {
+            completed.push((
+                position,
+                PreparedCrop {
+                    tag,
+                    input: Ok(CropInput {
+                        chw,
+                        shared_rgb: true,
+                    }),
+                },
+            ));
+            progress(completed.len());
+            continue;
+        }
+        let path = source.to_path_buf();
+        decoders.spawn(async move {
+            let input = decode_track_crop(&path, frame, crop, offset)
+                .await
+                .map(|chw| CropInput {
+                    chw,
+                    shared_rgb: false,
+                });
+            (position, PreparedCrop { tag, input })
+        });
+        if decoders.len() >= TRACK_CROP_WORKERS {
+            let result = decoders
+                .join_next()
+                .await
+                .ok_or_else(|| storage::internal("ReID decode worker disappeared"))?
+                .map_err(|e| storage::internal(format!("ReID crop worker: {e}")))?;
+            completed.push(result);
+            progress(completed.len());
+        }
+    }
+    while let Some(result) = decoders.join_next().await {
+        completed.push(result.map_err(|e| storage::internal(format!("ReID crop worker: {e}")))?);
+        progress(completed.len());
+    }
+    completed.sort_unstable_by_key(|(position, _)| *position);
+    Ok(completed.into_iter().map(|(_, item)| item).collect())
 }
 
 pub async fn embeddings(
@@ -225,53 +299,36 @@ pub(super) async fn embeddings_with_crops(
         .acquire()
         .await
         .map_err(|e| storage::internal(format!("ReID media slot: {e}")))?;
-    let mut frames = Vec::with_capacity(crops.len());
-    let order = crops
+    let requests = crops
         .iter()
-        .enumerate()
-        .map(|(position, (id, _, _))| (*id, position))
-        .collect::<BTreeMap<_, _>>();
-    let mut decoders = tokio::task::JoinSet::new();
-    let decode_workers = if shared.is_none() { 4 } else { 2 };
-    for &(track_id, best_frame, crop) in &crops {
-        if selected.contains_key(&track_id) {
-            continue;
+        .filter(|(id, _, _)| !selected.contains_key(id))
+        .map(|&(id, frame, crop)| CropRequest {
+            tag: (id, frame),
+            frame,
+            crop,
+        })
+        .collect();
+    let prepared = prepare_track_crops(
+        &source_file,
+        source_stamp,
+        analysis_offset,
+        shared,
+        requests,
+        |_| {},
+    )
+    .await?;
+    let mut frames = Vec::with_capacity(prepared.len());
+    for PreparedCrop {
+        tag: (id, frame),
+        input,
+    } in prepared
+    {
+        let input = input?;
+        if let Some(provenance) = crop_provenance.get_mut(&id) {
+            provenance.shared_rgb = input.shared_rgb;
         }
-        if let Some(chw) = shared.and_then(|buffer| {
-            buffer.get(
-                &source_file,
-                source_stamp,
-                analysis_offset,
-                best_frame,
-                crop,
-            )
-        }) {
-            if let Some(provenance) = crop_provenance.get_mut(&track_id) {
-                provenance.shared_rgb = true;
-            }
-            frames.push((track_id, best_frame, chw));
-            continue;
-        }
-        if decoders.len() >= decode_workers {
-            let completed = decoders
-                .join_next()
-                .await
-                .ok_or_else(|| storage::internal("ReID decode worker disappeared"))?;
-            frames.push(
-                completed.map_err(|e| storage::internal(format!("ReID crop worker: {e}")))??,
-            );
-        }
-        let source = source_file.clone();
-        decoders.spawn(async move {
-            decode_track_crop(&source, best_frame, crop, analysis_offset)
-                .await
-                .map(|input| (track_id, best_frame, input))
-        });
+        frames.push((id, frame, input.chw));
     }
-    while let Some(completed) = decoders.join_next().await {
-        frames.push(completed.map_err(|e| storage::internal(format!("ReID crop worker: {e}")))??);
-    }
-    frames.sort_by_key(|(track_id, _, _)| order.get(track_id).copied().unwrap_or(usize::MAX));
     let computed = if frames.is_empty() {
         Vec::<(u64, Vec<f32>)>::new()
     } else {
@@ -442,16 +499,26 @@ mod tests {
         samples: &[(u64, [u32; 4])],
         optimized: bool,
     ) -> Vec<Vec<f32>> {
+        if optimized {
+            let stamp = inference_stream::source_stamp(source).unwrap();
+            let requests = samples
+                .iter()
+                .enumerate()
+                .map(|(tag, &(frame, crop))| CropRequest { tag, frame, crop })
+                .collect();
+            return prepare_track_crops(source, stamp, 0.0, None, requests, |_| {})
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| row.input.unwrap().chw)
+                .collect();
+        }
         let mut jobs = tokio::task::JoinSet::new();
         let mut results = BTreeMap::new();
         for (i, &(frame, crop)) in samples.iter().enumerate() {
             let path = source.to_path_buf();
             jobs.spawn(async move {
-                let input = if optimized {
-                    decode_track_crop(&path, frame, crop, 0.0).await.unwrap()
-                } else {
-                    baseline_crop(&path, frame, crop).await
-                };
+                let input = baseline_crop(&path, frame, crop).await;
                 (i, input)
             });
             if jobs.len() >= 4 {
@@ -464,6 +531,97 @@ mod tests {
             results.insert(i, input);
         }
         results.into_values().collect()
+    }
+
+    #[tokio::test]
+    async fn manual_and_analysis_use_identical_order_and_crop_fallback() {
+        let root =
+            std::env::temp_dir().join(format!("volley-reid-common-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("fixture.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x256:rate=30:duration=0.5",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-y",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let bbox = [0.2, 0.1, 0.8, 0.9];
+        let crop = crop_box(bbox, 320, 256).unwrap();
+        let stamp = inference_stream::source_stamp(&source).unwrap();
+        let requested = [8, 3, 11, 6, 2, 5];
+        let requests = || {
+            requested
+                .iter()
+                .enumerate()
+                .map(|(tag, &frame)| CropRequest { tag, frame, crop })
+                .collect()
+        };
+        let empty = SharedReidCrops::new(1).unwrap();
+        empty.bind(&source, 0.0).unwrap();
+        let manual = prepare_track_crops(&source, stamp, 0.0, None, requests(), |_| {})
+            .await
+            .unwrap();
+        let mut steps = Vec::new();
+        let analysis = prepare_track_crops(&source, stamp, 0.0, Some(&empty), requests(), |n| {
+            steps.push(n)
+        })
+        .await
+        .unwrap();
+        assert_eq!(steps, (1..=requested.len()).collect::<Vec<_>>());
+        for (index, (a, b)) in manual.iter().zip(&analysis).enumerate() {
+            assert_eq!(a.tag, index);
+            assert_eq!(b.tag, index);
+            let a = a.input.as_ref().unwrap();
+            let b = b.input.as_ref().unwrap();
+            assert!(!a.shared_rgb && !b.shared_rgb);
+            assert_eq!(a.chw, b.chw);
+        }
+        let shared = SharedReidCrops::new(1).unwrap();
+        shared.bind(&source, 0.0).unwrap();
+        volley_media::raw_decoder::decode_original_frames(
+            &source,
+            15,
+            &std::sync::atomic::AtomicBool::new(false),
+            |frame, rgb, w, h| {
+                if frame == 3 {
+                    shared.capture(frame, rgb, w, h, &[bbox])?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut steps = Vec::new();
+        let mixed = prepare_track_crops(&source, stamp, 0.0, Some(&shared), requests(), |n| {
+            steps.push(n)
+        })
+        .await
+        .unwrap();
+        assert_eq!(steps, (1..=requested.len()).collect::<Vec<_>>());
+        for (index, (a, b)) in manual.iter().zip(&mixed).enumerate() {
+            assert_eq!(a.tag, b.tag);
+            let b = b.input.as_ref().unwrap();
+            assert_eq!(b.shared_rgb, requested[index] == 3);
+            if b.shared_rgb {
+                assert_eq!(b.chw, shared.get(&source, stamp, 0.0, 3, crop).unwrap());
+            } else {
+                assert_eq!(a.input.as_ref().unwrap().chw, b.chw);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

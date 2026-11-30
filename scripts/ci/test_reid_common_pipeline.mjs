@@ -1,0 +1,11 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const read=name=>readFileSync(new URL("../../rust/volley-app/src/native_player_tracks/"+name,import.meta.url),"utf8");
+const jobs=read("embedding_jobs.rs"), photos=read("photo_comparison.rs"), handlers=read("reid_handlers.rs");
+assert.match(jobs,/const TRACK_CROP_WORKERS: usize = 4;/);
+assert.doesNotMatch(jobs,/if shared\.is_none\(\) \{ 4 \} else \{ 2 \}/);
+assert.match(jobs,/let prepared = prepare_track_crops\(/);
+assert.match(photos,/embedding_jobs::prepare_track_crops\(/);
+assert.doesNotMatch(photos,/tokio::task::JoinSet::new\(\)/);
+assert.match(handlers,/if req\.action == "refresh_matches" \{[\s\S]*?compare_with_crops\(/);
+console.log("ReID manual/analysis common crop preparation and comparison: OK");

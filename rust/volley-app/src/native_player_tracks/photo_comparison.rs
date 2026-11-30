@@ -490,14 +490,6 @@ pub(super) fn strict_visual_identity_groups(
     result
 }
 
-pub(super) async fn compare(
-    state: Arc<AppState>,
-    headers: HeaderMap,
-    req: ReidReviewRequest,
-) -> Result<Value, ApiError> {
-    compare_with_crops(state, headers, req, None).await
-}
-
 pub(super) async fn compare_with_crops(
     state: Arc<AppState>,
     headers: HeaderMap,
@@ -736,7 +728,7 @@ pub(super) async fn compare_with_crops(
     let first_pass = photo_match_candidates(&snap.ctx, &snap.identity, &snap.vectors, &refs)
         .map_err(storage::bad_request)?;
     let mut independently_verified = BTreeMap::<u64, BTreeMap<usize, Vec<f32>>>::new();
-    let mut cached_inputs = Vec::<(u64, usize, String, u64, [u32; 4])>::new();
+    let mut requests = Vec::new();
     let mut source_for_sampling = None;
     let independent_scope = native_reid_cache::CacheScope {
         project_id: req.project_id.clone(),
@@ -745,7 +737,6 @@ pub(super) async fn compare_with_crops(
         replay_sha256: snap.ctx.source_sha.clone(),
         model_fingerprint: snap.model.clone(),
     };
-    let mut shared_inputs = Vec::new();
     if first_pass.as_object().is_some_and(|rows| !rows.is_empty()) {
         let plan = preparation::plan_for(&state, &req.project_id, &req.video)?;
         let source = plan
@@ -776,44 +767,31 @@ pub(super) async fn compare_with_crops(
                     let Ok(crop) = crop_box(sample.bbox, video.width, video.height) else {
                         continue;
                     };
-                    let input = shared.and_then(|buffer| {
-                        buffer.get(
-                            source,
-                            source_stamp,
-                            snap.ctx.analysis_offset_sec,
-                            sample.frame,
-                            crop,
-                        )
-                    });
-                    let policy = if input.is_some() {
-                        "shared_rgb_bilinear_v1"
-                    } else {
-                        "seek_ffmpeg_v1"
-                    };
-                    let key = native_reid_cache::independent_key(
+                    let keys = native_reid_cache::IndependentCropKeys::new(
                         &independent_scope,
                         source,
                         source_stamp,
                         snap.ctx.analysis_offset_sec,
                         sample.frame,
                         crop,
-                        policy,
                     );
-                    if let Some(vector) = cache.get(&key) {
+                    if let Some((_, vector)) = keys.cached(&cache) {
                         independently_verified
                             .entry(id)
                             .or_default()
                             .insert(index, vector.clone());
-                    } else if let Some(input) = input {
-                        shared_inputs.push((id, index, key, input));
                     } else {
-                        cached_inputs.push((id, index, key, sample.frame, crop));
+                        requests.push(super::embedding_jobs::CropRequest {
+                            tag: (id, index, keys),
+                            frame: sample.frame,
+                            crop,
+                        });
                     }
                 }
             }
         }
 
-        if !cached_inputs.is_empty() || !shared_inputs.is_empty() {
+        if !requests.is_empty() {
             let root = state.data_root.clone();
             let scope = independent_scope.clone();
             let disk_cache = tokio::task::spawn_blocking(move || {
@@ -828,25 +806,14 @@ pub(super) async fn compare_with_crops(
             if cache.len().saturating_add(disk_cache.len()) > 8192 {
                 cache.clear();
             }
-            cached_inputs.retain(|(id, index, key, _, _)| {
-                if let Some(vector) = disk_cache.get(key) {
+            requests.retain(|request| {
+                let (id, index, keys) = &request.tag;
+                if let Some((key, vector)) = keys.cached(&disk_cache) {
                     independently_verified
                         .entry(*id)
                         .or_default()
                         .insert(*index, vector.clone());
-                    cache.insert(key.clone(), vector.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            shared_inputs.retain(|(id, index, key, _)| {
-                if let Some(vector) = disk_cache.get(key) {
-                    independently_verified
-                        .entry(*id)
-                        .or_default()
-                        .insert(*index, vector.clone());
-                    cache.insert(key.clone(), vector.clone());
+                    cache.insert(key.to_owned(), vector.clone());
                     false
                 } else {
                     true
@@ -856,39 +823,26 @@ pub(super) async fn compare_with_crops(
         source_for_sampling = Some((source.to_path_buf(), source_stamp));
     }
     if let Some((source, source_stamp)) = source_for_sampling {
-        let mut set = tokio::task::JoinSet::new();
-        let mut decoded = shared_inputs;
-        let total = cached_inputs.len();
-        let mut processed = 0;
+        let total = requests.len();
         progress.update("sample_crops", Some((0, total)));
-        for (id, index, key, frame, crop) in cached_inputs {
-            let path = source.clone();
-            let analysis_offset = snap.ctx.analysis_offset_sec;
-            set.spawn(async move {
-                (
-                    id,
-                    index,
-                    key,
-                    super::embedding_jobs::decode_track_crop(&path, frame, crop, analysis_offset)
-                        .await
-                        .ok(),
-                )
-            });
-            if set.len() >= 4 {
-                if let Some(Ok((id, index, key, Some(input)))) = set.join_next().await {
-                    decoded.push((id, index, key, input));
-                }
-                processed += 1;
-                progress.update("sample_crops", Some((processed, total)));
-            }
-        }
-        while let Some(result) = set.join_next().await {
-            if let Ok((id, index, key, Some(input))) = result {
-                decoded.push((id, index, key, input));
-            }
-            processed += 1;
-            progress.update("sample_crops", Some((processed, total)));
-        }
+        let prepared = super::embedding_jobs::prepare_track_crops(
+            &source,
+            source_stamp,
+            snap.ctx.analysis_offset_sec,
+            shared,
+            requests,
+            |processed| progress.update("sample_crops", Some((processed, total))),
+        )
+        .await?;
+        let decoded = prepared
+            .into_iter()
+            .filter_map(|row| {
+                let (id, index, keys) = row.tag;
+                row.input
+                    .ok()
+                    .map(|input| (id, index, keys.into_key(input.shared_rgb), input.chw))
+            })
+            .collect::<Vec<_>>();
         if !decoded.is_empty() {
             progress.update("sample_features", None);
             let repo = state.repository_root.clone();

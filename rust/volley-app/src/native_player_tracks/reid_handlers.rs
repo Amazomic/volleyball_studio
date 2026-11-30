@@ -801,8 +801,13 @@ pub(crate) async fn reid_review_with_crops(
         return Ok(Json(result));
     }
     if req.action == "refresh_matches" {
-        let comparison =
-            super::photo_comparison::compare(state.clone(), headers, req.clone()).await?;
+        let comparison = super::photo_comparison::compare_with_crops(
+            state.clone(),
+            headers,
+            req.clone(),
+            shared,
+        )
+        .await?;
         let result = tokio::task::spawn_blocking(move || {
             save_photo_match_suggestions(&state, &req, &comparison)
         })
@@ -812,7 +817,7 @@ pub(crate) async fn reid_review_with_crops(
     }
     if req.action == "compare_photos" {
         return Ok(Json(
-            super::photo_comparison::compare(state, headers, req).await?,
+            super::photo_comparison::compare_with_crops(state, headers, req, shared).await?,
         ));
     }
     if !matches!(req.action.as_str(), "read" | "merge" | "split")
