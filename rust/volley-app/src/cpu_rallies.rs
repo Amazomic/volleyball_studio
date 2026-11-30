@@ -203,6 +203,7 @@ fn next_contact(reader: &mut BoundedReader) -> Result<Option<MotionContact>, Str
 #[derive(Default)]
 struct OutputCounters {
     proposals: u64,
+    scored_points: u64,
     ingested_touch_candidates: u64,
 }
 #[expect(clippy::too_many_arguments)]
@@ -265,6 +266,12 @@ fn write_proposal(
         .map_err(|e| format!("Write rally candidate: {e}"))?;
     out_hash.update(&data);
     counters.proposals += 1;
+    if matches!(
+        value["metadata"]["winning_team"].as_str(),
+        Some("team_1" | "team_2")
+    ) {
+        counters.scored_points += 1;
+    }
     Ok(())
 }
 
@@ -1140,7 +1147,7 @@ fn record_preliminary_scope(manifest: &mut Value, contacts: &Value, applied: boo
 }
 
 pub(crate) fn process(state: &AppState, request: &RallyRequest) -> Result<Value, ApiError> {
-    process_inner(state, request, None, None, false, &mut || Ok(()))
+    process_inner(state, request, None, None, false, &mut |_| Ok(()))
 }
 
 pub(crate) fn score_then_publish_primary(
@@ -1148,7 +1155,7 @@ pub(crate) fn score_then_publish_primary(
     request: &RallyRequest,
     cancel: &AtomicBool,
     stabilized: &crate::cpu_touches::StabilizedReplay,
-    before_publish: &mut impl FnMut() -> Result<(), String>,
+    before_publish: &mut impl FnMut(u64) -> Result<(), String>,
 ) -> Result<Value, ApiError> {
     process_inner(
         state,
@@ -1166,7 +1173,7 @@ fn process_inner(
     cancel: Option<&AtomicBool>,
     stabilized: Option<&crate::cpu_touches::StabilizedReplay>,
     primary_only: bool,
-    before_publish: &mut impl FnMut() -> Result<(), String>,
+    before_publish: &mut impl FnMut(u64) -> Result<(), String>,
 ) -> Result<Value, ApiError> {
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
         return Err(storage::conflict("cancelled"));
@@ -1553,7 +1560,7 @@ fn process_inner(
         } else {
             None
         };
-        before_publish()?;
+        before_publish(output.scored_points)?;
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());
         }
@@ -1601,6 +1608,7 @@ fn process_inner(
             "physical_touch_ball_gate":"same_frame_selected_ball",
             "unknown_player_contacts_allowed":true,
             "rally_candidates":output.proposals,
+            "rally_score_count":output.scored_points,
             "diagnostics":stats,
             "file":OUTPUT_FILE,
             "sha256":output_sha,
@@ -1723,14 +1731,19 @@ mod tests {
         bytes.push(b'\n');
         fs::write(&touches, &bytes).unwrap();
         let touch_sha = format!("{:x}", Sha256::digest(&bytes));
-        let rosters = [vec![1, 2, 3, 7], vec![10, 11, 12, 13, 14, 15]];
+        let rosters = [
+            vec![1, 2, 3, 7],
+            vec![10, 11, 12, 13, 14, 15],
+            vec![1, 2, 3, 7],
+        ];
         let surface = parse_ground_contacts(
             &json!({"ground_contacts":[
                 {"frame":54,"position":[0.3,0.6],"landing":"line_uncertain"},
-                {"frame":72,"position":[0.2,0.7],"landing":"out"}
+                {"frame":72,"position":[0.2,0.7],"landing":"out"},
+                {"frame":85,"position":[0.4,0.7],"landing":"near_half"}
             ],"net_contacts":[{"frame":20,"position":[0.5,0.4]},{"frame":53,"position":[0.5,0.4]}]}),
-            &json!({"ground_contact_count":2,"net_contact_count":2,"ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION}),
-            &[(12,33),(50,78)],
+            &json!({"ground_contact_count":3,"net_contact_count":2,"ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION}),
+            &[(12,33),(50,78),(80,88)],
         ).unwrap();
         let (sha, stats, output_counts) = publish_primary_from_touches(
             &touches,
@@ -1739,7 +1752,7 @@ mod tests {
             90,
             640,
             360,
-            &[(12, 33), (50, 78)],
+            &[(12, 33), (50, 78), (80, 88)],
             RallySettings::default(),
             &output,
             "replay-primary",
@@ -1755,14 +1768,16 @@ mod tests {
         .unwrap();
         let saved = fs::read(&output).unwrap();
         assert_eq!(sha, format!("{:x}", Sha256::digest(&saved)));
-        assert_eq!(stats.accepted_proposals, 2);
+        assert_eq!(stats.accepted_proposals, 3);
         assert_eq!(output_counts.ingested_touch_candidates, 1);
+        assert_eq!(output_counts.scored_points, 1);
         let rows: Vec<Value> = saved
             .split(|byte| *byte == b'\n')
             .filter(|bytes| !bytes.is_empty())
             .map(|bytes| serde_json::from_slice(bytes).unwrap())
             .collect();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["metadata"]["winning_team"], "team_2");
         assert_eq!(rows[0]["detected_start_frame"], 12);
         assert_eq!(rows[0]["detected_end_frame"], 33);
         assert_eq!(rows[0]["provisional_track_ids"], json!([1, 2, 3, 7]));
@@ -1825,7 +1840,7 @@ mod tests {
             &root.join("outside.jsonl"),
             "replay-primary",
             "touch-primary",
-            &rosters[1..],
+            &rosters[1..2],
             None,
             0.0,
             &std::collections::VecDeque::new(),

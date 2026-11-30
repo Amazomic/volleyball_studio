@@ -572,6 +572,13 @@
         " · "+completed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU"):"";
       return name+count;
     }
+    if(id==="rally_score"){
+      const count=run?.project_queue?.rally_score_count??run?.rally_score_count;
+      if(!Number.isSafeInteger(count)||count<0)return "—";
+      const noun=count%10===1&&count%100!==11?"очко":
+        count%10>=2&&count%10<=4&&(count%100<12||count%100>14)?"очка":"очков";
+      return count.toLocaleString("ru-RU")+" "+noun;
+    }
     if(id==="touch_detector"){
       const count=run?.project_queue?.touch_detector_count??run?.touch_detector_count;
       if(!Number.isSafeInteger(count)||count<0)return "—";
@@ -788,6 +795,17 @@
       link.addEventListener("click",()=>openGraphSettings("ball_stabilizer"));
       related.append(title,link);
       body.append(related);
+    }
+    if(id==="rally_score"){
+      const rules=make("ol","analysis-score-rules");
+      for(const rule of [
+        "Мяч упал внутри площадки: очко команде на противоположной половине.",
+        "Мяч ушёл в аут или розыгрыш закончился без события пола: очко сопернику команды последнего атрибутированного касания. Излом без Track ID не считается касанием игрока.",
+        "Мяч после удара попал в сетку и опустился под ней до пола без нового касания: очко сопернику атакующей команды, если траектория подтверждает неудачный перелёт.",
+        "Неоднозначная сторона падения уточняется по геометрии площадки и наблюдаемой рамке мяча. Если победитель не определён, очко не начисляется.",
+        "Один розыгрыш — не более одного очка. Итоговый счётчик учитывает только розыгрыши с определённой командой-победителем."
+      ])rules.append(make("li","",rule));
+      body.append(rules);
     }
     if(!body.children.length)body.append(make("p","panel-note","Дополнительных параметров нет."));
     const panel=$("analysis-flow-dialog").querySelector(".analysis-flow-dialog-panel");
@@ -1075,14 +1093,14 @@
       if(heading.textContent!==label)heading.textContent=label;
       const stats=node.nextElementSibling;
       if(stats?.classList.contains("analysis-flow-node-stats")){
-        const statusText=(id==="touch_detector"||id==="touches")?stageResultText(id,entry,run,Date.now(),done||reused,running):
+        const statusText=(id==="touch_detector"||id==="touches"||id==="rally_score")?stageResultText(id,entry,run,Date.now(),done||reused,running):
           inputFrames?stageResultText(id,{...(focused?entry:null),...inputFrames},run,Date.now(),false,true):
           running&&!focused&&!parallelReid?
           window.VolleyballUi.translate("Выполняется")+(otherVideos.length?" · "+otherVideos.join(", "):""):
           reused&&id!=="pose"?window.VolleyballUi.translate("Из кэша"):
           node.classList.contains("is-skipped")?window.VolleyballUi.translate("Пропущено"):
           stageResultText(id,entry,run,Date.now(),done||reused,running);
-        stats.textContent=id!=="touch_detector"&&id!=="touches"&&running&&pct!==null?Math.round(pct)+"% · "+statusText:statusText;
+        stats.textContent=id!=="touch_detector"&&id!=="touches"&&id!=="rally_score"&&running&&pct!==null?Math.round(pct)+"% · "+statusText:statusText;
         const sharedPose=id==="pose"&&!entry&&
           (run?.shared_pose?.source_stage_id==="players"||
             /RF-DETR.*RTMPose/.test(String(seen.get("players")?.name||"")));
