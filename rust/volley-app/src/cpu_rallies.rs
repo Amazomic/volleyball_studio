@@ -2479,7 +2479,7 @@ mod tests {
     }
     #[test]
     fn rescoring_requires_no_gpu_and_single_contact_is_not_a_rally() {
-        let (frames, touches, fh, th) = fixture(140, None, &[35]);
+        let (frames, touches, fh, th) = fixture(140, None, &[55]);
         let (_summary, rows) = verify(
             &frames,
             &touches,

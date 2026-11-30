@@ -32,7 +32,7 @@ impl Default for RallySettings {
             min_ball_samples: 12,
             min_ball_coverage: 0.25,
             min_touch_candidates: 2,
-            max_without_touch_frames: 120,
+            max_without_touch_frames: 90,
             suggested_context_frames: 45,
         }
     }
@@ -840,7 +840,7 @@ mod tests {
                     b(440.0)
                 }
             },
-            &[20, 85],
+            &[20, 105],
             RallySettings::default(),
         );
         assert_eq!(r.len(), 1);
@@ -934,11 +934,11 @@ mod tests {
     }
 
     #[test]
-    fn exactly_four_seconds_between_touches_does_not_split_rally() {
+    fn exactly_three_seconds_between_touches_does_not_split_rally() {
         let (rallies, totals) = run(
             150,
             |i| b(100.0 + (i % 75) as f64 * 2.0),
-            &[5, 125],
+            &[5, 95],
             RallySettings::default(),
         );
         assert_eq!(rallies.len(), 1);

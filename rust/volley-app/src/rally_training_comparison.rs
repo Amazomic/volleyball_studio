@@ -770,13 +770,13 @@ mod tests {
             suggested_context_frames: 0,
             ..RallySettings::default()
         };
+        assert_eq!(settings.max_without_touch_frames, 90);
+        assert!(preliminary_rally_intervals(&impacts, 500, settings).is_empty());
+        settings.max_without_touch_frames = 120;
         assert_eq!(
             preliminary_rally_intervals(&impacts, 500, settings).len(),
             1
         );
-        settings.max_without_touch_frames = 90;
-        assert!(preliminary_rally_intervals(&impacts, 500, settings).is_empty());
-        settings.max_without_touch_frames = 120;
         settings.min_touch_candidates = 4;
         assert!(preliminary_rally_intervals(&impacts, 500, settings).is_empty());
     }

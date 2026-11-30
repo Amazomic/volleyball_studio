@@ -142,7 +142,7 @@ impl From<BallStabilizerSettingsInput> for BallStabilizerSettings {
 impl Default for BallStabilizerSettings {
     fn default() -> Self {
         Self {
-            max_gap_frames: 12,
+            max_gap_frames: 15,
             max_step_fraction: 0.12,
         }
     }
@@ -176,7 +176,7 @@ pub struct StabilizedBallMotion {
     pub observed_frames: usize,
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v19";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v20";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -1263,6 +1263,7 @@ pub fn stabilize_ball_motion(
         &mut interpolated,
         settings,
     );
+    fill_remaining_short_motion_gaps(&mut points, &mut interpolated, settings);
     rejected_frames.retain(|frame| restored.binary_search(frame).is_err());
     let observed_frames = confidence_frames - rejected_frames.len();
     Ok(StabilizedBallMotion {
@@ -1272,6 +1273,95 @@ pub fn stabilize_ball_motion(
         confidence_frames,
         observed_frames,
     })
+}
+
+fn fill_remaining_short_motion_gaps(
+    points: &mut [Option<[f64; 2]>],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) {
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let norm = |v: [f64; 2]| v[0].hypot(v[1]);
+    let lerp =
+        |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let mut previous = None;
+    for right in 0..points.len() {
+        let Some(end) = points[right] else { continue };
+        let left = previous.replace(right);
+        let Some(left) = left else { continue };
+        let missing = right - left - 1;
+        if !(1..=settings.max_gap_frames.min(15)).contains(&missing)
+            || synthetic[left]
+            || synthetic[right]
+        {
+            continue;
+        }
+        let Some(begin) = points[left] else { continue };
+        let duration = (right - left) as f64;
+        let delta = sub(end, begin);
+        if norm(delta) > max_step * duration {
+            continue;
+        }
+        let incoming = (left.saturating_sub(3)..left).rev().find_map(|i| {
+            (!synthetic[i]).then_some(points[i]).flatten().map(|p| {
+                let t = (left - i) as f64;
+                [(begin[0] - p[0]) / t, (begin[1] - p[1]) / t]
+            })
+        });
+        let outgoing = (right + 1..(right + 4).min(points.len())).find_map(|i| {
+            (!synthetic[i]).then_some(points[i]).flatten().map(|p| {
+                let t = (i - right) as f64;
+                [(p[0] - end[0]) / t, (p[1] - end[1]) / t]
+            })
+        });
+        if norm(delta) < 0.008
+            && incoming.is_none_or(|v| norm(v) < 0.003)
+            && outgoing.is_none_or(|v| norm(v) < 0.003)
+        {
+            continue;
+        }
+        let joint = incoming.zip(outgoing).and_then(|(a, b)| {
+            if norm(a) > max_step || norm(b) > max_step || norm(sub(a, b)) < 0.008 {
+                return None;
+            }
+            (1..=missing)
+                .filter_map(|offset| {
+                    let t = offset as f64;
+                    let p = [begin[0] + a[0] * t, begin[1] + a[1] * t];
+                    let q = [
+                        end[0] - b[0] * (duration - t),
+                        end[1] - b[1] * (duration - t),
+                    ];
+                    let joint = lerp(p, q, 0.5);
+                    let error = norm(sub(p, q));
+                    (valid_point(joint)
+                        && error <= 0.06
+                        && norm(sub(joint, begin)) <= max_step * t
+                        && norm(sub(end, joint)) <= max_step * (duration - t))
+                        .then_some((error, offset, joint))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        });
+        let chord = [delta[0] / duration, delta[1] / duration];
+        if joint.is_none()
+            && incoming
+                .into_iter()
+                .chain(outgoing)
+                .any(|velocity| norm(sub(velocity, chord)) > (norm(chord) * 0.45).max(0.012))
+        {
+            continue;
+        }
+        for offset in 1..=missing {
+            let point = match joint {
+                Some((_, at, p)) if offset <= at => lerp(begin, p, offset as f64 / at as f64),
+                Some((_, at, p)) => lerp(p, end, (offset - at) as f64 / (right - left - at) as f64),
+                None => lerp(begin, end, offset as f64 / duration),
+            };
+            points[left + offset] = Some(point);
+            synthetic[left + offset] = true;
+        }
+    }
 }
 
 pub fn interpolate_short_gaps(points: &mut [Option<[f64; 2]>]) -> Vec<bool> {
@@ -1360,7 +1450,7 @@ fn reconstruct_occluded_rebound(
     weak_island: bool,
 ) -> Option<Vec<[f64; 2]>> {
     let missing = right.checked_sub(left + 1)?;
-    if !(1..=12.min(max_missing_frames)).contains(&missing)
+    if !(1..=15.min(max_missing_frames)).contains(&missing)
         || left < 2
         || right + 2 >= points.len()
         || synthetic[left - 1]
@@ -2817,6 +2907,33 @@ mod tests {
         assert!(smooth.points[429].unwrap()[1] > smooth.points[428].unwrap()[1]);
     }
     #[test]
+    fn half_second_gap_at_hit_reconstructs_both_flights() {
+        let samples = (0..60)
+            .filter(|f| !(20..35).contains(f))
+            .map(|frame| {
+                let t = frame as f64 - 27.0;
+                let point = if t <= 0.0 {
+                    [0.55 + 0.009 * t, 0.6 + 0.012 * t]
+                } else {
+                    [0.55 + 0.014 * t, 0.6 - 0.008 * t]
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence: 0.9,
+                }
+            })
+            .collect::<Vec<_>>();
+        let result =
+            stabilize_ball_motion(&samples, 60, BallStabilizerSettings::default()).unwrap();
+        assert!(result.interpolated[20..35].iter().all(|&v| v));
+        assert!(result.points[20..35].iter().all(Option::is_some));
+        assert!(result.points[27].unwrap()[1] > 0.57);
+        assert_eq!(result.points[19], Some(samples[19].point));
+        assert_eq!(result.points[35], Some(samples[20].point));
+    }
+
+    #[test]
     fn ball_stabilizer_keeps_real_turns_and_refuses_long_gaps() {
         let mut samples = Vec::new();
         for frame in (0..=80).filter(|f| !(30..=55).contains(f)) {
@@ -2983,7 +3100,13 @@ mod tests {
             r#"{"min_confidence":0.70,"max_gap_frames":12,"max_step_fraction":0.12}"#,
         )
         .unwrap();
-        assert_eq!(settings, BallStabilizerSettings::default());
+        assert_eq!(
+            settings,
+            BallStabilizerSettings {
+                max_gap_frames: 12,
+                ..BallStabilizerSettings::default()
+            }
+        );
         assert!(!serde_json::to_string(&settings)
             .unwrap()
             .contains("min_confidence"));

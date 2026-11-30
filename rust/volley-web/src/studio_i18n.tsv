@@ -424,7 +424,7 @@ VBallNet + RTMPose: контакты и изломы ±0,1 с	VBallNet + RTMPose
 Мин. поворот мяча при пропуске VBallNet, градусы	Minimum ball turn across VBallNet gaps, degrees
 Окно объединения изломов, кадров	Trajectory change merge window, frames
 Технические пороги	Technical thresholds
-Максимум без нового касания другого игрока, кадров	Maximum gap without another player's contact, frames
+Максимум между касаниями, кадров	Maximum gap between touches, frames
 Журнал выполнения ·	Execution log ·
 Фактические вызовы Rust и аргументы отдельно от внешних процессов (FFmpeg).	Actual Rust calls and arguments, separate from external processes (FFmpeg).
 История	History
