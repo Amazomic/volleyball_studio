@@ -19,9 +19,9 @@ pub(crate) fn quick_rally_analysis(
     evidence: &crate::inference_fusion::VerifiedBallSamples,
 ) -> Result<QuickRallyAnalysis, String> {
     let settings = volley_core::ball_interpolation::BallStabilizerSettings::default();
-    let trajectory = RallyMask::stabilize(&evidence.samples, evidence.frames, settings)?;
-    let detection = RallyMask::detect_with_touch_progress(
-        &trajectory,
+    let mut trajectory = RallyMask::stabilize(&evidence.samples, evidence.frames, settings)?;
+    let detection = RallyMask::detect_continuous_with_touch_progress(
+        &mut trajectory,
         PrimaryRallySettings::default(),
         settings,
         None,
@@ -562,13 +562,11 @@ pub(crate) fn run_joint_pair(
                 .ok_or("Invalid Ground Detector dimensions")
         };
         let dimensions = (dimension("width")?, dimension("height")?);
-        let trajectory = RallyMask::stabilize(
+        let mut trajectory = RallyMask::stabilize(
             ball_writer.ball_samples.as_deref().unwrap_or(&[]),
             ball_scan.decode.decoded_frames,
             stabilizer_settings,
         )?;
-        let trajectory_sha =
-            crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
         report(
             0.3999995,
             ball_scan.decode.decoded_frames,
@@ -579,8 +577,8 @@ pub(crate) fn run_joint_pair(
             mut mask,
             contacts,
             impacts,
-        } = RallyMask::detect_with_touch_progress(
-            &trajectory,
+        } = RallyMask::detect_continuous_with_touch_progress(
+            &mut trajectory,
             rally_settings,
             stabilizer_settings,
             court.as_ref().and_then(|c| c.transform.as_ref()),
@@ -588,6 +586,8 @@ pub(crate) fn run_joint_pair(
             cancelled,
             |count| report(0.3999995, 0, 0, Some(JointProgressData::TouchCount(count))),
         )?;
+        let trajectory_sha =
+            crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
         let ground_summary = crate::cpu_touches::ground_stage::publish(
             &ball.folder,
             &contacts,

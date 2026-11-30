@@ -611,8 +611,9 @@
     if(id==="ball_stabilizer"&&entry&&run?.ball_stabilizer){
       const stats=run.ball_stabilizer;
       result="−"+stats.rejected_frames+" / +"+stats.interpolated_frames+" точек";
-      const gaps=run?.gpu_rally_mask?.ball_stabilizer?.continuity?.short_internal_gap_count;
-      if(Number.isSafeInteger(gaps)&&gaps>=0)result+=" · коротких пропусков: "+gaps;
+      const continuity=stats.continuity??run?.gpu_rally_mask?.ball_stabilizer?.continuity;
+      const gaps=continuity?.internal_gap_count;
+      if(Number.isSafeInteger(gaps)&&gaps>=0)result+=" · разрывов: "+gaps;
     }else if(id==="rallies"&&entry&&Number.isSafeInteger(run?.gpu_rally_count??run?.gpu_rally_mask?.merged?.length)){
       const count=run.gpu_rally_count??run.gpu_rally_mask.merged.length;
       const noun=count%10===1&&count%100!==11?"розыгрыш":

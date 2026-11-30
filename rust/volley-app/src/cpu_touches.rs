@@ -342,6 +342,7 @@ pub(crate) struct StabilizedReplay {
     pub frames: u64,
     pub project_root: PathBuf,
     pub replay_id: String,
+    pub continuity: Option<volley_core::ball_interpolation::RallyContinuityStats>,
 }
 
 impl StabilizedReplay {
@@ -359,7 +360,8 @@ impl StabilizedReplay {
             "confidence_frames":self.motion.confidence_frames,
             "observed_frames":self.motion.observed_frames,
             "rejected_frames":self.motion.rejected_frames.len(),
-            "interpolated_frames":self.motion.interpolated.iter().filter(|&&v| v).count()
+            "interpolated_frames":self.motion.interpolated.iter().filter(|&&v| v).count(),
+            "continuity":self.continuity
         })
     }
 }
@@ -409,6 +411,7 @@ pub(crate) fn verified_ball_trajectory(
                 | "ball_stabilizer_v20"
                 | "ball_stabilizer_v21"
                 | "ball_stabilizer_v22"
+                | "ball_stabilizer_v23"
         )
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
@@ -711,17 +714,10 @@ fn persist_stabilized_replay(
     }
 }
 
-fn load_primary_ball_trajectory(
+fn verified_primary_ball_mask(
     project: &Path,
     replay: &Value,
-    frames: u64,
-) -> Result<
-    Option<(
-        volley_core::ball_interpolation::StabilizedBallMotion,
-        volley_core::ball_interpolation::BallStabilizerSettings,
-    )>,
-    String,
-> {
+) -> Result<Option<(PathBuf, Value)>, String> {
     let Some(job) = replay["player_frame_scope_ball_job_id"].as_str() else {
         return Ok(None);
     };
@@ -735,12 +731,29 @@ fn load_primary_ball_trajectory(
         return Err("Primary rally mask changed before Ball Stabilizer reuse".into());
     }
     let evidence: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if evidence["ball_job_id"] != job {
+        return Err("Incompatible primary Ball Stabilizer artifact".into());
+    }
+    Ok(Some((folder, evidence)))
+}
+
+fn load_primary_ball_trajectory(
+    project: &Path,
+    replay: &Value,
+    frames: u64,
+) -> Result<
+    Option<(
+        volley_core::ball_interpolation::StabilizedBallMotion,
+        volley_core::ball_interpolation::BallStabilizerSettings,
+    )>,
+    String,
+> {
+    let Some((folder, evidence)) = verified_primary_ball_mask(project, replay)? else {
+        return Ok(None);
+    };
     let source = &evidence["mask"]["ball_stabilizer"];
     if source.is_null() {
         return Ok(None);
-    }
-    if evidence["ball_job_id"] != job {
-        return Err("Incompatible primary Ball Stabilizer artifact".into());
     }
     if source["algorithm"] != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION {
         if matches!(
@@ -766,6 +779,8 @@ fn load_primary_ball_trajectory(
                     | "ball_stabilizer_v18"
                     | "ball_stabilizer_v19"
                     | "ball_stabilizer_v20"
+                    | "ball_stabilizer_v21"
+                    | "ball_stabilizer_v22"
             )
         ) {
             return Ok(None);
@@ -868,13 +883,39 @@ pub(crate) fn stabilize_primary_replay(
         return Err("Incompatible CPU replay for Ball Stabilizer".into());
     }
     let path = safe_file(&replay, "tracked_frames.jsonl", MAX_INPUT_BYTES)?;
+    let scope = verified_primary_ball_mask(&project, &manifest)?
+        .and_then(|(_, evidence)| {
+            evidence["mask"].get("merged").map(|intervals| {
+                let mask = &evidence["mask"];
+                let source_frames = mask["source_frame_count"]
+                    .as_u64()
+                    .ok_or("Missing primary rally frame count")?;
+                let intervals: Vec<(u64, u64)> = serde_json::from_value(intervals.clone())
+                    .map_err(|_| "Invalid primary rally continuity intervals")?;
+                let intervals = align_primary_intervals(&intervals, source_frames, frames)?;
+                let timeout = mask["max_without_touch_frames"].as_u64().unwrap_or(
+                    volley_core::rally_reconstruction::RallySettings::default()
+                        .max_without_touch_frames,
+                );
+                Ok::<_, String>((intervals, timeout))
+            })
+        })
+        .transpose()?;
     let (computed, settings) = match load_primary_ball_trajectory(&project, &manifest, frames)? {
         Some((motion, primary_settings)) => (motion, primary_settings),
-        None => (
-            stabilize_replay_rows(&path, &sha, frames, settings, cancel, &mut progress)?,
-            settings,
-        ),
+        None => {
+            let mut motion =
+                stabilize_replay_rows(&path, &sha, frames, settings, cancel, &mut progress)?;
+            if let Some((intervals, timeout)) = &scope {
+                motion.complete_rally_gaps(intervals, settings, *timeout)?;
+            }
+            (motion, settings)
+        }
     };
+    let continuity = scope
+        .as_ref()
+        .map(|(intervals, _)| computed.rally_continuity(intervals, settings))
+        .transpose()?;
     let (artifact_id, trajectory_sha256) = persist_stabilized_replay(
         &project,
         (project_id, video, replay_id),
@@ -903,6 +944,7 @@ pub(crate) fn stabilize_primary_replay(
         frames,
         project_root: project,
         replay_id: replay_id.to_owned(),
+        continuity,
     })
 }
 
@@ -1058,6 +1100,8 @@ mod ball_stabilizer_postprocessing_tests {
             "ball_stabilizer_v18",
             "ball_stabilizer_v19",
             "ball_stabilizer_v20",
+            "ball_stabilizer_v21",
+            "ball_stabilizer_v22",
         ] {
             let evidence = serde_json::to_vec(&json!({
                 "ball_job_id":job,
@@ -4512,6 +4556,7 @@ fn process_with_ball_scope_and_rally_settings_report(
                 frames,
                 project_root: project_dir.clone(),
                 replay_id: req.replay_id.clone(),
+                continuity: stabilized.continuity,
             }
         };
         if let Some(stage) = ground {

@@ -189,6 +189,117 @@ pub struct RallyContinuityStats {
 }
 
 impl StabilizedBallMotion {
+    pub fn complete_rally_gaps(
+        &mut self,
+        intervals: &[(u64, u64)],
+        settings: BallStabilizerSettings,
+        rally_gap_frames: u64,
+    ) -> Result<usize, &'static str> {
+        self.rally_continuity(intervals, settings)?;
+        let gap_limit = usize::try_from(rally_gap_frames)
+            .ok()
+            .filter(|&n| (settings.max_gap_frames..=900).contains(&n))
+            .ok_or("Invalid rally gap limit")?;
+        let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+        let mut completed = 0;
+        for &(start, end) in intervals {
+            let start = start as usize;
+            let end = end as usize;
+            let mut left_observed = None;
+            for right in start..=end {
+                if self.points[right].is_none() || self.interpolated[right] {
+                    continue;
+                }
+                let left = left_observed.replace(right);
+                let Some(left) = left else { continue };
+                let missing = right - left - 1;
+                if !(1..=gap_limit).contains(&missing) {
+                    continue;
+                }
+                let mut anchor = left;
+                for next in left + 1..=right {
+                    let Some(b) = self.points[next] else { continue };
+                    let a = self.points[anchor].expect("Ball anchor must exist");
+                    let span = next - anchor;
+                    if span > 1
+                        && valid_point(a)
+                        && valid_point(b)
+                        && (b[0] - a[0]).hypot(b[1] - a[1]) <= max_step * span as f64
+                    {
+                        let duration = span as f64;
+                        let delta = [b[0] - a[0], b[1] - a[1]];
+                        let chord = [delta[0] / duration, delta[1] / duration];
+                        let previous = (start.max(anchor.saturating_sub(3))..anchor)
+                            .find(|&i| self.points[i].is_some() && !self.interpolated[i]);
+                        let following = (next + 1..=end.min(next + 3))
+                            .rev()
+                            .find(|&i| self.points[i].is_some() && !self.interpolated[i]);
+                        let fit = previous.zip(following).and_then(|(p, q)| {
+                            let p0 = self.points[p]?;
+                            let p1 = self.points[q]?;
+                            let incoming = [
+                                (a[0] - p0[0]) / (anchor - p) as f64,
+                                (a[1] - p0[1]) / (anchor - p) as f64,
+                            ];
+                            let outgoing = [
+                                (p1[0] - b[0]) / (q - next) as f64,
+                                (p1[1] - b[1]) / (q - next) as f64,
+                            ];
+                            let acc = [
+                                2.0 * (chord[0] - incoming[0]) / duration,
+                                2.0 * (chord[1] - incoming[1]) / duration,
+                            ];
+                            (acc[0].abs() <= MAX_HORIZONTAL_ACCEL
+                                && (-0.0015..=MAX_VERTICAL_ACCEL).contains(&acc[1])
+                                && (outgoing[0] - incoming[0] - acc[0] * duration)
+                                    .hypot(outgoing[1] - incoming[1] - acc[1] * duration)
+                                    <= MAX_ENDPOINT_VELOCITY_MISMATCH
+                                && incoming[0].hypot(incoming[1]) <= max_step
+                                && outgoing[0].hypot(outgoing[1]) <= max_step)
+                                .then_some((incoming, acc))
+                        });
+                        let curve = fit
+                            .map(|(velocity, acc)| {
+                                (1..span)
+                                    .map(|offset| {
+                                        let t = offset as f64;
+                                        [
+                                            a[0] + velocity[0] * t + 0.5 * acc[0] * t * t,
+                                            a[1] + velocity[1] * t + 0.5 * acc[1] * t * t,
+                                        ]
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .filter(|path| {
+                                let step_ok = |a: [f64; 2], b: [f64; 2]| {
+                                    (a[0] - b[0]).hypot(a[1] - b[1]) <= max_step
+                                };
+                                path.iter().copied().all(valid_point)
+                                    && step_ok(a, path[0])
+                                    && step_ok(*path.last().unwrap(), b)
+                                    && path.windows(2).all(|p| step_ok(p[0], p[1]))
+                            });
+                        for i in anchor + 1..next {
+                            let offset = i - anchor;
+                            let t = offset as f64;
+                            self.points[i] = Some(
+                                curve
+                                    .as_ref()
+                                    .map_or([a[0] + chord[0] * t, a[1] + chord[1] * t], |path| {
+                                        path[offset - 1]
+                                    }),
+                            );
+                            self.interpolated[i] = true;
+                            completed += 1;
+                        }
+                    }
+                    anchor = next;
+                }
+            }
+        }
+        Ok(completed)
+    }
+
     pub fn rally_continuity(
         &self,
         intervals: &[(u64, u64)],
@@ -244,7 +355,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v22";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v23";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -3345,6 +3456,133 @@ mod tests {
         assert!(smooth.points[418].unwrap()[1] > smooth.points[419].unwrap()[1]);
         assert!(smooth.points[429].unwrap()[1] > smooth.points[428].unwrap()[1]);
     }
+    #[test]
+    fn one_rally_keeps_a_continuous_ball_without_bridging_between_rallies() {
+        let points = (0..20)
+            .map(|frame| {
+                let t = frame as f64;
+                if (8..11).contains(&frame) {
+                    None
+                } else if frame < 8 {
+                    Some([0.3 + 0.003 * t, 0.6 - 0.001 * t])
+                } else {
+                    Some([0.44 + 0.004 * (t - 11.0), 0.38 - 0.009 * (t - 11.0)])
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut motion = StabilizedBallMotion {
+            points,
+            interpolated: vec![false; 20],
+            rejected_frames: Vec::new(),
+            confidence_frames: 17,
+            observed_frames: 17,
+        };
+        let before = motion.clone();
+        let settings = BallStabilizerSettings::default();
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 7), (11, 19)], settings, 15)
+                .unwrap(),
+            0
+        );
+        assert_eq!(motion.points, before.points);
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 19)], settings, 15)
+                .unwrap(),
+            3
+        );
+        assert!(motion.points.iter().all(Option::is_some));
+        assert!(motion.interpolated[8..11].iter().all(|&v| v));
+        assert_eq!(motion.observed_frames, before.observed_frames);
+        assert_eq!(motion.points[7], before.points[7]);
+        assert_eq!(motion.points[11], before.points[11]);
+    }
+
+    #[test]
+    fn confirmed_rally_can_bridge_long_loss_within_touch_timeout() {
+        let points = (0..100)
+            .map(|i| {
+                if (10..48).contains(&i) {
+                    None
+                } else {
+                    Some([0.3 + i as f64 * 0.002, 0.25])
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut motion = StabilizedBallMotion {
+            points,
+            interpolated: vec![false; 100],
+            rejected_frames: Vec::new(),
+            confidence_frames: 62,
+            observed_frames: 62,
+        };
+        let settings = BallStabilizerSettings::default();
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 99)], settings, 15)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 99)], settings, 90)
+                .unwrap(),
+            38
+        );
+        assert_eq!(
+            motion
+                .rally_continuity(&[(0, 99)], settings)
+                .unwrap()
+                .internal_gap_count,
+            0
+        );
+        assert!(motion.interpolated[10..48].iter().all(|&v| v));
+        assert_eq!(motion.observed_frames, 62);
+        assert!((motion.points[30].unwrap()[0] - 0.36).abs() < 1e-10);
+    }
+
+    #[test]
+    fn rally_completion_respects_observed_anchor_speed_and_gap_limits() {
+        let points = vec![
+            None,
+            Some([0.1, 0.1]),
+            None,
+            Some([0.9, 0.9]),
+            None,
+            None,
+            None,
+            Some([0.8, 0.8]),
+            None,
+            Some([0.7, 0.8]),
+            None,
+        ];
+        let mut motion = StabilizedBallMotion {
+            points,
+            interpolated: vec![false; 11],
+            rejected_frames: Vec::new(),
+            confidence_frames: 4,
+            observed_frames: 4,
+        };
+        let settings = BallStabilizerSettings {
+            max_gap_frames: 2,
+            ..BallStabilizerSettings::default()
+        };
+        assert_eq!(
+            motion.complete_rally_gaps(&[(0, 10)], settings, 2).unwrap(),
+            1
+        );
+        assert!(motion.points[0].is_none());
+        assert!(motion.points[2].is_none());
+        assert!(motion.points[4..7].iter().all(Option::is_none));
+        assert!(motion.interpolated[8]);
+        assert!(motion.points[10].is_none());
+        assert_eq!(
+            motion.complete_rally_gaps(&[(0, 10)], settings, 2).unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn rally_continuity_counts_only_internal_short_gaps_and_keeps_edge_context_separate() {
         let motion = StabilizedBallMotion {

@@ -311,6 +311,45 @@ impl RallyMask {
         )
     }
 
+    pub(super) fn detect_continuous_with_touch_progress(
+        trajectory: &mut StabilizedBallMotion,
+        settings: PrimaryRallySettings,
+        stabilizer_settings: BallStabilizerSettings,
+        court: Option<&CourtTransform>,
+        dimensions: (u32, u32),
+        cancelled: &AtomicBool,
+        mut report_touch_count: impl FnMut(u64) -> Result<(), String>,
+    ) -> Result<RallyDetection, String> {
+        let detect = |motion: &StabilizedBallMotion, report: &mut _| {
+            Self::detect_with_touch_progress(
+                motion,
+                settings,
+                stabilizer_settings,
+                court,
+                dimensions,
+                cancelled,
+                report,
+            )
+        };
+        let mut detection = detect(trajectory, &mut report_touch_count)?;
+        for _ in 0..2 {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            if detection.mask.fallback_reason.is_some()
+                || trajectory.complete_rally_gaps(
+                    &detection.mask.merged,
+                    stabilizer_settings,
+                    settings.max_without_touch_frames,
+                )? == 0
+            {
+                break;
+            }
+            detection = detect(trajectory, &mut report_touch_count)?;
+        }
+        Ok(detection)
+    }
+
     pub(super) fn detect_with_touch_progress(
         trajectory: &StabilizedBallMotion,
         settings: PrimaryRallySettings,
@@ -1213,6 +1252,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mask.merged, vec![(80, 255), (315, 520)]);
+    }
+
+    #[test]
+    fn primary_rally_completion_closes_internal_gaps_but_not_between_rallies() {
+        let mut samples = moving_samples(60, 250);
+        samples.retain(|sample| !(130..155).contains(&sample.frame_index));
+        samples.extend(moving_samples(450, 660));
+        let settings = BallStabilizerSettings::default();
+        let mut trajectory = RallyMask::stabilize(&samples, 900, settings).unwrap();
+        assert!(trajectory.points[130..155].iter().all(Option::is_none));
+        let result = RallyMask::detect_continuous_with_touch_progress(
+            &mut trajectory,
+            PrimaryRallySettings::default(),
+            settings,
+            None,
+            (0, 0),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(result.mask.merged, vec![(60, 250), (450, 660)]);
+        assert_eq!(result.mask.ball_stabilizer.continuity.internal_gap_count, 0);
+        assert!(trajectory.interpolated[130..155].iter().all(|&v| v));
+        assert!(trajectory.points[251..450].iter().all(Option::is_none));
     }
 
     #[test]
