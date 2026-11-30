@@ -111,31 +111,37 @@ pub(crate) fn candidates(
                     .unwrap_or(true)
             })
             .collect::<Vec<_>>();
-        let terminal =
-            volley_core::motion::terminal_ground_contacts(&points, court, width, height, end)
-                .into_iter()
-                .filter(|contact| {
-                    let frame = contact.frame as usize;
-                    let measured = |i: usize| {
-                        motion.points.get(i).is_some_and(Option::is_some)
-                            && !motion.interpolated.get(i).copied().unwrap_or(true)
-                    };
-                    let observed_impact = measured(frame)
-                        && (frame.saturating_sub(4)..frame)
-                            .filter(|&i| measured(i))
-                            .count()
-                            >= 2;
-                    let bracketed_impact = !measured(frame)
-                        && (frame.saturating_sub(5)..frame)
-                            .filter(|&i| measured(i))
-                            .count()
-                            >= 2
-                        && (frame + 1..=frame + 4).filter(|&i| measured(i)).count() >= 2
-                        && (frame.saturating_sub(3)..frame).any(measured)
-                        && (frame + 1..=frame + 3).any(measured);
-                    (observed_impact || bracketed_impact)
-                        && (frame + 1..=frame + 14).filter(|&i| measured(i)).count() >= 2
-                });
+        let terminal = volley_core::motion::terminal_ground_contacts_with_context(
+            &points,
+            court,
+            width,
+            height,
+            end,
+            last.saturating_sub(1) as u64,
+        )
+        .into_iter()
+        .filter(|contact| {
+            let frame = contact.frame as usize;
+            let measured = |i: usize| {
+                motion.points.get(i).is_some_and(Option::is_some)
+                    && !motion.interpolated.get(i).copied().unwrap_or(true)
+            };
+            let observed_impact = measured(frame)
+                && (frame.saturating_sub(4)..frame)
+                    .filter(|&i| measured(i))
+                    .count()
+                    >= 2;
+            let bracketed_impact = !measured(frame)
+                && (frame.saturating_sub(5)..frame)
+                    .filter(|&i| measured(i))
+                    .count()
+                    >= 2
+                && (frame + 1..=frame + 4).filter(|&i| measured(i)).count() >= 2
+                && (frame.saturating_sub(3)..frame).any(measured)
+                && (frame + 1..=frame + 3).any(measured);
+            (observed_impact || bracketed_impact)
+                && (frame + 1..=frame + 14).filter(|&i| measured(i)).count() >= 2
+        });
         for contact in
             volley_core::motion::rolling_ground_contacts(&observed, court, width, height, end)
                 .into_iter()
@@ -162,6 +168,33 @@ pub(crate) fn candidates(
     }
     result.sort_unstable_by_key(|contact| contact.frame);
     Ok(result)
+}
+
+pub(crate) fn net_contact(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    impact: &volley_core::motion::TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+) -> Option<volley_core::motion::NetContact> {
+    let frame = usize::try_from(impact.frame).ok()?;
+    let observed = (frame.saturating_sub(10)
+        ..=frame
+            .saturating_add(10)
+            .min(motion.points.len().checked_sub(1)?))
+        .filter_map(|index| {
+            if motion.interpolated.get(index).copied().unwrap_or(true) {
+                return None;
+            }
+            let [x, y] = motion.points.get(index).copied().flatten()?;
+            Some(volley_core::motion::BallObservation {
+                frame: index as i64,
+                x: x * f64::from(width),
+                y: y * f64::from(height),
+            })
+        })
+        .collect::<Vec<_>>();
+    volley_core::motion::classify_net_deflection(&observed, impact, court, width, height)
 }
 
 pub(crate) fn publish(
@@ -378,6 +411,47 @@ pub(crate) fn prepare_touch_detection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_rally_tail_has_observation_context_after_preliminary_end() {
+        let court =
+            CourtTransform::new([[0.05, 0.99], [0.33, 0.28], [0.62, 0.28], [0.92, 0.99]]).unwrap();
+        let mut points = (0..=15)
+            .map(|frame| {
+                Some([
+                    0.41 + 0.0022 * f64::from(frame),
+                    0.35 + 0.0072 * f64::from(frame),
+                ])
+            })
+            .collect::<Vec<_>>();
+        let peak = points[15].unwrap();
+        for rise in [0.004, 0.020, 0.0245, 0.0245] {
+            points.push(Some([peak[0], peak[1] - rise]));
+        }
+        points.resize(100, None);
+        let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            points,
+            interpolated: vec![false; 100],
+            rejected_frames: vec![],
+            confidence_frames: 20,
+            observed_frames: 20,
+        };
+        let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
+            candidates(
+                motion,
+                &[],
+                &[(0, 19)],
+                Some(&court),
+                3840,
+                2160,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        assert!(run(&motion).iter().any(|c| c.frame == 15));
+        motion.points[20] = Some([peak[0] + 0.01, peak[1] - 0.04]);
+        assert!(run(&motion).is_empty());
+    }
 
     #[test]
     fn stabilized_trajectory_detects_floor_before_player_analysis() {

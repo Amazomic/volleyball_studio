@@ -116,11 +116,13 @@ refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,4);
 
 timeline.data.surface_contact_candidates=[
+  {frame_index:135,surface:"net",outcome:"possible_deflection"},
   {frame_index:140,surface:"floor",outcome:"line_uncertain"},
   {frame_index:145,surface:"floor",outcome:"out"}
 ];
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,6);
+assert.equal(markers.children.length,7);
+assert.ok(markers.children.some(x=>x.title.includes("Касание сетки")));
 assert.ok(markers.children.some(x=>x.title.includes("Граница площадки")));
 assert.ok(markers.children.some(x=>x.title.includes("За пределами площадки")));
 delete timeline.data.surface_contact_candidates;

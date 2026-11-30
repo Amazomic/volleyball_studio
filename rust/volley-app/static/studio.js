@@ -670,6 +670,9 @@
     near_half:"Ближняя половина",far_half:"Дальняя половина"
   }[outcome]||"Зона не определена");
   const floorContacts=data=>(data?.surface_contact_candidates||[]).filter(event=>event.surface==="floor");
+  const surfaceContacts=data=>(data?.surface_contact_candidates||[]).filter(event=>event.surface==="floor"||event.surface==="net");
+  const surfaceContactColor=event=>event.surface==="net"?"#a2a3ff":floorContactColor;
+  const surfaceContactLabel=event=>event.surface==="net"?"≈ Касание сетки":floorContactLabel(event.outcome);
   const validSurfaceContacts=raw=>raw.surface_contact_candidates===undefined||
     (Array.isArray(raw.surface_contact_candidates)&&raw.surface_contact_candidates.every((event,index,all)=>
       Number.isSafeInteger(event.frame_index)&&event.frame_index>=0&&event.frame_index<raw.total_frames&&
@@ -790,19 +793,19 @@
     }
     for(let i=left;i<surface.length&&surface[i].frame_index<=frame+8;i++){
       const event=surface[i];
-      if(event.surface!=="floor"||!Array.isArray(event.position))continue;
+      if(!["floor","net"].includes(event.surface)||!Array.isArray(event.position))continue;
       const [bx,by]=event.position;
       if(bx<0||bx>1||by<0||by>1)continue;
       const px=x+bx*width,py=y+by*height;
       ctx.beginPath();ctx.arc(px,py,10,0,2*Math.PI);
-      ctx.strokeStyle=floorContactColor;ctx.lineWidth=2.5;ctx.stroke();
+      ctx.strokeStyle=surfaceContactColor(event);ctx.lineWidth=2.5;ctx.stroke();
       ctx.font="bold 12px Inter, sans-serif";ctx.textBaseline="bottom";
-      const label=floorContactLabel(event.outcome);
+      const label=surfaceContactLabel(event);
       const tw=ctx.measureText(label).width;
       const tx=Math.max(x+5,Math.min(x+width-tw-9,px+15));
       const ty=Math.max(y+17,Math.min(y+height-5,py-6));
       ctx.fillStyle="rgba(9,20,35,.94)";ctx.fillRect(tx-4,ty-14,tw+8,17);
-      ctx.fillStyle=floorContactColor;ctx.fillText(label,tx,ty);
+      ctx.fillStyle=surfaceContactColor(event);ctx.fillText(label,tx,ty);
     }
   };
   const courtPreview={key:"",data:null,loading:false,failed:false};
@@ -3222,10 +3225,10 @@
         }
       }
       if(!training.active&&overlay.flags.touches){
-        for(const event of floorContacts(data)){
+        for(const event of surfaceContacts(data)){
           const x=Math.floor(((Number(s.analysisOffset)||0)+event.frame_index/fps())/duration*width);
           if(!Number.isFinite(x)||x<0||x>=width)continue;
-          ctx.fillStyle=floorContactColor;
+          ctx.fillStyle=surfaceContactColor(event);
           ctx.fillRect(x,y,Math.max(3,Math.ceil(dpr)),bandHeight);
         }
       }
@@ -4214,7 +4217,7 @@
       const touches=validTimeline&&(typeof training==="undefined"||!training.active)&&
         !overlay.raw&&overlay.flags.touches?data.touch_annotations.filter(event=>
         overlay.actionFlags[cpuTouchKind(event.kind)]):[];
-      const ground=validTimeline&&!overlay.raw&&overlay.flags.touches?floorContacts(data):[];
+      const ground=validTimeline&&!overlay.raw&&overlay.flags.touches?surfaceContacts(data):[];
       wipe(markers);
       if(!validTimeline){
         progress.setAttribute("aria-label","Шкала розыгрыша. Ожидание касаний CPU");
@@ -4238,9 +4241,9 @@
         if(event.frame_index<start||event.frame_index>end)continue;
         const tick=make("span","rally-card-touch-tick");
         tick.style.left=(100*(event.frame_index-start)/duration)+"%";
-        tick.style.backgroundColor=floorContactColor;
-        tick.style.color=floorContactColor;
-        tick.title=formatTime(event.frame_index)+" с · "+floorContactLabel(event.outcome);
+        tick.style.backgroundColor=surfaceContactColor(event);
+        tick.style.color=surfaceContactColor(event);
+        tick.title=formatTime(event.frame_index)+" с · "+surfaceContactLabel(event);
         tick.setAttribute("aria-hidden","true");
         markers.append(tick);
       }
@@ -4300,7 +4303,7 @@
     }):[];
     const touches=data.touch_annotations.filter(event=>
       event.frame_index>=start&&event.frame_index<=end);
-    const ground=floorContacts(data).filter(event=>event.frame_index>=start&&event.frame_index<=end);
+    const ground=surfaceContacts(data).filter(event=>event.frame_index>=start&&event.frame_index<=end);
     const labels={attack:"Атака",block:"Блок",serve:"Подача",
       overhead_pass:"Передача сверху",dig:"Приём снизу"};
     const counts=new Map();
@@ -4315,7 +4318,8 @@
       breakdown.push("Касание ×"+counts.get("unknown_touch"));
     ui.viewDescription.textContent="Фрагмент "+clock(start)+" – "+clock(end)+
       ". Касаний из CPU-постобработки: "+touches.length+
-      ". Касаний пола: "+ground.length+
+      ". Касаний пола: "+ground.filter(event=>event.surface==="floor").length+
+      ". Касаний сетки: "+ground.filter(event=>event.surface==="net").length+
       ". Оценка типов: "+(breakdown.join(" · ")||"нет данных")+
       ". Классификация автоматическая, не подтверждена вручную.";
     for(const serve of serves){
@@ -4337,9 +4341,9 @@
       ui.events.append(pill);
     }
     for(const event of ground){
-      const pill=make("span","event-pill",clock(event.frame_index)+" · "+floorContactLabel(event.outcome));
+      const pill=make("span","event-pill",clock(event.frame_index)+" · "+surfaceContactLabel(event));
       pill.title="Предполагаемый контакт с поверхностью по траектории мяча. Не решение судьи.";
-      pill.style.borderColor=floorContactColor;
+      pill.style.borderColor=surfaceContactColor(event);
       ui.events.append(pill);
     }
   };

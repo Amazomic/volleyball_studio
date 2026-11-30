@@ -49,3 +49,11 @@ timeline.data.touch_annotations=[{kind:"serve",frame_index:200,ball_position_px:
 assert.deepEqual(draw(100),[],"Replacing the saved event array invalidates the old index");
 assert.equal(draw(200).length,1);
 assert.deepEqual(draw(200,record,"other"),[]);
+timeline.data.touch_annotations=[];
+timeline.data.surface_contact_candidates=[
+  {frame_index:100,surface:"net",outcome:"possible_deflection",position:[0.3,0.4]},
+  {frame_index:109,surface:"floor",outcome:"near_half",position:[0.32,0.5]}
+];
+assert.deepEqual(draw(100),["≈ Касание сетки"]);
+assert.deepEqual(draw(109),["Касание пола · Ближняя половина"]);
+assert.deepEqual(draw(105),["≈ Касание сетки","Касание пола · Ближняя половина"]);

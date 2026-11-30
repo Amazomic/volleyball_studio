@@ -760,6 +760,8 @@ fn parse_ground_contacts(
     if data["ground_contacts"].is_null()
         && manifest["ground_contact_count"].is_null()
         && manifest["ground_detector_version"].is_null()
+        && data["net_contacts"].is_null()
+        && manifest["net_contact_count"].is_null()
     {
         return Ok(events);
     }
@@ -809,6 +811,54 @@ fn parse_ground_contacts(
             position: Some(position),
             provisional: true,
         });
+    }
+    if !data["net_contacts"].is_null() || !manifest["net_contact_count"].is_null() {
+        let rows = data["net_contacts"]
+            .as_array()
+            .ok_or("Invalid net contacts")?;
+        if manifest["net_contact_count"].as_u64() != Some(rows.len() as u64)
+            || events.len() + rows.len() > 30_000
+        {
+            return Err("Invalid net contact count".into());
+        }
+        let mut previous = None;
+        for row in rows {
+            let frame = row["frame"].as_u64().ok_or("Invalid net frame")?;
+            let position: [f64; 2] = serde_json::from_value(row["position"].clone())
+                .map_err(|_| "Invalid net position")?;
+            let i = intervals.partition_point(|&(_, end)| end < frame);
+            if previous.is_some_and(|last| last >= frame)
+                || !intervals
+                    .get(i)
+                    .is_some_and(|&(start, end)| (start..=end).contains(&frame))
+                || !position.iter().all(|v| (0.0..=1.0).contains(v))
+            {
+                return Err("Untrusted net contact".into());
+            }
+            previous = Some(frame);
+            counts[i] += 1;
+            if counts[i] > 256 {
+                return Err("Too many surface contacts in a rally".into());
+            }
+            events.push_back(SurfaceEventProposal {
+                frame_index: frame,
+                surface: "net",
+                outcome: "possible_deflection",
+                evidence: "trajectory_deflection_inside_projected_net",
+                position: Some(position),
+                provisional: true,
+            });
+        }
+        events
+            .make_contiguous()
+            .sort_unstable_by_key(|event| event.frame_index);
+        if events
+            .iter()
+            .zip(events.iter().skip(1))
+            .any(|(a, b)| a.frame_index == b.frame_index)
+        {
+            return Err("Conflicting surface contacts".into());
+        }
     }
     Ok(events)
 }
@@ -883,7 +933,7 @@ fn publish_primary_from_touches(
                 .binary_search_by_key(&item.frame_index, |event| event.frame_index)
                 .is_ok()
             {
-                return Err("Ground contact was also published as a player Touch".into());
+                return Err("Surface contact was also published as a player Touch".into());
             }
             first.get_or_insert(item.frame_index);
             last = Some(item.frame_index);
@@ -944,9 +994,28 @@ fn publish_primary_from_touches(
         } else {
             Default::default()
         };
-        let first_floor = surface_events
+        let mut rally_surfaces = surface_events
             .iter()
-            .find(|event| event.surface == "floor" && (start..=end).contains(&event.frame_index));
+            .filter(|event| (start..=end).contains(&event.frame_index))
+            .cloned()
+            .collect::<std::collections::VecDeque<_>>();
+        let mut last_net = None;
+        for event in &mut rally_surfaces {
+            if event.surface == "net" {
+                last_net = Some(event.frame_index);
+            } else if event.surface == "floor" {
+                if last_net.is_some_and(|net_frame| {
+                    event.frame_index.saturating_sub(net_frame) <= 30
+                        && !observed
+                            .iter()
+                            .any(|(frame, _, _)| net_frame < *frame && *frame < event.frame_index)
+                }) {
+                    event.evidence = "trajectory_ground_contact_after_net_v1";
+                }
+                last_net = None;
+            }
+        }
+        let first_floor = rally_surfaces.iter().find(|event| event.surface == "floor");
         let scored_floor = first_floor
             .map(|event| {
                 rally_metadata::score_landing(
@@ -981,7 +1050,7 @@ fn publish_primary_from_touches(
             &mut digest,
             proposal,
             &history,
-            surface_events,
+            &rally_surfaces,
             (replay_id, touch_id),
             &mut counters,
             &[],
@@ -1524,6 +1593,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn net_contact_is_diagnostic_and_does_not_replace_floor() {
+        let data = json!({
+            "net_contacts":[{"frame":20,"position":[0.5,0.4]}],
+            "ground_contacts":[{"frame":29,"position":[0.5,0.6],"landing":"near_half"}]
+        });
+        let manifest = json!({"ground_contact_count":1,"net_contact_count":1,
+            "ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION});
+        let events = parse_ground_contacts(&data, &manifest, &[(10, 40)]).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].surface, "net");
+        assert_eq!(events[0].outcome, "possible_deflection");
+        assert_eq!(events[1].surface, "floor");
+        assert_eq!(events[1].outcome, "near_half");
+    }
+
+    #[test]
     fn primary_gpu_rallies_are_published_without_replaying_video_frames() {
         let root = std::env::temp_dir().join(format!("primary-rallies-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
@@ -1553,8 +1638,8 @@ mod tests {
             &json!({"ground_contacts":[
                 {"frame":54,"position":[0.3,0.6],"landing":"line_uncertain"},
                 {"frame":72,"position":[0.2,0.7],"landing":"out"}
-            ]}),
-            &json!({"ground_contact_count":2,"ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION}),
+            ],"net_contacts":[{"frame":20,"position":[0.5,0.4]},{"frame":53,"position":[0.5,0.4]}]}),
+            &json!({"ground_contact_count":2,"net_contact_count":2,"ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION}),
             &[(12,33),(50,78)],
         ).unwrap();
         let (sha, stats, output_counts) = publish_primary_from_touches(
@@ -1597,6 +1682,8 @@ mod tests {
         assert_eq!(rows[0]["stable_track_count"], 4);
         assert_eq!(rows[1]["stable_track_count"], 6);
         assert_eq!(rows[0]["motion_supported_touch_proposals"], 1);
+        assert_eq!(rows[0]["surface_event_candidates"][0]["surface"], "net");
+        assert!(rows[0]["metadata"]["winning_team"].is_null());
         assert_eq!(
             rows[0]["metadata"]["touches"][0],
             json!({"track_id":1,"kind":"serve","time_sec":0.5})
@@ -1615,15 +1702,24 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            3
         );
+        assert_eq!(rows[1]["surface_event_candidates"][0]["surface"], "net");
         assert_eq!(
-            rows[1]["surface_event_candidates"][0]["outcome"],
+            rows[1]["surface_event_candidates"][1]["outcome"],
             "line_uncertain"
         );
-        assert_eq!(rows[1]["surface_event_candidates"][1]["outcome"], "out");
         assert_eq!(
-            rows[1]["surface_event_candidates"][0]["position"],
+            rows[1]["surface_event_candidates"][1]["evidence"],
+            "trajectory_ground_contact_after_net_v1"
+        );
+        assert_eq!(rows[1]["surface_event_candidates"][2]["outcome"], "out");
+        assert_eq!(
+            rows[1]["surface_event_candidates"][2]["evidence"],
+            "trajectory_ground_contact_v3"
+        );
+        assert_eq!(
+            rows[1]["surface_event_candidates"][1]["position"],
             json!([0.3, 0.6])
         );
         assert!(publish_primary_from_touches(

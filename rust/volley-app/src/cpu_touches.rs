@@ -3381,6 +3381,7 @@ fn detect_stream_with_pose(
     let mut previous_touch = None;
     let mut initial_serves = Vec::<InitialServeProposal>::new();
     let mut ground_contacts = Vec::<volley_core::motion::GroundContact>::new();
+    let mut net_contacts = Vec::<volley_core::motion::NetContact>::new();
     let separation = (settings.min_interval_sec * 30.0).round().max(1.0) as u64;
     let mut process_block = |start: u64,
                              end: u64,
@@ -3632,6 +3633,41 @@ fn detect_stream_with_pose(
                     }
                 }
             }
+            if let (Some(stabilized), Some(court), Some(breaks)) =
+                (stabilized, court, primary_breaks)
+            {
+                events.retain(|event| {
+                    if event.provisional_track_id.is_some()
+                        || event.body_contact_supported
+                        || possible_ground
+                            .iter()
+                            .chain(&ground_contacts)
+                            .any(|contact| contact.frame == event.frame_index)
+                        || event.motion_frame_index != event.frame_index
+                    {
+                        return true;
+                    }
+                    let Ok(index) = breaks
+                        .binary_search_by_key(&(event.frame_index as i64), |impact| impact.frame)
+                    else {
+                        return true;
+                    };
+                    let Some(contact) = ground_stage::net_contact(
+                        &stabilized.motion,
+                        &breaks[index],
+                        court,
+                        width,
+                        height,
+                    ) else {
+                        return true;
+                    };
+                    net_contacts.push(contact);
+                    false
+                });
+                if net_contacts.len() + ground_contacts.len() + possible_ground.len() > 30_000 {
+                    return Err("Net contact count exceeds limit".into());
+                }
+            }
             separate_ground_contacts(&mut events, &mut possible_ground);
             if let Some(calibration) = court {
                 court_touch::attach_occluded_followups(
@@ -3717,7 +3753,7 @@ fn detect_stream_with_pose(
                     }
                 }
             }
-            if ground_contacts.len() + possible_ground.len() > 30_000 {
+            if ground_contacts.len() + possible_ground.len() + net_contacts.len() > 30_000 {
                 return Err("Ground contact count exceeds limit".into());
             }
             ground_contacts.extend(possible_ground);
@@ -3910,7 +3946,7 @@ fn detect_stream_with_pose(
         let path = output.with_file_name("initial_serve_proposals.partial.json");
         fs::write(
             &path,
-            serde_json::to_vec(&json!({"initial_serve_proposals":initial_serves,"ground_contacts":ground_contacts})).map_err(|e| e.to_string())?,
+            serde_json::to_vec(&json!({"initial_serve_proposals":initial_serves,"ground_contacts":ground_contacts,"net_contacts":net_contacts})).map_err(|e| e.to_string())?,
         )
         .map_err(|e| format!("Save initial serve proposals: {e}"))?;
     }
@@ -4375,16 +4411,19 @@ fn process_with_ball_scope_and_rally_settings_report(
             .map_err(|e| format!("Remove temporary serve proposals: {e}"))?;
         let serve_proposals = surface_data["initial_serve_proposals"].take();
         let ground_contacts = surface_data["ground_contacts"].take();
+        let net_contacts = surface_data["net_contacts"].take();
         record["initial_serve_attribution_version"] = json!(INITIAL_SERVE_ATTRIBUTION_VERSION);
         record["touch_side_attribution_version"] =
             json!(court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION);
         record["ground_detector_version"] = json!(volley_core::motion::GROUND_DETECTOR_VERSION);
         record["ground_contact_count"] = json!(ground_contacts.as_array().map_or(0, Vec::len));
+        record["net_contact_count"] = json!(net_contacts.as_array().map_or(0, Vec::len));
         record["initial_serve_proposal_count"] =
             json!(serve_proposals.as_array().map_or(0, Vec::len));
         let preliminary_data = json!({
             "initial_serve_proposals":serve_proposals,
             "ground_contacts":ground_contacts,
+            "net_contacts":net_contacts,
             "schema":"volley-native-preliminary-continuous-rallies/1",
             "source_replay_id":req.replay_id,
             "source_replay_sha256":sha,
