@@ -17,6 +17,15 @@ impl ServeFlightDetector {
         Some(Self { projection })
     }
 
+    pub fn first_under_net_crossing(
+        &self,
+        trajectory: &StabilizedBallMotion,
+        start: u64,
+        end: u64,
+    ) -> Option<u64> {
+        super::under_net::first_crossing(&self.projection, trajectory, start, end)
+    }
+
     pub fn supports_opening(
         &self,
         trajectory: &StabilizedBallMotion,
@@ -353,6 +362,24 @@ mod tests {
         assert!(detector.supports_opening(&in_court, (0, 39), 0));
     }
 
+    #[test]
+    fn under_net_crossing_requires_observed_ballistic_flight_in_both_directions() {
+        let detector = detector();
+        for direction in [-1.0, 1.0] {
+            let low = trajectory([direction * 3.0, 0.0, 0.8], [-direction * 6.0, 0.0, 2.4]);
+            let crossing = detector.first_under_net_crossing(&low, 0, 29).unwrap();
+            assert!((14..=16).contains(&crossing));
+            let high = trajectory([direction * 3.0, 0.0, 2.4], [-direction * 6.0, 0.0, 3.0]);
+            assert_eq!(detector.first_under_net_crossing(&high, 0, 29), None);
+            let local = trajectory([direction * 3.0, 0.0, 0.8], [direction * 2.0, 0.0, 2.4]);
+            assert_eq!(detector.first_under_net_crossing(&local, 0, 29), None);
+            let outside = trajectory([direction * 3.0, 6.0, 0.8], [-direction * 6.0, 0.0, 2.4]);
+            assert_eq!(detector.first_under_net_crossing(&outside, 0, 29), None);
+            let mut hidden = low;
+            hidden.interpolated[10..=20].fill(true);
+            assert_eq!(detector.first_under_net_crossing(&hidden, 0, 29), None);
+        }
+    }
     #[test]
     fn high_serve_can_leave_frame_without_accepting_unrelated_ball() {
         let detector = detector();
