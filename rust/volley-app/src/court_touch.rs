@@ -25,7 +25,7 @@ pub(crate) fn filter_on_court(frames: &[TouchFrame], court: &CourtTransform) -> 
         .collect()
 }
 
-pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v4";
+pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v5";
 
 pub(crate) fn pre_crossing_tracks(
     events: &[PhysicalTouchCandidate],
@@ -463,6 +463,134 @@ pub(crate) fn annotate(
             prediction.method = PredictionMethod::CourtPoseMotionV1;
         }
     }
+}
+
+/// Resolve projected player overlap before the contextual block promotion.
+/// A unique, measured underhand contact by the preceding player's team
+/// takes priority over an inferred opponent overhead contact.
+pub(crate) fn prefer_teammate_underhand(
+    event: &mut PhysicalTouchCandidate,
+    frame: &TouchFrame,
+    poses: &[volley_core::touch_pipeline::PosePlayer],
+    court: &CourtTransform,
+    previous_side: Option<CourtSide>,
+    dimensions: (u32, u32),
+    settings: volley_core::touch_pipeline::TouchSettings,
+) {
+    use volley_core::{
+        action_prediction::{self, CourtContext, PositionEvidence},
+        pose_classification::{self, PoseEvidence},
+        pose_contact::sampled_body_contact,
+    };
+    let Some(side) = previous_side else { return };
+    if !event.physical_motion_supported
+        || event.ball_occluded_at_contact
+        || frame.frame_index != event.frame_index
+        || !event.court.is_some_and(|c| c.near_net && c.side != side)
+        || !event.action_prediction.as_ref().is_some_and(|p| {
+            matches!(p.kind, ActionKind::Attack | ActionKind::OverheadPass) && p.depth_ratio < -0.05
+        })
+    {
+        return;
+    }
+    let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+    let point = [event.ball_x_px, event.ball_y_px];
+    if !court.supports_net_contact([point[0] / w, point[1] / h]) {
+        return;
+    }
+    let Some(ball) = frame
+        .selected_ball
+        .as_ref()
+        .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)
+    else {
+        return;
+    };
+    let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
+    let radius = ((x2 - x1) * w + (y2 - y1) * h) * 0.25;
+    if ((x1 + x2) * w * 0.5 - point[0]).hypot((y1 + y2) * h * 0.5 - point[1]) > radius {
+        return;
+    }
+    let mut alternatives = frame.players.iter().filter_map(|player| {
+        if event.provisional_track_id == Some(player.track_id) {
+            return None;
+        }
+        let context = court.player_evidence(player.bbox_xyxy_norm)?;
+        if context.side != side {
+            return None;
+        }
+        let pose = poses
+            .iter()
+            .find(|p| p.track_id == player.track_id && !p.interpolated)?;
+        let k = pose.keypoints;
+        let [a, b, c, d] = player.bbox_xyxy_norm;
+        let height = (d - b) * h;
+        if ![5, 6, 7, 8, 9, 10].into_iter().all(|i| {
+            (settings.pose_min_confidence.max(0.35)..=1.0).contains(&k[i][2])
+                && (0.0..=1.0).contains(&k[i][0])
+                && (0.0..=1.0).contains(&k[i][1])
+        }) || k[9][1] <= k[5][1]
+            || k[10][1] <= k[6][1]
+            || ((k[9][0] - k[10][0]) * w).hypot((k[9][1] - k[10][1]) * h) > height * 0.20
+        {
+            return None;
+        }
+        let contact = sampled_body_contact(
+            k,
+            point,
+            (w, h),
+            height,
+            radius,
+            settings.pose_min_confidence.max(0.35),
+            0.06,
+        )?;
+        if !contact.joint_indices.iter().all(|i| (7..=10).contains(i))
+            || event
+                .contact_landmark
+                .as_ref()
+                .is_some_and(|old| contact.distance_px > old.distance_px + radius)
+        {
+            return None;
+        }
+        let geometry = action_prediction::predict(PositionEvidence {
+            ball_y_px: point[1],
+            ball_radius_px: radius,
+            player_bbox_px: [a * w, b * h, c * w, d * h],
+            standing_height_px: height,
+            touch_score: event.probability,
+            track_score: player.score,
+            context: CourtContext::Unavailable,
+        })?;
+        let prediction = pose_classification::refine(
+            &PoseEvidence {
+                keypoints: k,
+                ball_x_norm: point[0] / w,
+                ball_y_norm: point[1] / h,
+                video_width: w,
+                video_height: h,
+                player_bbox_norm: player.bbox_xyxy_norm,
+            },
+            &geometry,
+        )?;
+        (prediction.kind == ActionKind::Dig).then_some((
+            player.track_id,
+            context,
+            contact,
+            prediction,
+        ))
+    });
+    let Some((id, context, contact, prediction)) = alternatives.next() else {
+        return;
+    };
+    if alternatives.next().is_some() {
+        return;
+    }
+    event.provisional_track_id = Some(id);
+    event.court = Some(context);
+    event.action_prediction = Some(prediction);
+    event.contact_landmark = Some(contact);
+    event.contact_pose_sample_frame = Some(event.frame_index);
+    event.body_contact_supported = true;
+    event.inferred_body_reach_supported = false;
 }
 
 pub(crate) fn reconcile_block_origin(
@@ -943,6 +1071,82 @@ mod tests {
         let kept = filter_on_court(&frames, &court());
         assert_eq!(kept[0].players.len(), 1);
         assert_eq!(kept[0].players[0].track_id, 3);
+    }
+
+    #[test]
+    fn overlapping_teammate_underhand_is_not_opponent_block() {
+        use volley_core::touch_pipeline::{PosePlayer, TouchPlayer, TouchSettings};
+        let court = court();
+        let mut row = frame(30, 0.48, true);
+        row.players.push(TouchPlayer {
+            track_id: 7,
+            score: 0.95,
+            touch_probability: None,
+            bbox_xyxy_norm: [0.47, 0.12, 0.59, 0.47],
+        });
+        row.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [0.49, 0.29, 0.51, 0.31];
+        let mut hit = event(30);
+        hit.ball_x_px = 500.0;
+        hit.ball_y_px = 300.0;
+        hit.court = court.player_evidence(row.players[0].bbox_xyxy_norm);
+        let side = court
+            .player_evidence(row.players[1].bbox_xyxy_norm)
+            .unwrap()
+            .side;
+        assert_ne!(hit.court.unwrap().side, side);
+        let mut keypoints = [[0.0; 3]; 17];
+        for (i, x, y) in [
+            (5, 0.49, 0.19),
+            (6, 0.54, 0.19),
+            (7, 0.49, 0.25),
+            (8, 0.53, 0.25),
+            (9, 0.50, 0.30),
+            (10, 0.51, 0.30),
+        ] {
+            keypoints[i] = [x, y, 0.95];
+        }
+        let pose = PosePlayer {
+            track_id: 7,
+            keypoints,
+            interpolated: false,
+        };
+        let settings = TouchSettings::default();
+        let mut uncertain = hit.clone();
+        prefer_teammate_underhand(
+            &mut uncertain,
+            &row,
+            std::slice::from_ref(&pose),
+            &court,
+            None,
+            (1000, 1000),
+            settings,
+        );
+        assert_eq!(uncertain.provisional_track_id, Some(3));
+        let mut verified_block = hit.clone();
+        verified_block.action_prediction.as_mut().unwrap().kind = ActionKind::Block;
+        prefer_teammate_underhand(
+            &mut verified_block,
+            &row,
+            std::slice::from_ref(&pose),
+            &court,
+            Some(side),
+            (1000, 1000),
+            settings,
+        );
+        assert_eq!(verified_block.provisional_track_id, Some(3));
+        prefer_teammate_underhand(
+            &mut hit,
+            &row,
+            &[pose],
+            &court,
+            Some(side),
+            (1000, 1000),
+            settings,
+        );
+        reconcile_block_origin(&mut hit, Some(side), true);
+        assert_eq!(hit.provisional_track_id, Some(7));
+        assert_eq!(hit.action_prediction.unwrap().kind, ActionKind::Dig);
+        assert_eq!(hit.court.unwrap().side, side);
     }
 
     #[test]

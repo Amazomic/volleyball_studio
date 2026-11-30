@@ -3956,6 +3956,54 @@ fn detect_stream_with_pose(
                         continue;
                     }
                 }
+                if let (Some(calibration), Some(poses), Some(row)) = (
+                    court,
+                    refined.get(&event.frame_index),
+                    evidence_frames
+                        .iter()
+                        .find(|row| row.frame_index == event.frame_index),
+                ) {
+                    let prior = pending
+                        .as_ref()
+                        .map(|p| (p.frame_index, p.court.map(|c| c.side)))
+                        .or(previous_touch);
+                    let side = previous_touch_side(
+                        prior.filter(|(frame, _)| {
+                            event.frame_index.saturating_sub(*frame) > separation
+                        }),
+                        event.frame_index,
+                        windows,
+                        rally_starts,
+                        &ground_contacts,
+                    );
+                    let (first_slice, second_slice) = input.as_slices();
+                    let eligible_poses = poses
+                        .iter()
+                        .filter(|pose| {
+                            (source_frame_contains_track(
+                                first_slice,
+                                event.frame_index,
+                                pose.track_id,
+                            ) || source_frame_contains_track(
+                                second_slice,
+                                event.frame_index,
+                                pose.track_id,
+                            )) && eligible_tracks
+                                .get(&event.frame_index)
+                                .is_none_or(|ids| ids.contains(&pose.track_id))
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    court_touch::prefer_teammate_underhand(
+                        &mut event,
+                        row,
+                        &eligible_poses,
+                        calibration,
+                        side,
+                        (width, height),
+                        settings,
+                    );
+                }
                 motion_candidates += 1;
 
                 if let Some(last) = select_pending_touch(&mut pending, event, separation) {
