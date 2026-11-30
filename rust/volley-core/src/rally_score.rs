@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "net_return_trajectory_v7";
+pub const RALLY_SCORE_VERSION: &str = "terminal_last_touch_fallback_v8";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -182,6 +182,34 @@ pub fn failed_net_return(
             .is_some_and(|(end, start)| end - start >= 0.015)
 }
 
+pub fn upper_edge_flight(points: &[Option<[f64; 2]>], interpolated: &[bool], frame: usize) -> bool {
+    let Some(start) = frame.checked_sub(3) else {
+        return false;
+    };
+    let Some(end) = frame.checked_add(2) else {
+        return false;
+    };
+    let Some([Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)]) = points.get(start..=end)
+    else {
+        return false;
+    };
+    if interpolated
+        .get(start..=end)
+        .is_none_or(|flags| flags.iter().any(|&flag| flag))
+    {
+        return false;
+    }
+    let samples = [*a, *b, *c, *d, *e, *f];
+    let x_direction = (d[0] - a[0]).signum();
+    samples.iter().flatten().all(|v| (0.0..=1.0).contains(v))
+        && a[1] - d[1] >= 0.02
+        && d[1] <= 0.025
+        && e[1] <= 0.01
+        && f[1] <= 0.01
+        && samples.windows(2).all(|pair| {
+            pair[1][1] <= pair[0][1] && (pair[1][0] - pair[0][0]) * x_direction >= -0.002
+        })
+}
 pub fn opponent(side: CourtSide) -> CourtSide {
     match side {
         CourtSide::Near => CourtSide::Far,
@@ -192,16 +220,36 @@ pub fn winning_side(landing: Option<&str>, last_touch: Option<CourtSide>) -> Opt
     match landing {
         Some("near_half") => Some(CourtSide::Far),
         Some("far_half") => Some(CourtSide::Near),
-        Some("out") => last_touch.map(|side| match side {
-            CourtSide::Near => CourtSide::Far,
-            CourtSide::Far => CourtSide::Near,
-        }),
+        Some("out") | None => last_touch.map(opponent),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rising_measured_ball_at_upper_edge_is_not_a_player_deflection() {
+        let points = [
+            Some([0.40, 0.065]),
+            Some([0.41, 0.048]),
+            Some([0.42, 0.028]),
+            Some([0.43, 0.017]),
+            Some([0.44, 0.008]),
+            Some([0.45, 0.006]),
+        ];
+        assert!(upper_edge_flight(&points, &[false; 6], 3));
+        let mut estimated = [false; 6];
+        estimated[4] = true;
+        assert!(!upper_edge_flight(&points, &estimated, 3));
+        let mut rebound = points;
+        rebound[4] = Some([0.44, 0.04]);
+        assert!(!upper_edge_flight(&rebound, &[false; 6], 3));
+        let mut lateral_rebound = points;
+        lateral_rebound[4] = Some([0.39, 0.008]);
+        assert!(!upper_edge_flight(&lateral_rebound, &[false; 6], 3));
+        assert!(!upper_edge_flight(&points, &[false; 6], 2));
+        assert!(!upper_edge_flight(&points, &[false; 6], 4));
+    }
     #[test]
     fn failed_net_return_requires_continuous_downward_below_tape_flight() {
         let court = crate::court_geometry::CourtTransform::new([
@@ -345,6 +393,14 @@ mod tests {
             winning_side(Some("line_uncertain"), Some(CourtSide::Near)),
             None
         );
-        assert_eq!(winning_side(None, Some(CourtSide::Near)), None);
+        assert_eq!(
+            winning_side(None, Some(CourtSide::Near)),
+            Some(CourtSide::Far)
+        );
+        assert_eq!(
+            winning_side(None, Some(CourtSide::Far)),
+            Some(CourtSide::Near)
+        );
+        assert_eq!(winning_side(None, None), None);
     }
 }

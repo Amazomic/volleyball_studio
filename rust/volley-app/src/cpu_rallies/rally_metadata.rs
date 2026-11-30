@@ -208,16 +208,16 @@ pub(crate) fn build(
     };
     let team_1 = team(CourtSide::Near);
     let team_2 = team(CourtSide::Far);
-    let last_touch = floor.and_then(|(at, _)| {
-        observed
-            .iter()
-            .rev()
-            .find(|(frame, _, _)| *frame < at)
-            .and_then(|(_, id, _)| {
-                id.and_then(|id| roster.contains(&id).then(|| sides.get(&id)).flatten())
-                    .copied()
-            })
-    });
+    let last_touch = observed
+        .iter()
+        .rev()
+        .find(|(frame, _, _)| {
+            (start..=end).contains(frame) && floor.is_none_or(|(at, _)| *frame < at)
+        })
+        .and_then(|(_, id, _)| {
+            id.and_then(|id| roster.contains(&id).then(|| sides.get(&id)).flatten())
+                .copied()
+        });
     let winner = winning_side(floor.map(|(_, outcome)| outcome), last_touch);
     let touches = observed.iter().filter(|(frame, _, _)| floor.is_none_or(|(at, _)| *frame < at))
         .filter_map(|(frame, id, kind)| {
@@ -444,6 +444,37 @@ mod tests {
         assert!(saved["winning_team"].is_null());
     }
 
+    #[test]
+    fn completed_rally_without_floor_awards_opponent_of_last_touch() {
+        let sides = BTreeMap::from([(20, CourtSide::Near), (25, CourtSide::Far)]);
+        let roster = [20, 25, 30];
+        let score = |observed: &[(u64, Option<u64>, &str)], floor| {
+            build(1050, 1412, &sides, &roster, observed, floor, 0.0)["winning_team"].clone()
+        };
+        let observed = [(1320, Some(20), "attack"), (1369, Some(25), "dig")];
+        assert_eq!(score(&observed, None), "team_1");
+        assert_eq!(score(&observed[..1], None), "team_2");
+        assert_eq!(score(&observed, Some((1400, "near_half"))), "team_2");
+        assert_eq!(
+            score(&observed, Some((1400, "line_uncertain"))),
+            Value::Null
+        );
+        assert_eq!(score(&[], None), Value::Null);
+        assert_eq!(
+            score(
+                &[(1369, Some(25), "dig"), (1400, None, "unknown_touch")],
+                None
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            score(
+                &[(1369, Some(25), "dig"), (1400, Some(30), "unknown_touch")],
+                None
+            ),
+            Value::Null
+        );
+    }
     #[test]
     fn metadata_uses_only_roster_and_first_floor() {
         let sides = BTreeMap::from([

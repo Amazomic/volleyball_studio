@@ -934,6 +934,7 @@ fn publish_primary_from_touches(
         let mut unidentified = 0;
         let mut observed = Vec::new();
         let mut final_attributed = std::collections::BTreeMap::new();
+        let mut unassigned_edge_flights = std::collections::BTreeSet::new();
         let mut count = 0;
         while next
             .as_ref()
@@ -963,6 +964,22 @@ fn publish_primary_from_touches(
                 None,
                 &mut final_attributed,
             )?;
+            if item.provisional_track_id.is_none()
+                && !item.body_contact_supported
+                && !item.inferred_body_reach_supported
+                && !item.ball_occluded_at_contact
+                && motion.is_some_and(|motion| {
+                    usize::try_from(item.frame_index).is_ok_and(|frame| {
+                        volley_core::rally_score::upper_edge_flight(
+                            &motion.points,
+                            &motion.interpolated,
+                            frame,
+                        )
+                    })
+                })
+            {
+                unassigned_edge_flights.insert(item.frame_index);
+            }
             if final_touch.attributed || item.provisional_track_id.is_none() {
                 observed.push((
                     item.frame_index,
@@ -1055,6 +1072,9 @@ fn publish_primary_from_touches(
                 .map(|landing| (event.frame_index, landing))
             })
             .transpose()?;
+        if first_floor.is_none() {
+            observed.retain(|(frame, _, _)| !unassigned_edge_flights.contains(frame));
+        }
         let mut metadata = rally_metadata::build(
             start,
             end,
