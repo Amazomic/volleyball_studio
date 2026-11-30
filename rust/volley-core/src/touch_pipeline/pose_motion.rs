@@ -63,6 +63,205 @@ fn observed_pose_motion_offset(
     Some((before.keypoints, after.keypoints))
 }
 
+fn measured_arm_window(
+    poses: &[PoseFrame],
+    frame: u64,
+    track_id: u64,
+    confidence: f64,
+) -> Option<[[[f64; 3]; 17]; 3]> {
+    let measured = |row: &PoseFrame| {
+        row.players
+            .iter()
+            .find(|p| p.track_id == track_id && !p.interpolated)
+            .filter(|p| {
+                [0, 5, 6, 7, 8, 9, 10].iter().all(|&joint| {
+                    let v = p.keypoints[joint];
+                    v.iter().all(|x| x.is_finite() && (0.0..=1.0).contains(x)) && v[2] >= confidence
+                })
+            })
+            .map(|p| p.keypoints)
+    };
+    let index = poses.partition_point(|p| p.frame_index < frame);
+    let current = poses
+        .get(index)
+        .filter(|p| p.frame_index == frame)
+        .and_then(measured)?;
+    let before = poses[..index]
+        .iter()
+        .rev()
+        .take_while(|p| frame - p.frame_index <= 6)
+        .filter(|p| frame - p.frame_index >= 3)
+        .find_map(measured)?;
+    let after = poses[index..]
+        .iter()
+        .take_while(|p| p.frame_index <= frame.saturating_add(6))
+        .filter(|p| p.frame_index >= frame.saturating_add(3))
+        .find_map(measured)?;
+    Some([before, current, after])
+}
+
+#[must_use]
+pub fn overlapping_overhead_release(
+    event: &PhysicalTouchCandidate,
+    frames: &[TouchFrame],
+    poses: &[PoseFrame],
+    passive_track: u64,
+    dimensions: (u32, u32),
+    settings: TouchSettings,
+    eligible: Option<&[u64]>,
+) -> Option<(
+    u64,
+    pose_contact::BodyContact,
+    action_prediction::ActionPrediction,
+)> {
+    if !event.physical_motion_supported
+        || event.ball_occluded_at_contact
+        || event.direction_change_deg < 75.0
+        || event.velocity_residual_px_frame < 18.0
+        || event.motion_frame_index.abs_diff(event.frame_index) > 3
+    {
+        return None;
+    }
+    let current = frames
+        .get(frames.partition_point(|f| f.frame_index < event.frame_index))
+        .filter(|f| f.frame_index == event.frame_index)?;
+    let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+    let ball = current
+        .selected_ball
+        .as_ref()
+        .filter(|b| b.source_model == "vballnet" && b.score >= settings.min_ball_score)?;
+    let ball_norm = center(ball.bbox_xyxy_norm);
+    let ball_px = [ball_norm[0] * w, ball_norm[1] * h];
+    let radius = ((ball.bbox_xyxy_norm[2] - ball.bbox_xyxy_norm[0]) * w
+        + (ball.bbox_xyxy_norm[3] - ball.bbox_xyxy_norm[1]) * h)
+        * 0.25;
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let at = current.frame_index;
+    let first = frames.partition_point(|f| f.frame_index < at.saturating_sub(6));
+    let last = frames.partition_point(|f| f.frame_index <= at.saturating_add(6));
+    let flight = |before: bool| {
+        frames[first..last].iter().any(|f| {
+            (if before {
+                f.frame_index < at
+            } else {
+                f.frame_index > at
+            }) && f.frame_index.abs_diff(at) >= 2
+                && f.selected_ball.as_ref().is_some_and(|b| {
+                    b.source_model == "vballnet"
+                        && b.score >= settings.min_ball_score
+                        && center(b.bbox_xyxy_norm)[1] * h < ball_px[1] - radius * 0.5
+                })
+        })
+    };
+    if !flight(true) || !flight(false) {
+        return None;
+    }
+    let passive = current
+        .players
+        .iter()
+        .find(|p| p.track_id == passive_track)?;
+    let pb = passive.bbox_xyxy_norm;
+    let ph = (pb[3] - pb[1]) * h;
+    let confidence = settings.pose_min_confidence.max(0.28);
+    let p = measured_arm_window(poses, at, passive_track, confidence)?;
+    let relative = |k: &[[f64; 3]; 17], wrist: usize| {
+        [
+            (k[wrist][0] - k[wrist - 4][0]) * w,
+            (k[wrist][1] - k[wrist - 4][1]) * h,
+        ]
+    };
+    if ph < 26.0
+        || ![9usize, 10].iter().all(|&j| {
+            let v = p.each_ref().map(|k| relative(k, j));
+            v.iter().all(|r| r[1] > 0.03 * ph)
+                && v.iter()
+                    .all(|r| (r[0] - v[1][0]).hypot(r[1] - v[1][1]) <= 0.08 * ph)
+        })
+    {
+        return None;
+    }
+    let mut candidates = current.players.iter().filter_map(|player| {
+        let id = player.track_id;
+        let bb = player.bbox_xyxy_norm;
+        let height = (bb[3] - bb[1]) * h;
+        if id == passive_track
+            || eligible.is_some_and(|ids| !ids.contains(&id))
+            || height < 26.0
+            || radius > height * 0.2
+            || pb[0].max(bb[0]) >= pb[2].min(bb[2])
+            || pb[1].max(bb[1]) >= pb[3].min(bb[3])
+        {
+            return None;
+        }
+        let [before, impact, after] = measured_arm_window(poses, at, id, confidence)?;
+        if ball_px[1] > impact[0][1] * h + 0.04 * height {
+            return None;
+        }
+        let mut nearest = None;
+        let mut min_conf = 1.0_f64;
+        let mut pre_rise = 0.0_f64;
+        let mut elbow_at_impact = false;
+        for wrist in [9usize, 10] {
+            let shoulder = wrist - 4;
+            let elbow = wrist - 2;
+            let a = relative(&before, wrist)[1];
+            let b = relative(&impact, wrist)[1];
+            let c = relative(&after, wrist)[1];
+            let point = [impact[wrist][0] * w, impact[wrist][1] * h];
+            let distance = (point[0] - ball_px[0]).hypot(point[1] - ball_px[1]);
+            if b > -0.08 * height
+                || c > -0.12 * height
+                || a - b < 0.01 * height
+                || b - c < 0.02 * height
+                || a - c < 0.07 * height
+                || (after[shoulder][1] - after[elbow][1]) * h < 0.04 * height
+                || distance > radius + 0.14 * height
+            {
+                return None;
+            }
+            elbow_at_impact |= (impact[shoulder][1] - impact[elbow][1]) * h >= 0.04 * height;
+            pre_rise = pre_rise.max(a - b);
+            min_conf = min_conf.min(impact[wrist][2]);
+            let contact = pose_contact::BodyContact {
+                joint_indices: [wrist as u8; 2],
+                point_px: point,
+                distance_px: distance,
+                normalized_distance: (distance - radius).max(0.0) / height,
+            };
+            if nearest
+                .as_ref()
+                .is_none_or(|old: &pose_contact::BodyContact| distance < old.distance_px)
+            {
+                nearest = Some(contact);
+            }
+        }
+        let point = nearest?;
+        if !elbow_at_impact
+            || pre_rise < 0.025 * height
+            || point.distance_px > radius + height * settings.pose_max_distance.min(0.07)
+        {
+            return None;
+        }
+        let mut prediction = action_prediction::predict(PositionEvidence {
+            ball_y_px: ball_px[1],
+            ball_radius_px: radius,
+            player_bbox_px: pixel_bbox(bb, w, h),
+            standing_height_px: height,
+            touch_score: event.probability,
+            track_score: player.score,
+            context: CourtContext::Unavailable,
+        })?;
+        prediction.kind = action_prediction::ActionKind::OverheadPass;
+        prediction.method = action_prediction::PredictionMethod::PoseKeypointsMotionV1;
+        prediction.evidence_score *= min_conf * (1.0 - point.normalized_distance);
+        Some((id, point, prediction))
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then_some(candidate)
+}
+
 pub fn refine_observed_overhead_motion(
     poses: &[PoseFrame],
     frame: u64,

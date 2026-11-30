@@ -34,9 +34,10 @@ use volley_core::{
     fusion::Candidate,
     touch_pipeline::{
         attach_touch_source_evidence, detect_ball_trajectory_touches, exclude_ball_teleports,
-        pose_contact_at_frame, pose_contact_from_nearby_sample, reconstruct_track_gaps,
-        refine_observed_overhead_motion, refine_observed_pose_motion, PhysicalTouchCandidate,
-        PoseFrame, PosePlayer, TouchAlgorithm, TouchBall, TouchFrame, TouchPlayer, TouchSettings,
+        overlapping_overhead_release, pose_contact_at_frame, pose_contact_from_nearby_sample,
+        reconstruct_track_gaps, refine_observed_overhead_motion, refine_observed_pose_motion,
+        PhysicalTouchCandidate, PoseFrame, PosePlayer, TouchAlgorithm, TouchBall, TouchFrame,
+        TouchPlayer, TouchSettings,
     },
 };
 use volley_inference::trajectory_tcn::{TrajectoryTcn, MODEL_FILENAME};
@@ -1746,6 +1747,162 @@ mod source_track_integrity_tests {
     }
 
     #[test]
+    fn overlapping_passive_player_must_not_steal_bilateral_set() {
+        let root = std::env::temp_dir().join(format!("volley-overlap-{}", uuid::Uuid::new_v4()));
+        let mut event = occluded_launch(10);
+        event.provisional_track_id = Some(7);
+        event.ball_x_px = 500.0;
+        event.ball_y_px = 320.0;
+        event.motion_frame_index = 10;
+        event.ball_occluded_at_contact = false;
+        event.inferred_body_reach_supported = false;
+        event.direction_change_deg = 125.0;
+        event.velocity_residual_px_frame = 45.0;
+        let setter = TouchPlayer {
+            track_id: 3,
+            score: 0.9,
+            touch_probability: None,
+            bbox_xyxy_norm: [0.44, 0.30, 0.56, 0.70],
+        };
+        let passive = TouchPlayer {
+            track_id: 7,
+            score: 0.9,
+            touch_probability: None,
+            bbox_xyxy_norm: [0.43, 0.20, 0.52, 0.43],
+        };
+        let frames = (6u64..=14)
+            .map(|frame_index| {
+                let y = 0.32 - (frame_index.abs_diff(10) as f64) * 0.025;
+                TouchFrame {
+                    frame_index,
+                    players: vec![setter.clone(), passive.clone()],
+                    selected_ball: Some(TouchBall {
+                        source_model: "vballnet".into(),
+                        score: 0.9,
+                        bbox_xyxy_norm: [0.488, y - 0.012, 0.512, y + 0.012],
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut refined = (6..=14)
+            .map(|frame: u64| {
+                let t = (frame as f64 - 6.0) / 8.0;
+                let mut active = [[0.0; 3]; 17];
+                let mut still = [[0.0; 3]; 17];
+                for (i, x, y0, y1) in [
+                    (0, 0.50, 0.365, 0.35),
+                    (5, 0.47, 0.42, 0.405),
+                    (6, 0.53, 0.42, 0.405),
+                    (7, 0.48, 0.41, 0.32),
+                    (8, 0.54, 0.44, 0.33),
+                    (9, 0.50, 0.39, 0.29),
+                    (10, 0.525, 0.42, 0.30),
+                ] {
+                    active[i] = [x, y0 + (y1 - y0) * t, 0.9];
+                }
+                for (i, x, y) in [
+                    (0, 0.47, 0.23),
+                    (5, 0.48, 0.27),
+                    (6, 0.45, 0.27),
+                    (7, 0.49, 0.30),
+                    (8, 0.46, 0.30),
+                    (9, 0.50, 0.32),
+                    (10, 0.47, 0.33),
+                ] {
+                    still[i] = [x, y, 0.9];
+                }
+                (
+                    frame,
+                    vec![
+                        PosePlayer {
+                            track_id: 3,
+                            keypoints: active,
+                            interpolated: false,
+                        },
+                        PosePlayer {
+                            track_id: 7,
+                            keypoints: still,
+                            interpolated: false,
+                        },
+                    ],
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let run = |frames: &[TouchFrame],
+                   refined: &BTreeMap<u64, Vec<PosePlayer>>,
+                   eligible: &BTreeMap<u64, Vec<u64>>| {
+            let mut events = vec![event.clone()];
+            refine_pose_events_policy(
+                &mut events,
+                frames,
+                (1000, 1000),
+                &root,
+                "00000000000000000000000000000000",
+                TouchSettings::default(),
+                None,
+                refined,
+                eligible,
+                None,
+            )
+            .unwrap();
+            events.remove(0)
+        };
+        let result = run(&frames, &refined, &BTreeMap::new());
+        assert_eq!(result.provisional_track_id, Some(3));
+        assert_eq!(
+            result.action_prediction.unwrap().kind,
+            volley_core::action_prediction::ActionKind::OverheadPass
+        );
+        assert!(result.body_contact_supported);
+        assert_eq!(
+            run(&frames, &refined, &BTreeMap::from([(10, vec![7])])).provisional_track_id,
+            Some(7)
+        );
+        let mut ambiguous_frames = frames.clone();
+        let mut ambiguous_poses = refined.clone();
+        for row in &mut ambiguous_frames {
+            let mut other = setter.clone();
+            other.track_id = 8;
+            row.players.push(other);
+            let poses = ambiguous_poses.get_mut(&row.frame_index).unwrap();
+            let mut other_pose = poses[0].clone();
+            other_pose.track_id = 8;
+            poses.push(other_pose);
+        }
+        assert_eq!(
+            run(&ambiguous_frames, &ambiguous_poses, &BTreeMap::new()).provisional_track_id,
+            Some(7)
+        );
+        let mut unmeasured = refined.clone();
+        unmeasured.get_mut(&10).unwrap()[0].interpolated = true;
+        let unmeasured_poses = unmeasured
+            .into_iter()
+            .map(|(frame_index, players)| PoseFrame {
+                frame_index,
+                players,
+            })
+            .collect::<Vec<_>>();
+        assert!(overlapping_overhead_release(
+            &event,
+            &frames,
+            &unmeasured_poses,
+            7,
+            (1000, 1000),
+            TouchSettings::default(),
+            None
+        )
+        .is_none());
+        let frozen = refined[&10][0].keypoints;
+        for row in refined.values_mut() {
+            row[0].keypoints = frozen;
+        }
+        assert_eq!(
+            run(&frames, &refined, &BTreeMap::new()).provisional_track_id,
+            Some(7)
+        );
+    }
+
+    #[test]
     fn measured_pose_rejects_distant_geometry_assignment() {
         let root = std::env::temp_dir().join(format!("volley-touch-pose-{}", uuid::Uuid::new_v4()));
         let mut event = occluded_launch(10);
@@ -3073,7 +3230,7 @@ fn refine_pose_events_policy(
                 })
             })
             .min_by(|a, b| a.2.priority_distance().total_cmp(&b.2.priority_distance()));
-        let Some((selected_track, evidence, point, sample_frame)) = contact else {
+        let Some((mut selected_track, evidence, mut point, mut sample_frame)) = contact else {
             if let Some(id) = original_track_id {
                 let measured = poses
                     .iter()
@@ -3122,6 +3279,21 @@ fn refine_pose_events_policy(
             }
             continue;
         };
+        let overhead = overlapping_overhead_release(
+            event,
+            frames,
+            &poses,
+            selected_track,
+            dimensions,
+            settings,
+            eligible_tracks.get(&event.frame_index).map(Vec::as_slice),
+        )
+        .map(|(track, contact, prediction)| {
+            selected_track = track;
+            point = contact;
+            sample_frame = Some(frame.frame_index);
+            prediction
+        });
         supported[index] = true;
         event.provisional_track_id = Some(selected_track);
         event.body_contact_supported = true;
@@ -3138,14 +3310,16 @@ fn refine_pose_events_policy(
                 |_, id| id == selected_track,
             );
         }
-        event.action_prediction = event.action_prediction.as_ref().and_then(|geometry| {
-            refine_observed_pose_motion(
-                &poses,
-                event.frame_index,
-                selected_track,
-                &evidence,
-                geometry,
-            )
+        event.action_prediction = overhead.or_else(|| {
+            event.action_prediction.as_ref().and_then(|geometry| {
+                refine_observed_pose_motion(
+                    &poses,
+                    event.frame_index,
+                    selected_track,
+                    &evidence,
+                    geometry,
+                )
+            })
         });
     }
     if let Some(court) = court {
@@ -4360,7 +4534,7 @@ fn process_with_ball_scope_and_rally_settings_report(
                 TouchAlgorithm::PoseMotion => "vballnet_trajectory_body_contact_v12",
                 TouchAlgorithm::Legacy => "vballnet_gravity_player_geometry_pose_contact_v11",
                 TouchAlgorithm::TrajectoryTcn => "vballnet_volley3d_tcn_v1",
-                TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v8",
+                TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v9",
             },
             "tcn_model_sha256":tcn_sha,
             "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
