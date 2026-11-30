@@ -148,6 +148,7 @@
         ui.download.href="/api/quick-reel/native/media?"+
           new URLSearchParams({id:result.id}).toString();
         ui.download.classList.remove("hidden");
+        if(s.jobId!==result.id||s.active)window.dispatchEvent(new CustomEvent("volley:quick-reel-complete"));
         const shortage=Number(result.output?.shortage_sec??0);
         note(shortage>0.04
           ? `Quick Reel готов. Розыгрышей не хватило на всю музыку (${shortage.toFixed(1)} с). Скачайте MP4.`
@@ -174,10 +175,11 @@
     if(s.polling)return;
     s.polling=true;controls();
     try{
+      const requested=s.active?s.jobId:"";
       const path="/api/quick-reel/native/status"+
-        (s.jobId?"?"+new URLSearchParams({id:s.jobId}):"");
+        (requested?"?"+new URLSearchParams({id:requested}):"");
       const result=await api(path);
-      if(s.jobId&&result.id!==s.jobId)throw Error("Статус другого рилса");
+      if(requested&&result.id!==requested)throw Error("Статус другого рилса");
       renderStatus(result);
     }catch(error){ensurePolling();throw error;}
     finally{s.polling=false;controls();}
@@ -244,6 +246,7 @@
   ui.music.addEventListener("change",controls);
   ui.start.addEventListener("click",start);
   ui.cancel.addEventListener("click",cancel);
+  ui.launch.addEventListener("click",()=>{if(!s.active)poll().catch(e=>note(msg(e),true));});
   renderSources();
   poll().catch(e=>note("Quick Reel недоступен: "+msg(e),true));
 })();

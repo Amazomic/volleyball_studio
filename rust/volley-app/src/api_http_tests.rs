@@ -854,12 +854,44 @@ async fn montage_library_lists_all_projects_and_deletes_only_selected_output() {
         )
         .unwrap();
     }
+    let reel_id = "d".repeat(32);
+    let reel = server
+        .root
+        .join("sandbox/quick_reel_results")
+        .join(&reel_id);
+    fs::create_dir_all(&reel).unwrap();
+    fs::write(reel.join("quick_reel.mp4"), vec![7_u8; 2048]).unwrap();
+    let output = serde_json::json!({"file":"quick_reel.mp4","size_bytes":2048,
+        "native_original_clips_verified":true,"mp4_quality":{"has_audio":true}});
+    storage::write_json_atomic(
+        &reel.join("status.json"),
+        &serde_json::json!({
+            "id":reel_id,"status":"complete","fresh_gpu_cpu":true,
+            "inference_cache_reuse":false,"output":output
+        }),
+    )
+    .unwrap();
+    storage::write_json_atomic(
+        &reel.join("result.json"),
+        &serde_json::json!({
+            "schema":"volley-native-quick-reel/2","id":reel_id,"project_created":false,
+            "source_type":"fresh_native_gpu_cpu","output":output
+        }),
+    )
+    .unwrap();
     let (code, body) = server
         .request("GET", "/api/montage/native/library", None)
         .await;
     assert_eq!(code, 200, "{body}");
     let found: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(found["videos"].as_array().unwrap().len(), 2);
+    assert_eq!(found["videos"].as_array().unwrap().len(), 3);
+    assert!(found["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == reel_id
+            && row["kind"] == "quick_reel"
+            && row["project_id"].is_null()));
     assert!(found["videos"]
         .as_array()
         .unwrap()
@@ -903,6 +935,17 @@ async fn montage_library_lists_all_projects_and_deletes_only_selected_output() {
         .join(&montage_b)
         .join("montage.mp4")
         .exists());
+    let deletion = serde_json::json!({"id":project_b}).to_string();
+    let (code, body) = server
+        .request("POST", "/api/project-delete", Some(&deletion))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(!server
+        .root
+        .join("sandbox/projects")
+        .join(project_b)
+        .exists());
+    assert!(reel.join("quick_reel.mp4").exists());
     let (code, body) = server
         .request("GET", "/api/montage/native/library", None)
         .await;
@@ -918,7 +961,21 @@ async fn montage_library_lists_all_projects_and_deletes_only_selected_output() {
         .request("POST", "/api/montage/native/delete", Some(&request))
         .await;
     assert_eq!(code, 404);
-    let invalid = serde_json::json!({"project_id":project_b,"job_id":"../../evil"}).to_string();
+    let reel_delete = serde_json::json!({"job_id":reel_id}).to_string();
+    let (code, body) = server
+        .request("POST", "/api/montage/native/delete", Some(&reel_delete))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(!reel.exists());
+    let (code, _) = server
+        .request(
+            "GET",
+            &format!("/api/quick-reel/native/media?id={reel_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(code, 404);
+    let invalid = serde_json::json!({"job_id":"../../evil"}).to_string();
     let (code, _) = server
         .request("POST", "/api/montage/native/delete", Some(&invalid))
         .await;

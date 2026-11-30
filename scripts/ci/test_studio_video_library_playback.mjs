@@ -25,9 +25,14 @@ const nodes=new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],new Eleme
 const get=id=>nodes.get(id),dialog=get("studio-video-library-player"),media=get("studio-video-player-media");
 get("studio-project").value=project;
 const windowEvents=new Map();
+const reel="2".repeat(32),reelUrl="/api/quick-reel/native/media?id="+reel;
+let deleted=null;
 runInNewContext(source,{
   document:{getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),addEventListener(){}},
-  window:{addEventListener:(name,fn)=>windowEvents.set(name,fn),VolleyballStudioActivity:{fetch:async()=>({ok:true,json:async()=>({videos:[{project_id:project,id:job,url,label:"Test"}]})})}}
+  window:{confirm:()=>true,addEventListener:(name,fn)=>windowEvents.set(name,fn),VolleyballStudioActivity:{fetch:async(path,options)=>({ok:true,json:async()=>{
+    if(path.endsWith("/delete")){deleted=JSON.parse(options.body);return {deleted:true};}
+    return {videos:[{project_id:project,id:job,url,label:"Test"},{kind:"quick_reel",project_id:null,id:reel,url:reelUrl,label:"Быстрый рилс",project_name:"Быстрые рилсы"}]};
+  }})}}
 });
 get("studio-video-library-toggle").fire("click");
 await new Promise(resolve=>setImmediate(resolve));
@@ -60,4 +65,10 @@ assert.equal(dialog.open,true);
 assert.equal(media.paused,true,"Background montage completion must not autoplay");
 key();
 assert.equal(media.paused,false,"Space starts playback in completion dialog");
+const reelEntry=get("studio-video-library-list").children[1].children[1];
+assert.equal(reelEntry.children[0].children.length,2,"Independent reels have no analysis button");
+reelEntry.children[1].children[0].fire("click");
+assert.equal(media.src,reelUrl);
+await reelEntry.children[1].children[2].fire("click");
+assert.deepEqual(deleted,{job_id:reel});
 console.log("Library playback: single-click start, Space toggle, repeat, close and completion: PASS");

@@ -503,13 +503,58 @@ pub async fn upload_source(
     Ok(Json(saved))
 }
 
-/// Only the status-confirmed, original-media, AAC-verified MP4 for this UUID
-/// is downloadable. No caller-provided filename/path is ever opened.
-fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError> {
+const RESULTS_ROOT: &str = "quick_reel_results";
+
+fn results_root(state: &AppState) -> PathBuf {
+    state.data_root.join(RESULTS_ROOT)
+}
+
+fn run_folder(state: &AppState, id: &str) -> Result<PathBuf, ApiError> {
     if !is_id(id) {
         return Err(storage::bad_request("Invalid Quick Reel ID"));
     }
-    let folder = root(state).join(id);
+    for base in [results_root(state), root(state)] {
+        match fs::symlink_metadata(&base) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => return Err(storage::bad_request("Unsafe Quick Reel storage")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(storage::internal(format!("Quick Reel storage: {error}"))),
+        }
+        let folder = base.join(id);
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                let actual = folder
+                    .canonicalize()
+                    .map_err(|e| storage::internal(format!("Quick Reel folder: {e}")))?;
+                let parent = state
+                    .data_root
+                    .canonicalize()
+                    .map_err(|e| storage::internal(format!("Quick Reel root: {e}")))?;
+                if actual
+                    != parent
+                        .join(
+                            base.file_name().ok_or_else(|| {
+                                storage::bad_request("Invalid Quick Reel storage")
+                            })?,
+                        )
+                        .join(id)
+                {
+                    return Err(storage::bad_request("Unsafe Quick Reel folder"));
+                }
+                return Ok(folder);
+            }
+            Ok(_) => return Err(storage::bad_request("Unsafe Quick Reel folder")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(storage::internal(format!("Quick Reel folder: {error}"))),
+        }
+    }
+    Err(storage::not_found("Quick Reel run missing"))
+}
+
+/// Only the status-confirmed, original-media, AAC-verified MP4 for this UUID
+/// is downloadable. No caller-provided filename/path is ever opened.
+fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError> {
+    let folder = run_folder(state, id)?;
     let directory =
         fs::symlink_metadata(&folder).map_err(|_| storage::not_found("Quick Reel run missing"))?;
     if directory.file_type().is_symlink() || !directory.is_dir() {
@@ -524,7 +569,7 @@ fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError
     {
         return Err(storage::bad_request("Quick Reel receipt is unsafe"));
     }
-    let status = status_for(state, id)?;
+    let status = status_in_folder(&folder, id)?;
     let receipt = storage::read_json(&receipt_file)?
         .ok_or_else(|| storage::not_found("Quick Reel output not ready"))?;
     let expected = status["output"]["size_bytes"]
@@ -568,6 +613,120 @@ fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError
     }
     Ok(file)
 }
+fn archive_completed(state: &AppState, id: &str) -> Result<(), ApiError> {
+    let output = completed_quick_media(state, id)?;
+    let folder = output
+        .parent()
+        .ok_or_else(|| storage::bad_request("Invalid Quick Reel folder"))?;
+    if folder == results_root(state).join(id) {
+        return Ok(());
+    }
+    let base = checked_work_root(state, RESULTS_ROOT)?;
+    let expected = results_root(state)
+        .canonicalize()
+        .map_err(|e| storage::internal(format!("Quick Reel results root: {e}")))?;
+    let parent = state
+        .data_root
+        .canonicalize()
+        .map_err(|e| storage::internal(format!("Quick Reel data root: {e}")))?;
+    if base != expected || base != parent.join(RESULTS_ROOT) {
+        return Err(storage::bad_request("Unsafe Quick Reel results root"));
+    }
+    let target = base.join(id);
+    if target.exists() {
+        return Err(storage::conflict("Quick Reel result already exists"));
+    }
+    fs::rename(folder, target)
+        .map_err(|e| storage::internal(format!("Archive Quick Reel: {e}")))?;
+    Ok(())
+}
+
+pub(crate) fn recover_completed(state: &AppState) {
+    if !state.writes_enabled || !root(state).is_dir() {
+        return;
+    }
+    let Ok(base) = checked_work_root(state, QUICK_ROOT) else {
+        return;
+    };
+    let lockpath = base.join(".active.lock");
+    if fs::symlink_metadata(&lockpath).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
+        return;
+    }
+    let Ok(lock) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lockpath)
+    else {
+        return;
+    };
+    if lock.try_lock_exclusive().is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        if is_id(&id) && completed_quick_media(state, &id).is_ok() {
+            if let Err(error) = archive_completed(state, &id) {
+                eprintln!("Preserving Quick Reel {id}: {error:?}");
+            }
+        }
+    }
+}
+
+pub(crate) fn list_completed(state: &AppState) -> Vec<Value> {
+    let mut ids = HashSet::new();
+    for base in [results_root(state), root(state)] {
+        if let Ok(entries) = fs::read_dir(base) {
+            ids.extend(entries.flatten().filter_map(|entry| {
+                let id = entry.file_name().into_string().ok()?;
+                is_id(&id).then_some(id)
+            }));
+        }
+    }
+    ids.into_iter()
+        .filter_map(|id| {
+            let path = completed_quick_media(state, &id).ok()?;
+            let status = status_in_folder(path.parent()?, &id).ok()?;
+            let stat = path.metadata().ok()?;
+            let created_at = stat
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            let url = format!("/api/quick-reel/native/media?id={id}");
+            Some(json!({
+                "kind":"quick_reel","id":id,"name":"quick_reel.mp4",
+                "label":"Быстрый рилс","project_id":null,"project_name":"Быстрые рилсы",
+                "created_at":created_at,"duration_sec":status["output"]["duration_sec"],
+                "layout":status["output"]["layout"],"mp4_quality":status["output"]["mp4_quality"],
+                "size_mb":((stat.len() as f64 / 1024.0 / 1024.0)*10.0).round()/10.0,
+                "url":url,"download_url":url,"music":true
+            }))
+        })
+        .collect()
+}
+
+pub(crate) async fn delete_completed(state: &AppState, id: &str) -> ApiResult<Value> {
+    ensure_write(state)?;
+    let active = state.quick_reel.current.lock().await;
+    if active.as_ref().is_some_and(|job| job.id == id) {
+        return Err(storage::conflict("Дождитесь завершения быстрого рилса"));
+    }
+    let output = completed_quick_media(state, id)?;
+    let folder = output
+        .parent()
+        .ok_or_else(|| storage::bad_request("Invalid Quick Reel folder"))?;
+    fs::remove_dir_all(folder).map_err(|e| storage::internal(format!("Delete Quick Reel: {e}")))?;
+    Ok(Json(json!({"deleted":true,"job_id":id})))
+}
+
 pub async fn media(
     State(state): State<Arc<AppState>>,
     Query(query): Query<StatusQuery>,
@@ -577,6 +736,7 @@ pub async fn media(
     let id = query
         .id
         .ok_or_else(|| storage::bad_request("Quick Reel ID required"))?;
+    let _publication = state.quick_reel.current.lock().await;
     let reading = state.clone();
     let path = tokio::task::spawn_blocking(move || completed_quick_media(&reading, &id))
         .await
@@ -858,6 +1018,12 @@ fn prune_scratch(state: &AppState, keep: &str) {
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
+        if entry.path().join("quick_reel.mp4").exists() {
+            if let Err(error) = archive_completed(state, &name) {
+                eprintln!("Preserving Quick Reel {name}: {error:?}");
+            }
+            continue;
+        }
         let _ = fs::remove_dir_all(entry.path());
     }
 }
@@ -1130,7 +1296,17 @@ async fn perform(
                 }
             }
         }
-        let _ = save_status(&run, &status);
+        let _publication = state.quick_reel.current.lock().await;
+        if save_status(&run, &status).is_ok() && status["status"] == "complete" {
+            let archive_state = state.clone();
+            let id = run.id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(error) = archive_completed(&archive_state, &id) {
+                    eprintln!("Preserving Quick Reel {id}: {error:?}");
+                }
+            })
+            .await;
+        }
     }
     let mut current = state.quick_reel.current.lock().await;
     if current.as_ref().is_some_and(|entry| entry.id == run.id) {
@@ -1229,7 +1405,11 @@ fn status_for(state: &AppState, id: &str) -> Result<Value, ApiError> {
     if !is_id(id) {
         return Err(storage::bad_request("Некорректный идентификатор рилса"));
     }
-    let path = root(state).join(id).join("status.json");
+    status_in_folder(&run_folder(state, id)?, id)
+}
+
+fn status_in_folder(folder: &Path, id: &str) -> Result<Value, ApiError> {
+    let path = folder.join("status.json");
     let meta =
         fs::symlink_metadata(&path).map_err(|_| storage::not_found("Быстрый рилс не найден"))?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 128 * 1024 {
@@ -1247,6 +1427,8 @@ pub async fn status(
     Query(query): Query<StatusQuery>,
 ) -> ApiResult<Value> {
     ensure_write(&state)?;
+    let publication = state.quick_reel.current.lock().await;
+    let latest_requested = query.id.is_none();
     let id = match query.id {
         Some(id) if is_id(&id) => Some(id),
         Some(_) => return Err(storage::bad_request("Неправильный id быстрого рилса")),
@@ -1255,27 +1437,40 @@ pub async fn status(
     let Some(id) = id else {
         return Ok(Json(json!({"status":"idle","stage_total":4})));
     };
-    let mut result = status_for(&state, &id)?;
-    if matches!(result["status"].as_str(), Some("queued" | "running")) {
-        let active = state.quick_reel.current.lock().await;
-        if active.as_ref().is_none_or(|job| job.id != id) {
-            // A crashed Rust process must never leave a spinner forever.
-            // Other processes sharing the isolated root are protected by
-            // the active lock; do not falsely mark their run interrupted.
-            let lockpath = root(&state).join(".active.lock");
-            let cross_process_busy = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&lockpath)
-                .ok()
-                .is_some_and(|file| file.try_lock_exclusive().is_err());
-            if !cross_process_busy {
-                result["status"] = json!("interrupted");
-                result["stage"] = json!("Запуск прерван остановкой студии");
-                result["error"] = json!(
-                    "Подготовку нужно запустить заново; старые GPU-результаты использовать нельзя."
-                );
+    let mut result = match status_for(&state, &id) {
+        Ok(value) => value,
+        Err(error) if latest_requested && error.0 == axum::http::StatusCode::NOT_FOUND => {
+            return Ok(Json(json!({"status":"idle","stage_total":4})));
+        }
+        Err(error) => return Err(error),
+    };
+    if result["status"] == "complete" {
+        if let Err(error) = completed_quick_media(&state, &id) {
+            if error.0 == axum::http::StatusCode::NOT_FOUND {
+                return Ok(Json(json!({"status":"idle","stage_total":4})));
             }
+            return Err(error);
+        }
+    }
+    if matches!(result["status"].as_str(), Some("queued" | "running"))
+        && publication.as_ref().is_none_or(|job| job.id != id)
+    {
+        // A crashed Rust process must never leave a spinner forever.
+        // Other processes sharing the isolated root are protected by
+        // the active lock; do not falsely mark their run interrupted.
+        let lockpath = root(&state).join(".active.lock");
+        let cross_process_busy = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lockpath)
+            .ok()
+            .is_some_and(|file| file.try_lock_exclusive().is_err());
+        if !cross_process_busy {
+            result["status"] = json!("interrupted");
+            result["stage"] = json!("Запуск прерван остановкой студии");
+            result["error"] = json!(
+                "Подготовку нужно запустить заново; старые GPU-результаты использовать нельзя."
+            );
         }
     }
     Ok(Json(result))
@@ -1896,7 +2091,18 @@ mod tests {
             "Cannot download MP4 without verified AAC"
         );
         storage::write_json_atomic(&folder.join("result.json"), &receipt).unwrap();
-        fs::write(folder.join("quick_reel.mp4"), vec![0u8; 123]).unwrap();
+        let keep = Uuid::new_v4().simple().to_string();
+        recover_completed(&state);
+        let archived = results_root(&state).join(&id);
+        assert!(!folder.exists());
+        assert_eq!(
+            completed_quick_media(&state, &id).unwrap(),
+            archived.join("quick_reel.mp4")
+        );
+        assert_eq!(list_completed(&state).len(), 1);
+        prune_scratch(&state, &keep);
+        assert!(archived.join("quick_reel.mp4").exists());
+        fs::write(archived.join("quick_reel.mp4"), vec![0u8; 123]).unwrap();
         assert!(
             completed_quick_media(&state, &id).is_err(),
             "Size mismatch denies download"

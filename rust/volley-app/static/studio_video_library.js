@@ -83,9 +83,11 @@
       const data=await request("/api/montage/native/library");
       if(epoch!==loadEpoch||!opened)return;
       rows=Array.isArray(data.videos)?data.videos.filter(row=>
-        /^[a-f0-9]{12}$/.test(row.project_id||"")&&
-        /^montage_[a-f0-9]{32}$/.test(row.id||"")&&
-        typeof row.url==="string"&&row.url.startsWith("/api/montage/native/media?")):[];
+        (row.kind==="quick_reel"&&row.project_id===null&&
+         /^[a-f0-9]{32}$/.test(row.id||"")&&row.url==="/api/quick-reel/native/media?id="+row.id)||
+        (/^[a-f0-9]{12}$/.test(row.project_id||"")&&
+         /^montage_[a-f0-9]{32}$/.test(row.id||"")&&
+         typeof row.url==="string"&&row.url.startsWith("/api/montage/native/media?"))):[];
       draw();
     }catch(error){
       if(epoch!==loadEpoch||!opened)return;
@@ -142,24 +144,25 @@
             hide();
           }catch(error){ui.status.textContent=error.message;apply.disabled=false;}
         });
-        details.append(apply);
+        if(item.kind!=="quick_reel")details.append(apply);
         const actions=document.createElement("div");actions.className="studio-video-entry-actions";
         actions.append(button("play","Открыть видео",()=>{
           openPlayer(item.url,(item.project_name||project)+" · "+(item.label||"Видео"),true);
         }));
         const download=document.createElement("a");
         download.href=item.download_url||item.url;
-        download.download=project+"_"+item.id+".mp4";
+        download.download=(item.kind==="quick_reel"?"reel":project)+"_"+item.id+".mp4";
         download.title="Скачать MP4";download.setAttribute("aria-label","Скачать MP4");
         download.append(icon("download"));actions.append(download);
         actions.append(button("trash","Удалить видео",async()=>{
-          if(!window.confirm("Удалить готовое видео «"+(item.label||item.name)+"» из проекта «"+
+          const quick=item.kind==="quick_reel";
+          if(!window.confirm(quick?"Удалить быстрый рилс?":"Удалить готовое видео «"+(item.label||item.name)+"» из проекта «"+
              (item.project_name||project)+"»?"))return;
           ui.status.textContent="Удаляем видео…";
           try{
             const result=await request("/api/montage/native/delete",{
               method:"POST",headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({project_id:project,job_id:item.id})
+              body:JSON.stringify(quick?{job_id:item.id}:{project_id:project,job_id:item.id})
             });
             if(result.deleted!==true)throw Error("Сервер не подтвердил удаление");
             await refresh();
@@ -172,6 +175,7 @@
   };
   ui.search.addEventListener("input",draw);
   window.addEventListener("volley:project-ready",()=>{if(opened)void refresh();});
+  window.addEventListener("volley:quick-reel-complete",()=>{if(opened)void refresh();});
   window.addEventListener("volley:montage-complete",event=>{
     if(opened)void refresh();
     const result=event.detail;

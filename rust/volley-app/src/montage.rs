@@ -1216,6 +1216,9 @@ pub async fn native_library(
                 videos.push(video);
             }
         }
+        if project_id.is_none() {
+            videos.extend(crate::quick_reel::list_completed(&state));
+        }
         videos.sort_by(|a, b| {
             b["created_at"]
                 .as_u64()
@@ -1232,7 +1235,7 @@ pub async fn native_library(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MontageDeleteRequest {
-    project_id: String,
+    project_id: Option<String>,
     job_id: String,
 }
 
@@ -1245,15 +1248,13 @@ pub async fn native_delete(
     if !state.writes_enabled {
         return Err(storage::conflict("Удаление недоступно в режиме чтения"));
     }
-    let _guard = project_guard::write_guard(&state, &request.project_id)?;
-    if state
-        .montage
-        .has_active_for_project(&request.project_id)
-        .await
-    {
+    let Some(project_id) = request.project_id else {
+        return crate::quick_reel::delete_completed(&state, &request.job_id).await;
+    };
+    let _guard = project_guard::write_guard(&state, &project_id)?;
+    if state.montage.has_active_for_project(&project_id).await {
         return Err(storage::conflict("Дождитесь завершения текущего монтажа"));
     }
-    let project_id = request.project_id;
     let job_id = request.job_id;
     let state_copy = state.clone();
     tokio::task::spawn_blocking(move || {

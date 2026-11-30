@@ -534,6 +534,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         io::Error::other(format!("Analysis recovery failed: {}", message.0))
     })?;
     if state.writes_enabled {
+        quick_reel::recover_completed(&state);
         let cleanup_state = state.clone();
         tokio::task::spawn_blocking(move || {
             projects::cleanup_orphaned_deletions(&cleanup_state);

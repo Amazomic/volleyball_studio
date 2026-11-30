@@ -98,9 +98,10 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   };
   const form=class {constructor(){this.items=[];}append(...args){this.items.push(args);}};
   const timers=new Map();let timerId=0;
-  const context={document:{getElementById:id=>nodes.get(id),
+  const events=[];
+  const context={CustomEvent:class {constructor(type){this.type=type;}},document:{getElementById:id=>nodes.get(id),
       createElement:tag=>new Element(tag)},fetch,
-    window:{VolleyballStudioActivity:{fetch:(...args)=>fetch(...args)}},
+    window:{dispatchEvent:event=>events.push(event.type),VolleyballStudioActivity:{fetch:(...args)=>fetch(...args)}},
     FormData:form,URLSearchParams,
     setInterval:fn=>{const id=++timerId;timers.set(id,fn);return id;},
     clearInterval:id=>timers.delete(id),console};
@@ -115,7 +116,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   vm.runInNewContext(readFileSync(join(root,"rust/volley-app/static/studio_upload.js"),"utf8"),context);
   vm.runInNewContext(source,context,{filename:"studio_quick_reel.js"});
   await tick();
-  return {$,launch:nodes.get("studio-quick-open"),requestLog,timers,setState:value=>state=value,
+  return {$,launch:nodes.get("studio-quick-open"),requestLog,timers,events,setState:value=>state=value,
     pulse:async()=>{for(const fn of [...timers.values()])await fn();await tick();}};
 }
 {
@@ -184,6 +185,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   assert.equal($("download").href,
     "/api/quick-reel/native/media?id="+job);
   assert.equal(a.timers.size,0);
+  assert.deepEqual(a.events,["volley:quick-reel-complete"]);
   assert.match($("status").textContent,/Розыгрышей не хватило.*3.2/);
   const invalid=await scene("complete",true);
   assert.equal(invalid.$("download").classList.contains("hidden"),true,
