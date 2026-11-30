@@ -36,41 +36,7 @@ pub(crate) fn candidates(
         if frame < start {
             continue;
         }
-        let first = impact.frame.saturating_sub(32).max(0);
-        let last = impact
-            .frame
-            .saturating_add(48)
-            .min(motion.points.len() as i64 - 1);
-        let first = first
-            .min(*impact.before_frames.first().unwrap_or(&first))
-            .max(0);
-        let last = last
-            .max(*impact.after_frames.last().unwrap_or(&last))
-            .min(motion.points.len() as i64 - 1);
-        let points = (first..=last)
-            .filter_map(|frame| {
-                let [x, y] = motion.points.get(usize::try_from(frame).ok()?)?.as_ref()?;
-                Some(volley_core::motion::BallObservation {
-                    frame,
-                    x: x * f64::from(width),
-                    y: y * f64::from(height),
-                })
-            })
-            .collect::<Vec<_>>();
-        let observed = points
-            .iter()
-            .copied()
-            .filter(|point| {
-                !motion
-                    .interpolated
-                    .get(point.frame as usize)
-                    .copied()
-                    .unwrap_or(true)
-            })
-            .collect::<Vec<_>>();
-        if let Some(contact) = volley_core::motion::classify_ground_contact_with_observed(
-            &points, &observed, impact, court, width, height, end,
-        ) {
+        if let Some(contact) = classify_impact(motion, impact, court, width, height, end) {
             if result.len() >= LIMIT {
                 return Err("Ground candidate limit exceeded".into());
             }
@@ -168,6 +134,57 @@ pub(crate) fn candidates(
     }
     result.sort_unstable_by_key(|contact| contact.frame);
     Ok(result)
+}
+
+fn classify_impact(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    impact: &volley_core::motion::TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    end: u64,
+) -> Option<volley_core::motion::GroundContact> {
+    let first = impact.frame.saturating_sub(32).max(0);
+    let last = impact
+        .frame
+        .saturating_add(60)
+        .min(motion.points.len() as i64 - 1);
+    let first = first
+        .min(*impact.before_frames.first().unwrap_or(&first))
+        .max(0);
+    let last = last
+        .max(*impact.after_frames.last().unwrap_or(&last))
+        .min(motion.points.len() as i64 - 1);
+    let points = (first..=last)
+        .filter_map(|frame| {
+            let [x, y] = motion.points.get(usize::try_from(frame).ok()?)?.as_ref()?;
+            Some(volley_core::motion::BallObservation {
+                frame,
+                x: x * f64::from(width),
+                y: y * f64::from(height),
+            })
+        })
+        .collect::<Vec<_>>();
+    let observed = points
+        .iter()
+        .copied()
+        .filter(|point| {
+            !motion
+                .interpolated
+                .get(point.frame as usize)
+                .copied()
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+    volley_core::motion::classify_ground_contact_with_context(
+        &points,
+        &observed,
+        impact,
+        court,
+        width,
+        height,
+        (end, last as u64),
+    )
 }
 
 pub(crate) fn net_contact(
@@ -392,6 +409,27 @@ pub(crate) fn prepare_touch_detection(
                 && breaks
                     .binary_search_by_key(&(contact.frame as i64), |impact| impact.frame)
                     .is_ok_and(|i| breaks[i].contact_observed))
+            || (matches!(contact.landing.as_str(), "near_half" | "far_half")
+                && end.saturating_sub(contact.frame) <= 75
+                && court
+                    .as_ref()
+                    .and_then(|c| c.transform.as_ref())
+                    .is_some_and(|calibration| {
+                        breaks
+                            .binary_search_by_key(&(contact.frame as i64), |impact| impact.frame)
+                            .is_ok_and(|i| {
+                                classify_impact(
+                                    &stabilized.motion,
+                                    &breaks[i],
+                                    calibration,
+                                    dim.width,
+                                    dim.height,
+                                    end,
+                                )
+                                .as_ref()
+                                    == Some(contact)
+                            })
+                    }))
     });
     summary["scoped_candidate_count"] = json!(contacts.len());
     breaks.retain(|impact| {
