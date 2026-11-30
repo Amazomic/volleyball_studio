@@ -731,6 +731,7 @@ fn roster_plan(
     frames: &[Vec<RosterObservation>],
     start: usize,
     end: usize,
+    court: Option<(&CourtTransform, u64)>,
 ) -> Option<Vec<Vec<Option<u64>>>> {
     let sample = frames.get(start..=end)?;
     let counts = sample.iter().map(|row| row.len() as u8).collect::<Vec<_>>();
@@ -784,7 +785,66 @@ fn roster_plan(
     for frame in (0..seed).rev() {
         plan[frame] = assign_roster_frame(&frames[frame], &mut slots, frame);
     }
+    if let Some((court, minimum)) = court {
+        retain_independent_court_tracks(frames, &mut plan, start, end, court, minimum);
+    }
     Some(plan)
+}
+
+fn retain_independent_court_tracks(
+    frames: &[Vec<RosterObservation>],
+    plan: &mut [Vec<Option<u64>>],
+    start: usize,
+    end: usize,
+    court: &CourtTransform,
+    minimum: u64,
+) {
+    let assigned_sources = frames
+        .iter()
+        .zip(plan.iter())
+        .flat_map(|(row, owners)| {
+            row.iter()
+                .zip(owners)
+                .filter_map(|(observation, owner)| owner.map(|_| observation.id))
+        })
+        .collect::<BTreeSet<_>>();
+    let mut support = BTreeMap::<u64, u64>::new();
+    for (row, owners) in frames[start..=end].iter().zip(&plan[start..=end]) {
+        if !owners.iter().any(Option::is_some) {
+            continue;
+        }
+        let independent = row
+            .iter()
+            .zip(owners)
+            .filter(|(observation, owner)| {
+                owner.is_none()
+                    && !assigned_sources.contains(&observation.id)
+                    && court
+                        .to_court([box_center_x(observation.bbox), observation.bbox[3]])
+                        .is_some_and(inside_court_lines)
+                    && row.iter().zip(owners).all(|(other, owner)| {
+                        owner.is_none()
+                            || (!compatible_boxes(observation.bbox, other.bbox)
+                                && !roster_fragment(observation.bbox, other.bbox))
+                    })
+            })
+            .map(|(observation, _)| observation.id)
+            .collect::<BTreeSet<_>>();
+        for id in independent {
+            *support.entry(id).or_default() += 1;
+        }
+    }
+    for (row, owners) in frames.iter().zip(plan.iter_mut()) {
+        for (observation, owner) in row.iter().zip(owners) {
+            if owner.is_none()
+                && support
+                    .get(&observation.id)
+                    .is_some_and(|&count| count >= minimum.max(3))
+            {
+                *owner = Some(observation.id);
+            }
+        }
+    }
 }
 
 type RosterPlan = (u64, u64, Vec<Vec<Option<u64>>>);
@@ -801,6 +861,7 @@ pub(super) fn reconcile_rally_rosters(
     expected_sha: &str,
     frames: u64,
     scope: &PlayerFrameScope,
+    court: Option<(&CourtTransform, u64)>,
     cancel: Option<&AtomicBool>,
 ) -> Result<RosterResult, String> {
     let tmp = source.with_extension("rally-rosters");
@@ -865,6 +926,7 @@ pub(super) fn reconcile_rally_rosters(
                     &observations,
                     (start - left) as usize,
                     (end - left) as usize,
+                    court,
                 )
                 .unwrap_or_else(|| {
                     observations
@@ -1030,6 +1092,13 @@ impl CourtFilter<'_> {
     }
 }
 
+const LINE_MARGIN_M: f64 = 0.35;
+
+fn inside_court_lines([x, y]: [f64; 2]) -> bool {
+    x.abs() <= COURT_LENGTH_M / 2.0 + LINE_MARGIN_M
+        && y.abs() <= COURT_WIDTH_M / 2.0 + LINE_MARGIN_M
+}
+
 struct TrackShape {
     first: u64,
     last: u64,
@@ -1115,10 +1184,8 @@ pub(super) fn prune_unreliable(
             if let Some(filter) = court_filter {
                 let feet = [(bbox[0] + bbox[2]) * 0.5, bbox[3]];
                 if let Some([x, y]) = filter.court.to_court(feet) {
-                    const LINE_MARGIN_M: f64 = 0.35;
                     shape.court_observations += 1;
-                    shape.inside_court |= x.abs() <= COURT_LENGTH_M / 2.0 + LINE_MARGIN_M
-                        && y.abs() <= COURT_WIDTH_M / 2.0 + LINE_MARGIN_M;
+                    shape.inside_court |= inside_court_lines([x, y]);
                     if x.abs() >= COURT_LENGTH_M / 2.0 - SERVE_ZONE_MARGIN_M
                         && x.abs() <= COURT_LENGTH_M / 2.0 + ON_COURT_LENGTH_MARGIN_M
                         && y.abs() <= COURT_WIDTH_M / 2.0 + LINE_MARGIN_M
@@ -1605,12 +1672,45 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, 0, 69).unwrap();
+        let owners = roster_plan(&frames, 0, 69, None).unwrap();
         for (frame, assigned) in owners.iter().enumerate() {
             assert_eq!(assigned[0], Some(1));
             assert_eq!(assigned[1], Some(2));
             if (30..45).contains(&frame) {
                 assert_eq!(assigned[2], None);
+            }
+        }
+    }
+
+    #[test]
+    fn rally_roster_keeps_late_court_entrant_but_not_spectator() {
+        let court = CourtTransform::new([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]).unwrap();
+        let frames = (0..100)
+            .map(|frame| {
+                let observation = |id, bbox| RosterObservation {
+                    id,
+                    bbox,
+                    score: 0.9,
+                };
+                let mut row = vec![
+                    observation(1, [0.27, 0.3, 0.31, 0.55]),
+                    observation(2, [0.48, 0.3, 0.52, 0.55]),
+                ];
+                if frame >= 65 {
+                    let bottom = 0.90 - (frame - 65) as f64 * 0.009;
+                    row.push(observation(3, [0.68, bottom - 0.2, 0.72, bottom]));
+                    row.push(observation(4, [0.04, 0.3, 0.08, 0.55]));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let owners = roster_plan(&frames, 0, 99, Some((&court, 12))).unwrap();
+        for (frame, assigned) in owners.iter().enumerate() {
+            assert_eq!(assigned[0], Some(1));
+            assert_eq!(assigned[1], Some(2));
+            if frame >= 65 {
+                assert_eq!(assigned[2], Some(3), "frame {frame}");
+                assert_eq!(assigned[3], None, "frame {frame}");
             }
         }
     }
@@ -1669,7 +1769,7 @@ mod tests {
         let sha = format!("{:x}", Sha256::digest(&raw));
         let scope = rally_scope(vec![(0, 99)]);
         let (sha, _, _) = stitch(&path, &sha, 100, Some(&scope), true).unwrap();
-        let result = reconcile_rally_rosters(&path, &sha, 100, &scope, None).unwrap();
+        let result = reconcile_rally_rosters(&path, &sha, 100, &scope, None, None).unwrap();
         let sha = result.sha;
         let (_, _) =
             super::super::fill_confirmed_track_gaps(&path, &sha, 100, Some(&scope), None).unwrap();

@@ -35,7 +35,7 @@ use volley_core::{
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
-pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v26";
+pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v27";
 pub(crate) mod ball_track;
 mod gap_interpolation;
 mod occlusion;
@@ -790,8 +790,16 @@ fn replay_frames_verified(
     let mut roster_track_count = None;
     let stitched_sha = if phase == ReplayPhase::StablePlan {
         if let Some(scope) = scope.filter(|s| !s.rallies.is_empty()) {
-            let roster =
-                track_stitch::reconcile_rally_rosters(output, &stitched_sha, count, scope, cancel)?;
+            let roster = track_stitch::reconcile_rally_rosters(
+                output,
+                &stitched_sha,
+                count,
+                scope,
+                court_filter
+                    .as_ref()
+                    .map(|filter| (filter.court, config.min_track_observations)),
+                cancel,
+            )?;
             roster_track_count = Some(roster.tracks);
             totals.unassigned_rally_boxes = roster.unmatched_boxes;
             totals.combined_pose_crops += roster.merged_boxes;
