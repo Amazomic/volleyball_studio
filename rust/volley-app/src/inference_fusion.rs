@@ -211,6 +211,67 @@ impl WindowReader {
     }
 }
 
+pub(crate) struct VerifiedBallSamples {
+    pub samples: Vec<volley_inference::decode::RawDetection>,
+    pub frames: u64,
+    pub sha256: String,
+    pub original_source: Value,
+}
+
+pub(crate) fn verified_ball_samples(
+    state: &AppState,
+    project: &str,
+    video: &str,
+    job: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<VerifiedBallSamples, String> {
+    let root = projects::project_root(state)
+        .join(project)
+        .join("native_gpu_runs");
+    let ball = open_evidence(&root, job, project, video, "ball")?;
+    if !ball.analysis_range.is_null() {
+        return Err("Quick Reel requires a full-source ball scan".into());
+    }
+    let plan = preparation::plan_for(state, project, video)
+        .map_err(|e| format!("Quick Reel source: {e:?}"))?;
+    let prepared = plan.ready_path().ok_or("Prepared video unavailable")?;
+    let (bytes, mtime) = inference_stream::source_stamp(prepared)?;
+    if ball.source_identity != json!({"bytes":bytes,"mtime_ns":mtime}) {
+        return Err("Prepared source changed since ball scan".into());
+    }
+    if ball.original_source.is_null() {
+        return Err("Missing original source proof for ball scan".into());
+    }
+    volley_media::preparation::verify_source_provenance(&plan.source, &ball.original_source)?;
+    let mut reader = WindowReader::open(&ball)?;
+    let mut samples = Vec::new();
+    for window in 0..ball.windows {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        let first = window * 9;
+        for row in reader.window(first)?.raw_detections {
+            row.validate(first, "ball")?;
+            samples.push(volley_inference::decode::RawDetection {
+                frame_index: row.frame_index,
+                class_name: "ball",
+                score: row.score as f32,
+                bbox_xyxy_norm: row.bbox_xyxy_norm.map(|v| v as f32),
+                query_index: None,
+                touch_probability: None,
+                head_point_norm: None,
+            });
+        }
+    }
+    reader.finish(&ball)?;
+    Ok(VerifiedBallSamples {
+        samples,
+        frames: ball.decoded_frames,
+        sha256: ball.sha256,
+        original_source: ball.original_source,
+    })
+}
+
 #[derive(Default)]
 struct FusedTotals {
     frames: u64,
@@ -697,8 +758,15 @@ mod tests {
             let path = model.folder.join("manifest.json");
             let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             m["source_identity"] = json!({"bytes":size,"mtime_ns":mtime});
+            m["original_source"] = volley_media::preparation::source_provenance(&original).unwrap();
             fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
         }
+        let verified = verified_ball_samples(&state, project_id, video, bid, || false).unwrap();
+        assert_eq!(verified.samples.len(), 1);
+        assert_eq!(verified.samples[0].class_name, "ball");
+        assert_eq!(verified.frames, 18);
+        assert!(verified_ball_samples(&state, project_id, video, rid, || false).is_err());
+        assert!(verified_ball_samples(&state, project_id, video, bid, || true).is_err());
         let request = FuseRequest {
             project_id: project_id.into(),
             video: video.into(),

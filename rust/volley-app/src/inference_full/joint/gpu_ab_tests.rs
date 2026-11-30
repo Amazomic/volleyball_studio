@@ -112,7 +112,7 @@ fn replay_touches_and_rallies(
     let replay_id = replay["replay_id"]
         .as_str()
         .ok_or("Missing CPU Replay ID")?;
-    let touch = crate::cpu_touches::process_discovery(
+    let touch = crate::cpu_touches::process(
         app,
         &crate::cpu_touches::TouchRequest {
             project_id: "012345abcdef".to_owned(),

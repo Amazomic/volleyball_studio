@@ -149,7 +149,10 @@
         ui.download.href="/api/quick-reel/native/media?"+
           new URLSearchParams({id:result.id}).toString();
         ui.download.classList.remove("hidden");
-        note("Quick Reel готов. Скачайте проверенный MP4.");
+        const shortage=Number(result.output?.shortage_sec??0);
+        note(shortage>0.04
+          ? `Quick Reel готов. Розыгрышей не хватило на всю музыку (${shortage.toFixed(1)} с). Скачайте MP4.`
+          : "Quick Reel готов. Скачайте проверенный MP4.");
       }else note("Готовый MP4 не прошёл проверку качества.",true);
     }else if(status==="failed"||status==="interrupted")
       note(stage+". "+String(result.error||"Обработка не завершена"),true);

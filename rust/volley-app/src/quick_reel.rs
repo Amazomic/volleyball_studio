@@ -7,8 +7,7 @@
 use crate::quick_reel_source::prepared_plan_for_quick_reel;
 use crate::quick_reel_source::{mtime, source_for, verify_source, Source, QUICK_ROOT};
 use crate::{
-    cpu_rallies, cpu_retrack, cpu_touches, inference_full, inference_fusion, montage,
-    native_rally_evidence, preparation,
+    inference_full, montage, preparation,
     storage::{self, ApiError, ApiResult},
     AppState,
 };
@@ -517,7 +516,10 @@ fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError
         || status["id"] != id
         || status["fresh_gpu_cpu"] != true
         || status["inference_cache_reuse"] != false
-        || receipt["schema"] != "volley-native-quick-reel/2"
+        || !matches!(
+            receipt["schema"].as_str(),
+            Some("volley-native-quick-reel/2" | "volley-native-quick-reel/3")
+        )
         || receipt["id"] != id
         || receipt["project_created"] != false
         || receipt["source_type"] != "fresh_native_gpu_cpu"
@@ -695,26 +697,17 @@ fn audio_for(state: &AppState, filename: &str) -> Result<(String, f64), ApiError
 }
 fn default_analysis() -> Value {
     json!({
-        "schema":"volley-quick-reel-defaults/1",
+        "schema":"volley-quick-reel-defaults/2",
         "inference_cache_reuse":false,
         "model_ball":"VballNetV4c",
-        "model_players":"RF-DETR Medium + RTMPose-M-Body7",
-        "ball_backend":"onnx",
-        "player_backend":"onnx-cuda",
-        "player_device":"GPU",
+        "ball_backend":"onnx-cuda",
         "gpu_memory_limit_mb":0,
         "beach_volleyball":true,
         "no_court_fallback":true,
-        "cpu_golden_profile":"native_physical_motion_touch_rally",
-        "ball_touch_extrema":true,
-        "rally_selection_strategy":"highlights",
+        "cpu_golden_profile":"primary_ball_stabilizer_rally_mask",
+        "rally_selection_strategy":"longest_first",
         "montage_mode":"montage",
-        "follow_ball":true,
-        "min_rally_sec":1.5,
-        "min_confidence":0.5,
-        "context_sec":1.5,
-        "gap_sec":3.0,
-        "min_rally_length_sec":3.0,
+        "follow_ball":false,
         "soundtrack_volume_percent":40
     })
 }
@@ -803,7 +796,7 @@ fn planned_request(run: &PreparedRun) -> Value {
         "inference_cache_reuse":false,
         "analysis_cache_salt":run.id,
         "state":"preparing",
-        "note":"Preparation only may reuse media; fresh CUDA VBallNet, RF-DETR and RTMPose, CPU fusion, tracking, Touch, rally and montage follow per run."
+        "note":"Preparation only may reuse media; fresh CUDA VBallNet, Ball Stabilizer, primary Rally Detector and soundtrack-length montage follow per run."
     })
 }
 fn latest(state: &AppState) -> Result<Option<String>, ApiError> {
@@ -1280,26 +1273,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quick_rally_priority_is_motion_evidence_not_invented_technique() {
-        let entry = |id: &str, touches: u64, coverage: f64, frames: u64| RankedRally {
-            run_id: "a".repeat(32),
-            candidate_id: id.into(),
-            touches,
-            coverage,
+    fn quick_rally_priority_is_duration_and_last_clip_fits_soundtrack() {
+        let entry = |video: &str, frames: u64| RankedRally {
+            video: video.into(),
+            ball_job_id: "a".repeat(32),
             start: 50,
             end: 50 + frames - 1,
         };
-        let selected = best_quick_rallies(vec![
-            entry("unknown", 0, 1.0, 130),
-            entry("weak", 1, 0.2, 120),
-            entry("ranked", 5, 0.75, 150),
-            entry("short", 20, 0.8, 30),
-            entry("bad_coverage", 18, 0.05, 150),
-        ]);
+        let selected = best_quick_rallies(
+            vec![
+                entry("short.mp4", 90),
+                entry("longest.mp4", 450),
+                entry("medium.mp4", 240),
+            ],
+            600,
+        );
         assert_eq!(selected.len(), 2);
-        assert_eq!(selected[0].candidate_id, "ranked");
-        assert_eq!(selected[1].candidate_id, "weak");
-        assert!(best_quick_rallies(vec![]).is_empty());
+        assert_eq!(selected[0].video, "longest.mp4");
+        assert_eq!(selected[0].end, 499);
+        assert_eq!(selected[1].video, "medium.mp4");
+        assert_eq!(selected[1].end, 199);
+        let short = best_quick_rallies(vec![entry("only.mp4", 90)], 600);
+        assert_eq!(short[0].end, 139);
+        assert!(best_quick_rallies(vec![], 600).is_empty());
+        assert!(best_quick_rallies(vec![entry("only.mp4", 90)], 0).is_empty());
     }
 
     fn fixture_state(root: &Path) -> AppState {
@@ -1929,9 +1926,11 @@ mod tests {
         let config = default_analysis();
         assert_eq!(config["inference_cache_reuse"], false);
         assert_eq!(config["beach_volleyball"], true);
-        assert_eq!(config["player_backend"], "onnx-cuda");
+        assert_eq!(config["ball_backend"], "onnx-cuda");
+        assert!(config["model_players"].is_null());
+        assert_eq!(config["rally_selection_strategy"], "longest_first");
         assert_eq!(config["gpu_memory_limit_mb"], 0);
-        assert_eq!(config["follow_ball"], true);
+        assert_eq!(config["follow_ball"], false);
     }
     #[test]
     fn incomplete_quick_reel_never_claims_finished_output() {
