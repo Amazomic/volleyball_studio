@@ -88,6 +88,7 @@
                                          "rust/volley-app/src/reid_group_edits.rs",
                                          "rust/volley-app/src/native_player_tracks/reid_handlers.rs",
                                          "rust/volley-app/src/native_player_tracks/photo_comparison.rs",
+                                         "rust/volley-app/src/native_player_tracks/photo_samples.rs",
                                          "rust/volley-app/src/native_player_tracks/embedding_jobs.rs",
                                          "rust/volley-app/src/native_player_tracks/shared_crops.rs",
                                          "rust/volley-app/src/native_player_tracks/reference_store.rs",
@@ -173,6 +174,7 @@
                                          "rust/volley-app/src/native_player_tracks.rs",
                                          "rust/volley-app/src/player_identity.rs",
                                          "rust/volley-app/src/native_player_tracks/photos.rs",
+                                         "rust/volley-app/src/native_player_tracks/photo_samples.rs",
                                          "rust/volley-app/src/native_player_tracks/assignments.rs",
                                          "rust/volley-app/src/native_player_tracks/source_index.rs"
                                      ],
@@ -213,6 +215,7 @@
                                          "rust/volley-app/src/cpu_touches.rs",
                                          "rust/volley-app/src/cpu_touches/ground_stage.rs",
                                          "rust/volley-core/src/motion/ground_detector.rs",
+                                         "rust/volley-core/src/ball_flight.rs",
                                          "rust/volley-core/src/ball_interpolation.rs",
                                          "rust/volley-core/src/motion/touch_detector.rs",
                                          "rust/volley-core/src/touch_pipeline/geometry.rs",

@@ -383,38 +383,6 @@ pub(super) fn contested_photo_tracks(ctx: &Inputs, matches: &Value) -> BTreeSet<
     contested
 }
 
-/// Choose an independently measured crop well away from the best photo.
-/// The index only stores measured (never interpolated) samples inside rallies.
-pub(super) fn independent_photo_samples(track: &Aggregate) -> Vec<PhotoSample> {
-    let mut candidates = track.photo_samples.clone();
-    candidates.sort_by_key(|sample| sample.frame);
-    candidates.dedup_by_key(|sample| sample.frame);
-    let mut used = BTreeSet::from([track.best_frame]);
-    let mut selected = Vec::with_capacity(REID_PHOTOS_PER_TRACK - 1);
-    while selected.len() < REID_PHOTOS_PER_TRACK - 1 {
-        let Some(sample) = candidates
-            .iter()
-            .filter(|sample| {
-                sample.frame >= track.first
-                    && sample.frame <= track.last
-                    && !used.contains(&sample.frame)
-            })
-            .max_by_key(|sample| {
-                used.iter()
-                    .map(|frame| sample.frame.abs_diff(*frame))
-                    .min()
-                    .unwrap_or(0)
-            })
-        else {
-            break;
-        };
-        selected.push(sample.clone());
-        used.insert(sample.frame);
-    }
-    selected.sort_by_key(|sample| sample.frame);
-    selected
-}
-
 type IndependentCropCache = BTreeMap<String, Vec<f32>>;
 
 fn independent_features() -> &'static Mutex<IndependentCropCache> {

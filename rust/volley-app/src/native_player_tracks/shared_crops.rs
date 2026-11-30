@@ -236,7 +236,7 @@ mod tests {
         let (tracks, _) = source_index::scan_with_scope(&path, &sha, 18, Some(&windows)).unwrap();
         let track = &tracks[&7];
         assert!(plan[&(100 + track.best_frame)].contains(&track.best_box));
-        for photo in photo_comparison::independent_photo_samples(track) {
+        for photo in independent_photo_samples(track) {
             assert!(plan[&(100 + photo.frame)].contains(&photo.bbox));
         }
         assert!(!plan.contains_key(&103));

@@ -1,8 +1,5 @@
 use super::{BallObservation, TrajectoryBreak};
-use crate::{
-    court_geometry::CourtTransform,
-    rally_reconstruction::serve_flight::fit_projected_ballistic_flight,
-};
+use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
 pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v13";
 

@@ -16,9 +16,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-pub(crate) fn project_root(state: &AppState) -> PathBuf {
-    state.data_root.join("projects")
-}
+pub(crate) use storage::project_root;
 
 pub(crate) fn registry_path(state: &AppState) -> PathBuf {
     project_root(state).join("projects.json")

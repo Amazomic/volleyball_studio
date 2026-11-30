@@ -169,6 +169,8 @@ pub(crate) use continuity::*;
 mod reid_handlers;
 pub(crate) use reid_handlers::*;
 mod photo_comparison;
+mod photo_samples;
+use photo_samples::{crop_box, independent_photo_samples};
 mod photos;
 pub(crate) use photos::*;
 mod shared_crops;
