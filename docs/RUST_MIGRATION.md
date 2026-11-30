@@ -5341,3 +5341,9 @@ Studio показывает кнопку перехода между debug и re
 
 - База: 3eee108ffda4ef0b1d9d71531938a9e4adbdd9c0. Владелец: rust/volley-app/static/studio.js и studio.html. Заголовок показывает сумму длительностей всех опубликованных интервалов выбранного анализа по всем его видео, с FPS каждого источника, без пауз, фильтра избранного и пагинации. Округление общей суммы до секунды; при неполном индексе — прочерк. Данные и детекторы не меняются.
 - RED/GREEN: scripts/ci/test_studio_preview_total.mjs; полный Windows scripts/check-all.ps1 PASS: WASM, fmt, clippy, 1190 Rust tests (30 ignored), 125 Node gates. GPU/экспорт и ручная браузерная проверка не выполнялись; развёртывание проверяется на итоговом SHA.
+
+
+## 2026-11-30 — только дополнительные входящие связи при наведении
+
+- База: 9fce60e276a8a858f1850454652804633cca781a. UI: rust/volley-app/static/studio_tabs.js, последовательность определяется порядком pipelineStages, при отключении RTMPose — переход boxes → tracking. Последовательные связи всегда отображаются, не получают hover-подсветку; активность и анимация сохраняются. Дополнительные связи видны только при фокусе на получателе. Логика анализа не изменена.
+- RED/GREEN: scripts/ci/test_studio_analysis_flow_geometry.mjs — регрессия до исправления, PASS после, все стадии, включённая/отключённая поза, активность и геометрия; node --check и git diff --check PASS. Полный Windows scripts/check-all.ps1 PASS: 1190 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy. GPU/реальные матчи/экспорт NOT TESTED (UI-only). Live-проверка на итоговом SHA.

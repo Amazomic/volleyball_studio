@@ -82,14 +82,13 @@ for(const columns of [8,7,4,3,2,1]){
 
 console.log("PASS: arrows stay outside cards at wide, tablet and narrow layouts");
 const visible=vm.runInNewContext(definition("const graphEdgeVisible=","const drawGraphEdges=")+"graphEdgeVisible;");
-assert.equal(visible({local:true,state:"available",focus:"players",focused:false,input:true}),false,
-  "The live VBallNet input is hidden while an unrelated stage is focused");
-assert.equal(visible({local:true,state:"disabled",focus:"players",focused:false,input:true}),false);
-assert.equal(visible({local:false,state:"available",input:true}),true);
+assert.equal(visible({local:true,state:"available",focus:"players",focused:false}),true);
+assert.equal(visible({local:true,state:"disabled",focus:"players",focused:false}),false);
+assert.equal(visible({local:false,state:"available",input:true}),false);
 assert.equal(visible({local:true,state:"available"}),true);
 assert.equal(visible({local:false,state:"available"}),false);
 assert.equal(visible({local:false,state:"optional",focus:"pose",focused:true}),true);
-assert.equal(visible({local:true,state:"available",focus:"ball",focused:false,active:true}),false);
+assert.equal(visible({local:false,state:"available",focus:"ball",focused:false,active:true}),false);
 assert.equal(visible({local:true,state:"disabled",focused:true,active:true}),false);
 
 const draw=vm.runInNewContext(
@@ -119,23 +118,28 @@ mockEdges.find(edge=>edge.dataset.edgeSource==="pose"&&edge.dataset.edgeTarget==
 draw(mockTarget);
 assert.equal(handoffs().length,1);
 assert.equal(handoffs()[0].dataset.edgeSource,"boxes");
+const consecutive=(from,to)=>stages.findIndex(stage=>stage[0]===to)===stages.findIndex(stage=>stage[0]===from)+1;
 for(const edge of mockEdges)edge.classList={contains:()=>false,toggle(name,value){this[name]=value;}};
-for(const [from,to] of [["ball_stabilizer","touch_detector"],["touch_detector","touches"]]){
-  mockTarget.dataset.focusStage=to;
-  draw(mockTarget);
-  const edge=mockEdges.find(edge=>edge.dataset.edgeSource===from&&edge.dataset.edgeTarget===to);
-  assert.ok(edge.d,from+" -> "+to+" must be visible on focus");
-  assert.equal(edge.classList["is-highlighted"],true);
-  assert.equal(Boolean(edge.classList["is-outgoing"]),false);
-}
-
-for(const edge of mockEdges)edge.classList.contains=name=>name==="is-active"||name==="is-input-active"&&edge.dataset.edgeSource==="video";
-for(const [id] of stages){
-  mockTarget.dataset.focusStage=id;
-  draw(mockTarget);
-  for(const edge of mockEdges){
-    const incoming=edge.dataset.edgeTarget===id&&edge.dataset.state!=="disabled";
-    assert.equal(Boolean(edge.d),incoming,edge.dataset.edgeSource+" -> "+edge.dataset.edgeTarget+" on focus "+id);
-    assert.equal(Boolean(edge.classList["is-highlighted"]),edge.dataset.edgeTarget===id);
+for(const poseEnabled of [true,false]){
+  mockEdges.find(edge=>edge.dataset.edgeSource==="pose"&&edge.dataset.edgeTarget==="tracking").dataset.state=poseEnabled?"available":"disabled";
+  mockEdges.find(edge=>edge.dataset.edgeSource==="boxes"&&edge.dataset.edgeTarget==="pose").dataset.state=poseEnabled?"available":"disabled";
+  mockEdges.find(edge=>edge.dataset.edgeSource==="boxes"&&edge.dataset.edgeTarget==="tracking").dataset.state=poseEnabled?"disabled":"available";
+  for(const running of [false,true]){
+    for(const edge of mockEdges)edge.classList.contains=name=>running&&name==="is-active";
+    for(const focus of [undefined,...stages.map(stage=>stage[0])]){
+      if(focus)mockTarget.dataset.focusStage=focus;
+      else delete mockTarget.dataset.focusStage;
+      draw(mockTarget);
+      for(const edge of mockEdges){
+        const {edgeSource:from,edgeTarget:to,state}=edge.dataset;
+        const local=consecutive(from,to)||!poseEnabled&&from==="boxes"&&to==="tracking";
+        const enabled=state!=="disabled";
+        const highlight=enabled&&!local&&focus===to;
+        assert.equal(Boolean(edge.d),enabled&&(local||highlight),from+" -> "+to+" on focus "+focus);
+        assert.equal(Boolean(edge.classList["is-highlighted"]),highlight,from+" -> "+to+" highlight");
+        assert.equal(edge.classList.contains("is-active"),running);
+      }
+    }
   }
 }
+console.log("PASS: sequential edges remain visible and active during hover; only extra inputs are highlighted");

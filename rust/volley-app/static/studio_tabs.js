@@ -883,8 +883,8 @@
       return [[ax,a.t],[ax,ay],[x,ay],[x,by],[bx,by],[bx,b.t]];
     });
   };
-  const graphEdgeVisible=({local,state,focus,focused,active=false,input=false})=>
-    state!=="disabled"&&(focus?focused:local||active||input);
+  const graphEdgeVisible=({local,state,focus,focused})=>
+    state!=="disabled"&&(local||!!focus&&focused);
   const drawGraphEdges=target=>{
     const svg=target.querySelector(".analysis-flow-arrows");
     if(!svg||!target.clientWidth)return;
@@ -894,25 +894,19 @@
       return [node.dataset.stageId,{l:rect.left-origin.left,r:rect.right-origin.left,
         t:rect.top-origin.top,b:rect.bottom-origin.top}];
     }));
-    const ordered=[...boxes.values()];
+    const ordered=pipelineStages.map(stage=>stage[0]);
     const focus=target.dataset.focusStage;
     const allEdges=[...svg.querySelectorAll(".analysis-flow-edge")];
     const handoffSource=allEdges.some(edge=>edge.dataset.edgeSource==="pose"&&
       edge.dataset.edgeTarget==="tracking"&&edge.dataset.state!=="disabled")?"pose":"boxes";
     const edges=allEdges.filter(edge=>{
       const {edgeSource,edgeTarget,state}=edge.dataset;
-      const a=boxes.get(edgeSource),b=boxes.get(edgeTarget);
-      const consecutive=Math.abs(ordered.indexOf(a)-ordered.indexOf(b))===1;
-      const crossPhase=pipelineStages.find(stage=>stage[0]===edgeSource)?.[3]!==
-        pipelineStages.find(stage=>stage[0]===edgeTarget)?.[3];
+      const consecutive=ordered.indexOf(edgeTarget)===ordered.indexOf(edgeSource)+1;
       const handoff=edgeSource===handoffSource&&edgeTarget==="tracking";
-      const publication=a.t===b.t&&(edgeSource==="touches"&&edgeTarget==="rally_score"||
-        edgeSource==="rally_score"&&edgeTarget==="publish"||
-        edgeSource==="publish"&&edgeTarget==="identity");
+      const local=consecutive||handoff;
       const focused=focus===edgeTarget;
-      const visible=(!crossPhase||!!focus||handoff)&&graphEdgeVisible({local:consecutive||handoff||publication,state,focus,focused,
-        active:edge.classList.contains("is-active"),input:edge.classList.contains("is-input-active")});
-      edge.classList.toggle("is-highlighted",focused);
+      const visible=graphEdgeVisible({local,state,focus,focused});
+      edge.classList.toggle("is-highlighted",visible&&!local&&focused);
       if(!visible)edge.removeAttribute("d");
       return visible;
     });
