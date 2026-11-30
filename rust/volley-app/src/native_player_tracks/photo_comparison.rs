@@ -390,59 +390,6 @@ fn independent_features() -> &'static Mutex<IndependentCropCache> {
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-async fn decode_track_crop(
-    video: &Path,
-    frame: u64,
-    [x, y, w, h]: [u32; 4],
-    analysis_offset: f64,
-) -> Result<Vec<f32>, ApiError> {
-    let sec = format!("{:.6}", analysis_offset + frame as f64 / 30.0);
-    let filter = format!(
-        "crop={w}:{h}:{x}:{y},scale={}:{}:flags=bilinear,format=bgr24",
-        volley_inference::reid_openvino::WIDTH,
-        volley_inference::reid_openvino::HEIGHT
-    );
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        tokio::process::Command::new("ffmpeg")
-            .args([
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                &sec,
-                "-i",
-            ])
-            .arg(video)
-            .args([
-                "-vf",
-                &filter,
-                "-frames:v",
-                "1",
-                "-an",
-                "-pix_fmt",
-                "bgr24",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| storage::bad_request("Independent Track ID photo timed out"))?
-    .map_err(|e| storage::bad_request(format!("FFmpeg independent Track ID photo: {e}")))?;
-    if !output.status.success()
-        || output.stdout.len() != volley_inference::reid_openvino::PIXELS * 3
-    {
-        return Err(storage::bad_request(
-            "Independent Track ID photo could not be decoded",
-        ));
-    }
-    volley_inference::reid_openvino::bgr24_to_nchw(&output.stdout).map_err(storage::bad_request)
-}
-
 pub(super) fn strict_visual_identity_groups(
     ctx: &Inputs,
     vectors: &BTreeMap<u64, Vec<f32>>,
@@ -791,6 +738,13 @@ pub(super) async fn compare_with_crops(
     let mut independently_verified = BTreeMap::<u64, BTreeMap<usize, Vec<f32>>>::new();
     let mut cached_inputs = Vec::<(u64, usize, String, u64, [u32; 4])>::new();
     let mut source_for_sampling = None;
+    let independent_scope = native_reid_cache::CacheScope {
+        project_id: req.project_id.clone(),
+        video: req.video.clone(),
+        replay_id: req.replay_id.clone(),
+        replay_sha256: snap.ctx.source_sha.clone(),
+        model_fingerprint: snap.model.clone(),
+    };
     let mut shared_inputs = Vec::new();
     if first_pass.as_object().is_some_and(|rows| !rows.is_empty()) {
         let plan = preparation::plan_for(&state, &req.project_id, &req.video)?;
@@ -799,66 +753,109 @@ pub(super) async fn compare_with_crops(
             .ok_or_else(|| storage::bad_request("Prepared Track ID video missing"))?;
         let source_stamp = inference_stream::source_stamp(source).map_err(storage::bad_request)?;
         let video = volley_media::probe(source).map_err(storage::bad_request)?;
-        let cache_prefix = format!(
-            "{}:{:?}:{}:{}",
-            snap.model,
-            source_stamp,
-            snap.ctx.source_sha,
-            source.display()
-        );
-        let cache = independent_features()
-            .lock()
-            .map_err(|_| storage::internal("Independent ReID cache lock poisoned"))?;
-        for (&id, track) in &snap.ctx.tracks {
-            let high_enough = first_pass[id.to_string()].as_array().is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row["cosine_similarity"]
-                        .as_f64()
-                        .is_some_and(|score| score >= 0.40)
-                })
-            });
-            if !high_enough {
-                continue;
-            }
-            let samples = independent_photo_samples(track);
-            if samples.len() != REID_PHOTOS_PER_TRACK - 1 {
-                continue;
-            }
-            for (index, sample) in samples.into_iter().enumerate() {
-                let Ok(crop) = crop_box(sample.bbox, video.width, video.height) else {
+        {
+            let cache = independent_features()
+                .lock()
+                .map_err(|_| storage::internal("Independent ReID cache lock poisoned"))?;
+            for (&id, track) in &snap.ctx.tracks {
+                let high_enough = first_pass[id.to_string()].as_array().is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["cosine_similarity"]
+                            .as_f64()
+                            .is_some_and(|score| score >= 0.40)
+                    })
+                });
+                if !high_enough {
                     continue;
-                };
-                let input = shared.and_then(|buffer| {
-                    buffer.get(
+                }
+                let samples = independent_photo_samples(track);
+                if samples.len() != REID_PHOTOS_PER_TRACK - 1 {
+                    continue;
+                }
+                for (index, sample) in samples.into_iter().enumerate() {
+                    let Ok(crop) = crop_box(sample.bbox, video.width, video.height) else {
+                        continue;
+                    };
+                    let input = shared.and_then(|buffer| {
+                        buffer.get(
+                            source,
+                            source_stamp,
+                            snap.ctx.analysis_offset_sec,
+                            sample.frame,
+                            crop,
+                        )
+                    });
+                    let policy = if input.is_some() {
+                        "shared_rgb_bilinear_v1"
+                    } else {
+                        "seek_ffmpeg_v1"
+                    };
+                    let key = native_reid_cache::independent_key(
+                        &independent_scope,
                         source,
                         source_stamp,
                         snap.ctx.analysis_offset_sec,
                         sample.frame,
                         crop,
-                    )
-                });
-                let policy = if input.is_some() {
-                    "shared_rgb_bilinear_v1"
-                } else {
-                    "seek_ffmpeg_v1"
-                };
-                let key = format!("{cache_prefix}:{id}:{}:{crop:?}:{policy}", sample.frame);
-                if let Some(vector) = cache.get(&key) {
-                    independently_verified
-                        .entry(id)
-                        .or_default()
-                        .insert(index, vector.clone());
-                } else if let Some(input) = input {
-                    shared_inputs.push((id, index, key, input));
-                } else {
-                    cached_inputs.push((id, index, key, sample.frame, crop));
+                        policy,
+                    );
+                    if let Some(vector) = cache.get(&key) {
+                        independently_verified
+                            .entry(id)
+                            .or_default()
+                            .insert(index, vector.clone());
+                    } else if let Some(input) = input {
+                        shared_inputs.push((id, index, key, input));
+                    } else {
+                        cached_inputs.push((id, index, key, sample.frame, crop));
+                    }
                 }
             }
         }
-        drop(cache);
-        source_for_sampling = Some(source.to_path_buf());
+
+        if !cached_inputs.is_empty() || !shared_inputs.is_empty() {
+            let root = state.data_root.clone();
+            let scope = independent_scope.clone();
+            let disk_cache = tokio::task::spawn_blocking(move || {
+                native_reid_cache::read_independent(&root, &scope)
+            })
+            .await
+            .map_err(|e| storage::internal(format!("Independent ReID cache read task: {e}")))?
+            .map_err(storage::bad_request)?;
+            let mut cache = independent_features()
+                .lock()
+                .map_err(|_| storage::internal("Independent ReID cache lock poisoned"))?;
+            if cache.len().saturating_add(disk_cache.len()) > 8192 {
+                cache.clear();
+            }
+            cached_inputs.retain(|(id, index, key, _, _)| {
+                if let Some(vector) = disk_cache.get(key) {
+                    independently_verified
+                        .entry(*id)
+                        .or_default()
+                        .insert(*index, vector.clone());
+                    cache.insert(key.clone(), vector.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            shared_inputs.retain(|(id, index, key, _)| {
+                if let Some(vector) = disk_cache.get(key) {
+                    independently_verified
+                        .entry(*id)
+                        .or_default()
+                        .insert(*index, vector.clone());
+                    cache.insert(key.clone(), vector.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        source_for_sampling = Some((source.to_path_buf(), source_stamp));
     }
-    if let Some(source) = source_for_sampling {
+    if let Some((source, source_stamp)) = source_for_sampling {
         let mut set = tokio::task::JoinSet::new();
         let mut decoded = shared_inputs;
         let total = cached_inputs.len();
@@ -872,7 +869,7 @@ pub(super) async fn compare_with_crops(
                     id,
                     index,
                     key,
-                    decode_track_crop(&path, frame, crop, analysis_offset)
+                    super::embedding_jobs::decode_track_crop(&path, frame, crop, analysis_offset)
                         .await
                         .ok(),
                 )
@@ -919,6 +916,52 @@ pub(super) async fn compare_with_crops(
                 })
                 .await
                 .map_err(|e| storage::internal(format!("ReID independent crop worker: {e}")))??;
+            if inference_stream::source_stamp(&source).map_err(storage::bad_request)?
+                != source_stamp
+                || volley_inference::reid_openvino::fingerprint(&state.repository_root)
+                    .map_err(storage::bad_request)?
+                    != snap.model
+            {
+                return Err(storage::conflict(
+                    "Video or ReID model changed during independent sampling",
+                ));
+            }
+            if state.writes_enabled {
+                let generated = inferred
+                    .iter()
+                    .map(|(_, _, key, vector)| (key.clone(), vector.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                let writer = state.clone();
+                let scope = independent_scope.clone();
+                let rally_run = req.rally_run_id.clone();
+                let source_path = source.clone();
+                tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+                    let _guard = project_guard::write_guard(&writer, &scope.project_id)?;
+                    let current = source_for_rallies(
+                        &writer,
+                        &scope.project_id,
+                        &scope.video,
+                        &scope.replay_id,
+                        rally_run.as_deref(),
+                    )?;
+                    if current.source_sha != scope.replay_sha256
+                        || inference_stream::source_stamp(&source_path)
+                            .map_err(storage::bad_request)?
+                            != source_stamp
+                        || volley_inference::reid_openvino::fingerprint(&writer.repository_root)
+                            .map_err(storage::bad_request)?
+                            != scope.model_fingerprint
+                    {
+                        return Err(storage::conflict(
+                            "Independent ReID source changed before cache commit",
+                        ));
+                    }
+                    native_reid_cache::merge_independent(&writer.data_root, &scope, &generated)
+                        .map_err(storage::bad_request)
+                })
+                .await
+                .map_err(|e| storage::internal(format!("Independent ReID cache task: {e}")))??;
+            }
             let mut cache = independent_features()
                 .lock()
                 .map_err(|_| storage::internal("Independent ReID cache lock poisoned"))?;

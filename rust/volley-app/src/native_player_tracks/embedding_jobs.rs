@@ -17,13 +17,12 @@ pub struct EmbeddingRequest {
 
 const MAX_EMBEDDING_BATCH_TRACKS: usize = native_reid_cache::MAX_CACHE_BATCH_TRACKS;
 
-async fn decode_embedding_crop(
-    source: std::path::PathBuf,
-    analysis_offset: f64,
-    track_id: u64,
+pub(super) async fn decode_track_crop(
+    source: &Path,
     best_frame: u64,
     [x, y, w, h]: [u32; 4],
-) -> Result<(u64, u64, Vec<f32>), ApiError> {
+    analysis_offset: f64,
+) -> Result<Vec<f32>, ApiError> {
     let secs = format!("{:.6}", analysis_offset + best_frame as f64 / 30.0);
     let vf = format!(
         "crop={w}:{h}:{x}:{y},scale={}:{}:flags=bilinear,format=bgr24",
@@ -37,11 +36,15 @@ async fn decode_embedding_crop(
             "-hide_banner",
             "-loglevel",
             "error",
+            "-threads",
+            "2",
+            "-filter_threads",
+            "1",
             "-ss",
             &secs,
             "-i",
         ])
-        .arg(&source)
+        .arg(source)
         .args([
             "-vf",
             &vf,
@@ -50,6 +53,8 @@ async fn decode_embedding_crop(
             "-an",
             "-pix_fmt",
             "bgr24",
+            "-threads",
+            "1",
             "-f",
             "rawvideo",
             "pipe:1",
@@ -68,7 +73,7 @@ async fn decode_embedding_crop(
     }
     let chw = volley_inference::reid_openvino::bgr24_to_nchw(&result.stdout)
         .map_err(storage::bad_request)?;
-    Ok((track_id, best_frame, chw))
+    Ok(chw)
 }
 
 pub async fn embeddings(
@@ -227,6 +232,7 @@ pub(super) async fn embeddings_with_crops(
         .map(|(position, (id, _, _))| (*id, position))
         .collect::<BTreeMap<_, _>>();
     let mut decoders = tokio::task::JoinSet::new();
+    let decode_workers = if shared.is_none() { 4 } else { 2 };
     for &(track_id, best_frame, crop) in &crops {
         if selected.contains_key(&track_id) {
             continue;
@@ -246,7 +252,7 @@ pub(super) async fn embeddings_with_crops(
             frames.push((track_id, best_frame, chw));
             continue;
         }
-        if decoders.len() >= 2 {
+        if decoders.len() >= decode_workers {
             let completed = decoders
                 .join_next()
                 .await
@@ -257,7 +263,9 @@ pub(super) async fn embeddings_with_crops(
         }
         let source = source_file.clone();
         decoders.spawn(async move {
-            decode_embedding_crop(source, analysis_offset, track_id, best_frame, crop).await
+            decode_track_crop(&source, best_frame, crop, analysis_offset)
+                .await
+                .map(|input| (track_id, best_frame, input))
         });
     }
     while let Some(completed) = decoders.join_next().await {
@@ -387,4 +395,201 @@ pub(super) async fn embeddings_with_crops(
         "identities_confirmed":false,
         "automatic_reid_binding":false
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use volley_inference::reid_openvino::{self, ReidDevice};
+
+    async fn baseline_crop(source: &Path, frame: u64, [x, y, w, h]: [u32; 4]) -> Vec<f32> {
+        let sec = format!("{:.6}", frame as f64 / 30.0);
+        let filter = format!("crop={w}:{h}:{x}:{y},scale=128:256:flags=bilinear,format=bgr24");
+        let output = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                &sec,
+                "-i",
+            ])
+            .arg(source)
+            .args([
+                "-vf",
+                &filter,
+                "-frames:v",
+                "1",
+                "-an",
+                "-pix_fmt",
+                "bgr24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        reid_openvino::bgr24_to_nchw(&output.stdout).unwrap()
+    }
+
+    async fn crop_batch(
+        source: &Path,
+        samples: &[(u64, [u32; 4])],
+        optimized: bool,
+    ) -> Vec<Vec<f32>> {
+        let mut jobs = tokio::task::JoinSet::new();
+        let mut results = BTreeMap::new();
+        for (i, &(frame, crop)) in samples.iter().enumerate() {
+            let path = source.to_path_buf();
+            jobs.spawn(async move {
+                let input = if optimized {
+                    decode_track_crop(&path, frame, crop, 0.0).await.unwrap()
+                } else {
+                    baseline_crop(&path, frame, crop).await
+                };
+                (i, input)
+            });
+            if jobs.len() >= 4 {
+                let (i, input) = jobs.join_next().await.unwrap().unwrap();
+                results.insert(i, input);
+            }
+        }
+        while let Some(result) = jobs.join_next().await {
+            let (i, input) = result.unwrap();
+            results.insert(i, input);
+        }
+        results.into_values().collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires Windows native CUDA/ORT and FFmpeg; isolated synthetic 4K benchmark"]
+    async fn independent_reid_refresh_benchmark() {
+        let root = std::env::temp_dir().join(format!(
+            "volley-reid-refresh-bench-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("fixture.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=3840x2160:rate=30",
+                "-t",
+                "5",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "60",
+                "-pix_fmt",
+                "yuv420p",
+                "-threads",
+                "4",
+                "-y",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let samples = (0..24_u32)
+            .map(|i| {
+                (
+                    u64::from(5 + i * 5),
+                    [
+                        50 + i * 89 % 2400,
+                        60 + i * 43 % 1100,
+                        400 + i % 3 * 16,
+                        720,
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let library = std::env::var("VOLLEY_OPENVINO_C_LIB").unwrap();
+        let infer = |inputs: &[Vec<f32>]| {
+            let refs = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            reid_openvino::infer_batch_on(&repo, Path::new(&library), &refs, ReidDevice::Gpu)
+                .unwrap()
+        };
+        let warm = decode_track_crop(&source, samples[0].0, samples[0].1, 0.0)
+            .await
+            .unwrap();
+        assert_eq!(infer(&[warm]).len(), 1);
+        let scope = native_reid_cache::CacheScope {
+            project_id: "123456abcdef".into(),
+            video: "fixture.mp4".into(),
+            replay_id: "0123456789abcdef0123456789abcdef".into(),
+            replay_sha256: "a".repeat(64),
+            model_fingerprint: reid_openvino::fingerprint(&repo).unwrap(),
+        };
+        let stamp = inference_stream::source_stamp(&source).unwrap();
+        let keys = samples
+            .iter()
+            .map(|&(frame, crop)| {
+                native_reid_cache::independent_key(
+                    &scope,
+                    &source,
+                    stamp,
+                    0.0,
+                    frame,
+                    crop,
+                    "seek_ffmpeg_v1",
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut baseline_times = Vec::new();
+        let mut optimized_times = Vec::new();
+        let mut cache_times = Vec::new();
+        for iteration in 0..3 {
+            let mut baseline = None;
+            let mut optimized = None;
+            for opt in [iteration % 2 == 1, iteration % 2 == 0] {
+                let start = Instant::now();
+                let crops = crop_batch(&source, &samples, opt).await;
+                let vectors = infer(&crops);
+                if opt {
+                    let cache = keys
+                        .iter()
+                        .cloned()
+                        .zip(vectors.iter().cloned())
+                        .collect::<BTreeMap<_, _>>();
+                    native_reid_cache::merge_independent(&root, &scope, &cache).unwrap();
+                    optimized_times.push(start.elapsed().as_secs_f64());
+                    let start = Instant::now();
+                    let loaded = native_reid_cache::read_independent(&root, &scope).unwrap();
+                    let restored = keys
+                        .iter()
+                        .map(|key| loaded[key].clone())
+                        .collect::<Vec<_>>();
+                    cache_times.push(start.elapsed().as_secs_f64());
+                    assert_eq!(restored, vectors);
+                    optimized = Some((crops, vectors));
+                } else {
+                    baseline_times.push(start.elapsed().as_secs_f64());
+                    baseline = Some((crops, vectors));
+                }
+            }
+            let (base_crops, base_vectors) = baseline.unwrap();
+            let (new_crops, new_vectors) = optimized.unwrap();
+            assert_eq!(base_crops, new_crops);
+            assert_eq!(base_vectors, new_vectors);
+        }
+        baseline_times.sort_by(f64::total_cmp);
+        optimized_times.sort_by(f64::total_cmp);
+        cache_times.sort_by(f64::total_cmp);
+        println!("REID_BENCH crops=24 baseline={:.6}s optimized={:.6}s disk_reload={:.6}s pixels_exact=true vectors_exact=true", baseline_times[1], optimized_times[1], cache_times[1]);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

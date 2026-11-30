@@ -16,7 +16,7 @@ const MAX_FEATURES: usize = crate::native_player_tracks::MAX_TRACKS;
 pub(crate) const MAX_CACHE_BATCH_TRACKS: usize = 48;
 const SCHEMA: &str = "volley-native-reid-embeddings/1";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CacheScope {
     pub project_id: String,
     pub video: String,
@@ -252,6 +252,139 @@ fn merge_inner(
     Ok(n)
 }
 
+const MAX_INDEPENDENT_FEATURES: usize = 8192;
+const MAX_INDEPENDENT_BYTES: u64 = 96 * 1024 * 1024;
+const INDEPENDENT_SCHEMA: &str = "volley-native-reid-independent/1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndependentDocument {
+    schema: String,
+    scope: CacheScope,
+    features: BTreeMap<String, Vec<f32>>,
+}
+
+pub(crate) fn independent_key(
+    scope: &CacheScope,
+    source: &Path,
+    stamp: (u64, u128),
+    offset: f64,
+    frame: u64,
+    crop: [u32; 4],
+    policy: &str,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::json!([
+        scope.project_id,
+        scope.video,
+        scope.replay_id,
+        scope.replay_sha256,
+        scope.model_fingerprint,
+        source,
+        stamp.0,
+        stamp.1.to_string(),
+        offset.to_bits(),
+        frame,
+        crop,
+        policy
+    ]);
+    let mut hash = Sha256::new();
+    hash.update(identity.to_string().as_bytes());
+    hash.update(b"\0");
+    hash.update(source.as_os_str().as_encoded_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+fn independent_path(root: &Path, scope: &CacheScope, create: bool) -> Result<PathBuf, String> {
+    Ok(checked_path(root, scope, create)?.with_extension("independent.json"))
+}
+
+fn read_independent_document(
+    path: &Path,
+    scope: &CacheScope,
+) -> Result<BTreeMap<String, Vec<f32>>, String> {
+    let Some(raw) = versioned_store::read_optional_bounded(path, MAX_INDEPENDENT_BYTES)? else {
+        return Ok(BTreeMap::new());
+    };
+    let Ok(doc) = serde_json::from_slice::<IndependentDocument>(&raw) else {
+        return Ok(BTreeMap::new());
+    };
+    if doc.schema != INDEPENDENT_SCHEMA
+        || &doc.scope != scope
+        || doc.features.len() > MAX_INDEPENDENT_FEATURES
+        || doc
+            .features
+            .iter()
+            .any(|(key, vector)| !is_sha(key) || !normal_vector(vector))
+    {
+        return Ok(BTreeMap::new());
+    }
+    Ok(doc.features)
+}
+
+pub(crate) fn read_independent(
+    root: &Path,
+    scope: &CacheScope,
+) -> Result<BTreeMap<String, Vec<f32>>, String> {
+    read_independent_document(&independent_path(root, scope, false)?, scope)
+}
+
+pub(crate) fn merge_independent(
+    root: &Path,
+    scope: &CacheScope,
+    generated: &BTreeMap<String, Vec<f32>>,
+) -> Result<(), String> {
+    if generated.is_empty() {
+        return Ok(());
+    }
+    if generated
+        .iter()
+        .any(|(key, vector)| !is_sha(key) || !normal_vector(vector))
+    {
+        return Err("Invalid independent ReID crop feature".into());
+    }
+    let file = independent_path(root, scope, true)?;
+    let folder = file
+        .parent()
+        .ok_or("Independent ReID cache directory absent")?;
+    let lockfile = folder.join(".independent.lock");
+    if fs::symlink_metadata(&lockfile)
+        .ok()
+        .is_some_and(|m| m.file_type().is_symlink())
+    {
+        return Err("Unsafe independent ReID cache lock".into());
+    }
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lockfile)
+        .map_err(|e| format!("Open independent ReID cache lock: {e}"))?;
+    lock.lock_exclusive()
+        .map_err(|e| format!("Lock independent ReID cache: {e}"))?;
+    let mut features = read_independent_document(&file, scope)?;
+    features.extend(
+        generated
+            .iter()
+            .map(|(key, vector)| (key.clone(), vector.clone())),
+    );
+    while features.len() > MAX_INDEPENDENT_FEATURES {
+        features.pop_first();
+    }
+    let doc = IndependentDocument {
+        schema: INDEPENDENT_SCHEMA.into(),
+        scope: scope.clone(),
+        features,
+    };
+    versioned_store::write_json_checked(
+        folder,
+        &file,
+        &serde_json::to_value(doc).map_err(|e| e.to_string())?,
+        MAX_INDEPENDENT_BYTES,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +408,61 @@ mod tests {
         result[channel] = 1.0;
         result
     }
+    #[test]
+    fn independent_features_survive_reload_and_reject_changed_provenance() {
+        let root = folder();
+        let src = source();
+        let path = Path::new("match.mp4");
+        let crop = [10, 20, 80, 160];
+        let key = independent_key(&src, path, (100, 200), 0.0, 30, crop, "seek_ffmpeg_v1");
+        let changed = [
+            independent_key(&src, path, (100, 201), 0.0, 30, crop, "seek_ffmpeg_v1"),
+            independent_key(&src, path, (100, 200), 1.0, 30, crop, "seek_ffmpeg_v1"),
+            independent_key(&src, path, (100, 200), 0.0, 31, crop, "seek_ffmpeg_v1"),
+            independent_key(
+                &src,
+                path,
+                (100, 200),
+                0.0,
+                30,
+                [11, 20, 80, 160],
+                "seek_ffmpeg_v1",
+            ),
+            independent_key(
+                &src,
+                path,
+                (100, 200),
+                0.0,
+                30,
+                crop,
+                "shared_rgb_bilinear_v1",
+            ),
+        ];
+        assert!(read_independent(&root, &src).unwrap().is_empty());
+        merge_independent(&root, &src, &BTreeMap::from([(key.clone(), vector(0))])).unwrap();
+        let loaded = read_independent(&root, &src).unwrap();
+        assert_eq!(loaded.get(&key), Some(&vector(0)));
+        assert!(changed.iter().all(|other| !loaded.contains_key(other)));
+        merge_independent(
+            &root,
+            &src,
+            &BTreeMap::from([(changed[0].clone(), vector(1))]),
+        )
+        .unwrap();
+        assert_eq!(read_independent(&root, &src).unwrap().len(), 2);
+        let mut stale = src.clone();
+        stale.model_fingerprint = "c".repeat(64);
+        assert!(read_independent(&root, &stale).unwrap().is_empty());
+        stale = src.clone();
+        stale.replay_sha256 = "d".repeat(64);
+        assert!(read_independent(&root, &stale).unwrap().is_empty());
+        assert!(
+            merge_independent(&root, &src, &BTreeMap::from([(key, vec![0.0; DIMENSIONS])]))
+                .is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn checked_cache_roundtrip_invalidates_whole_model_or_replay_space() {
         let root = folder();
