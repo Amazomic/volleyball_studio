@@ -56,7 +56,8 @@ pub(crate) fn score_landing<'a>(
     ))
 }
 
-pub(crate) fn refresh_floor_winner(metadata: &mut Value, landing: &str) {
+#[cfg(test)]
+fn refresh_floor_winner(metadata: &mut Value, landing: &str) {
     if matches!(landing, "near_half" | "far_half" | "line_uncertain") {
         metadata["winning_team"] = json!(winning_side(Some(landing), None).map(team_label));
     }

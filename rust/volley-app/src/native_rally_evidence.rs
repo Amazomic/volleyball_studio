@@ -172,6 +172,8 @@ struct NativeRally {
     #[serde(default)]
     surface_event_candidates: Vec<NativeSurfaceEvent>,
     reviewed: bool,
+    #[serde(default)]
+    metadata: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -561,6 +563,68 @@ pub(crate) struct PreviewContent {
 }
 /// Hash-verify all source evidence; expose only 1..80 selected candidates.
 pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewContent, String> {
+    generate_inner(run, choice, false)
+}
+
+pub(crate) fn generate_saved(run: &ValidatedRun, choice: Choice) -> Result<PreviewContent, String> {
+    if matches!(&choice, Choice::Timeline) {
+        if let Some(value) = saved_analysis_timeline(run)? {
+            return Ok(PreviewContent {
+                value,
+                clips: Vec::new(),
+            });
+        }
+    }
+    generate_inner(run, choice, true)
+}
+
+const MAX_ANALYSIS_TIMELINE: u64 = 128 * 1024 * 1024;
+
+pub(crate) fn save_analysis_timeline(run: &ValidatedRun, folder: &Path) -> Result<String, String> {
+    let timeline = generate(run, Choice::Timeline)?.value;
+    let path = folder.join("analysis_timeline.json");
+    crate::versioned_store::write_json_checked(folder, &path, &timeline, MAX_ANALYSIS_TIMELINE)?;
+    let bytes = crate::versioned_store::read_optional_bounded(&path, MAX_ANALYSIS_TIMELINE)?
+        .ok_or("Missing saved analysis timeline")?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+pub(crate) fn saved_analysis_timeline(run: &ValidatedRun) -> Result<Option<Value>, String> {
+    let folder = run.rally_file.parent().ok_or("Missing rally folder")?;
+    let manifest = read_manifest(folder, "Rally")?;
+    let Some(sha) = manifest["analysis_timeline_sha256"].as_str() else {
+        return Ok(None);
+    };
+    let bytes = crate::versioned_store::read_optional_bounded(
+        &folder.join("analysis_timeline.json"),
+        MAX_ANALYSIS_TIMELINE,
+    )?
+    .ok_or("Missing saved analysis timeline")?;
+    if format!("{:x}", Sha256::digest(&bytes)) != sha {
+        return Err("Saved analysis timeline SHA mismatch".into());
+    }
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if value["schema"] != "volley-native-rally-timeline/1"
+        || value["project_id"] != run.project_id
+        || value["video"] != run.video
+        || value["rally_run_id"] != run.run_id
+        || value["total_frames"].as_u64() != Some(run.frames)
+        || value["source_rallies_sha256"] != run.rally_sha
+        || value["source_touches_sha256"] != run.touch_sha
+        || value["source_replay_sha256"] != run.replay_sha
+        || !value["rallies"].is_array()
+        || !value["touch_annotations"].is_array()
+    {
+        return Err("Saved analysis timeline provenance mismatch".into());
+    }
+    Ok(Some(value))
+}
+
+fn generate_inner(
+    run: &ValidatedRun,
+    choice: Choice,
+    saved_only: bool,
+) -> Result<PreviewContent, String> {
     let (offset, limit, manual, filter, sort_by, marked, timeline) = match choice {
         Choice::Page {
             offset,
@@ -709,6 +773,9 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             if let Some(count) = item.stable_track_count {
                 row["stable_track_count"] = json!(count);
             }
+            if let Some(metadata) = item.metadata.as_ref() {
+                row["metadata"] = metadata.clone();
+            }
             timeline_rallies.push(row);
         }
         let chosen = if timeline {
@@ -805,6 +872,23 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
         if records.len() != ids.len() {
             return Err("A selected rally ID is stale or absent".into());
         }
+    }
+    if timeline && saved_only {
+        return Ok(PreviewContent {
+            value: json!({
+                "schema":"volley-native-rally-timeline/1",
+                "fps":30,"project_id":run.project_id,"rally_run_id":run.run_id,
+                "video":run.video,"total_frames":run.frames,"video_duration_sec":run.source_duration_sec,
+                "analysis_offset_sec":run.analysis_range.map_or(0.0, |r| r.start_sec),
+                "analysis_range":run.analysis_range,"rallies":timeline_rallies,
+                "touch_frames":[],"raw_touch_candidates":run.expected_touches,
+                "estimated_actions":[],"touch_annotations":[],"serve_proposals":[],
+                "surface_contact_candidates":surface_timeline,"contextual_contacts":timeline_contexts,
+                "authoritative_game_events":false,"source_rallies_sha256":run.rally_sha,
+                "source_touches_sha256":run.touch_sha,"source_replay_sha256":run.replay_sha,
+            }),
+            clips: Vec::new(),
+        });
     }
     if timeline {
         let mut serve_proposals = if run
@@ -1061,12 +1145,42 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
     }
     // Verify the complete Touch source as it is streamed, attaching only
     // physical evidence from intervals on the requested preview page.
+    if saved_only {
+        for card in &mut cards {
+            let touches = card["metadata"]["touches"].as_array().cloned();
+            if let Some(touches) = touches {
+                let mut counts = BTreeMap::<String, u64>::new();
+                let mut unknown = 0;
+                for touch in &touches {
+                    match touch["kind"].as_str() {
+                        Some(kind) if kind != "unknown_touch" => {
+                            *counts.entry(kind.to_owned()).or_default() += 1
+                        }
+                        _ => unknown += 1,
+                    }
+                }
+                card["motion_event_count"] = json!(touches.len());
+                card["estimated_action_counts"] = json!(counts);
+                card["unclassified_action_count"] = json!(unknown);
+                card["motion_events"] = json!([]);
+            } else {
+                card["motion_event_count"] = Value::Null;
+                card["estimated_action_counts"] = Value::Null;
+                card["unclassified_action_count"] = Value::Null;
+            }
+            card["raw_motion_event_count"] = card["motion_supported_touch_proposals"].clone();
+        }
+    }
     let mut contacts = BoundedReader::open(&run.touch_file)?;
     let mut prior = None;
     let mut count = 0u64;
     let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); cards.len()];
 
     while let Some(bytes) = contacts.line()? {
+        if saved_only {
+            count += 1;
+            continue;
+        }
         let event: NativeMotion = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Invalid native Touch evidence row: {e}"))?;
         if !event.valid(run.frames, run.width, run.height)

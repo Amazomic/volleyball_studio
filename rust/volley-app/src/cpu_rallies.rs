@@ -910,7 +910,21 @@ fn publish_primary_from_touches(
     let mut digest = Sha256::new();
     let mut counters = OutputCounters::default();
     let history = CourtHistory::default();
-    let mut next = next_contact(&mut source)?;
+    let next_primary = |source: &mut BoundedReader| -> Result<
+        Option<(MotionContact, crate::native_rally_evidence::NativeMotion)>,
+        String,
+    > {
+        source
+            .line()?
+            .map(|bytes| {
+                Ok((
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+                ))
+            })
+            .transpose()
+    };
+    let mut next = next_primary(&mut source)?;
     let mut previous = None;
     for (&(start, end), roster) in intervals.iter().zip(rosters) {
         let mut first = None;
@@ -918,12 +932,16 @@ fn publish_primary_from_touches(
         let mut maximum: f64 = 0.0;
         let mut unidentified = 0;
         let mut observed = Vec::new();
+        let mut final_attributed = std::collections::BTreeMap::new();
         let mut count = 0;
-        while next.as_ref().is_some_and(|item| item.frame_index <= end) {
+        while next
+            .as_ref()
+            .is_some_and(|(item, _)| item.frame_index <= end)
+        {
             if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
                 return Err("cancelled".into());
             }
-            let item = next.take().expect("checked");
+            let (item, evidence) = next.take().expect("checked");
             if item.frame_index < start || previous.is_some_and(|p| item.frame_index <= p) {
                 return Err("Touch is outside primary GPU rally intervals or out of order".into());
             }
@@ -938,14 +956,22 @@ fn publish_primary_from_touches(
             first.get_or_insert(item.frame_index);
             last = Some(item.frame_index);
             maximum = maximum.max(item.probability);
-            observed.push((
-                item.frame_index,
-                item.provisional_track_id,
-                item.action_prediction
-                    .as_ref()
-                    .map(|p| p.kind.as_str())
-                    .unwrap_or("unknown_touch"),
-            ));
+            let final_touch = crate::native_rally_evidence::finalize_touch(
+                &evidence,
+                true,
+                None,
+                &mut final_attributed,
+            )?;
+            if final_touch.attributed || item.provisional_track_id.is_none() {
+                observed.push((
+                    item.frame_index,
+                    item.provisional_track_id,
+                    final_touch
+                        .kind
+                        .map(|kind| kind.as_str())
+                        .unwrap_or("unknown_touch"),
+                ));
+            }
             count += 1;
             counters.ingested_touch_candidates += 1;
             if let Some(track_id) = item.provisional_track_id {
@@ -955,7 +981,7 @@ fn publish_primary_from_touches(
             } else {
                 unidentified += 1;
             }
-            next = next_contact(&mut source)?;
+            next = next_primary(&mut source)?;
         }
         let proposal = RallyProposal {
             detected_start_frame: start,
@@ -1105,15 +1131,16 @@ fn record_preliminary_scope(manifest: &mut Value, contacts: &Value, applied: boo
 }
 
 pub(crate) fn process(state: &AppState, request: &RallyRequest) -> Result<Value, ApiError> {
-    process_inner(state, request, None, false)
+    process_inner(state, request, None, false, &mut || Ok(()))
 }
 
-pub(crate) fn publish_primary_with_cancel(
+pub(crate) fn score_then_publish_primary(
     state: &AppState,
     request: &RallyRequest,
     cancel: &AtomicBool,
+    before_publish: &mut impl FnMut() -> Result<(), String>,
 ) -> Result<Value, ApiError> {
-    process_inner(state, request, Some(cancel), true)
+    process_inner(state, request, Some(cancel), true, before_publish)
 }
 
 fn process_inner(
@@ -1121,6 +1148,7 @@ fn process_inner(
     request: &RallyRequest,
     cancel: Option<&AtomicBool>,
     primary_only: bool,
+    before_publish: &mut impl FnMut() -> Result<(), String>,
 ) -> Result<Value, ApiError> {
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
         return Err(storage::conflict("cancelled"));
@@ -1471,6 +1499,40 @@ fn process_inner(
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());
         }
+        let timeline_sha = if primary_only {
+            let score_run = crate::native_rally_evidence::ValidatedRun {
+                project_id: request.project_id.clone(),
+                video: request.video.clone(),
+                run_id: run_id.clone(),
+                project_source: plan.source.clone(),
+                rally_file: part.clone(),
+                touch_file: touch_file.clone(),
+                replay_id: request.replay_id.clone(),
+                replay_sha: replay_sha.clone(),
+                touch_id: request.touch_id.clone(),
+                rally_sha: output_sha.clone(),
+                touch_sha: touch_sha.clone(),
+                frames,
+                source_duration_sec: volley_media::probe(&plan.source)?.duration_sec,
+                analysis_range: serde_json::from_value(tracked["analysis_range"].clone())
+                    .map_err(|e| e.to_string())?,
+                width: dimensions.width,
+                height: dimensions.height,
+                context: settings.suggested_context_frames,
+                expected_rallies: output.proposals,
+                expected_touches,
+                min_ball_score: settings.min_ball_score,
+            };
+            Some(crate::native_rally_evidence::save_analysis_timeline(
+                &score_run, &folder,
+            )?)
+        } else {
+            None
+        };
+        before_publish()?;
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("cancelled".into());
+        }
         fs::rename(part, folder.join(OUTPUT_FILE))
             .map_err(|e| format!("Publish rally candidates: {e}"))?;
         let mut manifest = json!({
@@ -1524,6 +1586,9 @@ fn process_inner(
             "montage_ready":false,
             "cpu_processing_complete":false,
         });
+        if let Some(sha) = timeline_sha {
+            manifest["analysis_timeline_sha256"] = json!(sha);
+        }
         manifest["rally_score_version"] = json!(volley_core::rally_score::RALLY_SCORE_VERSION);
         record_preliminary_scope(&mut manifest, &contacts, preliminary_intervals.is_some());
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {

@@ -101,7 +101,7 @@ assert.doesNotMatch(html,/analysis-flow-legend|analysis-flow-focus/);
 assert.ok(html.indexOf('id="analysis-flow-result"')<html.indexOf('id="analysis-flow-diagram"'));
 assert.doesNotMatch(js,/analysis-flow-phase-summary|graphPhaseSummary|focusSelect|_graphFocusSelect/);
 assert.match(js,/const id=hoveredStage\|\|keyboardStage;/);
-assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(4,minmax\(0,1fr\)\);direction:rtl/);
+assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(5,minmax\(0,1fr\)\);direction:rtl/);
 assert.match(js,/edge\.classList\.toggle\("is-active",!!running\)/);
 
 const extract=(begin,end)=>{
@@ -154,14 +154,15 @@ assert.match(extract("const updatePipelineGraph=","const paintGraphEdges="),/nod
 const stages=context.stages;
 const ids=stages.map(item=>item[0]);
 assert.equal(new Set(ids).size,ids.length);
-assert.equal(stages.length,12);
+assert.equal(stages.length,13);
+assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","touches","rally_score","publish","identity"]);
 assert.ok(!ids.includes("fusion"));
 assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(8,minmax\(0,1fr\)\)/);
 assert.ok(!ids.includes("photos"));
 assert.ok(!ids.includes("touch_types"));
 assert.ok(!ids.includes("ground_detector"));
 assert.ok(ids.includes("publish")&&!ids.includes("material"));
-for(const [row,count] of [[1,8],[2,4]]){
+for(const [row,count] of [[1,8],[2,5]]){
   const nodes=stages.filter(item=>item[3]===row);
   assert.equal(nodes.length,count);
 }
@@ -227,6 +228,7 @@ const examples=[
   ["Постобработка · касания в первичных розыгрышах","touches"],
   ["Touch Attribution","touches"],
   ["Pose Geometry","touches"],
+  ["Rally Score","rally_score"],
   ["Публикация розыгрышей","publish"],
   ["Постобработка · автоматическая привязка игроков","identity"],
   ["Монтажная временная разметка","material"]
@@ -306,7 +308,8 @@ assert.deepEqual(actualInputs("touch_detector"),["ball_stabilizer","rallies"]);
 assert.ok(stages.findIndex(([id])=>id==="rallies")+1===stages.findIndex(([id])=>id==="touch_detector"));
 assert.ok(actualInputs("players").includes("touch_detector"));
 assert.deepEqual(actualInputs("touches"),["ball_stabilizer","pose","rallies","touch_detector","tracking"]);
-assert.deepEqual(actualInputs("publish"),["rallies","touches","tracking"]);
+assert.deepEqual(actualInputs("rally_score"),["rallies","touches","tracking"]);
+assert.deepEqual(actualInputs("publish"),["rally_score"]);
 assert.deepEqual(actualInputs("identity"),["publish","tracking","video"]);
 assert.equal(dataLinks.state("pose",null),"optional");
 assert.equal(dataLinks.state("pose",{profile:{gpu:{pose_enabled:false}}}),"disabled");

@@ -549,6 +549,7 @@ pub(crate) fn processed_window(
     )
 }
 
+#[cfg(test)]
 pub fn processed_window_policy(
     project_root: &Path,
     fusion_id: &str,

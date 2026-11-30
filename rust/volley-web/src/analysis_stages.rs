@@ -15,8 +15,8 @@ fn stage_id(entry: &Value) -> &str {
         "ground_detector" => return "rallies",
         "touch_types" => return "touches",
         "video" | "ball" | "ball_stabilizer" | "rallies" | "touch_detector" | "players"
-        | "boxes" | "pose" | "tracking" | "touches" | "publish" | "identity" | "fusion"
-        | "cache" | "material" => return id,
+        | "boxes" | "pose" | "tracking" | "touches" | "rally_score" | "publish" | "identity"
+        | "fusion" | "cache" | "material" => return id,
         _ => {}
     }
     let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
@@ -61,6 +61,8 @@ fn stage_id(entry: &Value) -> &str {
     } else if has(&["касания в первичных", "физические касания"])
     {
         "touches"
+    } else if name == "Rally Score" {
+        "rally_score"
     } else if name.contains("Публикация розыгрышей") {
         "publish"
     } else if name.contains("автоматическая привязка") {

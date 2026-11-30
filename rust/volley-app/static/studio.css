@@ -2019,7 +2019,7 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-phase-label{margin:0;color:var(--flow-text);font-size:14px;font-weight:650;line-height:1.35}
 .analysis-flow-cards{display:grid;gap:32px 19px}
 .analysis-flow-phase[data-phase="gpu"] .analysis-flow-cards{grid-template-columns:repeat(8,minmax(0,1fr))}
-.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards{grid-template-columns:repeat(4,minmax(0,1fr));direction:rtl}
+.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards{grid-template-columns:repeat(5,minmax(0,1fr));direction:rtl}
 .analysis-flow-phase[data-phase="cpu"] .analysis-flow-cell{direction:ltr}
 @container (max-width:1070px){.analysis-flow-phase[data-phase] .analysis-flow-cards{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @container (max-width:570px){.analysis-flow-phase[data-phase] .analysis-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
