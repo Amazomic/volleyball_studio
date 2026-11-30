@@ -1614,6 +1614,7 @@ fn process_inner(
             manifest["analysis_timeline_sha256"] = json!(sha);
         }
         manifest["rally_score_version"] = json!(volley_core::rally_score::RALLY_SCORE_VERSION);
+        manifest["team_side_version"] = json!(volley_core::court_geometry::TEAM_SIDE_VERSION);
         record_preliminary_scope(&mut manifest, &contacts, preliminary_intervals.is_some());
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());

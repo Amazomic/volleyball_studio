@@ -14,6 +14,7 @@ pub const ON_COURT_LENGTH_MARGIN_M: f64 = 6.0; // Servers may start well behind 
 pub const ON_COURT_WIDTH_MARGIN_M: f64 = 1.5;
 pub const SERVE_ZONE_MARGIN_M: f64 = 0.35; // Only line-local tolerance inside the end line.
 pub const BLOCK_NEAR_NET_M: f64 = 1.6;
+pub const TEAM_SIDE_VERSION: &str = "measured_ankles_near_net_v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,6 +376,9 @@ pub struct TeamSideVotes {
     observed: u64,
     clear_near: u64,
     clear_far: u64,
+    pose_near: u64,
+    pose_far: u64,
+    pose_observed: u64,
 }
 
 impl TeamSideVotes {
@@ -396,7 +400,61 @@ impl TeamSideVotes {
         }
     }
 
+    pub fn observe_with_pose(
+        &mut self,
+        court: &CourtTransform,
+        bbox: [f64; 4],
+        ankles: Option<[[f64; 3]; 2]>,
+    ) {
+        self.observe(court, bbox);
+        if court.player_evidence(bbox).is_none() {
+            return;
+        }
+        let Some(ankles) = ankles else { return };
+        let mut sum = 0.0;
+        let mut count = 0;
+        for [x, y, confidence] in ankles {
+            if !(0.5..=1.0).contains(&confidence)
+                || !(0.0..=1.0).contains(&x)
+                || !(0.0..=1.0).contains(&y)
+                || x < bbox[0] - 0.05
+                || x > bbox[2] + 0.05
+                || y < (bbox[1] + bbox[3]) * 0.5
+                || y > bbox[3] + 0.05
+            {
+                continue;
+            }
+            if let Some(evidence) = court.evidence_for_feet([x, y]) {
+                sum += evidence.x_m;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        self.pose_observed += 1;
+        let x = sum / f64::from(count);
+        if x <= -0.25 {
+            self.pose_near += 1;
+        } else if x >= 0.25 {
+            self.pose_far += 1;
+        }
+    }
+
     pub fn side(&self) -> Option<CourtSide> {
+        let clear_total = self.clear_near + self.clear_far;
+        let clear_side = clear_total >= 3
+            && clear_total * 10 >= self.observed
+            && (self.clear_near.max(self.clear_far) * 3 >= clear_total * 2);
+        let pose_total = self.pose_near + self.pose_far;
+        if !clear_side && pose_total >= 3 && pose_total * 6 >= self.pose_observed {
+            if self.pose_near * 3 >= pose_total * 2 {
+                return Some(CourtSide::Near);
+            }
+            if self.pose_far * 3 >= pose_total * 2 {
+                return Some(CourtSide::Far);
+            }
+        }
         let total = self.near + self.far;
         if total < 3 {
             return None;

@@ -51,7 +51,19 @@ pub(crate) fn rally_sides(
                 if let (Some(id), Some(bbox)) =
                     (player["id"].as_u64(), super::box_norm(&player["box"]))
                 {
-                    votes.entry(id).or_default().observe(court, bbox);
+                    let ankles = (player["pose_interpolated"] != true)
+                        .then(|| player["pose"].as_array())
+                        .flatten()
+                        .and_then(|pose| {
+                            Some([
+                                serde_json::from_value(pose.get(15)?.clone()).ok()?,
+                                serde_json::from_value(pose.get(16)?.clone()).ok()?,
+                            ])
+                        });
+                    votes
+                        .entry(id)
+                        .or_default()
+                        .observe_with_pose(court, bbox, ankles);
                 }
             }
         }
@@ -104,6 +116,41 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::fs;
+
+    #[test]
+    fn measured_ankles_resolve_weak_box_side_without_changing_clear_players() {
+        let root = std::env::temp_dir().join(format!("volley-pose-sides-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("tracked_frames.jsonl");
+        let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]]).unwrap();
+        let mut bytes = Vec::new();
+        for frame in 0..30 {
+            let player = |id, box_x, ankle_x, synthetic| {
+                let [x, y] = court.floor_to_image([box_x, 0.0]).unwrap();
+                let [ax, ay] = court.floor_to_image([ankle_x, 0.0]).unwrap();
+                let mut pose = [[0.0; 3]; 17];
+                pose[15] = [ax, ay, 0.9];
+                pose[16] = [ax, ay, 0.9];
+                json!({"track_id":id,"is_verified_athlete":false,
+                    "detection":{"bbox_xyxy_norm":[x-0.1,y-0.2,x+0.1,y]},
+                    "pose":pose,"pose_interpolated":synthetic})
+            };
+            let row = json!({"frame_index":frame,"tracked_players":[
+                player(1,-1.0,0.4,false),player(2,1.0,-0.4,false),
+                player(3,-0.5,0.4,false),player(4,-0.5,0.4,true)
+            ]});
+            bytes.extend(serde_json::to_vec(&row).unwrap());
+            bytes.push(b'\n');
+        }
+        fs::write(&path, &bytes).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let sides = rally_sides((&path, &sha, 30), (0, 29), &court, "pose-test").unwrap();
+        assert_eq!(sides[&1], CourtSide::Near);
+        assert_eq!(sides[&2], CourtSide::Far);
+        assert_eq!(sides[&3], CourtSide::Far);
+        assert_eq!(sides[&4], CourtSide::Near);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn balanced_sides_use_the_full_rally_and_keep_confirmed_players() {

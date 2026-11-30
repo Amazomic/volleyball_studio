@@ -1831,6 +1831,7 @@ fn cpu_lineage_valid(
         && rallies["ground_boundary_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
         && rallies["materialization_version"] == "primary_gpu_intervals_direct_v2"
         && rallies["rally_score_version"] == volley_core::rally_score::RALLY_SCORE_VERSION
+        && rallies["team_side_version"] == volley_core::court_geometry::TEAM_SIDE_VERSION
         && touches["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
         && rallies["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
         && touches["leading_ball_rally_starts"] == json!([])
@@ -6424,6 +6425,7 @@ mod branching_tests {
                 "ground_boundary_version":volley_core::motion::GROUND_DETECTOR_VERSION,
                 "materialization_version":"primary_gpu_intervals_direct_v2",
                 "rally_score_version":volley_core::rally_score::RALLY_SCORE_VERSION,
+                "team_side_version":volley_core::court_geometry::TEAM_SIDE_VERSION,
                 "preliminary_rally_scope_version":"primary_gpu_rally_mask_v1",
                 "preliminary_rally_scope_applied":false,
                 "primary_ball_job_id":gpu_ball,"primary_rally_mask_sha256":sha,
