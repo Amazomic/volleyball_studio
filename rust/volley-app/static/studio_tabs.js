@@ -570,10 +570,7 @@
       const {completed,total}=progress||{};
       const count=Number.isSafeInteger(completed)&&Number.isSafeInteger(total)&&total>0?
         " · "+completed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU"):"";
-      const ms=entry?.reid_remaining_ms;
-      const seconds=Number.isFinite(ms)&&ms>0?Math.ceil(ms/1000):null;
-      const eta=seconds===null?"":" · ≈ "+(seconds>=60?Math.floor(seconds/60)+" мин "+seconds%60+" с":seconds+" с");
-      return name+count+eta;
+      return name+count;
     }
     if(id==="touch_detector"){
       const count=run?.project_queue?.touch_detector_count??run?.touch_detector_count;
@@ -1280,13 +1277,10 @@
     const currentStatus=activeQueue&&source.status==="complete"?"running":source.status;
     const elapsed=activeQueue?(queue.elapsed_ms??source.elapsed_ms):source.elapsed_ms??source.duration_ms;
     const started=Number(activeQueue?(queue.started_ms??source.started_ms):source.started_ms);
-    const reidRunning=(run)=>run?.status==="running"&&(run.stage_id==="identity"||
-      String(run.stage||"").startsWith("Ожидание очереди ReID"));
-    const reidActive=reidRunning(source)||(activeQueue&&queue.videos?.some(reidRunning));
-    const remaining=reidActive?null:multiVideo?queue.remaining_ms:(source.remaining_ms??(activeQueue?queue.remaining_ms:null));
+    const remaining=multiVideo?queue.remaining_ms:(source.remaining_ms??(activeQueue?queue.remaining_ms:null));
     const showRemaining=!source.live_stale&&!source.cancel_requested&&
       ["queued","running"].includes(currentStatus);
-    const eta=showRemaining?(reidActive?" · Осталось: нет надёжной оценки":Number.isFinite(remaining)&&remaining>0?
+    const eta=showRemaining?(Number.isFinite(remaining)&&remaining>0?
       " \u00b7 \u041e\u0441\u0442\u0430\u043b\u043e\u0441\u044c \u2248 "+historyDuration(remaining):
       " \u00b7 \u041e\u0441\u0442\u0430\u043b\u043e\u0441\u044c: \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442\u0441\u044f"):"";
     const timestamp=Number.isFinite(started)&&started>0?

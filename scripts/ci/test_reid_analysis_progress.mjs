@@ -11,6 +11,6 @@ assert.match(result("compare_tracks",12,48),/12\s*\/\s*48/);
 assert.match(result("sample_crops",32,160),/32\s*\/\s*160/);
 assert.match(result("sample_features",64,160),/64\s*\/\s*160/);
 assert.doesNotMatch(result("save_matches",null,null),/0%|100%|0\/0/);
-assert.match(context.format("identity",{reid_progress:{stage:"sample_features",completed:64,total:160},reid_remaining_ms:12500},{},0,false,true),/13 с/);
+assert.doesNotMatch(context.format("identity",{reid_progress:{stage:"sample_features",completed:64,total:160},reid_remaining_ms:12500},{},0,false,true),/≈|13 с/);
 assert.doesNotMatch(result("sample_features",64,160),/≈/);
 console.log("ReID analysis progress: OK");
