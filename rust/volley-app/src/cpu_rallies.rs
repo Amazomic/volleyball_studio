@@ -881,6 +881,7 @@ fn publish_primary_from_touches(
     offset_sec: f64,
     surface_events: &std::collections::VecDeque<SurfaceEventProposal>,
     initial_serves: &std::collections::BTreeMap<u64, (u64, u64)>,
+    motion: Option<&volley_core::ball_interpolation::StabilizedBallMotion>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(String, RallyTotals, OutputCounters), String> {
     if rosters.len() != intervals.len()
@@ -1063,6 +1064,14 @@ fn publish_primary_from_touches(
             scored_floor,
             offset_sec,
         );
+        if let Some(winner) = motion
+            .zip(side_source.and_then(|(_, _, snapshot)| snapshot.transform.as_ref()))
+            .and_then(|(motion, court)| {
+                rally_metadata::net_return_winner(&rally_surfaces, &observed, &sides, court, motion)
+            })
+        {
+            metadata["winning_team"] = json!(winner);
+        }
         rally_metadata::include_initial_serve(
             &mut metadata,
             roster,
@@ -1131,22 +1140,31 @@ fn record_preliminary_scope(manifest: &mut Value, contacts: &Value, applied: boo
 }
 
 pub(crate) fn process(state: &AppState, request: &RallyRequest) -> Result<Value, ApiError> {
-    process_inner(state, request, None, false, &mut || Ok(()))
+    process_inner(state, request, None, None, false, &mut || Ok(()))
 }
 
 pub(crate) fn score_then_publish_primary(
     state: &AppState,
     request: &RallyRequest,
     cancel: &AtomicBool,
+    stabilized: &crate::cpu_touches::StabilizedReplay,
     before_publish: &mut impl FnMut() -> Result<(), String>,
 ) -> Result<Value, ApiError> {
-    process_inner(state, request, Some(cancel), true, before_publish)
+    process_inner(
+        state,
+        request,
+        Some(cancel),
+        Some(stabilized),
+        true,
+        before_publish,
+    )
 }
 
 fn process_inner(
     state: &AppState,
     request: &RallyRequest,
     cancel: Option<&AtomicBool>,
+    stabilized: Option<&crate::cpu_touches::StabilizedReplay>,
     primary_only: bool,
     before_publish: &mut impl FnMut() -> Result<(), String>,
 ) -> Result<Value, ApiError> {
@@ -1203,6 +1221,11 @@ fn process_inner(
     let touch_dir = touch_root.join(&request.touch_id);
     let tracked = source_manifest(&track_dir, "CPU Track ID").map_err(storage::bad_request)?;
     let contacts = source_manifest(&touch_dir, "CPU Touch").map_err(storage::bad_request)?;
+    if stabilized.is_some_and(|source| contacts["ball_stabilizer"] != source.summary()) {
+        return Err(storage::bad_request(
+            "Rally Score trajectory differs from Touch Attribution",
+        ));
+    }
     volley_media::preparation::verify_source_provenance(&plan.source, &tracked["original_source"])
         .map_err(storage::conflict)?;
     if tracked["original_source"] != contacts["original_source"] {
@@ -1469,6 +1492,7 @@ fn process_inner(
                     .unwrap_or(0.0),
                 &ground_events,
                 &initial_serves,
+                stabilized.map(|source| &source.motion),
                 cancel,
             )?
         } else {
@@ -1725,6 +1749,7 @@ mod tests {
             &surface,
             &std::collections::BTreeMap::from([(12, (15, 1)), (50, (52, 10))]),
             None,
+            None,
         )
         .unwrap();
         let saved = fs::read(&output).unwrap();
@@ -1804,6 +1829,7 @@ mod tests {
             0.0,
             &std::collections::VecDeque::new(),
             &std::collections::BTreeMap::new(),
+            None,
             None,
         )
         .is_err());

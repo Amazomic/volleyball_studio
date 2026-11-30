@@ -3038,6 +3038,7 @@ async fn pipeline(
                 settings: Some(request.post.rallies),
             },
             cancel,
+            &stabilized,
             &mut || {
                 log_event(
                     path,

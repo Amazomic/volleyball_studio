@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "court_line_ball_radius_evidence_v6";
+pub const RALLY_SCORE_VERSION: &str = "net_return_trajectory_v7";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -126,6 +126,68 @@ fn ball_center_footprint(court: &CourtTransform, [u, v]: [f64; 2]) -> Option<[f6
     (x.is_finite() && y.is_finite()).then_some([x, y])
 }
 
+pub fn failed_net_return(
+    court: &CourtTransform,
+    points: &[Option<[f64; 2]>],
+    interpolated: &[bool],
+) -> bool {
+    if !(3..=31).contains(&points.len()) || points.len() != interpolated.len() {
+        return false;
+    }
+    let Some([a, b, c, d]) = court.zones().and_then(|zones| zones.net_surface) else {
+        return false;
+    };
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length = dx.hypot(dy);
+    if length <= 0.01 {
+        return false;
+    }
+    let distance = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+    let ground = distance([(c[0] + d[0]) / 2.0, (c[1] + d[1]) / 2.0]);
+    if ground.abs() <= 0.02 {
+        return false;
+    }
+    let below = |p| distance(p) * ground.signum();
+    let mut first = None;
+    let mut last = None;
+    let mut measured = 0;
+    let mut gap = 0;
+    for (point, &estimated) in points.iter().zip(interpolated) {
+        let Some(p) = *point else { return false };
+        if !p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
+            return false;
+        }
+        let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (length * length);
+        let depth = below(p);
+        if !(0.0..=1.0).contains(&along) || depth < 0.005 {
+            return false;
+        }
+        if estimated {
+            gap += 1;
+            if gap > 3 {
+                return false;
+            }
+        } else {
+            gap = 0;
+            measured += 1;
+        }
+        first.get_or_insert(depth);
+        last = Some(depth);
+    }
+    measured >= 3
+        && gap == 0
+        && last
+            .zip(first)
+            .is_some_and(|(end, start)| end - start >= 0.015)
+}
+
+pub fn opponent(side: CourtSide) -> CourtSide {
+    match side {
+        CourtSide::Near => CourtSide::Far,
+        CourtSide::Far => CourtSide::Near,
+    }
+}
 pub fn winning_side(landing: Option<&str>, last_touch: Option<CourtSide>) -> Option<CourtSide> {
     match landing {
         Some("near_half") => Some(CourtSide::Far),
@@ -140,6 +202,38 @@ pub fn winning_side(landing: Option<&str>, last_touch: Option<CourtSide>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_net_return_requires_continuous_downward_below_tape_flight() {
+        let court = crate::court_geometry::CourtTransform::new([
+            [0.1, 0.9],
+            [0.35, 0.3],
+            [0.65, 0.3],
+            [0.9, 0.9],
+        ])
+        .unwrap()
+        .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+        .unwrap();
+        let points = (0..10)
+            .map(|i| Some([0.45 + f64::from(i) * 0.002, 0.35 + f64::from(i) * 0.009]))
+            .collect::<Vec<_>>();
+        let mut interpolated = vec![false; 10];
+        interpolated[0] = true;
+        interpolated[1] = true;
+        assert!(failed_net_return(&court, &points, &interpolated));
+        let mut over = points.clone();
+        over[4] = Some([0.46, 0.20]);
+        assert!(!failed_net_return(&court, &over, &interpolated));
+        let mut missing = points.clone();
+        missing[4] = None;
+        assert!(!failed_net_return(&court, &missing, &interpolated));
+        assert!(!failed_net_return(&court, &points, &[true; 10]));
+        assert!(!failed_net_return(
+            &court,
+            &points.iter().rev().copied().collect::<Vec<_>>(),
+            &interpolated
+        ));
+    }
+
     use super::*;
 
     #[test]
