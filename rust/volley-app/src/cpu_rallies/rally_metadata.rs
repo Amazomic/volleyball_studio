@@ -210,8 +210,8 @@ pub(crate) fn build(
     let last_touch = observed
         .iter()
         .rev()
-        .find(|(frame, _, _)| {
-            (start..=end).contains(frame) && floor.is_none_or(|(at, _)| *frame < at)
+        .find(|(frame, id, _)| {
+            id.is_some() && (start..=end).contains(frame) && floor.is_none_or(|(at, _)| *frame < at)
         })
         .and_then(|(_, id, _)| {
             id.and_then(|id| roster.contains(&id).then(|| sides.get(&id)).flatten())
@@ -471,12 +471,21 @@ mod tests {
             Value::Null
         );
         assert_eq!(score(&[], None), Value::Null);
+        let unassigned = [
+            (1369, Some(25), "unknown_touch"),
+            (1400, None, "unknown_touch"),
+            (1408, None, "unknown_touch"),
+        ];
+        assert_eq!(score(&unassigned, None), "team_1");
+        assert_eq!(score(&unassigned, Some((1410, "out"))), "team_1");
+        assert_eq!(score(&unassigned[1..], None), Value::Null);
+        assert_eq!(score(&unassigned, Some((1410, "near_half"))), "team_2");
         assert_eq!(
             score(
                 &[(1369, Some(25), "dig"), (1400, None, "unknown_touch")],
                 None
             ),
-            Value::Null
+            "team_1"
         );
         assert_eq!(
             score(
