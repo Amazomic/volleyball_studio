@@ -759,6 +759,7 @@ fn load_primary_ball_trajectory(
                     | "ball_stabilizer_v15"
                     | "ball_stabilizer_v16"
                     | "ball_stabilizer_v17"
+                    | "ball_stabilizer_v18"
             )
         ) {
             return Ok(None);
@@ -1050,7 +1051,7 @@ mod ball_stabilizer_postprocessing_tests {
         let evidence = serde_json::to_vec(&json!({
             "ball_job_id":job,
             "mask":{
-                "ball_stabilizer":{"algorithm":"ball_stabilizer_v17"},
+                "ball_stabilizer":{"algorithm":"ball_stabilizer_v18"},
                 "touch_detector_sha256":"a".repeat(64)
             }
         }))
