@@ -4,7 +4,7 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v2";
+pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v3";
 const NET_HEIGHT_M: f64 = 2.43;
 
 pub struct ServeFlightDetector {
@@ -92,25 +92,32 @@ impl ServeFlightDetector {
         end: usize,
     ) -> Option<(u64, CourtSide, u64)> {
         let points = &trajectory.points;
+        let observed = |frame: usize| points[frame].filter(|_| !trajectory.interpolated[frame]);
         for exit in first.saturating_add(8)..=last.saturating_add(28).min(end) {
-            let (Some(upper), Some(before)) = (points[exit], points[exit - 6]) else {
+            let (Some(upper), Some(before)) = (observed(exit), observed(exit - 6)) else {
                 continue;
             };
             if upper[1] > 0.035 || before[1] - upper[1] < 0.045 {
                 continue;
             }
             for entry in exit + 6..=exit.saturating_add(54).min(end.saturating_sub(3)) {
-                let (Some(returned), Some(after)) = (points[entry], points[entry + 3]) else {
+                let (Some(returned), Some(after)) = (observed(entry), observed(entry + 3)) else {
                     continue;
                 };
                 if after[1] - returned[1] < 0.025 {
                     continue;
                 }
-                let hidden = &points[exit + 1..entry];
-                if hidden.iter().filter(|point| point.is_none()).count() * 2 < hidden.len()
-                    || !hidden
-                        .windows(5)
-                        .any(|window| window.iter().all(Option::is_none))
+                let hidden = exit + 1..entry;
+                if hidden
+                    .clone()
+                    .filter(|&frame| observed(frame).is_none())
+                    .count()
+                    * 2
+                    < hidden.len()
+                    || !hidden.clone().any(|frame| {
+                        frame + 5 <= entry
+                            && (frame..frame + 5).all(|index| observed(index).is_none())
+                    })
                 {
                     continue;
                 }
@@ -177,11 +184,7 @@ impl ServeFlightDetector {
             }),
         )?;
         let duration = (points.len() - 1) as f64 / 30.0;
-        if !(6.5..=17.0).contains(&x.abs())
-            || !(0.3..=4.0).contains(&z)
-            || y.abs() > 8.0
-            || vx.abs() < 1.0
-        {
+        if x.abs() > 17.0 || !(0.3..=4.0).contains(&z) || y.abs() > 8.0 || vx.abs() < 1.0 {
             return None;
         }
         let crossing = -x / vx;
@@ -340,14 +343,14 @@ mod tests {
         assert!(detector().supports_opening(&motion, (45, 84), 0));
     }
     #[test]
-    fn local_toss_and_flight_below_net_do_not_start_rally() {
+    fn local_toss_and_below_net_flight_are_rejected_but_in_court_crossing_is_allowed() {
         let detector = detector();
         let toss = trajectory([8.5, 0.0, 1.8], [-0.5, 0.5, 5.5]);
         assert!(!detector.supports_opening(&toss, (0, 39), 0));
         let low = trajectory([9.0, 0.0, 1.0], [-12.0, 0.0, 3.2]);
         assert!(!detector.supports_opening(&low, (0, 39), 0));
         let in_court = trajectory([3.0, 0.0, 2.2], [-8.0, 0.0, 5.5]);
-        assert!(!detector.supports_opening(&in_court, (0, 39), 0));
+        assert!(detector.supports_opening(&in_court, (0, 39), 0));
     }
 
     #[test]
@@ -373,6 +376,34 @@ mod tests {
         assert!(detector.supports_opening(&flight, (0, 60), 0));
         flight.points[40..].fill(None);
         assert!(!detector.supports_opening(&flight, (0, 60), 0));
+    }
+
+    #[test]
+    fn high_serve_with_interpolated_offscreen_gap_keeps_opening() {
+        let detector = detector();
+        let mut points: Vec<_> = (0..=60)
+            .map(|frame| {
+                let t = f64::from(frame) / 30.0;
+                let point = project([9.0 - 10.0 * t, 0.0, 2.2 + 9.0 * t - GRAVITY_HALF * t * t]);
+                (point[1] >= 0.0).then_some(point)
+            })
+            .collect();
+        let mut interpolated = vec![false; points.len()];
+        for (frame, point) in points.iter_mut().enumerate() {
+            if point.is_none() {
+                let t = frame as f64 / 30.0;
+                *point = Some([project([9.0 - 10.0 * t, 0.0, 2.2])[0], 0.005]);
+                interpolated[frame] = true;
+            }
+        }
+        let motion = StabilizedBallMotion {
+            observed_frames: interpolated.iter().filter(|&&value| !value).count(),
+            confidence_frames: points.len(),
+            rejected_frames: Vec::new(),
+            points,
+            interpolated,
+        };
+        assert!(detector.supports_opening(&motion, (0, 60), 0));
     }
 
     #[test]
