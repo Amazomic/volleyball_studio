@@ -10,7 +10,7 @@ const timeline={data:{schema:"volley-native-rally-timeline/1",project_id:"p",ral
 const overlay={flags:{touches:true},actionFlags:{serve:true,unknown_touch:true}};
 const overlayLabels={loaded:true,key:"key",names:new Map([["7","Player"]])};
 const context={timeline,overlay,overlayLabels,window:previewWasmWindow(),playerLabelKey:()=>"key",training:{active:false}};
-runInNewContext(js.slice(start,end)+"\nthis.draw=drawCpuTouches;",context);
+runInNewContext(js.slice(start,end)+"\nthis.draw=drawCpuTouches;this.projectTimeline=previewTouchTimeline;",context);
 const labels=[],arcs=[];
 const ctx={beginPath(){},arc(...args){arcs.push(args)},stroke(){},fillRect(){},measureText:t=>({width:t.length*6}),fillText:t=>labels.push(t)};
 const record={width:1000,height:500,replay_sha256:"sha",frames:[{frame:100,ball:[0.3,0.4],players:[]}]};
@@ -36,7 +36,9 @@ timeline.data.touch_annotations=[{kind:"serve",frame_index:100,ball_position_px:
 assert.deepEqual(draw(),["≈ Подача · Player"]);
 timeline.data.touch_annotations=[];
 timeline.data.serve_proposals[0].provisional_track_id=null;
-assert.deepEqual(draw(),["≈ Подача · не определён"]);
+timeline.data.touch_annotations=[{kind:"unknown_touch",frame_index:100,ball_position_px:[300,200],provisional_track_id:null}];
+timeline.data=context.projectTimeline(timeline.data);
+assert.deepEqual(draw(),[],"Unbound serve and motion are not rendered as player touches");
 console.log("Serve proposals are rendered on video with source, time and filter checks: OK");
 
 timeline.data.touch_annotations=[{kind:"serve",frame_index:92,ball_position_px:[300,200],provisional_track_id:7},

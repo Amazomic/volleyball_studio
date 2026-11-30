@@ -34,7 +34,7 @@ const context={window:previewWasmWindow(),s,ui,cards(){},valid:id=>/^[a-f0-9]{24
         metadata:{team_1:[first?4:42],team_2:[]},estimated_action_counts:{dig:1}}]};
     return {schema:"volley-native-rally-timeline/1",project_id:query.project_id,
       rally_run_id:query.rally_run_id,video:first?"a.mp4":"b.mp4",
-      fps:30,analysis_offset_sec:first?17:80,rallies:[item]};
+      fps:30,analysis_offset_sec:first?17:80,rallies:[item],touch_frames:[40,45],touch_annotations:[{frame_index:40,kind:"unknown_touch",provisional_track_id:6},{frame_index:45,kind:"unknown_touch",provisional_track_id:null}]};
   }},
   view:item=>opened.push(item),refreshPicker(){},followSequenceRally:()=>followed.push(s.current),
   setAnalysis:async (id,exact,_video,rally)=>{
@@ -42,12 +42,14 @@ const context={window:previewWasmWindow(),s,ui,cards(){},valid:id=>/^[a-f0-9]{24
     opened.push({analysis:ui.analysis.value,exact,...rally});
   }
 };
-const api=runInNewContext(js.slice(from,to)+
+const projection=js.slice(js.indexOf("  const previewTouchTimeline=raw=>{"),js.indexOf("  const floorContactColor="));
+const api=runInNewContext(projection+js.slice(from,to)+
   "\n({projectRallyRuns,refreshProjectRallies,projectRallyEntries,openProjectRally,advanceProjectRally})",context);
 await api.refreshProjectRallies();
 assert.deepEqual([...s.projectRallies.keys()],["run-a","run-b"]);
 assert.equal(requests.length,6);
 assert.equal(messages.length,0);
+assert.deepEqual(Array.from(s.projectRallies.get("run-b").timeline.touch_frames),[40],"Inactive video uses the same linked-contact projection");
 await api.refreshProjectRallies();
 assert.equal(requests.length,6,"Repainting does not reload unchanged sources");
 const entries=(filter="all")=>Array.from(api.projectRallyEntries(
@@ -128,9 +130,9 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
       requests.push(query);
       return {schema:"volley-native-rally-timeline/1",project_id:"project",rally_run_id:"run-b",video:"b.mp4",
         total_frames:5400,video_duration_sec:180,fps:30,analysis_offset_sec:80,rallies:[itemB],
-        touch_frames:[],touch_annotations:[],authoritative_game_events:false};
+        touch_frames:[31,35,40],touch_annotations:[{frame_index:31,kind:"unknown_touch",provisional_track_id:6},{frame_index:35,kind:"unknown_touch",provisional_track_id:null},{frame_index:40,kind:"unknown_touch",provisional_track_id:null}],serve_proposals:[{kind:"serve",rally_start_frame:30,provisional_track_id:null},{kind:"serve",rally_start_frame:30,provisional_track_id:6}],surface_contact_candidates:[{frame_index:40,surface:"floor",outcome:"near_half"}],raw_touch_candidates:3,authoritative_game_events:false};
     }},
-    validSurfaceContacts:()=>true,cpuTouchStyle:{},floorContacts:()=>[],
+    validSurfaceContacts:()=>true,cpuTouchStyle:{unknown_touch:true},floorContacts:()=>[],
     timelineDuration:()=>data.data?.video_duration_sec||0,timeLabel:String,syncFavoritesSelection(){},
     drawOverlay(){},refreshRallyCardTouchTicks(){},updateRallyCardProgress(){},
     followSequenceRally:()=>followed.push(state.current)
@@ -139,6 +141,7 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
     block("  const reset=()=>{","  const options=")+
     block("  const setRuns=async(","  const selectReferenceEntry=")+
     block("  const view=(item,requestedTime=null)=>{","  const renderReferenceCards=")+
+    block("  const previewTouchTimeline=raw=>{","  const floorContactColor=")+
     block("  const loadTimeline=async()=>{","  const rallyAtTimelineTime=")+
     block("  const openProjectRally=async(","  const refreshProjectCardNames=")+
     "\n({advanceProjectRally})",runtime);
@@ -154,6 +157,11 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
   assert.equal(state.clipEnd,80+61/30);
   assert.equal(data.data.video,"b.mp4");
   assert.equal(data.data.rally_run_id,"run-b");
+  assert.deepEqual(Array.from(data.data.touch_frames),[31],"Only player-linked contacts enter preview");
+  assert.deepEqual(Array.from(data.data.touch_annotations,event=>event.provisional_track_id),[6]);
+  assert.deepEqual(Array.from(data.data.serve_proposals,event=>event.provisional_track_id),[6]);
+  assert.equal(data.data.surface_contact_candidates.length,1,"Floor evidence remains visible independently");
+  assert.equal(data.data.raw_touch_candidates,3,"Raw detector count is preserved");
   assert.equal(data.end.textContent,"180","The full timeline uses the second video's actual duration");
   assert.equal(requests[0].rally_run_id,"run-b");
   assert.equal(drawn.at(-1).source,"b.mp4");

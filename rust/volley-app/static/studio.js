@@ -658,6 +658,12 @@
     unknown_touch:["#c6bf96","Касание"]
   };
   const cpuTouchKind=kind=>Object.hasOwn(cpuTouchStyle,kind)?kind:"unknown_touch";
+  const previewTouchTimeline=raw=>{
+    const linked=event=>Number.isSafeInteger(event.provisional_track_id)&&event.provisional_track_id>0;
+    const touch_annotations=(raw.touch_annotations||[]).filter(linked);
+    return {...raw,touch_annotations,touch_frames:touch_annotations.map(event=>event.frame_index),
+      serve_proposals:(raw.serve_proposals||[]).filter(linked)};
+  };
   const floorContactColor="#e8b84e";
   const floorContactLabel=outcome=>"Касание пола · "+({
     line_uncertain:"Граница площадки",out:"За пределами площадки",
@@ -3279,12 +3285,12 @@
         !validSurfaceContacts(raw)||raw.authoritative_game_events!==false||
         (s.video&&raw.video!==s.video))
         throw Error("Недостоверный индекс временной шкалы");
-      timeline.data=raw;
+      timeline.data=previewTouchTimeline(raw);
       s.analysisOffset=Number(raw.analysis_offset_sec)||0;
       s.fps=Number(raw.fps)||0;
       if(!s.video)s.video=raw.video;
       ensurePreviewVideo();
-      const actual=raw.touch_annotations;
+      const actual=timeline.data.touch_annotations;
       const attacks=actual.filter(e=>e.kind==="attack").length;
       const blocks=actual.filter(e=>e.kind==="block").length;
       timeline.status.textContent=raw.rallies.length+" розыгрышей · "+
@@ -4553,7 +4559,7 @@
       }
     }
     const names=await loadProjectRallyNames(project,source,raw.source_replay_sha256);
-    return {...source,rows:raw.rallies,details,timeline:raw,names,fps:raw.fps,offset:Number(raw.analysis_offset_sec)||0,
+    return {...source,rows:raw.rallies,details,timeline:previewTouchTimeline(raw),names,fps:raw.fps,offset:Number(raw.analysis_offset_sec)||0,
       marked:marks?new Set(marks.candidate_ids||[]):null,writable:marks?.writable===true,revision:marks?.revision??"absent"};
   };
   const refreshProjectRallies=async()=>{

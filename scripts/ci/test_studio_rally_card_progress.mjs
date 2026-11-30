@@ -30,12 +30,13 @@ const current={
 const timeline={data:{
   project_id:"proj",rally_run_id:"cpu-a",video:"match.mp4",
   touch_annotations:[
-    {frame_index:95,kind:"serve",touch_attributed:true},
-    {frame_index:100,kind:"attack",touch_attributed:true},
-    {frame_index:125,kind:"dig",contact_verified:true},
-    {frame_index:130,kind:"block",touch_attributed:false,contact_verified:false},
-    {frame_index:149,kind:null,touch_attributed:true},
-    {frame_index:150,kind:"serve",touch_attributed:true},
+    {frame_index:95,kind:"serve",touch_attributed:true,provisional_track_id:7},
+    {frame_index:100,kind:"attack",touch_attributed:true,provisional_track_id:7},
+    {frame_index:125,kind:"dig",contact_verified:true,provisional_track_id:6},
+    {frame_index:130,kind:"block",touch_attributed:false,contact_verified:false,provisional_track_id:5},
+    {frame_index:132,kind:"unknown_touch",provisional_track_id:null},
+    {frame_index:149,kind:null,touch_attributed:true,provisional_track_id:6},
+    {frame_index:150,kind:"serve",touch_attributed:true,provisional_track_id:7},
   ]
 }};
 const rallyCardProgresses=new Map();
@@ -54,9 +55,10 @@ const context={
 };
 runInNewContext(source.slice(colorsStart,colorsEnd)+"\n"+
   source.slice(start,end)+"\n"+
-  "this.api={rallyClipFrames,refreshRallyCardTouchTicks,updateRallyCardProgress,cpuTouchStyle};",
+  "this.api={rallyClipFrames,refreshRallyCardTouchTicks,updateRallyCardProgress,cpuTouchStyle,previewTouchTimeline};",
 context);
-const {rallyClipFrames,refreshRallyCardTouchTicks,updateRallyCardProgress,cpuTouchStyle}=context.api;
+const {rallyClipFrames,refreshRallyCardTouchTicks,updateRallyCardProgress,cpuTouchStyle,previewTouchTimeline}=context.api;
+timeline.data=previewTouchTimeline(timeline.data);
 assert.equal(JSON.stringify(rallyClipFrames({
   detected_start_frame:90,detected_end_frame:160,
   manual_clip:{start_frame:100,end_frame:149},
@@ -77,7 +79,7 @@ const progress=make("div","rally-card-progress");
 rallyCardProgresses.set(current.current,{progress,markers,start:100,end:149});
 refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,4,
-  "Every Touch Detector candidate within the played clip becomes a mark, even without a linked player");
+  "Only player-linked Touch candidates within the played clip become marks");
 assert.deepEqual(markers.children.map(x=>x.style.left),["0%","50%","60%","98%"]);
 assert.equal(markers.children[0].style.backgroundColor,cpuTouchStyle.attack[0]);
 assert.equal(markers.children[1].style.backgroundColor,cpuTouchStyle.dig[0]);
