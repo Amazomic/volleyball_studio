@@ -1,5 +1,120 @@
 use super::*;
 
+#[test]
+fn overhead_motion_estimate_survives_without_verified_landmark() {
+    let (mut run, root) = fixture();
+    let mut events: Vec<Value> = fs::read_to_string(&run.touch_file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (index, method) in ["pose_keypoints_motion_v1", "contact_geometry_v1"]
+        .into_iter()
+        .enumerate()
+    {
+        events[index]["body_contact_supported"] = json!(false);
+        events[index]["contact_landmark"] = Value::Null;
+        events[index]["velocity_residual_px_frame"] = json!(22.0);
+        events[index]["action_prediction"] = json!({
+            "kind":"overhead_pass","method":method,"evidence_score":0.7,
+            "depth_ratio":0.02,"posture_ratio":0.4
+        });
+    }
+    let mut bytes = Vec::new();
+    for event in &events {
+        bytes.extend(serde_json::to_vec(event).unwrap());
+        bytes.push(b'\n');
+    }
+    fs::write(&run.touch_file, &bytes).unwrap();
+    run.touch_sha = format!("{:x}", Sha256::digest(&bytes));
+    let page = generate(
+        &run,
+        Choice::Page {
+            offset: 0,
+            limit: 1,
+            filter: "all".into(),
+            sort_by: "time".into(),
+            marked: BTreeSet::new(),
+        },
+    )
+    .unwrap();
+    let card = &page.value["items"][0];
+    assert_eq!(card["estimated_action_counts"]["overhead_pass"], 1);
+    assert_eq!(card["unclassified_action_count"], 1);
+    assert_eq!(
+        card["motion_events"][0]["action_prediction"]["kind"],
+        "overhead_pass"
+    );
+    assert_eq!(
+        card["motion_events"][0]["assignment_method"],
+        "nearest_player"
+    );
+    assert_eq!(card["motion_events"][1]["action_prediction"], Value::Null);
+    let timeline = generate(&run, Choice::Timeline).unwrap();
+    assert_eq!(
+        timeline.value["touch_annotations"][0]["kind"],
+        "overhead_pass"
+    );
+    assert_eq!(
+        timeline.value["touch_annotations"][0]["contact_verified"],
+        false
+    );
+    assert_eq!(
+        timeline.value["touch_annotations"][1]["kind"],
+        "unknown_touch"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn unlinked_ball_trajectory_touch_remains_a_valid_unknown_candidate() {
+    let event: NativeMotion = serde_json::from_value(json!({
+        "frame_index":651,
+        "provisional_track_id":null,
+        "probability":1.0,
+        "ball_x_px":955.0,
+        "ball_y_px":485.0,
+        "motion_frame_index":651,
+        "direction_change_deg":94.0,
+        "speed_before_px_frame":20.0,
+        "speed_after_px_frame":31.0,
+        "velocity_residual_px_frame":31.0,
+        "technique":"unknown_touch",
+        "physical_motion_supported":true,
+        "athlete_identity_verified":false,
+        "ball_occluded_at_contact":true,
+        "inferred_body_reach_supported":false
+    }))
+    .unwrap();
+    assert!(event.valid(700, 1920, 1080));
+    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    assert!(!result.attributed);
+    assert!(result.kind.is_none());
+
+    let event: NativeMotion = serde_json::from_value(json!({
+        "frame_index":651,
+        "provisional_track_id":238,
+        "probability":0.7,
+        "ball_x_px":955.0,
+        "ball_y_px":485.0,
+        "motion_frame_index":651,
+        "direction_change_deg":170.0,
+        "speed_before_px_frame":40.0,
+        "speed_after_px_frame":31.0,
+        "velocity_residual_px_frame":69.0,
+        "technique":"unknown_touch",
+        "physical_motion_supported":true,
+        "athlete_identity_verified":false,
+        "ball_occluded_at_contact":true,
+        "inferred_body_reach_supported":true
+    }))
+    .unwrap();
+    assert!(event.valid(700, 1920, 1080));
+    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    assert!(result.attributed);
+    assert!(!result.pose_supported);
+    assert!(result.kind.is_none());
+}
+
 #[cfg(test)]
 #[test]
 fn second_strike_by_same_player_is_not_a_duplicate_when_time_separated() {
@@ -71,6 +186,53 @@ fn motion_court_context_roundtrip_is_source_bounded() {
     let malformed: NativeMotion = serde_json::from_value(row).unwrap();
     assert!(!malformed.valid(400, 640, 360));
 }
+
+#[test]
+fn pose_and_motion_are_required_to_name_a_touch() {
+    let row = json!({
+        "frame_index":40,"provisional_track_id":3,"probability":0.93,
+        "ball_x_px":150.0,"ball_y_px":100.0,"motion_frame_index":40,
+        "direction_change_deg":90.0,"speed_before_px_frame":4.0,
+        "speed_after_px_frame":12.0,"velocity_residual_px_frame":8.0,
+        "technique":"unknown_touch","physical_motion_supported":true,
+        "athlete_identity_verified":false,"body_contact_supported":true,
+        "contact_landmark":{"joint_indices":[9,9],"point_px":[150.0,100.0],
+            "distance_px":0.0,"normalized_distance":0.0},
+        "action_prediction":{"kind":"attack","evidence_score":0.85,
+            "method":"contact_geometry_v1","depth_ratio":-0.1,"posture_ratio":0.4}
+    });
+    let mut event: NativeMotion = serde_json::from_value(row.clone()).unwrap();
+    let mut last = BTreeMap::new();
+    let result = finalize_touch(&event, true, None, &mut last).unwrap();
+    assert!(result.attributed && result.pose_supported);
+    assert!(result.kind.is_none());
+    event.action_prediction.as_mut().unwrap().method =
+        volley_core::action_prediction::PredictionMethod::PoseKeypointsMotionV1;
+    assert_eq!(
+        finalize_touch(&event, true, None, &mut BTreeMap::new())
+            .unwrap()
+            .kind,
+        Some(ActionKind::Attack)
+    );
+    event.action_prediction.as_mut().unwrap().method =
+        volley_core::action_prediction::PredictionMethod::CourtGeometryV1;
+    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
+        .unwrap()
+        .kind
+        .is_none());
+    event.action_prediction.as_mut().unwrap().method =
+        volley_core::action_prediction::PredictionMethod::PoseKeypointsV1;
+    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
+        .unwrap()
+        .kind
+        .is_none());
+    event.action_prediction.as_mut().unwrap().kind = ActionKind::LowTouch;
+    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
+        .unwrap()
+        .kind
+        .is_none());
+}
+
 fn fixture() -> (ValidatedRun, PathBuf) {
     let root =
         std::env::temp_dir().join(format!("rally-evidence-preview-{}", uuid::Uuid::new_v4()));
@@ -107,7 +269,7 @@ fn fixture() -> (ValidatedRun, PathBuf) {
             "velocity_residual_px_frame":8.0,
             "technique":"unknown_touch",
             "action_prediction":(frame==115).then(|| json!({
-                "kind":"dig","evidence_score":0.86,"method":"contact_geometry_v1",
+                "kind":"dig","evidence_score":0.86,"method":"pose_keypoints_motion_v1",
                 "depth_ratio":0.35,"posture_ratio":0.4
             })),
             "physical_motion_supported":true,"athlete_identity_verified":false,
@@ -134,6 +296,7 @@ fn fixture() -> (ValidatedRun, PathBuf) {
         touch_sha: format!("{:x}", Sha256::digest(events)),
         frames: 480,
         source_duration_sec: 16.0,
+        analysis_range: None,
         width: 640,
         height: 360,
         context: 45,
@@ -143,6 +306,111 @@ fn fixture() -> (ValidatedRun, PathBuf) {
     };
     (run, root)
 }
+#[test]
+fn primary_gpu_rallies_are_visible_in_preview_even_without_cpu_touch_events() {
+    let (mut run, root) = fixture();
+    let mut rows = fs::read_to_string(&run.rally_file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    for row in &mut rows {
+        row["method"] = json!("primary_gpu_rally_mask_v1");
+        row["motion_supported_touch_proposals"] = json!(0);
+        row["ball_observations"] = json!(0);
+        row["ball_coverage"] = json!(0.0);
+        row["ball_coverage_not_recomputed"] = json!(true);
+        row["max_touch_probability"] = json!(0.0);
+        row["first_touch_frame"] = row["detected_start_frame"].clone();
+        row["last_touch_frame"] = row["detected_end_frame"].clone();
+    }
+    let bytes = rows
+        .iter()
+        .map(|row| format!("{}\n", serde_json::to_string(row).unwrap()))
+        .collect::<String>();
+    fs::write(&run.rally_file, &bytes).unwrap();
+    fs::write(&run.touch_file, b"").unwrap();
+    run.rally_sha = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+    run.touch_sha = format!("{:x}", Sha256::digest(b""));
+    run.expected_touches = 0;
+    let timeline = generate(&run, Choice::Timeline).unwrap().value;
+    let visible = timeline["rallies"].as_array().unwrap();
+    assert_eq!(visible.len(), 3);
+    assert_eq!(visible[0]["start_frame"], 30);
+    assert_eq!(visible[0]["end_frame"], 80);
+    assert_eq!(visible[1]["start_frame"], 95);
+    assert_eq!(visible[1]["end_frame"], 155);
+    assert!(timeline["surface_contact_candidates"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    rows[1]["surface_event_candidates"] = json!([
+        {"frame_index": 140, "surface": "floor", "outcome": "line_uncertain", "position": [0.3, 0.6], "evidence": "trajectory_ground_contact_v3", "provisional": true},
+        {"frame_index": 150, "surface": "floor", "outcome": "out", "position": [0.2, 0.7], "evidence": "trajectory_ground_contact_v3", "provisional": true}
+    ]);
+    let bytes = rows
+        .iter()
+        .map(|row| format!("{}\n", serde_json::to_string(row).unwrap()))
+        .collect::<String>();
+    fs::write(&run.rally_file, &bytes).unwrap();
+    run.rally_sha = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+    let timeline = generate(&run, Choice::Timeline).unwrap().value;
+    let floor = timeline["surface_contact_candidates"].as_array().unwrap();
+    assert_eq!(floor.len(), 2);
+    assert_eq!(floor[0]["outcome"], "line_uncertain");
+    assert_eq!(floor[1]["outcome"], "out");
+    assert_eq!(floor[0]["position"], json!([0.3, 0.6]));
+    assert!(timeline["touch_annotations"].as_array().unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn verified_timeline_accepts_only_versioned_ball_rallies_without_touches() {
+    let (mut run, root) = fixture();
+    let saved = fs::read_to_string(&run.rally_file).unwrap();
+    let mut rows = saved
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    rows[0]["motion_supported_touch_proposals"] = json!(0);
+    rows[0]["max_touch_probability"] = json!(0.0);
+    rows[0]["first_touch_frame"] = json!(30);
+    rows[0]["last_touch_frame"] = json!(30);
+    let original_touches = fs::read_to_string(&run.touch_file).unwrap();
+    let remaining_touches = original_touches
+        .lines()
+        .filter(|line| {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            frame["frame_index"].as_u64().unwrap() >= 95
+        })
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    fs::write(&run.touch_file, &remaining_touches).unwrap();
+    run.touch_sha = format!("{:x}", Sha256::digest(remaining_touches.as_bytes()));
+    run.expected_touches = 4;
+    let store = |rows: &[Value], run: &mut ValidatedRun| {
+        let bytes = rows
+            .iter()
+            .map(|row| format!("{}\n", serde_json::to_string(row).unwrap()))
+            .collect::<String>();
+        fs::write(&run.rally_file, &bytes).unwrap();
+        run.rally_sha = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+    };
+    store(&rows, &mut run);
+    assert!(
+        generate(&run, Choice::Timeline).is_err(),
+        "Legacy rally proposals still require at least one motion-supported touch"
+    );
+    rows[0]["method"] = json!("coherent_vballnet_motion_v2");
+    store(&rows, &mut run);
+    let result = generate(&run, Choice::Timeline).unwrap();
+    let verified = result.value["rallies"].as_array().unwrap();
+    assert_eq!(verified.len(), 3);
+    assert_eq!(verified[0]["start_frame"], 30);
+    assert_eq!(verified[0]["end_frame"], 80);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn predicted_action_does_not_bypass_source_track_or_score_validation() {
     let (run, root) = fixture();
@@ -161,6 +429,127 @@ fn predicted_action_does_not_bypass_source_track_or_score_validation() {
     assert!(!event.valid(run.frames, run.width, run.height));
     fs::remove_dir_all(root).expect("remove test fixture");
 }
+#[test]
+fn timeline_exposes_initial_serves_without_adding_physical_contacts() {
+    let (run, root) = fixture();
+    let proposals = json!([
+        {"rally_start_frame":30,"trajectory_start_frame":30,
+         "provisional_track_id":42,"kind":"serve",
+         "identity_verified":false,"source":"rally_trajectory_start_v1"},
+        {"rally_start_frame":95,"trajectory_start_frame":96,
+         "provisional_track_id":null,"kind":"serve",
+         "identity_verified":false,"source":"rally_trajectory_start_v1"}
+    ]);
+    let preliminary = serde_json::to_vec(&json!({
+        "initial_serve_proposals":proposals,
+    }))
+    .unwrap();
+    fs::write(root.join("preliminary_rallies.json"), &preliminary).unwrap();
+    fs::write(
+        root.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "initial_serve_proposal_count":2,
+            "preliminary_rally_sha256":format!("{:x}",Sha256::digest(&preliminary))
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let timeline = generate(&run, Choice::Timeline).unwrap();
+    assert_eq!(timeline.value["serve_proposals"], proposals);
+    assert_eq!(timeline.value["raw_touch_candidates"], 6);
+    assert_eq!(
+        timeline.value["touch_annotations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    fs::write(root.join("preliminary_rallies.json"), b"tampered").unwrap();
+    assert!(generate(&run, Choice::Timeline).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn timeline_links_opening_serve_proposal_to_the_same_physical_event() {
+    let (mut run, root) = fixture();
+    let mut events: Vec<Value> = fs::read_to_string(&run.touch_file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["action_prediction"] = json!({
+        "kind":"serve","method":"court_pose_motion_v1","evidence_score":0.8,
+        "depth_ratio":0.02,"posture_ratio":0.4
+    });
+    let bytes = events
+        .iter()
+        .map(|event| format!("{event}\n"))
+        .collect::<String>();
+    fs::write(&run.touch_file, &bytes).unwrap();
+    run.touch_sha = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+    let preliminary = serde_json::to_vec(&json!({"initial_serve_proposals":[
+        {"rally_start_frame":30,"trajectory_start_frame":40,
+         "provisional_track_id":3,"kind":"serve",
+         "identity_verified":false,"source":"rally_trajectory_start_v1"},
+        {"rally_start_frame":95,"trajectory_start_frame":115,
+         "provisional_track_id":3,"kind":"serve",
+         "identity_verified":false,"source":"rally_trajectory_start_v1"}
+    ]}))
+    .unwrap();
+    fs::write(root.join("preliminary_rallies.json"), &preliminary).unwrap();
+    fs::write(
+        root.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "initial_serve_proposal_count":2,
+            "preliminary_rally_sha256":format!("{:x}", Sha256::digest(&preliminary))
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let timeline = generate(&run, Choice::Timeline).unwrap().value;
+    assert_eq!(timeline["touch_annotations"][0]["kind"], "serve");
+    assert_eq!(
+        timeline["serve_proposals"][0]["matched_physical_touch"],
+        true
+    );
+    assert!(timeline["serve_proposals"][1]["matched_physical_touch"].is_null());
+    assert_eq!(timeline["raw_touch_candidates"], 6);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn timeline_keeps_unattributed_motion_inside_rally_without_inventing_player() {
+    let (mut run, root) = fixture();
+    let mut events = fs::read_to_string(&run.touch_file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    events[0]["provisional_track_id"] = Value::Null;
+    events[0]["body_contact_supported"] = json!(false);
+    events[0]["contact_landmark"] = Value::Null;
+    let mut bytes = Vec::new();
+    for event in &events {
+        bytes.extend(serde_json::to_vec(event).unwrap());
+        bytes.push(b'\n');
+    }
+    fs::write(&run.touch_file, &bytes).unwrap();
+    run.touch_sha = format!("{:x}", Sha256::digest(&bytes));
+    let timeline = generate(&run, Choice::Timeline).unwrap();
+    assert_eq!(
+        timeline.value["touch_frames"],
+        json!([40, 70, 115, 145, 330, 370])
+    );
+    let event = &timeline.value["touch_annotations"][0];
+    assert_eq!(event["frame_index"], 40);
+    assert_eq!(event["kind"], "unknown_touch");
+    assert_eq!(event["provisional_track_id"], Value::Null);
+    assert_eq!(event["touch_attributed"], false);
+    assert_eq!(event["contact_verified"], false);
+    assert_eq!(event["assignment_method"], "candidate");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn timeline_covers_the_whole_video_and_all_verified_touches() {
     let (run, root) = fixture();
@@ -182,7 +571,7 @@ fn timeline_covers_the_whole_video_and_all_verified_touches() {
     );
     let annotations = result.value["touch_annotations"].as_array().unwrap();
     assert_eq!(annotations.len(), 6);
-    assert_eq!(annotations[0]["kind"], Value::Null);
+    assert_eq!(annotations[0]["kind"], "unknown_touch");
     assert_eq!(annotations[0]["provisional_track_id"], 3);
     assert_eq!(annotations[0]["ball_position_px"], json!([150.0, 100.0]));
     assert_eq!(annotations[2]["kind"], "dig");
@@ -238,7 +627,10 @@ fn preview_counts_unverified_as_generic_assigned_touches() {
         timeline.value["touch_annotations"][0]["touch_attributed"],
         true
     );
-    assert_eq!(timeline.value["touch_annotations"][0]["kind"], Value::Null);
+    assert_eq!(
+        timeline.value["touch_annotations"][0]["kind"],
+        "unknown_touch"
+    );
     assert_eq!(
         timeline.value["touch_annotations"][0]["assignment_method"],
         "nearest_player"
@@ -287,7 +679,7 @@ fn paged_preview_has_safe_original_clips_and_evidence_labels() {
     assert_eq!(card["unclassified_action_count"], 1);
     assert_eq!(
         card["motion_events"][0]["action_prediction"]["method"],
-        "contact_geometry_v1"
+        "pose_keypoints_motion_v1"
     );
     assert_eq!(
         card["motion_events"][0]["motion_pattern"],
@@ -332,6 +724,10 @@ fn saved_rally_context_hides_toss_without_changing_immutable_touch_source() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
     touch_events[1]["provisional_track_id"] = json!(3);
+    touch_events[1]["action_prediction"] = json!({
+        "kind":"attack","evidence_score":0.85,"method":"pose_keypoints_motion_v1",
+        "depth_ratio":-0.1,"posture_ratio":0.4
+    });
     let mut touch_bytes = Vec::new();
     for event in &touch_events {
         touch_bytes.extend(serde_json::to_vec(event).unwrap());
@@ -670,5 +1066,27 @@ fn corruption_or_wrong_source_sha_blocks_entire_preview() {
         }
     )
     .is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preview_reads_published_timeline_and_never_rebuilds_missing_contacts() {
+    let (run, root) = fixture();
+    fs::write(root.join("manifest.json"), b"{}").unwrap();
+    let legacy = generate_saved(&run, Choice::Timeline).unwrap().value;
+    assert_eq!(legacy["rallies"].as_array().unwrap().len(), 3);
+    assert_eq!(legacy["touch_annotations"], json!([]));
+    let sha = save_analysis_timeline(&run, &root).unwrap();
+    fs::write(
+        root.join("manifest.json"),
+        serde_json::to_vec(&json!({"analysis_timeline_sha256":sha})).unwrap(),
+    )
+    .unwrap();
+    let saved = generate_saved(&run, Choice::Timeline).unwrap().value;
+    assert!(!saved["touch_annotations"].as_array().unwrap().is_empty());
+    fs::write(&run.touch_file, b"").unwrap();
+    assert_eq!(generate_saved(&run, Choice::Timeline).unwrap().value, saved);
+    fs::write(root.join("analysis_timeline.json"), b"{}").unwrap();
+    assert!(generate_saved(&run, Choice::Timeline).is_err());
     fs::remove_dir_all(root).unwrap();
 }

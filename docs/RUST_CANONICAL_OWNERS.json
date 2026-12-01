@@ -88,13 +88,24 @@
                                          "rust/volley-app/src/reid_group_edits.rs",
                                          "rust/volley-app/src/native_player_tracks/reid_handlers.rs",
                                          "rust/volley-app/src/native_player_tracks/photo_comparison.rs",
+                                         "rust/volley-app/src/native_player_tracks/photo_samples.rs",
                                          "rust/volley-app/src/native_player_tracks/embedding_jobs.rs",
-                                         "rust/volley-app/src/native_player_tracks/reference_store.rs"
+                                         "rust/volley-app/src/native_player_tracks/shared_crops.rs",
+                                         "rust/volley-app/src/native_player_tracks/reference_store.rs",
+                                         "rust/volley-app/src/native_player_tracks/reference_refresh.rs"
                                      ],
                         "routes":  [
                                        {
                                            "path":  "/api/players/native/references",
                                            "handler":  "native_player_tracks::references"
+                                       },
+                                       {
+                                           "path":  "/api/players/native/references/refresh",
+                                           "handler":  "native_player_tracks::refresh_reference_features"
+                                       },
+                                       {
+                                           "path":  "/api/players/native/references/progress",
+                                           "handler":  "native_player_tracks::reference_refresh_progress"
                                        },
                                        {
                                            "path":  "/api/players/native/reference-photo",
@@ -132,6 +143,10 @@
                                        },
                                        {
                                            "source":  "native",
+                                           "path":  "players/native_reference_photos/\u003cplayer_id\u003e/reid-features.json"
+                                       },
+                                       {
+                                           "source":  "native",
                                            "path":  "projects/\u003cid\u003e/native_reid_reviews/\u003creplay_id\u003e.json"
                                        }
                                    ]
@@ -159,6 +174,7 @@
                                          "rust/volley-app/src/native_player_tracks.rs",
                                          "rust/volley-app/src/player_identity.rs",
                                          "rust/volley-app/src/native_player_tracks/photos.rs",
+                                         "rust/volley-app/src/native_player_tracks/photo_samples.rs",
                                          "rust/volley-app/src/native_player_tracks/assignments.rs",
                                          "rust/volley-app/src/native_player_tracks/source_index.rs"
                                      ],
@@ -193,16 +209,19 @@
                     },
                     {
                         "id":  "touch",
-                        "owner":  "rust/volley-core/src/touch.rs",
+                        "owner":  "rust/volley-core/src/touch_pipeline.rs",
                         "status":  "partial",
                         "adapters":  [
                                          "rust/volley-app/src/cpu_touches.rs",
-                                         "rust/volley-core/src/motion/trajectory.rs",
+                                         "rust/volley-app/src/cpu_touches/ground_stage.rs",
+                                         "rust/volley-core/src/motion/ground_detector.rs",
+                                         "rust/volley-core/src/ball_flight.rs",
+                                         "rust/volley-core/src/ball_interpolation.rs",
+                                         "rust/volley-core/src/motion/touch_detector.rs",
                                          "rust/volley-core/src/touch_pipeline/geometry.rs",
                                          "rust/volley-core/src/touch_pipeline/ball_continuity.rs",
                                          "rust/volley-core/src/touch_pipeline/ball_continuity/leading_ball.rs",
                                          "rust/volley-app/src/cpu_retrack/ball_track.rs",
-                                         "rust/volley-app/src/touch_preview.rs",
                                          "rust/volley-app/src/native_player_tracks.rs",
                                          "rust/volley-app/src/native_player_tracks/trajectory.rs"
                                      ],
@@ -210,10 +229,6 @@
                                        {
                                            "path":  "/api/cpu/native/touches",
                                            "handler":  "cpu_touches::run"
-                                       },
-                                       {
-                                           "path":  "/api/cpu/touch-preview",
-                                           "handler":  "touch_preview::touch_preview"
                                        },
                                        {
                                            "path":  "/api/cpu/native/ball-extrema",
@@ -233,6 +248,8 @@
                                          "rust/volley-app/src/native_rally_evidence.rs",
                                          "rust/volley-app/src/native_rally_evidence/camera.rs",
                                          "rust/volley-app/src/cpu_rallies.rs",
+                                         "rust/volley-app/src/cpu_rallies/rally_metadata.rs",
+                                         "rust/volley-core/src/rally_score.rs",
                                          "rust/volley-app/src/rally_training_comparison.rs",
                                          "rust/volley-app/src/native_rally_preview.rs",
                                          "rust/volley-app/src/native_preview_overlay.rs",

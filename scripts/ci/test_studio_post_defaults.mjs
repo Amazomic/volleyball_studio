@@ -3,6 +3,8 @@ import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 
 const source=readFileSync(new URL("../../rust/volley-app/static/studio_tabs.js",import.meta.url),"utf8");
+const html=readFileSync(new URL("../../rust/volley-app/static/studio.html",import.meta.url),"utf8");
+assert.doesNotMatch(html,/id="studio-post-ball-stabilizer-score"/);
 const extract=(begin,end)=>{
   const start=source.indexOf(begin),stop=source.indexOf(end,start);
   assert.ok(start>=0&&stop>start,"Cannot locate "+begin);
@@ -28,6 +30,7 @@ for(const version of [1,2]){
   storage.set(key,JSON.stringify({version,video:"match.mp4",fields:{
     "studio-post-require-pose":["0","0"],
     "studio-post-ball-score":["0.35","0.44"],
+    "studio-post-ball-stabilizer-score":["0.55","0.65"],
     "studio-post-touch-algorithm":["pose_motion","legacy"]
   }}));
   assert.equal(env.restore(project),"match.mp4");
@@ -42,4 +45,8 @@ assert.equal(JSON.parse(storage.get(key)).fields["studio-post-touch-algorithm"],
   "Removed algorithm selector must not return to storage");
 assert.equal(env.restore(project),"match.mp4");
 assert.equal(inputs[0].value,"0.44");
-console.log("PASS: fixed pose-confirmation policy and migrated v1/v2 settings to v3.");
+assert.equal(JSON.parse(storage.get(key)).fields["studio-post-ball-stabilizer-score"],undefined,
+  "Removed threshold must not reappear in saved settings");
+storage.delete(key);
+assert.equal(env.restore(project),"");
+console.log("PASS: removed VBallNet confidence gate and migrated v1/v2 saved profiles.");

@@ -19,6 +19,10 @@ assert.doesNotMatch(js, /ui\.(?:total|goldCount)\.textContent/,
   "Removed preview counters must not be updated by JavaScript");
 assert.ok(preview.indexOf('class="viewer-panel"')<preview.indexOf('class="rallies-panel"'),
   "Large player must precede the rally rail on the right");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) \.video-timeline-playhead\{[^}]*top:-8px;[^}]*z-index:4;[^}]*background:#ff7900/, "The playhead must protrude above the preview timeline and be bright orange");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) \.video-timeline-playhead::before\{[^}]*width:14px;height:14px;[^}]*border:0;[^}]*background:#ff7900;[^}]*clip-path:polygon\(50% 0,100% 50%,50% 100%,0 50%\)/, "The orange playhead must have a diamond pointer");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) \.video-timeline-track\{[^}]*overflow:visible/, "The protruding playhead must not be clipped");
+assert.doesNotMatch(css, /#studio-preview-view:not\(\.training-workspace\) #studio-timeline-middle/, "The numeric time label must keep its original styling");
 assert.equal((preview.match(/id="studio-video"/g)||[]).length,1);
 assert.equal((preview.match(/id="studio-rallies"/g)||[]).length,1);
 assert.match(css, /#studio-preview-view \.viewer-layout\{\s*grid-template-columns:minmax\(0,1fr\)/);
@@ -94,4 +98,25 @@ assert.match(js, /ui\.list\.addEventListener\("scroll"/,
   "The rally rail must fetch more items on scroll");
 assert.match(js, /s\.items\.push\(\.\.\.raw\.items\)/,
   "Subsequent pages must append instead of replacing the rally list");
+assert.match(css, /@media\(min-width:781px\)\{\s*#studio-preview-view:not\(\.training-workspace\) \.rallies-panel\{height:auto;max-height:none;align-self:stretch;contain:size\}/, "Every two-column preview must size the rally rail from the grid row, even on short screens");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) \.viewer-layout\{overflow-anchor:none\}/, "Rally list changes must not anchor the outer scroll container");
+assert.match(css, /#studio-preview-view:not\(\.training-workspace\) #studio-video-time\{[^}]*white-space:nowrap;[^}]*text-overflow:ellipsis/, "Changing rally timestamps must not change the header height");
+const railStart=js.indexOf("  const syncPreviewRailHeight=()=>{");
+const railEnd=js.indexOf('  window.addEventListener("resize",syncPreviewRailHeight)',railStart);
+assert.ok(railStart>=0&&railEnd>railStart);
+let geometryReads=0,railWrites=0,removed=0;
+const railContext={training:{active:false},window:{matchMedia:()=>({matches:false})},
+  previewPanel:{getBoundingClientRect(){geometryReads++;return {top:10};}},
+  previewFrame:{getBoundingClientRect(){geometryReads++;return {width:100,height:100,bottom:120};}},
+  previewRail:{style:{getPropertyValue:()=>"",setProperty(){railWrites++;},removeProperty(){removed++;}}}};
+runInNewContext(js.slice(railStart,railEnd)+"\nthis.sync=syncPreviewRailHeight;",railContext);
+railContext.sync();
+assert.equal(geometryReads,0,"Normal preview must not measure geometry to size the rail");
+assert.equal(railWrites,0,"Normal preview must never write measured heights");
+assert.equal(removed,1);
+railContext.training.active=true;
+railContext.sync();
+assert.equal(geometryReads,2,"Legacy training view still measures its own geometry");
+assert.equal(railWrites,1);
+
 console.log("Studio preview layout and cache: OK");

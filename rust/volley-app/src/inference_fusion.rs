@@ -82,6 +82,7 @@ struct ModelEvidence {
     decoded_frames: u64,
     source_identity: Value,
     original_source: Value,
+    analysis_range: Value,
     person_sampling_period_frames: u64,
 }
 
@@ -134,6 +135,7 @@ fn open_evidence(
         decoded_frames: decoded,
         source_identity: manifest["source_identity"].clone(),
         original_source: manifest["original_source"].clone(),
+        analysis_range: manifest["analysis_range"].clone(),
         person_sampling_period_frames: manifest["person_sampling_period_frames"]
             .as_u64()
             .filter(|n| (1..=30).contains(n))
@@ -209,6 +211,67 @@ impl WindowReader {
     }
 }
 
+pub(crate) struct VerifiedBallSamples {
+    pub samples: Vec<volley_inference::decode::RawDetection>,
+    pub frames: u64,
+    pub sha256: String,
+    pub original_source: Value,
+}
+
+pub(crate) fn verified_ball_samples(
+    state: &AppState,
+    project: &str,
+    video: &str,
+    job: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<VerifiedBallSamples, String> {
+    let root = projects::project_root(state)
+        .join(project)
+        .join("native_gpu_runs");
+    let ball = open_evidence(&root, job, project, video, "ball")?;
+    if !ball.analysis_range.is_null() {
+        return Err("Quick Reel requires a full-source ball scan".into());
+    }
+    let plan = preparation::plan_for(state, project, video)
+        .map_err(|e| format!("Quick Reel source: {e:?}"))?;
+    let prepared = plan.ready_path().ok_or("Prepared video unavailable")?;
+    let (bytes, mtime) = inference_stream::source_stamp(prepared)?;
+    if ball.source_identity != json!({"bytes":bytes,"mtime_ns":mtime}) {
+        return Err("Prepared source changed since ball scan".into());
+    }
+    if ball.original_source.is_null() {
+        return Err("Missing original source proof for ball scan".into());
+    }
+    volley_media::preparation::verify_source_provenance(&plan.source, &ball.original_source)?;
+    let mut reader = WindowReader::open(&ball)?;
+    let mut samples = Vec::new();
+    for window in 0..ball.windows {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        let first = window * 9;
+        for row in reader.window(first)?.raw_detections {
+            row.validate(first, "ball")?;
+            samples.push(volley_inference::decode::RawDetection {
+                frame_index: row.frame_index,
+                class_name: "ball",
+                score: row.score as f32,
+                bbox_xyxy_norm: row.bbox_xyxy_norm.map(|v| v as f32),
+                query_index: None,
+                touch_probability: None,
+                head_point_norm: None,
+            });
+        }
+    }
+    reader.finish(&ball)?;
+    Ok(VerifiedBallSamples {
+        samples,
+        frames: ball.decoded_frames,
+        sha256: ball.sha256,
+        original_source: ball.original_source,
+    })
+}
+
 #[derive(Default)]
 struct FusedTotals {
     frames: u64,
@@ -219,18 +282,18 @@ struct FusedTotals {
 
 fn write_fused(
     ball: &ModelEvidence,
-    ravel: &ModelEvidence,
+    person: &ModelEvidence,
     output: &Path,
 ) -> Result<(String, FusedTotals), String> {
-    if ball.windows != ravel.windows
-        || ball.decoded_frames != ravel.decoded_frames
-        || ball.source_identity != ravel.source_identity
+    if ball.windows != person.windows
+        || ball.decoded_frames != person.decoded_frames
+        || ball.source_identity != person.source_identity
     {
         return Err(
             "GPU model runs represent different frame sequences or source recordings".into(),
         );
     }
-    let mut players = WindowReader::open(ravel)?;
+    let mut players = WindowReader::open(person)?;
     let mut balls = WindowReader::open(ball)?;
     let result = OpenOptions::new()
         .write(true)
@@ -242,11 +305,11 @@ fn write_fused(
     let mut totals = FusedTotals::default();
     for window in 0..ball.windows {
         let first = window * 9;
-        let ravel_window = players.window(first)?;
+        let person_window = players.window(first)?;
         let ball_window = balls.window(first)?;
         for frame in fuse_window(
             first,
-            ravel_window.raw_detections,
+            person_window.raw_detections,
             ball_window.raw_detections,
         )? {
             totals.frames += 1;
@@ -270,7 +333,7 @@ fn write_fused(
             hash.update(&line);
         }
     }
-    players.finish(ravel)?;
+    players.finish(person)?;
     balls.finish(ball)?;
     writer
         .flush()
@@ -319,7 +382,7 @@ pub(crate) fn do_fusion(state: &AppState, request: &FuseRequest) -> Result<Value
     let identity = json!({"bytes":bytes,"mtime_ns":mtime});
     let project_root = projects::project_root(state).join(&request.project_id);
     let root = project_root.join("native_gpu_runs");
-    let ravel = open_evidence(
+    let person = open_evidence(
         &root,
         &request.person_job_id,
         &request.project_id,
@@ -335,14 +398,19 @@ pub(crate) fn do_fusion(state: &AppState, request: &FuseRequest) -> Result<Value
         "ball",
     )
     .map_err(storage::bad_request)?;
-    if ravel.original_source != ball.original_source {
+    if person.analysis_range != ball.analysis_range {
+        return Err(storage::conflict(
+            "GPU models use different video analysis intervals",
+        ));
+    }
+    if person.original_source != ball.original_source {
         return Err(storage::conflict(
             "GPU models belong to different original content",
         ));
     }
     volley_media::preparation::verify_source_provenance(&plan.source, &ball.original_source)
         .map_err(storage::conflict)?;
-    if ravel.source_identity != identity || ball.source_identity != identity {
+    if person.source_identity != identity || ball.source_identity != identity {
         return Err(storage::conflict(
             "Prepared source changed since original model runs",
         ));
@@ -363,7 +431,7 @@ pub(crate) fn do_fusion(state: &AppState, request: &FuseRequest) -> Result<Value
         .map_err(|e| storage::internal(format!("Create isolated fusion snapshot: {e}")))?;
     let result = (|| -> Result<Value, String> {
         let temp = output.join("frames.jsonl.partial");
-        let (digest, totals) = write_fused(&ball, &ravel, &temp)?;
+        let (digest, totals) = write_fused(&ball, &person, &temp)?;
         // Reject changing either source between validation and publication.
         if inference_stream::source_stamp(prepared)? != (bytes, mtime) {
             return Err("Prepared video changed during fusion".into());
@@ -377,17 +445,18 @@ pub(crate) fn do_fusion(state: &AppState, request: &FuseRequest) -> Result<Value
             "video":request.video,
             "state":"raw_candidates_fused",
             "sources":{
-                "person_pose":{"job_id":ravel.job_id,"sha256":ravel.sha256},
+                "person_pose":{"job_id":person.job_id,"sha256":person.sha256},
                 "vballnet":{"job_id":ball.job_id,"sha256":ball.sha256},
             },
             "source_identity":identity,
             "original_source":ball.original_source,
+            "analysis_range":ball.analysis_range,
             "fps":30,
             "windows":ball.windows,
             "decoded_frames":ball.decoded_frames,
             "emitted_frames":totals.frames,
             "player_proposals":totals.players,
-            "player_sampling_period_frames":ravel.person_sampling_period_frames,
+            "player_sampling_period_frames":person.person_sampling_period_frames,
             "ball_candidates":totals.ball_candidates,
             "selected_ball_vballnet":totals.selected_vball,
             "ball_policy":"vballnet_only",
@@ -513,6 +582,7 @@ mod tests {
             decoded_frames: 18,
             source_identity: manifest["source_identity"].clone(),
             original_source: manifest["original_source"].clone(),
+            analysis_range: manifest["analysis_range"].clone(),
             person_sampling_period_frames: 1,
         }
     }
@@ -521,19 +591,15 @@ mod tests {
         let root = std::env::temp_dir().join(format!("volley-native-fusion-{}", Uuid::new_v4()));
         let run = root.join("runs");
         fs::create_dir_all(&run).unwrap();
-        let ravel_id = "0123456789abcdef0123456789abcdef";
+        let person_id = "0123456789abcdef0123456789abcdef";
         let ball_id = "abcdef0123456789abcdef0123456789";
-        let ravel = build_input(
-            &run.join(ravel_id),
+        let person = build_input(
+            &run.join(person_id),
             "players",
-            ravel_id,
+            person_id,
             "match.mp4",
             vec![
-                vec![
-                    candidate(0, "player", Some(3), 0.9),
-                    candidate(0, "ball", None, 0.99),
-                    candidate(1, "ball", None, 0.96),
-                ],
+                vec![candidate(0, "player", Some(3), 0.9)],
                 vec![candidate(9, "player", Some(2), 0.7)],
             ],
         );
@@ -547,10 +613,10 @@ mod tests {
                 vec![candidate(9, "ball", None, 0.7)],
             ],
         );
-        assert!(open_evidence(&run, ravel_id, "1234abcdef01", "match.mp4", "players").is_ok());
+        assert!(open_evidence(&run, person_id, "1234abcdef01", "match.mp4", "players").is_ok());
         assert!(open_evidence(&run, ball_id, "1234abcdef01", "match.mp4", "ball").is_ok());
         let out = root.join("merged.jsonl");
-        let (sha, counts) = write_fused(&ball, &ravel, &out).unwrap();
+        let (sha, counts) = write_fused(&ball, &person, &out).unwrap();
         let bytes = fs::read(&out).unwrap();
         assert_eq!(sha, format!("{:x}", Sha256::digest(&bytes)));
         let rows = bytes
@@ -563,12 +629,12 @@ mod tests {
         assert_eq!(counts.players, 2);
         assert_eq!(counts.selected_vball, 2);
         assert_eq!(rows[0]["selected_ball"]["source_model"], "vballnet");
-        assert_eq!(rows[0]["ball_candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["ball_candidates"].as_array().unwrap().len(), 1);
         assert!(
             rows[1]["selected_ball"].is_null(),
-            "RAVEL cannot fill a VballNet hole"
+            "RF-DETR cannot fill a VballNet hole"
         );
-        assert_eq!(rows[1]["ball_candidates"][0]["source_model"], "ravel");
+        assert!(rows[1]["ball_candidates"].as_array().unwrap().is_empty());
         assert_eq!(rows[0]["player_candidates"][0]["touch_probability"], 0.8);
         assert_eq!(rows[9]["frame_index"], 9);
         assert_eq!(rows[0]["touches_confirmed"], false);
@@ -581,7 +647,7 @@ mod tests {
         let run = root.join("runs");
         fs::create_dir_all(&run).unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        let ravel = build_input(
+        let person = build_input(
             &run.join(id),
             "players",
             id,
@@ -600,7 +666,7 @@ mod tests {
         let mut altered = fs::read(ball.folder.join(SOURCE_FILE)).unwrap();
         altered[0] = b' ';
         fs::write(ball.folder.join(SOURCE_FILE), altered).unwrap();
-        assert!(write_fused(&ball, &ravel, &root.join("merged.jsonl")).is_err());
+        assert!(write_fused(&ball, &person, &root.join("merged.jsonl")).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
     #[test]
@@ -692,8 +758,15 @@ mod tests {
             let path = model.folder.join("manifest.json");
             let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             m["source_identity"] = json!({"bytes":size,"mtime_ns":mtime});
+            m["original_source"] = volley_media::preparation::source_provenance(&original).unwrap();
             fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
         }
+        let verified = verified_ball_samples(&state, project_id, video, bid, || false).unwrap();
+        assert_eq!(verified.samples.len(), 1);
+        assert_eq!(verified.samples[0].class_name, "ball");
+        assert_eq!(verified.frames, 18);
+        assert!(verified_ball_samples(&state, project_id, video, rid, || false).is_err());
+        assert!(verified_ball_samples(&state, project_id, video, bid, || true).is_err());
         let request = FuseRequest {
             project_id: project_id.into(),
             video: video.into(),
@@ -736,21 +809,21 @@ mod tests {
             std::env::temp_dir().join(format!("volley-native-fusion-invalid-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let id = "0123456789abcdef0123456789abcdef";
-        let ravel = build_input(
+        let person = build_input(
             &root.join(id),
             "players",
             id,
             "match.mp4",
             vec![vec![], vec![]],
         );
-        let mut ball = ravel.clone();
+        let mut ball = person.clone();
         ball.windows = 3;
-        assert!(write_fused(&ball, &ravel, &root.join("merged.jsonl")).is_err());
-        let mut ball = ravel.clone();
+        assert!(write_fused(&ball, &person, &root.join("merged.jsonl")).is_err());
+        let mut ball = person.clone();
         ball.decoded_frames = 20;
-        assert!(write_fused(&ball, &ravel, &root.join("other.jsonl")).is_err());
-        fs::write(ravel.folder.join(SOURCE_FILE), vec![b'x'; MAX_LINE + 1]).unwrap();
-        let mut reader = WindowReader::open(&ravel).unwrap();
+        assert!(write_fused(&ball, &person, &root.join("other.jsonl")).is_err());
+        fs::write(person.folder.join(SOURCE_FILE), vec![b'x'; MAX_LINE + 1]).unwrap();
+        let mut reader = WindowReader::open(&person).unwrap();
         assert!(reader.next_line().is_err());
         assert!(!opaque_id("../unsafe"));
         fs::remove_dir_all(&root).unwrap();

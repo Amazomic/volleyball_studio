@@ -9,7 +9,7 @@ if [[ "$data_root" == __default__ ]];then data_root="$HOME/.cache/volley-rust-sa
 mode="$5"
 ort_lib="$6"
 openvino_lib="$7"
-case "$action" in start|detach|stop|status|restart|doctor|check) ;; *) echo "Unknown action" >&2;exit 2;; esac
+case "$action" in start|detach|stop|status|restart|build|doctor|check) ;; *) echo "Unknown action" >&2;exit 2;; esac
 case "$bind" in 127.0.0.1:*) ;; *) echo "Only localhost IPv4 bind is allowed" >&2;exit 2;; esac
 port="$(printf '%s' "$bind"|cut -d: -f2)"
 if [[ ! "$port" =~ ^[0-9]{4,5}$ ]] || (( 10#$port < 1024 || 10#$port > 65535 ));then
@@ -18,6 +18,24 @@ fi
 repo="$(cd "$repo" && pwd -P)"
 [[ -f "$repo/rust/Cargo.toml" && -f "$repo/rust/volley-app/Cargo.toml" ]] ||
   { echo "Volleyball Studio Cargo workspace missing" >&2;exit 2; }
+require_develop_checkout(){
+  local branch head published
+  branch="$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null)" ||
+    { echo "Studio launch denied: checkout must be a readable develop branch (no detached HEAD/worktree)" >&2;return 3; }
+  [[ "$branch" == develop ]] ||
+    { echo "Studio launch denied: branch $branch; only develop is allowed" >&2;return 3; }
+  head="$(git -C "$repo" rev-parse --verify HEAD 2>/dev/null)" ||return 3
+  published="$(git -C "$repo" rev-parse --verify refs/remotes/origin/develop 2>/dev/null)" ||
+    { echo "Studio launch denied: origin/develop is unavailable" >&2;return 3; }
+  [[ "$head" == "$published" ]] ||
+    { echo "Studio launch denied: local develop differs from origin/develop" >&2;return 3; }
+  git -C "$repo" -c core.autocrlf=input diff --quiet -- &&
+    git -C "$repo" diff --cached --quiet -- ||
+    { echo "Studio launch denied: tracked files have uncommitted changes" >&2;return 3; }
+}
+case "$action" in
+  start|detach|restart|build) require_develop_checkout;;
+esac
 cd "$repo/rust"
 if [[ -f "$HOME/.cargo/env" ]];then source "$HOME/.cargo/env";fi
 url="http://$bind/internal/rewrite-status"
@@ -208,6 +226,7 @@ check(){
   cargo check --workspace --offline --locked
 }
 case "$action" in
+  build) cargo build --release --locked --offline -p volley-app;;
   doctor) doctor;;
   check) check;;
   status)
@@ -228,6 +247,8 @@ case "$action" in
   stop) stop_owned;;
   start|restart|detach)
     if [[ "$action" == restart ]];then
+      cargo build --release --locked --offline -p volley-web --target wasm32-unknown-unknown
+      cp target/wasm32-unknown-unknown/release/volley_web.wasm volley-app/static/volley_web.wasm
       cargo build --release --locked --offline -p volley-app
     fi
     if [[ "$action" == restart ]];then stop_owned;fi
@@ -257,7 +278,7 @@ case "$action" in
     if [[ "$action" == start || "$action" == detach ]];then
       cargo build --release --locked --offline -p volley-app
     fi
-    if [[ "$action" == detach ]];then
+    if [[ "$action" == detach || "$action" == restart ]];then
       # A remote executor can time out even while the Rust service is healthy.
       # Its process and diagnostic log must be independent of that executor.
       command -v setsid >/dev/null 2>&1 || { echo "setsid is required for detached Studio" >&2;exit 3; }

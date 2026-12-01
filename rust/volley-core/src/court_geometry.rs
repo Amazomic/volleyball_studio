@@ -6,6 +6,7 @@
 //! two corners in clockwise/counter-clockwise perimeter order.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const COURT_LENGTH_M: f64 = 18.0;
 pub const COURT_WIDTH_M: f64 = 9.0;
@@ -13,6 +14,7 @@ pub const ON_COURT_LENGTH_MARGIN_M: f64 = 6.0; // Servers may start well behind 
 pub const ON_COURT_WIDTH_MARGIN_M: f64 = 1.5;
 pub const SERVE_ZONE_MARGIN_M: f64 = 0.35; // Only line-local tolerance inside the end line.
 pub const BLOCK_NEAR_NET_M: f64 = 1.6;
+pub const TEAM_SIDE_VERSION: &str = "measured_ankles_near_net_v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +117,68 @@ impl CourtTransform {
         point.iter().all(|n| n.is_finite()).then_some(point)
     }
 
+    pub(crate) fn flight_projection(&self, net_height: f64) -> Option<[[f64; 4]; 3]> {
+        let [a, b, _, _] = self.zones()?.net_surface?;
+        let m = &self.matrix;
+        let mut h = [
+            m[4] * m[8] - m[5] * m[7],
+            m[2] * m[7] - m[1] * m[8],
+            m[1] * m[5] - m[2] * m[4],
+            m[5] * m[6] - m[3] * m[8],
+            m[0] * m[8] - m[2] * m[6],
+            m[2] * m[3] - m[0] * m[5],
+            m[3] * m[7] - m[4] * m[6],
+            m[1] * m[6] - m[0] * m[7],
+            m[0] * m[4] - m[1] * m[3],
+        ];
+        let scale = h[8];
+        if scale.abs() < 1e-10 || !net_height.is_finite() || net_height <= 0.0 {
+            return None;
+        }
+        for item in &mut h {
+            *item /= scale;
+        }
+        let ground = |y: f64| [h[1] * y + h[2], h[4] * y + h[5], h[7] * y + h[8]];
+        let ga = ground(-COURT_WIDTH_M / 2.0);
+        let gb = ground(COURT_WIDTH_M / 2.0);
+        let rhs = |point: [f64; 2], g: [f64; 3]| {
+            [
+                (point[0] * g[2] - g[0]) / net_height,
+                (point[1] * g[2] - g[1]) / net_height,
+            ]
+        };
+        let ra = rhs(a, ga);
+        let rb = rhs(b, gb);
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let denominator = dx * dx + dy * dy;
+        if denominator < 1e-6 {
+            return None;
+        }
+        let z2 = (dx * (rb[0] - ra[0]) + dy * (rb[1] - ra[1])) / denominator;
+        let z0 = (ra[0] + rb[0] + (a[0] + b[0]) * z2) / 2.0;
+        let z1 = (ra[1] + rb[1] + (a[1] + b[1]) * z2) / 2.0;
+        let projection = [
+            [h[0], h[1], z0, h[2]],
+            [h[3], h[4], z1, h[5]],
+            [h[6], h[7], z2, h[8]],
+        ];
+        if !projection.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        for (point, g) in [(a, ga), (b, gb)] {
+            let depth = g[2] + z2 * net_height;
+            if depth <= 0.0
+                || ((g[0] + z0 * net_height) / depth - point[0])
+                    .hypot((g[1] + z1 * net_height) / depth - point[1])
+                    > 0.02
+            {
+                return None;
+            }
+        }
+        Some(projection)
+    }
+
     pub fn zones(&self) -> Option<CourtZones> {
         let left = self.floor_to_image([0.0, -COURT_WIDTH_M / 2.0])?;
         let right = self.floor_to_image([0.0, COURT_WIDTH_M / 2.0])?;
@@ -150,7 +214,7 @@ impl CourtTransform {
         let dy = y.abs() - COURT_WIDTH_M / 2.0;
         Some(if dx > UNCERTAINTY_M || dy > UNCERTAINTY_M {
             "out"
-        } else if dx >= -UNCERTAINTY_M || dy >= -UNCERTAINTY_M {
+        } else if dx >= -UNCERTAINTY_M || dy >= -UNCERTAINTY_M || x.abs() <= UNCERTAINTY_M {
             "line_uncertain"
         } else if x < 0.0 {
             "near_half"
@@ -305,11 +369,306 @@ impl CourtTransform {
     }
 }
 
+#[derive(Default)]
+pub struct TeamSideVotes {
+    near: u64,
+    far: u64,
+    observed: u64,
+    clear_near: u64,
+    clear_far: u64,
+    pose_near: u64,
+    pose_far: u64,
+    pose_observed: u64,
+}
+
+impl TeamSideVotes {
+    pub fn observe(&mut self, court: &CourtTransform, bbox: [f64; 4]) {
+        if let Some(evidence) = court.player_evidence(bbox) {
+            self.observed += 1;
+            if evidence.x_m.abs() >= 0.25 {
+                match evidence.side {
+                    CourtSide::Near => self.near += 1,
+                    CourtSide::Far => self.far += 1,
+                }
+            }
+            if evidence.x_m.abs() >= 0.75 {
+                match evidence.side {
+                    CourtSide::Near => self.clear_near += 1,
+                    CourtSide::Far => self.clear_far += 1,
+                }
+            }
+        }
+    }
+
+    pub fn observe_with_pose(
+        &mut self,
+        court: &CourtTransform,
+        bbox: [f64; 4],
+        ankles: Option<[[f64; 3]; 2]>,
+    ) {
+        self.observe(court, bbox);
+        if court.player_evidence(bbox).is_none() {
+            return;
+        }
+        let Some(ankles) = ankles else { return };
+        let mut sum = 0.0;
+        let mut count = 0;
+        for [x, y, confidence] in ankles {
+            if !(0.5..=1.0).contains(&confidence)
+                || !(0.0..=1.0).contains(&x)
+                || !(0.0..=1.0).contains(&y)
+                || x < bbox[0] - 0.05
+                || x > bbox[2] + 0.05
+                || y < (bbox[1] + bbox[3]) * 0.5
+                || y > bbox[3] + 0.05
+            {
+                continue;
+            }
+            if let Some(evidence) = court.evidence_for_feet([x, y]) {
+                sum += evidence.x_m;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        self.pose_observed += 1;
+        let x = sum / f64::from(count);
+        if x <= -0.25 {
+            self.pose_near += 1;
+        } else if x >= 0.25 {
+            self.pose_far += 1;
+        }
+    }
+
+    pub fn side(&self) -> Option<CourtSide> {
+        let clear_total = self.clear_near + self.clear_far;
+        let clear_side = clear_total >= 3
+            && clear_total * 10 >= self.observed
+            && (self.clear_near.max(self.clear_far) * 3 >= clear_total * 2);
+        let pose_total = self.pose_near + self.pose_far;
+        if !clear_side && pose_total >= 3 && pose_total * 6 >= self.pose_observed {
+            if self.pose_near * 3 >= pose_total * 2 {
+                return Some(CourtSide::Near);
+            }
+            if self.pose_far * 3 >= pose_total * 2 {
+                return Some(CourtSide::Far);
+            }
+        }
+        let total = self.near + self.far;
+        if total < 3 {
+            return None;
+        }
+        if self.near * 3 >= total * 2 {
+            Some(CourtSide::Near)
+        } else if self.far * 3 >= total * 2 {
+            Some(CourtSide::Far)
+        } else {
+            let clear_total = self.clear_near + self.clear_far;
+            if clear_total < 3 || clear_total * 10 < self.observed {
+                None
+            } else if self.clear_near * 3 >= clear_total * 2 {
+                Some(CourtSide::Near)
+            } else if self.clear_far * 3 >= clear_total * 2 {
+                Some(CourtSide::Far)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+pub fn resolve_team_sides(votes: BTreeMap<u64, TeamSideVotes>) -> BTreeMap<u64, CourtSide> {
+    let mut sides = BTreeMap::new();
+    let mut ambiguous = Vec::new();
+    let mut fixed_near = 0usize;
+    let mut fixed_far = 0usize;
+    for (id, vote) in votes {
+        match vote.side() {
+            Some(side) => {
+                sides.insert(id, side);
+                match side {
+                    CourtSide::Near => fixed_near += 1,
+                    CourtSide::Far => fixed_far += 1,
+                }
+            }
+            None if vote.observed >= 3 => {
+                let preference = (vote.near as f64 - vote.far as f64) / vote.observed as f64;
+                ambiguous.push((id, preference));
+            }
+            None => {}
+        }
+    }
+    ambiguous.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut best_count = 0;
+    let mut best_imbalance = fixed_near.abs_diff(fixed_far + ambiguous.len());
+    let mut best_score = 0.0;
+    let mut score = 0.0;
+    for (index, (_, preference)) in ambiguous.iter().enumerate() {
+        let count = index + 1;
+        score += preference;
+        let imbalance = (fixed_near + count).abs_diff(fixed_far + ambiguous.len() - count);
+        if imbalance < best_imbalance || (imbalance == best_imbalance && score > best_score) {
+            best_count = count;
+            best_imbalance = imbalance;
+            best_score = score;
+        }
+    }
+    for (index, (id, _)) in ambiguous.into_iter().enumerate() {
+        sides.insert(
+            id,
+            if index < best_count {
+                CourtSide::Near
+            } else {
+                CourtSide::Far
+            },
+        );
+    }
+    sides
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const QUAD: [[f64; 2]; 4] = [[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]];
+    fn vote(near: u64, far: u64, observed: u64) -> TeamSideVotes {
+        TeamSideVotes {
+            near,
+            far,
+            observed,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn disputed_net_side_prefers_repeated_clear_geometry_over_roster_balance() {
+        let court = CourtTransform::new(QUAD).unwrap();
+        for sign in [1.0, -1.0] {
+            let mut disputed = TeamSideVotes::default();
+            for (x, count) in [(-0.65, 126), (0.50, 71), (0.85, 39), (0.0, 135)] {
+                let [x, y] = court.floor_to_image([sign * x, 0.0]).unwrap();
+                for _ in 0..count {
+                    disputed.observe(&court, [x - 0.02, y - 0.1, x + 0.02, y]);
+                }
+            }
+            let expected = if sign > 0.0 {
+                CourtSide::Far
+            } else {
+                CourtSide::Near
+            };
+            assert_eq!(disputed.side(), Some(expected));
+            let sides = resolve_team_sides(BTreeMap::from([
+                (1, vote(10, 0, 10)),
+                (2, vote(10, 0, 10)),
+                (3, vote(10, 0, 10)),
+                (4, vote(0, 10, 10)),
+                (5, vote(0, 10, 10)),
+                (6, vote(0, 10, 10)),
+                (14, disputed),
+            ]));
+            assert_eq!(sides[&14], expected);
+        }
+    }
+
+    #[test]
+    fn rare_clear_frames_do_not_override_disputed_net_evidence() {
+        let court = CourtTransform::new(QUAD).unwrap();
+        let mut disputed = TeamSideVotes::default();
+        for (x, count) in [(-0.5, 50), (0.5, 50), (0.85, 3)] {
+            let [x, y] = court.floor_to_image([x, 0.0]).unwrap();
+            for _ in 0..count {
+                disputed.observe(&court, [x - 0.02, y - 0.1, x + 0.02, y]);
+            }
+        }
+        assert_eq!(disputed.side(), None);
+    }
+
+    #[test]
+    fn team_balance_only_changes_ambiguous_players() {
+        let sides = resolve_team_sides(BTreeMap::from([
+            (1, vote(5, 0, 5)),
+            (2, vote(5, 0, 5)),
+            (3, vote(5, 0, 5)),
+            (4, vote(0, 5, 5)),
+            (5, vote(0, 5, 5)),
+            (6, vote(3, 2, 5)),
+            (7, vote(1, 0, 1)),
+        ]));
+        assert_eq!(sides.len(), 6);
+        assert_eq!(sides[&6], CourtSide::Far);
+        assert_eq!(sides[&3], CourtSide::Near);
+        assert!(!sides.contains_key(&7));
+
+        let sides = resolve_team_sides(BTreeMap::from([
+            (1, vote(5, 0, 5)),
+            (2, vote(5, 0, 5)),
+            (3, vote(5, 0, 5)),
+            (4, vote(5, 0, 5)),
+            (5, vote(0, 5, 5)),
+            (6, vote(2, 2, 5)),
+        ]));
+        assert_eq!(sides.values().filter(|&&s| s == CourtSide::Near).count(), 4);
+        assert_eq!(sides[&6], CourtSide::Far);
+    }
+
+    #[test]
+    fn team_balance_resolves_multiple_disputed_tracks_by_geometry() {
+        let sides = resolve_team_sides(BTreeMap::from([
+            (1, vote(5, 0, 5)),
+            (2, vote(5, 0, 5)),
+            (3, vote(0, 5, 5)),
+            (4, vote(0, 5, 5)),
+            (5, vote(2, 3, 5)),
+            (6, vote(3, 2, 5)),
+        ]));
+        assert_eq!(sides[&5], CourtSide::Far);
+        assert_eq!(sides[&6], CourtSide::Near);
+
+        let sides = resolve_team_sides(BTreeMap::from([
+            (1, vote(5, 0, 5)),
+            (2, vote(0, 5, 5)),
+            (3, vote(3, 2, 5)),
+        ]));
+        assert_eq!(sides[&3], CourtSide::Near);
+
+        let sides = resolve_team_sides(BTreeMap::from([(1, vote(5, 0, 5)), (2, vote(0, 0, 5))]));
+        assert_eq!(sides[&2], CourtSide::Far);
+    }
+
+    #[test]
+    fn team_side_uses_reliable_ground_observations() {
+        let court = CourtTransform::new(QUAD).unwrap();
+        let mut votes = TeamSideVotes::default();
+        for x in [0.25, 0.28, 0.30, 0.75, 0.50] {
+            votes.observe(&court, [x - 0.02, 0.3, x + 0.02, 0.6]);
+        }
+        assert_eq!(votes.side(), Some(CourtSide::Near));
+        let mut uncertain = TeamSideVotes::default();
+        for x in [0.25, 0.75, 0.50, 0.50] {
+            uncertain.observe(&court, [x - 0.02, 0.3, x + 0.02, 0.6]);
+        }
+        assert_eq!(uncertain.side(), None);
+        let mut far = TeamSideVotes::default();
+        for x in [0.72, 0.78, 0.94] {
+            far.observe(&court, [x - 0.02, 0.3, x + 0.02, 0.6]);
+        }
+        assert_eq!(far.side(), Some(CourtSide::Far));
+    }
+
+    #[test]
+    fn regression_0286_floor_near_divider_requires_footprint() {
+        let court =
+            CourtTransform::new([[0.10, 0.99], [0.35, 0.28], [0.65, 0.28], [0.90, 0.99]]).unwrap();
+        for x in [-0.12, 0.12] {
+            let point = court.floor_to_image([x, 0.0]).unwrap();
+            assert_eq!(court.tentative_landing(point), Some("line_uncertain"));
+        }
+        let far = court.floor_to_image([0.6, 0.0]).unwrap();
+        assert_eq!(court.tentative_landing(far), Some("far_half"));
+        let out = court.floor_to_image([0.1, 5.0]).unwrap();
+        assert_eq!(court.tentative_landing(out), Some("out"));
+    }
 
     #[test]
     fn zones_use_projective_court_midline_and_landing_margin() {

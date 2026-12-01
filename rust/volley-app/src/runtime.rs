@@ -28,6 +28,194 @@ pub(crate) fn lock_path(repository: &Path) -> io::Result<PathBuf> {
     let hash = Sha256::digest(root.to_string_lossy().as_bytes());
     Ok(std::env::temp_dir().join(format!("volley-rust-instance-{hash:x}.lock")))
 }
+pub(crate) fn is_portable_bundle(repository: &Path, executable: &Path) -> bool {
+    !repository.join(".git").exists()
+        && repository.join("BUILD-INFO.json").is_file()
+        && executable
+            .parent()
+            .and_then(|path| path.canonicalize().ok())
+            == repository.canonicalize().ok()
+}
+
+pub(crate) fn require_develop_checkout(repository: &Path, packaged: bool) -> io::Result<()> {
+    if !repository.join(".git").exists() {
+        if packaged {
+            return Ok(());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Studio development launch denied: repository Git metadata is missing",
+        ));
+    }
+    let git = |args: &[&str]| -> io::Result<String> {
+        let result = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repository)
+            .args(args)
+            .output()?;
+        if !result.status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Studio development launch denied: git {} failed",
+                    args.join(" ")
+                ),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
+    };
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    if Path::new(&top).canonicalize()? != repository.canonicalize()? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Studio development launch denied: repository root mismatch",
+        ));
+    }
+    let branch = git(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    if branch != "develop" {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Studio development launch denied: only develop is allowed, got {branch}"),
+        ));
+    }
+    let head = git(&["rev-parse", "--verify", "HEAD"])?;
+    let published = git(&["rev-parse", "--verify", "refs/remotes/origin/develop"])?;
+    if head != published {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Studio development launch denied: develop differs from origin/develop",
+        ));
+    }
+    if git(&["-c", "core.autocrlf=input", "diff", "--quiet", "--"]).is_err()
+        || git(&["diff", "--cached", "--quiet", "--"]).is_err()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Studio development launch denied: checkout has uncommitted changes",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn limit_stalled_http_connection(
+    socket: &tokio::net::TcpStream,
+    timeout: std::time::Duration,
+) -> io::Result<()> {
+    socket2::SockRef::from(socket).set_tcp_user_timeout(Some(timeout))
+}
+
+pub(crate) struct BoundedHttpListener<L> {
+    inner: L,
+    write_timeout: std::time::Duration,
+}
+
+impl<L> BoundedHttpListener<L> {
+    pub(crate) fn new(inner: L, write_timeout: std::time::Duration) -> Self {
+        Self {
+            inner,
+            write_timeout,
+        }
+    }
+}
+
+impl<L: axum::serve::Listener> axum::serve::Listener for BoundedHttpListener<L> {
+    type Io = BoundedHttpIo<L::Io>;
+    type Addr = L::Addr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (inner, address) = self.inner.accept().await;
+        (
+            BoundedHttpIo {
+                inner,
+                timeout: self.write_timeout,
+                deadline: None,
+            },
+            address,
+        )
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.inner.local_addr()
+    }
+}
+
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+pub(crate) struct BoundedHttpIo<T> {
+    inner: T,
+    timeout: std::time::Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<T> BoundedHttpIo<T> {
+    fn write_progress<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<R>>,
+    ) -> Poll<io::Result<R>> {
+        if result.is_ready() {
+            self.deadline = None;
+            return result;
+        }
+        let timer = self
+            .deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.timeout)));
+        if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP response write stalled",
+            )));
+        }
+        Poll::Pending
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for BoundedHttpIo<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buffer)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for BoundedHttpIo<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buffer);
+        self.write_progress(cx, result)
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, buffers);
+        self.write_progress(cx, result)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        self.write_progress(cx, result)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_shutdown(cx);
+        self.write_progress(cx, result)
+    }
+}
+
 pub(crate) fn exclusive_instance(repository: &Path) -> io::Result<InstanceGuard> {
     let path = lock_path(repository)?;
     if let Ok(metadata) = fs::symlink_metadata(&path) {
@@ -104,6 +292,13 @@ impl ShutdownGate {
             .unwrap_or_else(|e| e.into_inner())
             .draining = false;
     }
+
+    fn inflight(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .inflight
+    }
     #[cfg(test)]
     fn is_draining(&self) -> bool {
         self.state
@@ -155,10 +350,30 @@ pub(crate) async fn guard_request(
     if let Err(status) = validate_local_request(request.headers()) {
         return status.into_response();
     }
-    let Some(_hold) = gate.enter() else {
+    let Some(hold) = gate.enter() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    next.run(request).await
+    let response = next.run(request).await;
+    if axum::body::HttpBody::size_hint(response.body())
+        .exact()
+        .is_some()
+    {
+        return response;
+    }
+    hold_until_body_finishes(response, hold)
+}
+
+fn hold_until_body_finishes(
+    response: axum::response::Response,
+    hold: RequestHold,
+) -> axum::response::Response {
+    use http_body_util::BodyExt;
+    let (parts, body) = response.into_parts();
+    let wrapped = body.map_frame(move |frame| {
+        let _ = &hold;
+        frame
+    });
+    axum::response::Response::from_parts(parts, axum::body::Body::new(wrapped))
 }
 pub(crate) async fn try_shutdown(state: &AppState, gate: &ShutdownGate) -> bool {
     if !gate.begin_shutdown() {
@@ -173,6 +388,33 @@ pub(crate) async fn try_shutdown(state: &AppState, gate: &ShutdownGate) -> bool 
     }
     // New HTTP work has been excluded since begin_shutdown was called.
     true
+}
+#[cfg(windows)]
+pub(crate) async fn windows_shutdown(
+    headers: axum::http::HeaderMap,
+    state: Arc<AppState>,
+    gate: Arc<ShutdownGate>,
+    notify: Arc<tokio::sync::Notify>,
+) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    if let Err(status) = validate_local_request(&headers) {
+        return status;
+    }
+    let Ok(token) = std::env::var("VOLLEY_SHUTDOWN_TOKEN") else {
+        return StatusCode::FORBIDDEN;
+    };
+    let supplied = headers
+        .get("x-volley-shutdown-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if token.len() < 32 || token != supplied {
+        return StatusCode::FORBIDDEN;
+    }
+    if !try_shutdown(&state, &gate).await {
+        return StatusCode::CONFLICT;
+    }
+    notify.notify_one();
+    StatusCode::ACCEPTED
 }
 use crate::AppState;
 use axum::{response::IntoResponse, Json};
@@ -191,6 +433,7 @@ pub(crate) struct RewriteStatus {
     supported_api_endpoints: &'static [&'static str],
     pid: u32,
     build_profile: &'static str,
+    restart_failed: bool,
 }
 
 /// Status report is intentionally read-only. The launch script checks
@@ -211,6 +454,9 @@ pub(crate) async fn active_job_types(state: &AppState) -> Vec<&'static str> {
     }
     if state.preparation.has_active().await {
         busy.push("video_preparation");
+    }
+    if crate::preparation::primary_preview::has_active() {
+        busy.push("primary_preview_encoding");
     }
     if state.inference_limit.available_permits() == 0 && !busy.contains(&"gpu_inference") {
         busy.push("gpu_inference");
@@ -242,14 +488,18 @@ pub(crate) async fn active_job_types(state: &AppState) -> Vec<&'static str> {
 }
 pub(crate) async fn rewrite_status(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    axum::Extension(gate): axum::Extension<Arc<ShutdownGate>>,
 ) -> Json<RewriteStatus> {
-    let active_jobs = active_job_types(&state).await;
+    let mut active_jobs = active_job_types(&state).await;
+    if gate.inflight() > 1 {
+        active_jobs.push("http_responses");
+    }
     Json(RewriteStatus {
         name: "Volleyball Studio - development instance",
-        migration_complete: false,
+        migration_complete: true,
         production_ready: false,
         person_detector: match volley_inference::person::DetectorVariant::from_env() {
-            Ok(volley_inference::person::DetectorVariant::RfDetrMedium) => "rfdetr-medium",
+            Ok(variant) => variant.id(),
             Err(_) => "invalid",
         },
         isolated_writes_enabled: state.writes_enabled,
@@ -315,7 +565,6 @@ pub(crate) async fn rewrite_status(
             "POST /api/players/native/statistics (verified per-athlete project-wide counts)",
             "POST /api/montage/native/player-highlights (reviewed attack ranked preview/start)",
             "POST /api/cpu/native/ball-extrema (native selected-ball motion only)",
-            "POST /api/cpu/touch-preview (read-only RAVEL diagnostics)",
             "POST /api/players/continuity-preview (read-only geometry candidates)",
             "POST /api/players/reid-native/preview (saved embeddings, read-only)",
             "POST /api/players/reid-native/groups (read, merge, split; isolated root)",
@@ -330,6 +579,7 @@ pub(crate) async fn rewrite_status(
         ],
         pid: std::process::id(),
         build_profile: crate::studio_restart::current_profile(),
+        restart_failed: crate::studio_restart::restart_failed(),
     })
 }
 
@@ -337,6 +587,210 @@ pub(crate) async fn rewrite_status(
 mod tests {
     use super::*;
     use uuid::Uuid;
+    #[test]
+    fn portable_bundle_root_requires_adjacent_executable_and_manifest() {
+        let root = std::env::temp_dir().join(format!("volley-bundle-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("other")).unwrap();
+        let exe = root.join("volley-app.exe");
+        fs::write(&exe, "test").unwrap();
+        let other = root.join("other/volley-app.exe");
+        fs::write(&other, "test").unwrap();
+        assert!(!is_portable_bundle(&root, &exe));
+        fs::write(root.join("BUILD-INFO.json"), "{}").unwrap();
+        assert!(is_portable_bundle(&root, &exe));
+        assert!(!is_portable_bundle(&root, &other));
+        fs::create_dir(root.join(".git")).unwrap();
+        assert!(!is_portable_bundle(&root, &exe));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn develop_only_native_entrypoint_rejects_unpublished_or_wrong_branch() {
+        let repo = std::env::temp_dir().join(format!("volley-branch-check-{}", Uuid::new_v4()));
+        fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        assert!(require_develop_checkout(&repo, false).is_err());
+        assert!(require_develop_checkout(&repo, true).is_ok());
+        git(&["init", "-b", "develop"]);
+        git(&["config", "user.name", "Volley Test"]);
+        git(&["config", "user.email", "volley-test@example.invalid"]);
+        fs::write(repo.join("README.md"), "first\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "first"]);
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        require_develop_checkout(&repo, false).unwrap();
+        git(&["checkout", "-b", "feature"]);
+        assert!(require_develop_checkout(&repo, false).is_err());
+        git(&["checkout", "develop"]);
+        fs::write(repo.join("README.md"), "dirty\n").unwrap();
+        assert!(require_develop_checkout(&repo, false).is_err());
+        fs::write(repo.join("README.md"), "first\n").unwrap();
+        require_develop_checkout(&repo, false).unwrap();
+        fs::write(repo.join("README.md"), "first\r\n").unwrap();
+        require_develop_checkout(&repo, false).unwrap();
+        fs::write(repo.join("README.md"), "second\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-m", "second"]);
+        assert!(require_develop_checkout(&repo, false).is_err());
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        require_develop_checkout(&repo, false).unwrap();
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stalled_tcp_receiver_is_disconnected_by_kernel_timeout() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        socket2::SockRef::from(&client)
+            .set_recv_buffer_size(4096)
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        limit_stalled_http_connection(&server, std::time::Duration::from_millis(1100)).unwrap();
+        assert_eq!(
+            socket2::SockRef::from(&server).tcp_user_timeout().unwrap(),
+            Some(std::time::Duration::from_millis(1100))
+        );
+        let block = vec![0x5a; 64 * 1024];
+        let status = tokio::time::timeout(std::time::Duration::from_secs(9), async {
+            loop {
+                server.write_all(&block).await?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), std::io::Error>(())
+        })
+        .await;
+        assert!(
+            matches!(status, Ok(Err(_))),
+            "A zero-window client must not hold a response indefinitely: {status:?}"
+        );
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn bounded_writer_resets_timeout_on_progress_and_does_not_expire_idle_connection() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (stream, mut reader) = tokio::io::duplex(8);
+        let mut stream = BoundedHttpIo {
+            inner: stream,
+            timeout: Duration::from_millis(200),
+            deadline: None,
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stream.write_all(b"12345678").await.unwrap();
+        let writer = tokio::spawn(async move {
+            stream.write_all(b"abcdefghABCDEFGH87654321").await.unwrap();
+            stream
+        });
+        let mut block = [0; 8];
+        for expected in [b"12345678", b"abcdefgh", b"ABCDEFGH"] {
+            tokio::time::sleep(Duration::from_millis(90)).await;
+            reader.read_exact(&mut block).await.unwrap();
+            assert_eq!(&block, expected);
+        }
+        let mut stream = writer.await.unwrap();
+        let err = stream.write_all(b"x").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        reader.read_exact(&mut block).await.unwrap();
+        assert_eq!(&block, b"87654321");
+    }
+
+    #[tokio::test]
+    async fn abandoned_range_response_releases_http_shutdown_hold() {
+        use axum::{http::HeaderMap, routing::get, serve::ListenerExt, Router};
+        use tokio::io::AsyncWriteExt;
+        let source = std::env::temp_dir().join(format!("volley-stall-{}.mp4", Uuid::new_v4()));
+        fs::write(&source, vec![0x77; 24 * 1024 * 1024]).unwrap();
+        let gate = Arc::new(ShutdownGate::default());
+        let path = source.clone();
+        let app = Router::new()
+            .route(
+                "/media",
+                get(move |headers: HeaderMap| {
+                    let video = path.clone();
+                    async move { crate::playback::serve_mp4(video, &headers).await }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                gate.clone(),
+                guard_request,
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                BoundedHttpListener::new(
+                    listener.tap_io(|stream| {
+                        socket2::SockRef::from(&*stream)
+                            .set_send_buffer_size(4096)
+                            .unwrap();
+                    }),
+                    std::time::Duration::from_millis(1100),
+                ),
+                app,
+            )
+            .await
+            .unwrap();
+        });
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket2::SockRef::from(&client)
+            .set_recv_buffer_size(4096)
+            .unwrap();
+        client
+            .write_all(
+                format!(
+                    "GET /media HTTP/1.1\r\nHost: {address}\r\nRange: bytes=0-\r\nConnection: keep-alive\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if gate.inflight() > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            gate.inflight() > 0,
+            "Media body must hold active HTTP status"
+        );
+        assert!(!gate.begin_shutdown());
+        for _ in 0..350 {
+            if gate.inflight() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            gate.inflight(),
+            0,
+            "Zero-window Range response must release its HTTP shutdown guard"
+        );
+        assert!(gate.begin_shutdown());
+        drop(client);
+        server.abort();
+        fs::remove_file(source).unwrap();
+    }
+
     #[test]
     fn exclusive_same_repo_even_if_ports_or_data_dirs_differ() {
         let dir = std::env::temp_dir().join(format!("volley-runtime-{}", Uuid::new_v4()));
@@ -382,10 +836,16 @@ mod tests {
             super::active_job_types(&state).await,
             vec!["statistics_processing"]
         );
-        let axum::Json(status) = super::rewrite_status(axum::extract::State(state.clone())).await;
+        let gate = std::sync::Arc::new(ShutdownGate::default());
+        let axum::Json(status) = super::rewrite_status(
+            axum::extract::State(state.clone()),
+            axum::Extension(gate.clone()),
+        )
+        .await;
+        assert!(status.migration_complete);
+        assert!(!status.production_ready);
         assert!(!status.shutdown_safe);
         assert_eq!(status.active_jobs, vec!["statistics_processing"]);
-        let gate = std::sync::Arc::new(ShutdownGate::default());
         let request = gate.enter().unwrap();
         assert!(
             !try_shutdown(&state, &gate).await,
@@ -404,9 +864,94 @@ mod tests {
             "Shutdown barrier rejects new requests after safe confirmation"
         );
         gate.cancel_shutdown();
+        let stream_hold = gate.enter().unwrap();
+        let status_hold = gate.enter().unwrap();
+        let axum::Json(status) = super::rewrite_status(
+            axum::extract::State(state.clone()),
+            axum::Extension(gate.clone()),
+        )
+        .await;
+        assert!(!status.shutdown_safe);
+        assert_eq!(status.active_jobs, vec!["http_responses"]);
+        drop(status_hold);
+        drop(stream_hold);
+        let status_hold = gate.enter().unwrap();
+        let axum::Json(status) =
+            super::rewrite_status(axum::extract::State(state), axum::Extension(gate.clone())).await;
+        assert!(status.shutdown_safe);
+        drop(status_hold);
         assert!(gate.enter().is_some());
         fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn streaming_http_body_prevents_shutdown_after_handler_returns() {
+        use axum::{body::Body, routing::get, Router};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let gate = Arc::new(ShutdownGate::default());
+        let (reader, mut writer) = tokio::io::duplex(1024);
+        let pending_reader = Arc::new(std::sync::Mutex::new(Some(reader)));
+        let routed_reader = pending_reader.clone();
+        let app = Router::new()
+            .route(
+                "/stream",
+                get(move || {
+                    let reader = routed_reader.clone();
+                    async move {
+                        let source = reader.lock().unwrap().take().unwrap();
+                        axum::response::Response::new(Body::from_stream(
+                            tokio_util::io::ReaderStream::new(source),
+                        ))
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                gate.clone(),
+                guard_request,
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET /stream HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n\r\n",
+                    address
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.write_all(b"sample").await.unwrap();
+        let mut buffer = [0_u8; 4096];
+        let bytes =
+            tokio::time::timeout(std::time::Duration::from_secs(3), socket.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..bytes]).contains("200 OK"));
+        assert!(
+            !gate.begin_shutdown(),
+            "Streaming response must keep the request alive after handler return"
+        );
+        drop(writer);
+        drop(socket);
+        for _ in 0..40 {
+            if gate.inflight() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            gate.begin_shutdown(),
+            "Finished stream must release request gate"
+        );
+        server.abort();
+    }
+
     #[test]
     fn localhost_host_origin_and_fetch_site_gate_prevents_dns_rebinding_and_csrf() {
         use axum::http::{header, HeaderMap, HeaderValue, StatusCode};

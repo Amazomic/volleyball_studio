@@ -1,7 +1,9 @@
 //! Standalone ONNX Runtime engine. No Python process, model inference cache,
 //! browser hooks or silent CUDA -> CPU fallback. The 9-frame clip is fed from
 //! a future native video decoder; source preprocessing is a separate stage.
+pub mod cuda_input;
 pub mod decode;
+pub mod gpu_preprocess;
 pub mod person;
 pub mod pose;
 pub mod reid_openvino;
@@ -14,6 +16,8 @@ use ort::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{BufReader, Read};
 use std::{
     collections::HashSet,
     fs,
@@ -107,6 +111,31 @@ pub struct ModelSpec {
     pub runtime_required: String,
 }
 
+pub(crate) fn verify_model_sha(path: &Path, expected: &str) -> Result<(), String> {
+    let file = fs::File::open(path).map_err(|error| format!("Open ONNX model: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut digest = Sha256::new();
+    let mut chunk = [0u8; 1024 * 1024];
+    loop {
+        let count = reader
+            .read(&mut chunk)
+            .map_err(|error| format!("Read ONNX model: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&chunk[..count]);
+    }
+    let actual = format!("{:x}", digest.finalize());
+    if actual != expected {
+        return Err(format!(
+            "ONNX model {} SHA-256 does not match the approved artifact",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("unknown")
+        ));
+    }
+    Ok(())
+}
 fn spec_for(repo: &Path, kind: ModelKind) -> Result<(ModelSpec, PathBuf), String> {
     let models = repo
         .join("models")
@@ -116,7 +145,7 @@ fn spec_for(repo: &Path, kind: ModelKind) -> Result<(ModelSpec, PathBuf), String
         .join(kind.filename())
         .canonicalize()
         .map_err(|e| format!("ONNX model missing: {e}"))?;
-    if !model.starts_with(&models) || !model.is_file() {
+    if !model.is_file() || (kind == ModelKind::Ball && !model.starts_with(&models)) {
         return Err("ONNX model is outside the approved repository models directory".into());
     }
     let size = model
@@ -125,6 +154,9 @@ fn spec_for(repo: &Path, kind: ModelKind) -> Result<(ModelSpec, PathBuf), String
         .len();
     if !(1024..=MAX_MODEL_BYTES).contains(&size) {
         return Err("ONNX model size is invalid".into());
+    }
+    if kind == ModelKind::Players {
+        verify_model_sha(&model, person::RFDETR_MEDIUM_SHA256)?;
     }
     let metadata = model.with_extension("json");
     let bytes = fs::read(&metadata).map_err(|e| format!("Missing ONNX sidecar metadata: {e}"))?;
@@ -214,38 +246,64 @@ pub struct Output {
     pub data: Vec<f32>,
 }
 
-/// Probe the native binary BEFORE ort 2.0 load-dynamic triggers its
-/// global loader. The default loader panics when libonnxruntime.so is absent.
-/// Surface an actionable error instead; never claim CUDA->CPU fallback.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, test))]
+fn runtime_api_compatible(version: &str) -> bool {
+    let mut parts = version.split('.');
+    parts.next() == Some("1")
+        && parts
+            .next()
+            .and_then(|minor| minor.parse::<u32>().ok())
+            .is_some_and(|minor| minor >= ort::MINOR_VERSION)
+}
+
+#[cfg(any(target_os = "linux", windows))]
 fn runtime_library(device: Device) -> Result<PathBuf, String> {
-    let configured = std::env::var_os("ORT_DYLIB_PATH").ok_or_else(|| {
-        "ONNX Runtime 1.22 (CUDA 12, cuDNN 9) is not installed for the Rust process. Set ORT_DYLIB_PATH to an existing libonnxruntime.so; run scripts/setup_rust_ort_cuda.sh and restart Rust Studio.".to_owned()
-    })?;
+    let configured = std::env::var_os("ORT_DYLIB_PATH")
+        .ok_or("Set ORT_DYLIB_PATH to an absolute path to an ONNX Runtime library with API 22 or newer, then restart Studio")?;
     let path = PathBuf::from(configured);
     if !path.is_absolute() || !path.is_file() {
         return Err(format!(
-            "ORT_DYLIB_PATH does not point to a readable Linux ONNX Runtime shared library: {}. Run scripts/setup_rust_ort_cuda.sh and restart Rust Studio.",
+            "ORT_DYLIB_PATH does not point to an absolute ONNX Runtime library file: {}",
             path.display()
         ));
     }
     let library = unsafe { libloading::Library::new(&path) }
-        .map_err(|error| format!("Cannot load ONNX Runtime 1.22 from {}: {error}. Check LD_LIBRARY_PATH (CUDA 12/cuDNN 9) and restart Rust Studio.", path.display()))?;
+        .map_err(|error| format!("Cannot load ONNX Runtime from {}: {error}", path.display()))?;
     unsafe {
-        library
-            .get::<unsafe extern "C" fn()>(b"OrtGetApiBase\0")
+        let get_base = library
+            .get::<unsafe extern "system" fn() -> *const ort::sys::OrtApiBase>(b"OrtGetApiBase\0")
             .map_err(|error| {
                 format!("ONNX Runtime shared library has no OrtGetApiBase: {error}")
             })?;
+        let base = get_base()
+            .as_ref()
+            .ok_or("ONNX Runtime returned no API base")?;
+        let version = (base.GetVersionString)();
+        if version.is_null() {
+            return Err("ONNX Runtime returned no version string".into());
+        }
+        let version = std::ffi::CStr::from_ptr(version).to_string_lossy();
+        if !runtime_api_compatible(&version) || (base.GetApi)(ort::MINOR_VERSION).is_null() {
+            return Err(format!(
+                "ONNX Runtime {version} at {} does not support required API {}",
+                path.display(),
+                ort::MINOR_VERSION
+            ));
+        }
     }
     if device == Device::Cuda {
+        let provider_name = if cfg!(windows) {
+            "onnxruntime_providers_cuda.dll"
+        } else {
+            "libonnxruntime_providers_cuda.so"
+        };
         let provider = path
             .parent()
             .ok_or("ONNX Runtime library has no parent directory")?
-            .join("libonnxruntime_providers_cuda.so");
+            .join(provider_name);
         if !provider.is_file() {
             return Err(format!(
-                "CUDA provider missing: {}. Install the ONNX Runtime 1.22 GPU build (CUDA 12/cuDNN 9). No CPU fallback.",
+                "CUDA provider missing: {}. Install the matching ONNX Runtime GPU package.",
                 provider.display()
             ));
         }
@@ -271,7 +329,7 @@ impl Engine {
         let (model, path) = spec_for(repo, config.model)?;
         // load-dynamic is configured at compile time; process startup must
         // load a compatible ONNX Runtime native library through ort.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let _library_path = runtime_library(config.device)?;
         ort::init()
             .commit()
@@ -329,6 +387,28 @@ impl Engine {
     pub fn spec(&self) -> &ModelSpec {
         &self.model
     }
+
+    pub fn allocate_cuda_clip_input(&self) -> Result<crate::cuda_input::CudaInput, String> {
+        if self.model.kind != ModelKind::Ball {
+            return Err("CUDA clip input is only supported for VBallNet".into());
+        }
+        cuda_input::allocate(&self.session, &self.model.input_shape, 0)
+    }
+
+    pub fn infer_cuda_clip(&mut self, input: &Tensor<f32>) -> Result<Vec<Output>, String> {
+        if self.model.kind != ModelKind::Ball {
+            return Err("CUDA clip input is only supported for VBallNet".into());
+        }
+        let names: Vec<&str> = self.model.outputs.iter().map(String::as_str).collect();
+        cuda_input::run(
+            &mut self.session,
+            input,
+            &self.model.input_shape,
+            &self.model.input_name,
+            &names,
+            0,
+        )
+    }
     /// Run exactly one 9-frame clip from the native decoder/preprocessor.
     /// Return all named model tensors, raw; CPU postprocessing owns their
     /// interpretation (and keeps probability extrema for later tuning).
@@ -373,6 +453,13 @@ impl Engine {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_runtime_rejects_the_windows_system_onnxruntime_version() {
+        assert!(!runtime_api_compatible("1.17.1"));
+        assert!(runtime_api_compatible("1.22.0"));
+        assert!(runtime_api_compatible("1.31.1"));
+        assert!(!runtime_api_compatible("2.22.0"));
+    }
     use super::*;
     #[cfg(target_os = "linux")]
     #[test]
@@ -384,6 +471,27 @@ mod tests {
             assert!(error.contains("ORT_DYLIB_PATH"));
             assert!(error.contains("scripts/setup_rust_ort_cuda.sh"));
         }
+    }
+    #[test]
+    fn approved_model_hash_validates_external_targets_and_detects_tampering() {
+        let dir = std::env::temp_dir().join(format!(
+            "volley-model-hash-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let external = dir.join("shared-weights.onnx");
+        let contents = vec![0xA7u8; 16 * 1024];
+        fs::write(&external, &contents).unwrap();
+        let expected = format!("{:x}", Sha256::digest(&contents));
+        assert!(verify_model_sha(&external, &expected).is_ok());
+        assert!(verify_model_sha(&external, "incorrect").is_err());
+        fs::write(&external, vec![0x22u8; 16 * 1024]).unwrap();
+        assert!(verify_model_sha(&external, &expected).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn default_shapes() {
@@ -467,9 +575,7 @@ mod tests {
             assert_eq!(results.len(), engine.spec().outputs.len());
             let detections = match kind {
                 ModelKind::Ball => decode::decode_vball(&results, 0, 0.05),
-                ModelKind::Players => {
-                    decode::decode_ravel(&results, 0, decode::DecodeConfig::default())
-                }
+                ModelKind::Players => unreachable!("ball-only smoke test"),
             }
             .unwrap_or_else(|e| panic!("Native {kind:?} tensor decoding failed: {e}"));
             assert!(detections.iter().all(|row| row.frame_index < 9));

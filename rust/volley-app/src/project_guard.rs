@@ -1,7 +1,6 @@
 //! Per-project cross-process write guard for GPU/CPU and metadata updates.
 //! This is independent of any removed archive or legacy import feature.
 use crate::{
-    projects,
     storage::{self, ApiError},
     AppState,
 };
@@ -42,7 +41,7 @@ pub(crate) fn write_guard(state: &AppState, id: &str) -> Result<File, ApiError> 
         ));
     }
     storage::project_id(id)?;
-    let root = projects::project_root(state);
+    let root = storage::project_root(state);
     fs::create_dir_all(&root).map_err(|e| storage::internal(format!("Project root: {e}")))?;
     let root_metadata = fs::symlink_metadata(&root)
         .map_err(|e| storage::internal(format!("Check project root: {e}")))?;

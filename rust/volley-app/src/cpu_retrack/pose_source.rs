@@ -1,36 +1,130 @@
 //! Verified RTMPose measurements for CPU provisional association.
 //! The immutable GPU fusion still supplies balls and raw detector proposals.
 //! Pose-derived tracker proposals are versioned CPU evidence, not GPU detections.
-use super::safe_file;
+use super::{
+    safe_file, storage, MAX_INPUT_BYTES, MAX_MANIFEST_BYTES, POSE_REFINEMENT_POLICY,
+    TRACK_ASSOCIATION_VERSION,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{BufRead, BufReader},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
-use volley_core::{bbox_iou, fusion::Candidate, tracker::PoseEvidence};
+use volley_core::{fusion::Candidate, tracker::PoseEvidence};
 
-const MAX_ROW: usize = 64 * 1024;
-const MAX_POSES: usize = 12;
+const MAX_ROW: usize = 512 * 1024;
+const MAX_POSES: usize = 128;
 
 pub(super) struct Snapshot {
     pub id: String,
     pub sha: String,
     pub stride: usize,
     pub folder: PathBuf,
+    pub sampling: Value,
 }
 
-pub(super) fn locate(root: &std::path::Path, fusion_id: &str) -> Result<Option<Snapshot>, String> {
-    let Some((id, sha, stride)) = crate::native_preview_pose::source_info(root, fusion_id)? else {
-        return Ok(None);
+pub(super) fn locate_refined(
+    root: &Path,
+    fusion_id: &str,
+    fusion_sha: &str,
+    mask_sha: Option<&str>,
+    crop_profile: Option<(&volley_core::tracker::TrackingOptions, bool)>,
+    requested_sampling: Option<&Value>,
+    court_revision: Option<&str>,
+) -> Result<Option<Snapshot>, String> {
+    let parent = root.join("native_cpu_replays");
+    match fs::symlink_metadata(&parent) {
+        Ok(_) => storage::safe_folder(&parent)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
     };
-    Ok(Some(Snapshot {
-        folder: root.join("native_gpu_pose_runs").join(&id),
-        id,
-        sha,
-        stride,
-    }))
+    let mut best: Option<Snapshot> = None;
+    for (index, entry) in fs::read_dir(&parent)
+        .map_err(|e| e.to_string())?
+        .enumerate()
+    {
+        if index >= 10_000 {
+            return Err("Too many CPU pose evidence versions".into());
+        }
+        let entry = entry.map_err(|e| e.to_string())?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !super::opaque_id(&id) {
+            continue;
+        }
+        let folder = entry.path();
+        if storage::safe_folder(&folder).is_err() {
+            continue;
+        }
+        let Ok(file) = safe_file(&folder, "manifest.json", MAX_MANIFEST_BYTES) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(file) else { continue };
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if record["schema"] != "volley-native-cpu-tracking/1"
+            || record["replay_id"] != id
+            || record["source_fusion_id"] != fusion_id
+            || record["source_fusion_sha256"] != fusion_sha
+            || record["player_frame_scope_sha256"].as_str() != mask_sha
+            || record["track_association_version"] != TRACK_ASSOCIATION_VERSION
+            || record["court_revision"].as_str() != court_revision
+            || record["pose_refinement_policy"] != POSE_REFINEMENT_POLICY
+            || record["refined_pose_model_sha256"] != volley_inference::pose::MODEL_SHA256
+            || record["refined_pose_source_replay_id"] != id
+            || !record["pose_refinement_input_sha256"]
+                .as_str()
+                .is_some_and(volley_core::contracts::sha256)
+        {
+            continue;
+        }
+        let Some(sha) = record["refined_pose_sha256"]
+            .as_str()
+            .filter(|s| volley_core::contracts::sha256(s))
+        else {
+            continue;
+        };
+        let Some(stride) = record["refined_pose_stride"]
+            .as_u64()
+            .filter(|s| (1..=30).contains(s))
+        else {
+            continue;
+        };
+        if safe_file(&folder, "poses.jsonl", MAX_INPUT_BYTES).is_err() {
+            continue;
+        }
+        let stride = stride as usize;
+        let sampling = record["pose_sampling"].clone();
+        if requested_sampling.is_some_and(|requested| sampling != *requested) {
+            continue;
+        }
+        if let Some((settings, interpolate)) = crop_profile {
+            let Ok(stored) = serde_json::from_value::<volley_core::tracker::TrackingOptions>(
+                record["settings"].clone(),
+            ) else {
+                continue;
+            };
+            if record["interpolate_players"] != interpolate
+                || serde_json::to_value(stored).ok() != serde_json::to_value(settings).ok()
+            {
+                continue;
+            }
+        }
+        if best.as_ref().is_none_or(|old| {
+            (sampling.is_null(), stride, &id) < (old.sampling.is_null(), old.stride, &old.id)
+        }) {
+            best = Some(Snapshot {
+                id,
+                sha: sha.to_owned(),
+                stride,
+                folder,
+                sampling,
+            });
+        }
+    }
+    Ok(best)
 }
 
 type PoseFrameProjection = (Vec<Candidate>, Vec<Option<PoseEvidence>>, u64);
@@ -43,7 +137,6 @@ pub(super) struct PoseRows {
     next: Option<Value>,
     consumed: u64,
     pose_rows: u64,
-    recent_pose_crops: Vec<([f64; 4], u64)>,
 }
 
 impl PoseRows {
@@ -57,7 +150,6 @@ impl PoseRows {
             next: None,
             consumed: 0,
             pose_rows: 0,
-            recent_pose_crops: Vec::new(),
         };
         rows.next = rows.read_one()?;
         Ok(rows)
@@ -95,40 +187,14 @@ impl PoseRows {
     pub fn frame(
         &mut self,
         frame: u64,
-        detector: &[Candidate],
+        _detector: &[Candidate],
     ) -> Result<PoseFrameProjection, String> {
-        let sample = match self.next.as_ref().and_then(|row| row["frame"].as_u64()) {
-            Some(at) if at < frame => {
-                return Err("Pose source stream fell behind CPU replay".into())
-            }
-            Some(at) if at == frame => {
-                let row = self.next.take().ok_or("Missing indexed pose source")?;
-                self.next = self.read_one()?;
-                Some(row)
-            }
-            _ => None,
-        };
-        self.recent_pose_crops
-            .retain(|(_, observed)| frame.saturating_sub(*observed) <= 12);
+        let sample = self.take_sample(frame)?;
         let Some(sample) = sample else {
-            // Detector samples can fall between adjacent RTMPose samples. A
-            // second detector crop of the *same* skeleton must not mint a new
-            // provisional ID just because its bounding box is taller.
-            let raw = detector
-                .iter()
-                .filter(|candidate| {
-                    !self
-                        .recent_pose_crops
-                        .iter()
-                        .any(|(crop, _)| bbox_iou(*crop, candidate.bbox_xyxy_norm) > 0.23)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            return Ok((raw, vec![], 0));
+            return Ok((Vec::new(), Vec::new(), 0));
         };
         let mut candidates = Vec::new();
         let mut landmarks = Vec::new();
-        let mut crops = Vec::new();
         for pose in sample["players"]
             .as_array()
             .ok_or("Missing RTMPose players")?
@@ -164,42 +230,12 @@ impl PoseRows {
             let Some(estimated) = joint_bbox(&evidence) else {
                 continue;
             };
-            let torso = evidence
-                .torso()
-                .ok_or("RTMPose has no valid torso anchor")?;
-            if torso[0] < bbox[0] - 0.04
-                || torso[0] > bbox[2] + 0.04
-                || torso[1] < bbox[1] - 0.04
-                || torso[1] > bbox[3] + 0.04
-            {
+            if !evidence.inside_crop(bbox, 0.04) {
                 continue; // Bad crop did not actually detect its own person.
             }
             // Two crop proposals can produce the same skeleton; these are one
             // person, not independent confirmation observations.
-            if candidates.iter().zip(&landmarks).any(
-                |(c, previous): (&Candidate, &Option<PoseEvidence>)| {
-                    previous
-                        .as_ref()
-                        .and_then(PoseEvidence::torso)
-                        .zip(evidence.torso())
-                        .is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.012)
-                        && previous.as_ref().is_some_and(|prior| {
-                            let mut mean = 0.0;
-                            let mut n = 0;
-                            for i in [5, 6, 7, 8, 11, 12, 13, 14] {
-                                let (p, q) = (prior.joints[i], evidence.joints[i]);
-                                if p[2] >= 0.5 && q[2] >= 0.5 {
-                                    mean += (p[0] - q[0]).hypot(p[1] - q[1]);
-                                    n += 1;
-                                }
-                            }
-                            n >= 4 && mean / (n as f64) < 0.012
-                        })
-                        && bbox_iou(c.bbox_xyxy_norm, estimated) > 0.35
-                },
-            ) {
-                continue;
-            }
+
             let quality = points
                 .iter()
                 .filter(|p| p[2] >= 0.32)
@@ -217,30 +253,37 @@ impl PoseRows {
                 head_point_norm: head,
             });
             landmarks.push(Some(evidence));
-            crops.push(bbox);
-            self.recent_pose_crops.push((bbox, frame));
         }
         let pose_count = candidates.len() as u64;
-        for raw in detector {
-            if candidates.len() >= 128 {
-                break;
-            }
-            if crops
-                .iter()
-                .any(|&crop| bbox_iou(crop, raw.bbox_xyxy_norm) > 0.25)
-                || candidates
-                    .iter()
-                    .any(|pose| bbox_iou(pose.bbox_xyxy_norm, raw.bbox_xyxy_norm) > 0.28)
-            {
-                continue;
-            }
-            let mut candidate = raw.clone();
-            candidate.query_index = Some(candidates.len());
-            candidates.push(candidate);
-            landmarks.push(None);
-        }
         self.pose_rows += pose_count;
         Ok((candidates, landmarks, pose_count))
+    }
+
+    pub(super) fn take_sample(&mut self, frame: u64) -> Result<Option<Value>, String> {
+        let sample = match self.next.as_ref().and_then(|row| row["frame"].as_u64()) {
+            Some(at) if at < frame => {
+                return Err("Pose source stream fell behind CPU replay".into())
+            }
+            Some(at) if at == frame => {
+                let row = self.next.take().ok_or("Missing indexed pose source")?;
+                self.next = self.read_one()?;
+                Some(row)
+            }
+            _ => None,
+        };
+        Ok(sample)
+    }
+    pub fn skip_frame(&mut self, frame: u64) -> Result<(), String> {
+        match self.next.as_ref().and_then(|row| row["frame"].as_u64()) {
+            Some(at) if at < frame => {
+                return Err("Pose source stream fell behind CPU replay".into())
+            }
+            Some(at) if at == frame => {
+                self.next = self.read_one()?;
+            }
+            _ => (),
+        }
+        Ok(())
     }
 
     pub fn finish(mut self, count: u64) -> Result<u64, String> {
@@ -282,7 +325,7 @@ fn joint_bbox(pose: &PoseEvidence) -> Option<[f64; 4]> {
         .iter()
         .filter(|p| p[2] >= 0.32)
         .collect::<Vec<_>>();
-    if valid.len() < 6 {
+    if valid.len() < 3 {
         return None;
     }
     let min_x = valid.iter().map(|p| p[0]).fold(1.0, f64::min);
@@ -291,7 +334,7 @@ fn joint_bbox(pose: &PoseEvidence) -> Option<[f64; 4]> {
     let max_y = valid.iter().map(|p| p[1]).fold(0.0, f64::max);
     let w = max_x - min_x;
     let h = max_y - min_y;
-    if w < 0.012 || h < 0.055 {
+    if w < 0.003 || h < 0.008 {
         return None;
     }
     Some([
@@ -305,6 +348,51 @@ fn joint_bbox(pose: &PoseEvidence) -> Option<[f64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_pose_sampling_rejects_legacy_evidence_but_cpu_replay_can_read_it() {
+        let root =
+            std::env::temp_dir().join(format!("volley-pose-sampling-{}", uuid::Uuid::new_v4()));
+        let replay_id = "a".repeat(32);
+        let folder = root.join("native_cpu_replays").join(&replay_id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("poses.jsonl"), b"{}\n").unwrap();
+        let sha = "b".repeat(64);
+        let mut manifest = serde_json::json!({
+            "schema":"volley-native-cpu-tracking/1",
+            "replay_id":replay_id,
+            "source_fusion_id":"fusion",
+            "source_fusion_sha256":sha,
+            "track_association_version":TRACK_ASSOCIATION_VERSION,
+            "pose_refinement_policy":POSE_REFINEMENT_POLICY,
+            "refined_pose_model_sha256":volley_inference::pose::MODEL_SHA256,
+            "refined_pose_source_replay_id":replay_id,
+            "pose_refinement_input_sha256":sha,
+            "refined_pose_sha256":sha,
+            "refined_pose_stride":1,
+        });
+        let path = folder.join("manifest.json");
+        let requested =
+            super::super::pose_sampling_contract(Default::default(), Default::default());
+        fs::write(&path, manifest.to_string()).unwrap();
+        assert!(
+            locate_refined(&root, "fusion", &sha, None, None, None, None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            locate_refined(&root, "fusion", &sha, None, None, Some(&requested), None)
+                .unwrap()
+                .is_none()
+        );
+        manifest["pose_sampling"] = requested.clone();
+        fs::write(&path, manifest.to_string()).unwrap();
+        let actual = locate_refined(&root, "fusion", &sha, None, None, Some(&requested), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual.sampling, requested);
+        fs::remove_dir_all(root).unwrap();
+    }
     use serde_json::json;
     fn pose(x: f64, crop: &str) -> Value {
         let joints = (0..17)
@@ -332,13 +420,26 @@ mod tests {
             sha: format!("{:x}", Sha256::digest(&bytes)),
             stride: 3,
             folder: dir.clone(),
+            sampling: Value::Null,
         };
         let mut input = PoseRows::open(&snapshot).unwrap();
-        let (candidates, joints, n) = input.frame(0, &[]).unwrap();
+        let unrelated = Candidate {
+            frame_index: 0,
+            class_name: "player".into(),
+            score: 0.95,
+            bbox_xyxy_norm: [0.75, 0.20, 0.86, 0.80],
+            query_index: Some(0),
+            touch_probability: None,
+            head_point_norm: None,
+        };
+        let (candidates, joints, n) = input.frame(0, std::slice::from_ref(&unrelated)).unwrap();
+        assert_eq!(candidates.len(), 1);
         assert_eq!(n, 1);
         assert!(candidates[0].head_point_norm.is_some());
         assert!(joints[0].as_ref().unwrap().valid());
-        assert!(input.frame(1, &[]).unwrap().0.is_empty());
+        let mut next_unrelated = unrelated;
+        next_unrelated.frame_index = 1;
+        assert!(input.frame(1, &[next_unrelated]).unwrap().0.is_empty());
         input.finish(3).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -356,6 +457,7 @@ mod tests {
             sha: format!("{:x}", Sha256::digest(&bytes)),
             stride: 3,
             folder: dir.clone(),
+            sampling: Value::Null,
         };
         let mut input = PoseRows::open(&snapshot).unwrap();
         let (candidates, _, n) = input.frame(0, &[]).unwrap();

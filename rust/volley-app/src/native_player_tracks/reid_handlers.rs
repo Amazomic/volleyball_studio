@@ -63,12 +63,12 @@ pub(super) fn native_reid_report(
             last_frame: i64::try_from(track.last).expect("Replay frame bounded by manifest"),
             detected_frames: u32::try_from(track.observed).unwrap_or(u32::MAX),
             start_center: [
-                (track.best_box[0] + track.best_box[2]) * 0.5,
-                (track.best_box[1] + track.best_box[3]) * 0.5,
+                (track.first_box[0] + track.first_box[2]) * 0.5,
+                (track.first_box[1] + track.first_box[3]) * 0.5,
             ],
             end_center: [
-                (track.best_box[0] + track.best_box[2]) * 0.5,
-                (track.best_box[1] + track.best_box[3]) * 0.5,
+                (track.last_box[0] + track.last_box[2]) * 0.5,
+                (track.last_box[1] + track.last_box[3]) * 0.5,
             ],
             fps: 30.0,
         })
@@ -241,6 +241,8 @@ pub struct ReidReviewRequest {
     pub(crate) threshold_percent: u8,
     #[serde(default)]
     pub(crate) auto_threshold_percent: Option<u8>,
+    #[serde(default)]
+    pub(crate) reid_device: volley_inference::reid_openvino::ReidDevice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,7 +438,8 @@ pub(super) fn photo_match_candidates_with_samples(
         };
         let mut samples = vec![vector.as_slice()];
         if let Some(others) = alternatives.get(&id).filter(|others| {
-            others.len() == 2 && others.iter().all(|other| other.len() == vector.len())
+            others.len() == REID_PHOTOS_PER_TRACK - 1
+                && others.iter().all(|other| other.len() == vector.len())
         }) {
             samples.extend(others.iter().map(Vec::as_slice));
         }
@@ -746,8 +749,21 @@ pub async fn reid_review(
     headers: HeaderMap,
     Json(req): Json<ReidReviewRequest>,
 ) -> ApiResult<Value> {
+    reid_review_with_crops(State(state), headers, Json(req), None).await
+}
+
+pub(crate) async fn reid_review_with_crops(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ReidReviewRequest>,
+    shared: Option<&SharedReidCrops>,
+) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
-    if req.action == "auto_assign" {
+    let progress = Arc::new(super::reference_refresh::RefreshProgress::start(&headers)?);
+    if matches!(
+        req.action.as_str(),
+        "auto_assign" | "postprocess_auto_assign"
+    ) {
         if req
             .auto_threshold_percent
             .is_some_and(|value| !(1..=99).contains(&value))
@@ -766,8 +782,20 @@ pub async fn reid_review(
         {
             return Ok(Json(saved));
         }
-        let comparison =
-            super::photo_comparison::compare(state.clone(), headers, req.clone()).await?;
+        if req.action == "auto_assign" {
+            return Err(storage::conflict(
+                "Сохранённые оценки сходства отсутствуют или устарели. Нажмите «Обновить признаки»",
+            ));
+        }
+        let comparison = super::photo_comparison::compare_with_crops(
+            state.clone(),
+            headers,
+            req.clone(),
+            shared,
+            &progress,
+        )
+        .await?;
+        progress.update("save_matches", None);
         let result = tokio::task::spawn_blocking(move || {
             save_automatic_photo_links(&state, &req, &comparison)
         })
@@ -776,8 +804,14 @@ pub async fn reid_review(
         return Ok(Json(result));
     }
     if req.action == "refresh_matches" {
-        let comparison =
-            super::photo_comparison::compare(state.clone(), headers, req.clone()).await?;
+        let comparison = super::photo_comparison::compare_with_crops(
+            state.clone(),
+            headers,
+            req.clone(),
+            shared,
+            &progress,
+        )
+        .await?;
         let result = tokio::task::spawn_blocking(move || {
             save_photo_match_suggestions(&state, &req, &comparison)
         })
@@ -787,7 +821,8 @@ pub async fn reid_review(
     }
     if req.action == "compare_photos" {
         return Ok(Json(
-            super::photo_comparison::compare(state, headers, req).await?,
+            super::photo_comparison::compare_with_crops(state, headers, req, shared, &progress)
+                .await?,
         ));
     }
     if !matches!(req.action.as_str(), "read" | "merge" | "split")

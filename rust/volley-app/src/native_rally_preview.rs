@@ -1,9 +1,9 @@
 use crate::{
     montage,
-    montage_material::{material_bindings, montage_material},
+    montage_material::{material_bindings, saved_montage_material},
     native_rally_evidence::{
-        generate, inspect_project, validate_ids, verified_camera_tracks, verified_manual_clips,
-        Choice,
+        generate_saved, inspect_project, validate_ids, verified_camera_tracks,
+        verified_manual_clips, Choice,
     },
     project_guard,
     storage::{self, ApiError, ApiResult},
@@ -56,7 +56,7 @@ pub async fn timeline(
 ) -> ApiResult<Value> {
     let result = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
         let run = inspect_project(&state, &query.project_id, &query.rally_run_id)?;
-        montage_material(&state, &run)
+        saved_montage_material(&state, &run)
     })
     .await
     .map_err(|e| storage::internal(format!("Native rally timeline task: {e}")))??;
@@ -76,7 +76,7 @@ pub async fn preview(
             &query.project_id,
             &query.rally_run_id,
         )?;
-        Ok(generate(
+        let page = generate_saved(
             &run,
             Choice::Page {
                 offset: query.offset,
@@ -87,7 +87,8 @@ pub async fn preview(
             },
         )
         .map_err(storage::bad_request)?
-        .value)
+        .value;
+        Ok(page)
     })
     .await
     .map_err(|e| storage::internal(format!("Native rally preview task: {e}")))??;

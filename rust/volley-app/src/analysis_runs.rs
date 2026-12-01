@@ -477,9 +477,11 @@ pub(crate) fn list_runs(state: &AppState, id: &str) -> Result<Vec<Value>, storag
         });
         runs.push(run);
     }
-    for run in runs.clone() {
-        runs.extend(legacy_postprocessing_runs(state, id, &run));
-    }
+    let legacy_runs = runs
+        .iter()
+        .flat_map(|run| legacy_postprocessing_runs(state, id, run))
+        .collect::<Vec<_>>();
+    runs.extend(legacy_runs);
     let entries = optional_record(&root.join("runs/header_entries.json"));
     let deleted: HashSet<&str> = entries["deleted"]
         .as_array()
@@ -542,7 +544,7 @@ mod tests {
             python_sorted_json(&json!({"b":2,"a":{"z":1,"c":[3,4]}})),
             r#"{"a": {"c": [3, 4], "z": 1}, "b": 2}"#
         );
-        assert_eq!(settings_hash(&json!({"mode":"RAVEL"})).len(), 12);
+        assert_eq!(settings_hash(&json!({"mode":"RF-DETR"})).len(), 12);
     }
     #[test]
     fn ids_reject_traversal() {

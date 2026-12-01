@@ -3,8 +3,11 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
+import {previewWasmWindow} from "./helpers/preview_wasm.mjs";
 
 const source=readFileSync(new URL("../../rust/volley-app/static/studio_tabs.js",import.meta.url),"utf8");
+const registry=source.slice(source.indexOf("  const pipelineStages="),
+  source.indexOf("  const pipelineEdges="));
 const from=source.indexOf("  const liveHistory=()=>{");
 const to=source.indexOf("  const loadHistory=async(append=false)=>{",from);
 assert.ok(from>=0&&to>from,"Live-history logic must be present");
@@ -50,19 +53,27 @@ const logPanel=new Node("details");
 host.append(progress,logPanel);
 const ui={historyList:new Node("div"),progress,logPanel};
 const state={
-  latestPipeline:null,historyRows:[],historyFilter:"all",historyOffset:0
+  latestPipeline:null,historyRows:[],historyFilter:"all",historyOffset:0,historyProject:"aaaabbbbcccc"
 };
 let project="aaaabbbbcccc";
 const getId=id=>id==="studio-analysis-live-host"?host:null;
+const storedRuns=new Map();
+const sessionStorage={
+  getItem:key=>storedRuns.get(key)||null,
+  setItem:(key,value)=>storedRuns.set(key,value),
+  removeItem:key=>storedRuns.delete(key)
+};
 const helpers={
-  state,ui,projectId:()=>project,
+  state,ui,projectId:()=>project,mainGraph:null,
   $:getId,make:(tag,klass,text)=>new Node(tag,klass,text),
   clear:node=>node.textContent="",
   historyDuration:()=> "—",
-  historyLog:async()=>true
+  historyLog:async()=>true,
+  window:{...previewWasmWindow(),VolleyballUi:{translate:x=>x},sessionStorage},showGraphResult:()=>{},updatePipelineGraph:()=>{},
+  requestAnimationFrame:()=>{}
 };
-const result=runInNewContext(source.slice(from,to)+
-  "\n({renderHistory,updateLiveHistory,liveHistory})",helpers);
+const result=runInNewContext(registry+source.slice(from,to)+
+  "\n({renderHistory,updateLiveHistory,liveHistory,recordHistoryRun})",helpers);
 const id="a".repeat(32);
 const current={
   schema:"volley-studio-pipeline/1",project_id:project,id,
@@ -70,46 +81,81 @@ const current={
 };
 state.latestPipeline=current;
 result.renderHistory();
-assert.equal(ui.historyList.children.length,1);
-let row=ui.historyList.children[0];
-assert.equal(row.dataset.runId,id);
-assert.equal(row.open,true,"Active history row should be expanded");
-assert.equal(logPanel.parent.tag,"div","Streaming log is inside the history detail");
-assert.equal(progress.parent,logPanel.parent);
-assert.equal(row.querySelector(".analysis-history-status").textContent,"В очереди");
-assert.strictEqual(row.querySelector(".analysis-history-live-stage").parent,row.children[0],
-  "Live stage and percent must be visible in history summary without scrolling");
-
-const running={...current,status:"running",stage:"CPU · касания",progress_percent:45.7};
+assert.equal(ui.historyList.children.length,0,"Queued analysis must not appear in history");
+result.recordHistoryRun(project,id);
+const secondId="c".repeat(32);
+const running={...current,status:"running",queue_id:id,project_queue:{active:true}};
 result.updateLiveHistory(running);
-assert.strictEqual(ui.historyList.children[0],row,"Polling must not replace the history row");
-assert.equal(row.querySelector(".analysis-history-live-stage").textContent,"CPU · касания · 45.7%");
-assert.equal(row.querySelector(".analysis-history-status").textContent,"Выполняется");
-
+assert.equal(ui.historyList.children.length,0);
 state.historyRows=[
-  {id,mode:"post",video:"match.mp4",status:"queued",stages:[],started_ms:1000},
-  {id:"b".repeat(32),mode:"gpu",video:"older.mp4",status:"complete",stages:[],started_ms:500}
+  {id,project_id:project,mode:"full",video:"match.mp4",status:"complete",stages:[],started_ms:1000},
+  {id:"b".repeat(32),project_id:"aaaabbbbcccc",mode:"gpu",video:"older.mp4",status:"complete",stages:[],started_ms:500}
 ];
 result.renderHistory();
-assert.equal(ui.historyList.children.length,2);
-assert.strictEqual(progress.parent,logPanel.parent,"Progress and log remain colocated after reload");
-assert.equal(host.children.length,0,"Live nodes must not remain duplicated in the hidden host");
-row=ui.historyList.children[0];
-assert.equal(row.querySelector(".analysis-history-live-stage").textContent,"CPU · касания · 45.7%");
-assert.ok(ui.historyList.children[1].querySelector(".analysis-history-status"),
-  "Historical run keeps its own status");
-
-state.historyFilter="gpu";
+assert.equal(ui.historyList.children.length,1,"Active queue must remain hidden even after its first video completes");
+assert.equal(ui.historyList.children[0].dataset.runId,"b".repeat(32));
+assert.strictEqual(progress.parent,host);
+assert.strictEqual(logPanel.parent,host);
+const completed={...running,status:"complete",id:secondId,project_queue:{active:false}};
+result.updateLiveHistory(completed);
+state.historyRows=[{id,project_id:project,mode:"full",status:"complete",started_ms:1000,duration_ms:5000,
+  videos:[{id,project_id:project,video:"match.mp4",status:"complete",stages:[]},
+    {id:secondId,project_id:project,video:"second.mp4",status:"complete",stages:[]}]}];
 result.renderHistory();
-assert.equal(ui.historyList.children.length,2,"Active run remains visible regardless of history filter");
-state.historyFilter="all";
-result.updateLiveHistory({...running,status:"complete",stage:"Готово",progress_percent:100});
-assert.equal(ui.historyList.children[0].querySelector(".analysis-history-status").textContent,"Завершён");
-
+assert.equal(ui.historyList.children.length,1,"One archive entry for both videos");
+let row=ui.historyList.children[0];
+assert.equal(row.dataset.runId,id);
+assert.match(row.textContent,/match\.mp4/);
+assert.match(row.textContent,/second\.mp4/);
+assert.equal(row.open,false);
+assert.equal(row.querySelector(".analysis-history-live-stage"),null);
+state.historyRows[0].status="failed";
+state.historyRows[0].videos[1].status="failed";
+state.historyRows[0].videos[1].error="test failure";
+result.renderHistory();
+assert.match(ui.historyList.children[0].textContent,/test failure/);
+assert.equal(ui.historyList.children.length,1);
 project="ddddaaaabbbb";
 state.historyRows=[];state.historyFilter="all";
 result.renderHistory();
 assert.strictEqual(progress.parent,host,"Switching projects unmounts live progress");
 assert.strictEqual(logPanel.parent,host,"Switching projects unmounts live log");
 assert.equal(ui.historyList.children.length,0,"Different project must not display stale run");
-console.log("Studio analysis history: live progress/log preserved across refresh, filtering and project switch");
+const restoredUi={historyList:new Node("div"),progress:new Node("progress"),logPanel:new Node("details")};
+const restoredHost=new Node("div");restoredHost.append(restoredUi.progress,restoredUi.logPanel);
+const restoredState={
+  latestPipeline:null,
+  historyRows:[
+    {id,project_id:"aaaabbbbcccc",mode:"post",video:"match.mp4",status:"complete",duration_ms:90000,stages:[]},
+    {id:"b".repeat(32),project_id:"aaaabbbbcccc",mode:"gpu",video:"older.mp4",status:"complete",stages:[]}
+  ],
+  historyFilter:"all",historyOffset:0,historyProject:"aaaabbbbcccc"
+};
+const restored=runInNewContext(registry+source.slice(from,to)+
+  "\n({renderHistory,recordHistoryRun})",{
+    ...helpers,state:restoredState,ui:restoredUi,
+    projectId:()=>"aaaabbbbcccc",
+    $:key=>key==="studio-analysis-live-host"?restoredHost:null
+  });
+restored.renderHistory();
+assert.equal(restoredUi.historyList.children.length,2,
+  "All archived server runs survive browser-session changes");
+assert.equal(restoredUi.historyList.children[0].dataset.runId,id,"Newest server row remains first");
+assert.equal(restoredUi.historyList.children[1].dataset.runId,"b".repeat(32),"Older server row remains visible");
+const graphSources=[];
+const graphState={...restoredState,formProject:"aaaabbbbcccc",latestPipeline:running};
+const graphUi={...restoredUi,video:{value:"older.mp4"}};
+const graph=runInNewContext(registry+source.slice(from,to)+
+  "\n({renderGraphSummary})",{
+    ...helpers,state:graphState,ui:graphUi,
+    projectId:()=>"aaaabbbbcccc",mainGraph:{querySelector(){}},
+    updatePipelineGraph:(_target,value)=>graphSources.push(value)
+  });
+graph.renderGraphSummary();
+assert.equal(graphSources.at(-1).id,running.id,
+  "A running analysis must animate even when another video is selected after reload");
+graphState.latestPipeline={...running,status:"complete",project_queue:{active:false}};
+graph.renderGraphSummary();
+assert.equal(graphSources.at(-1).video,"older.mp4",
+  "An inactive graph must follow the selected video");
+console.log("Studio analysis history: session-only runs, compact timing, reload persistence and project isolation");

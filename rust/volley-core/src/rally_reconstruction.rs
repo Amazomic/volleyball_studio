@@ -4,6 +4,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub mod ball_hold;
+pub mod serve_flight;
+pub mod under_net;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RallySettings {
@@ -30,7 +34,7 @@ impl Default for RallySettings {
             min_ball_samples: 12,
             min_ball_coverage: 0.25,
             min_touch_candidates: 2,
-            max_without_touch_frames: 120,
+            max_without_touch_frames: 90,
             suggested_context_frames: 45,
         }
     }
@@ -55,6 +59,29 @@ impl RallySettings {
         }
         Ok(self)
     }
+}
+
+pub fn stable_track_count(counts: &[u8]) -> u8 {
+    let mut frequencies = [0usize; 256];
+    for &count in counts.iter().filter(|&&count| count > 0) {
+        frequencies[count as usize] += 1;
+    }
+    let mut stable = 0;
+    for count in 1..frequencies.len() {
+        if frequencies[count] > frequencies[stable] {
+            stable = count;
+        }
+    }
+    stable as u8
+}
+
+#[test]
+fn stable_track_count_ignores_short_spikes_dropouts_and_unsampled_frames() {
+    assert_eq!(stable_track_count(&[0, 4, 0, 4, 5, 4, 3, 4, 0, 4]), 4);
+    assert_eq!(stable_track_count(&[3, 4, 3, 4]), 3);
+    assert_eq!(stable_track_count(&[6, 6, 5, 6]), 6);
+    assert_eq!(stable_track_count(&[0, 0]), 0);
+    assert_eq!(stable_track_count(&[]), 0);
 }
 
 pub fn preliminary_rally_scope_usable(
@@ -84,7 +111,7 @@ pub fn preliminary_rally_intervals(
     let mut begin = 0;
     for end in 1..=impacts.len() {
         if end < impacts.len()
-            && impacts[end] - impacts[end - 1] <= settings.max_without_touch_frames.min(120)
+            && impacts[end] - impacts[end - 1] <= settings.max_without_touch_frames
         {
             continue;
         }
@@ -121,6 +148,8 @@ pub struct SurfaceEventProposal {
     pub surface: &'static str,
     pub outcome: &'static str,
     pub evidence: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f64; 2]>,
     pub provisional: bool,
 }
 
@@ -599,6 +628,27 @@ impl RallySegmenter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interval_grouping_uses_configured_gap_above_two_seconds() {
+        let impacts = [100, 280];
+        let settings = RallySettings {
+            max_without_touch_frames: 180,
+            min_rally_frames: 30,
+            suggested_context_frames: 30,
+            ..RallySettings::default()
+        };
+        assert_eq!(
+            preliminary_rally_intervals(&impacts, 500, settings),
+            vec![(70, 310)]
+        );
+        let narrower = RallySettings {
+            max_without_touch_frames: 120,
+            ..settings
+        };
+        assert!(preliminary_rally_intervals(&impacts, 500, narrower).is_empty());
+    }
+
     #[test]
     fn preliminary_boundaries_are_ball_only_and_discard_isolated_non_gameplay_motion() {
         let settings = RallySettings::default();
@@ -792,7 +842,7 @@ mod tests {
                     b(440.0)
                 }
             },
-            &[20, 85],
+            &[20, 105],
             RallySettings::default(),
         );
         assert_eq!(r.len(), 1);
@@ -886,11 +936,11 @@ mod tests {
     }
 
     #[test]
-    fn exactly_four_seconds_between_touches_does_not_split_rally() {
+    fn exactly_three_seconds_between_touches_does_not_split_rally() {
         let (rallies, totals) = run(
             150,
             |i| b(100.0 + (i % 75) as f64 * 2.0),
-            &[5, 125],
+            &[5, 95],
             RallySettings::default(),
         );
         assert_eq!(rallies.len(), 1);

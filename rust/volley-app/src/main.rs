@@ -1,4 +1,5 @@
 //! Rust-native Studio HTTP application. The replacement is still incomplete.
+mod agent_api;
 mod analysis_management;
 mod analysis_runs;
 #[cfg(test)]
@@ -46,6 +47,7 @@ mod projects;
 mod quick_reel;
 mod quick_reel_source;
 mod rallies;
+mod rally_handoff;
 mod rally_marks;
 mod rally_training_comparison;
 mod reid_group_edits;
@@ -58,7 +60,6 @@ mod studio_pipeline;
 mod studio_restart;
 mod studio_web;
 mod touch_annotation;
-mod touch_preview;
 mod training_samples;
 mod versioned_store;
 mod video_edits;
@@ -66,6 +67,7 @@ mod video_edits;
 use axum::{
     response::Redirect,
     routing::{get, post},
+    serve::ListenerExt,
     Router,
 };
 use std::{env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc};
@@ -98,6 +100,7 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
         // This is not /api/health: do not fool the production UI's API gate
         // into believing this partial Rust rewrite is ready.
         .route("/internal/rewrite-status", get(runtime::rewrite_status))
+        .route("/api/agent/v1/capabilities", get(agent_api::capabilities))
         .route("/studio", get(studio_web::index))
         .route(
             "/studio/rust",
@@ -156,6 +159,10 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             post(analysis_management::change),
         )
         .route("/api/studio/pipeline/start", post(studio_pipeline::start))
+        .route(
+            "/api/studio/pipeline/start-project",
+            post(studio_pipeline::start_project),
+        )
         .route("/api/studio/pipeline/status", get(studio_pipeline::status))
         .route("/api/studio/pipeline/log", get(studio_pipeline::log))
         .route(
@@ -203,8 +210,16 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             get(touch_annotation::list).post(touch_annotation::edit),
         )
         .route(
+            "/api/training/annotations/catalog",
+            get(touch_annotation::catalog),
+        )
+        .route(
             "/api/training/trajectory/calculate",
             axum::routing::post(touch_annotation::trajectory::calculate),
+        )
+        .route(
+            "/api/training/trajectory/types",
+            axum::routing::post(touch_annotation::types::calculate),
         )
         .route(
             "/api/video-primary-preview",
@@ -270,6 +285,14 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
         .route(
             "/api/players/native/references",
             post(native_player_tracks::references),
+        )
+        .route(
+            "/api/players/native/references/refresh",
+            post(native_player_tracks::refresh_reference_features),
+        )
+        .route(
+            "/api/players/native/references/progress",
+            get(native_player_tracks::reference_refresh_progress),
         )
         .route(
             "/api/players/native/reference-photo",
@@ -371,7 +394,6 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             "/api/cpu/native/rallies/timeline",
             get(native_rally_preview::timeline),
         )
-        .route("/api/cpu/touch-preview", post(touch_preview::touch_preview))
         .route(
             "/api/players/statistics/native",
             post(player_statistics::statistics),
@@ -418,6 +440,7 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             post(preparation::cancel_preparation),
         )
         .with_state(state)
+        .layer(axum::Extension(gate.clone()))
         .layer(axum::middleware::from_fn_with_state(
             gate,
             runtime::guard_request,
@@ -426,7 +449,13 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
 
 /// Refuse OS termination when native jobs or in-flight HTTP work remain.
 /// Launcher never escalates to SIGKILL: a later SIGTERM may retry once idle.
-async fn shutdown_signal(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) {
+async fn shutdown_signal(
+    state: Arc<AppState>,
+    gate: Arc<runtime::ShutdownGate>,
+    shutdown_requested: Arc<tokio::sync::Notify>,
+) {
+    #[cfg(not(windows))]
+    let _ = &shutdown_requested;
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -443,6 +472,12 @@ async fn shutdown_signal(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>)
         }
     }
     loop {
+        #[cfg(windows)]
+        tokio::select! {
+            _ = shutdown_requested.notified() => return,
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        #[cfg(not(windows))]
         let _ = tokio::signal::ctrl_c().await;
         if runtime::try_shutdown(&state, &gate).await {
             return;
@@ -456,6 +491,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
     };
     let root = root.canonicalize()?;
+    let packaged = env::var_os("VOLLEY_REPOSITORY_ROOT").is_none()
+        || env::current_exe()
+            .is_ok_and(|executable| runtime::is_portable_bundle(&root, &executable));
+    runtime::require_develop_checkout(&root, packaged)?;
     let _instance_guard = runtime::exclusive_instance(&root)?;
     let isolated = storage::writable_data_root(&root).map_err(|(_, message)| {
         io::Error::other(format!("Invalid project data root: {}", message.0))
@@ -498,6 +537,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         io::Error::other(format!("Analysis recovery failed: {}", message.0))
     })?;
     if state.writes_enabled {
+        quick_reel::recover_completed(&state);
         let cleanup_state = state.clone();
         tokio::task::spawn_blocking(move || {
             projects::cleanup_orphaned_deletions(&cleanup_state);
@@ -508,8 +548,41 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "Volleyball Studio (development, INCOMPLETE): http://{addr}/internal/rewrite-status (isolated writes={writes_enabled})"
     );
     let gate = Arc::new(runtime::ShutdownGate::default());
-    axum::serve(listener, app_with_gate(state.clone(), gate.clone()))
-        .with_graceful_shutdown(shutdown_signal(state, gate))
-        .await?;
+    let shutdown_requested = Arc::new(tokio::sync::Notify::new());
+    let router = app_with_gate(state.clone(), gate.clone());
+    #[cfg(windows)]
+    let router = router.route(
+        "/internal/windows-shutdown",
+        post({
+            let state = state.clone();
+            let gate = gate.clone();
+            let notify = shutdown_requested.clone();
+            move |headers: axum::http::HeaderMap| {
+                let state = state.clone();
+                let gate = gate.clone();
+                let notify = notify.clone();
+                async move { runtime::windows_shutdown(headers, state, gate, notify).await }
+            }
+        }),
+    );
+    axum::serve(
+        runtime::BoundedHttpListener::new(
+            listener.tap_io(|socket| {
+                #[cfg(target_os = "linux")]
+                if let Err(error) = runtime::limit_stalled_http_connection(
+                    socket,
+                    std::time::Duration::from_secs(120),
+                ) {
+                    eprintln!("Cannot apply bounded TCP stall timeout: {error}");
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = socket;
+            }),
+            std::time::Duration::from_secs(30),
+        ),
+        router,
+    )
+    .with_graceful_shutdown(shutdown_signal(state, gate, shutdown_requested))
+    .await?;
     Ok(())
 }

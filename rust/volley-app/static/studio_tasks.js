@@ -9,11 +9,10 @@
   const setPersonDetector=variant=>{
     personDetector.variant=variant;
     personDetector.label=variant==="rfdetr-medium"?"RF-DETR Medium + RTMPose":
+      variant==="rfdetr-large"?"RF-DETR Large + RTMPose":
       variant==="rtmdet-nano"?"RTMDet-Nano + RTMPose":"Детектор игроков + RTMPose";
-    for(const id of ["studio-primary-person-model","studio-raw-person-model"]){
-      const el=$(id);
-      if(el)el.textContent=personDetector.label;
-    }
+    const el=$("studio-raw-person-model");
+    if(el)el.textContent=personDetector.label;
   };
   const refreshPersonDetector=async()=>{
     try{
@@ -28,7 +27,7 @@
   const tasks=new Map(),rows=new Map();
   let pollTimer=null;
   const preparationProjects=new Set();
-  const labels={analysis:"Полный анализ",gpu:"Анализ GPU",cpu:"Постобработка CPU",quick:"Быстрый рилс",montage:"Монтаж"};
+  const labels={analysis:"Полный анализ",gpu:"1 фаза",cpu:"2 фаза",quick:"Быстрый рилс",montage:"Монтаж"};
   let trackedGpuProject="",trackedAnalysisProject="",polling=false,refreshPending=false;
   const clamp=p=>Math.max(0,Math.min(100,p));
   const create=(tag,css,text)=>{
@@ -123,6 +122,7 @@
   // 30 s. User actions and server events wake the loop immediately.
   function schedule(){
     if(pollTimer!==null)clearTimeout(pollTimer);
+    if(restarting){pollTimer=null;return;}
     pollTimer=setTimeout(async()=>{
       pollTimer=null;
       await refresh();
@@ -158,13 +158,22 @@
     if(!project){clear("analysis");return;}
     const data=await api(query("/api/studio/pipeline/status",{project_id:project}));
     if(data.schema!=="volley-studio-pipeline/1"||data.project_id!==project)return;
-    if(!["queued","running","cancelling"].includes(data.status)){
+    window.dispatchEvent?.(new CustomEvent("volley:pipeline-status",{detail:data}));
+    if(!data.project_queue?.active&&!["queued","running","cancelling"].includes(data.status)){
       if(project===trackedAnalysisProject)trackedAnalysisProject="";
       clear("analysis");return;
     }
-    set("analysis",{projectId:project,label:"Анализ и постобработка",
-      stage:String(data.stage||"Обработка"),
-      progress:Number.isFinite(data.progress_percent)?data.progress_percent:null});
+    const currentStage=Array.isArray(data.stages)?data.stages.at(-1):null;
+    const done=Number(currentStage?.frames_processed);
+    const total=Number(currentStage?.frames_total);
+    const hasFrames=currentStage?.frames_processed!=null&&currentStage?.frames_total!=null&&
+      Number.isSafeInteger(done)&&Number.isSafeInteger(total)&&done>=0&&total>0;
+    const detail=hasFrames?" · "+done.toLocaleString("ru-RU")+"/"+total.toLocaleString("ru-RU")+
+      " кадров ("+(100*done/total).toFixed(1)+"%)":"";
+    const queue=data.project_queue;
+    set("analysis",{projectId:project,label:queue?"Анализ проекта":"Анализ и постобработка",
+      stage:(queue?queue.completed_videos+"/"+queue.total_videos+" видео · ":"")+String(data.stage||"Обработка")+detail,
+      progress:queue?.progress_percent??(Number.isFinite(data.progress_percent)?data.progress_percent:null)});
   }
   async function readPreparation(){
     const current=$("studio-project")?.value||"";
@@ -212,7 +221,7 @@
       progress:Number.isFinite(data.overall_percent)?data.overall_percent:null});
   }
   async function refresh(){
-    if(document.hidden)return;
+    if(document.hidden||restarting)return;
     if(polling){refreshPending=true;return;}
     if(!window.VolleyballStudioActivity?.fetch)return;
     polling=true;
@@ -226,7 +235,32 @@
     }
   }
   const restartButton=$("studio-restart"),restartMessage=$("studio-restart-status");
-  let restarting=false,restartWatcher=null;
+  let restarting=false,restartWatcher=null,restartMedia=[];
+  const releaseRestartMedia=()=>{
+    restartMedia=[];
+    for(const video of document.querySelectorAll?.("video[src]")||[]){
+      restartMedia.push({video,src:video.getAttribute("src"),time:video.currentTime});
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+  };
+  const restartFailed=message=>{
+    if(restartWatcher!==null)clearInterval(restartWatcher);
+    restartWatcher=null;
+    restarting=false;
+    restartButton.disabled=false;
+    for(const {video,src,time} of restartMedia){
+      if(!video.isConnected||video.getAttribute("src"))continue;
+      video.addEventListener("loadedmetadata",()=>{if(Number.isFinite(time))video.currentTime=time;},{once:true});
+      video.src=src;
+      video.load();
+    }
+    restartMedia=[];
+    restartNotice(message,true);
+    schedule();
+    void refresh();
+  };
   const restartNotice=(message,isError=false)=>{
     if(!restartMessage)return;
     restartMessage.textContent=message;
@@ -240,6 +274,10 @@
       checking=true;
       try{
         const result=await api("/internal/rewrite-status");
+        if(result.pid===previousPid&&result.restart_failed===true){
+          restartFailed("Не удалось пересобрать или перезапустить студию. Проверьте .studio-runtime/studio-restart.log.");
+          return;
+        }
         if(Number.isSafeInteger(result.pid)&&result.pid!==previousPid){
           clearInterval(restartWatcher);
           restartNotice("Студия перезапущена. Обновляем интерфейс…");
@@ -248,11 +286,8 @@
         }
       }catch{/* A short connection loss is expected during the restart. */}
       finally{checking=false;}
-      if(++attempts>=600){
-        clearInterval(restartWatcher);
-        restarting=false;
-        restartButton.disabled=false;
-        restartNotice("Не удалось подтвердить перезапуск. Проверьте состояние сервера.",true);
+      if(++attempts>=2400){
+        restartFailed("Не удалось подтвердить перезапуск. Проверьте состояние сервера.");
       }
     },1500);
   };
@@ -271,12 +306,12 @@
       if(result.scheduled!==true||!Number.isSafeInteger(result.previous_pid)){
         throw Error("Сервер не подтвердил перезапуск");
       }
-      restartNotice("Ожидаем запуска новой версии студии…");
+      releaseRestartMedia();
+      schedule();
+      restartNotice("Ожидаем пересборки и запуска новой версии студии…");
       waitForRestart(result.previous_pid);
     }catch(error){
-      restarting=false;
-      restartButton.disabled=false;
-      restartNotice(error.message||String(error),true);
+      restartFailed(error.message||String(error));
     }
   };
   restartButton?.addEventListener("click",restart);

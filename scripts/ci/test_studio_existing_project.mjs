@@ -38,7 +38,7 @@ const selector={value:""};
 let saved={project:"",analysis:"",run:""};
 let calls=0;
 const pickerContext={
-  s:state,ui:{project:selector},window,Event:class{constructor(type){this.type=type;}},
+  s:state,reference:{active:false},ui:{project:selector},window,Event:class{constructor(type){this.type=type;}},
   sourceSelection:{read:()=>saved},
   options:(select,rows)=>{select.options=rows.map(row=>({value:row.id}));},
   refreshPicker:()=>{},
@@ -68,8 +68,8 @@ const formContext={
   ui:{
     createForm:{addEventListener:(event,fn)=>{assert.equal(event,"submit");onSubmit=fn;}},
     projectName:{value:"LATEST"},projectCancel:{disabled:false},
-    projectClose:{disabled:false},projectCreateError:{textContent:""},
-    projectDialog:{close:()=>{closed++;}}
+    projectClose:{disabled:false},projectCreateError:{textContent:""},projectCreateStatus:{textContent:""},
+    projectDialog:{open:true,close(){closed++;this.open=false;}}
   },
   creating:false,uploading:false,dialogEpoch:1,
   selectedVideos:()=>["match.mp4"],selectedPlayers:()=>[],

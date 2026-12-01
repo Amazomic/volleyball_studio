@@ -24,7 +24,7 @@ pub struct ReferenceRequest {
 }
 pub(super) const MAX_REFERENCE_INDEX: u64 = 256 * 1024;
 pub(super) const MAX_PHOTO_BYTES: usize = 3_000_000;
-pub(super) const MAX_PLAYER_PHOTOS: usize = 64;
+pub(super) const MAX_PLAYER_PHOTOS: usize = 200;
 
 pub(super) fn checked_reference_folder(
     state: &AppState,
@@ -96,6 +96,9 @@ pub(super) fn references_doc(raw: Option<&[u8]>, player_id: &str) -> Result<Valu
                 .as_str()
                 .is_none_or(|v| !valid_sha(v))
             || photo["manually_enrolled"] != true
+            || photo
+                .get("reid_active")
+                .is_some_and(|enabled| !enabled.is_boolean())
             || photo["track_id"].as_u64().is_none_or(|n| n == 0)
         {
             return Err(storage::bad_request("Invalid saved reference photo"));
@@ -156,7 +159,7 @@ pub(super) fn verified_reference_source(
     state: &AppState,
     req: &ReferenceRequest,
 ) -> Result<(), ApiError> {
-    if req.photo_index > 12 {
+    if req.photo_index >= REID_PHOTOS_PER_TRACK {
         return Err(storage::bad_request("Invalid Track ID photo index"));
     }
     let video = req
@@ -234,7 +237,10 @@ pub(super) fn edit_references(
             storage::bad_request("Read photo album and provide its expected_revision")
         })?;
     let _project_lock = if req.action == "enroll" {
-        Some(project_guard::write_guard(state, &req.project_id)?)
+        Some(project_guard::write_guard_for_postprocessing(
+            state,
+            &req.project_id,
+        )?)
     } else {
         None
     };
@@ -406,7 +412,6 @@ pub async fn references(
         let snapshot = state.clone();
         let source_req = req.clone();
         tokio::task::spawn_blocking(move || {
-            let _lock = project_guard::write_guard(&snapshot, &source_req.project_id)?;
             reference_player(&snapshot, &source_req.project_id, &source_req.player_id)?;
             verified_reference_source(&snapshot, &source_req)
         })

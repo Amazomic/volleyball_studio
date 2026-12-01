@@ -171,9 +171,107 @@ fn chain(input: &Value) -> Value {
             if let Some(items) = by.get_mut(&key) {
                 items.push(run.clone());
             }
-            run_to.insert(run_id, key);
+            run_to.insert(run_id.to_owned(), key);
         }
     }
+    let sources = choices.clone();
+    let mut claimed_sources = BTreeSet::new();
+    let mut claimed_runs = BTreeSet::new();
+    let mut launches: Vec<_> = input["launches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|launch| id(&launch["id"]))
+        .collect();
+    launches.sort_by_key(|launch| launch["created_at"].as_u64().unwrap_or_default());
+    for launch in launches {
+        let mut members = Vec::new();
+        let mut rally_runs = Vec::new();
+        let mut seen_videos = BTreeSet::new();
+        for member in launch["members"].as_array().into_iter().flatten() {
+            let Some(video) = member["video"].as_str() else {
+                continue;
+            };
+            if !seen_videos.insert(video) {
+                continue;
+            }
+            let mut raw = None;
+            for job in member["gpu_job_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|job| id(job))
+            {
+                let key = json!([video, "gpu", job]).to_string();
+                if let Some(source) = sources.iter().find(|row| row["value"] == key) {
+                    claimed_sources.insert(key);
+                    raw = Some(source);
+                }
+            }
+            let physical = json!([video, "fusion", member["analysis_id"]]).to_string();
+            let source = id(&member["analysis_id"])
+                .then(|| sources.iter().find(|row| row["value"] == physical))
+                .flatten();
+            let Some(source) = source else {
+                if let Some(raw) = raw {
+                    members.push(raw.clone());
+                }
+                continue;
+            };
+            claimed_sources.insert(physical.clone());
+            members.push(source.clone());
+            if let Some(run) = by.get(&physical).into_iter().flatten().find(|run| {
+                id(&member["postprocessing_id"])
+                    && run["rally_run_id"] == member["postprocessing_id"]
+            }) {
+                claimed_runs.insert(run["rally_run_id"].as_str().unwrap_or_default().to_owned());
+                rally_runs.push(run.clone());
+            }
+        }
+        if members.is_empty() || launch["hidden"] == true {
+            continue;
+        }
+        let key = add(
+            &mut choices,
+            &mut by,
+            "",
+            "launch",
+            &json!({"id":launch["id"],"created_at":launch["created_at"]}),
+        );
+        if let Some(choice) = choices.iter_mut().find(|choice| choice["value"] == key) {
+            choice["video"] = members[0]["video"].clone();
+            choice["members"] = json!(members);
+            if let Some(name) = launch["display_name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+            {
+                choice["display_name"] = json!(name);
+            }
+        }
+        for run in &rally_runs {
+            if let Some(run_id) = run["rally_run_id"].as_str() {
+                run_to.insert(run_id.to_owned(), key.clone());
+            }
+        }
+        by.insert(key, rally_runs);
+    }
+    for source in &claimed_sources {
+        let Some(rows) = by.get_mut(source) else {
+            continue;
+        };
+        rows.retain(|row| !claimed_runs.contains(row["rally_run_id"].as_str().unwrap_or_default()));
+        if rows.is_empty() {
+            by.remove(source);
+        }
+    }
+    choices.retain(|choice| {
+        let key = choice["value"].as_str().unwrap_or_default();
+        !claimed_sources.contains(key) || by.contains_key(key)
+    });
+    run_to.retain(|id, key| {
+        by.get(key)
+            .is_some_and(|rows| rows.iter().any(|row| row["rally_run_id"] == id.as_str()))
+    });
     json!({"choices":choices,"byAnalysis":by,"runToAnalysis":run_to})
 }
 
@@ -190,6 +288,115 @@ fn montage(input: &Value) -> Value {
     });
     json!(rows.iter().map(|r| &r["id"]).collect::<Vec<_>>())
 }
+
+fn creative_catalog(input: &Value) -> Value {
+    let video = input["video"].as_str().unwrap_or_default();
+    let total = input["total_frames"].as_u64().unwrap_or_default();
+    let offset = input["analysis_offset_sec"].as_f64().unwrap_or_default();
+    let clip = |start: u64, end: u64| {
+        if video.is_empty() || start > end || end >= total {
+            return None;
+        }
+        let mut clip = json!({"video":video,"start_frame":start,"end_frame":end});
+        if offset != 0.0 {
+            clip["analysis_offset_sec"] = json!(offset);
+        }
+        Some(clip)
+    };
+    let marked: BTreeSet<_> = input["candidate_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut rows = Vec::new();
+    let mut players = BTreeMap::new();
+    for rally in input["rallies"].as_array().into_iter().flatten() {
+        let Some(start) = rally["start_frame"].as_u64() else {
+            continue;
+        };
+        let Some(end) = rally["end_frame"].as_u64() else {
+            continue;
+        };
+        if let Some(clip) = clip(start, end) {
+            let favorite = rally["candidate_id"]
+                .as_str()
+                .is_some_and(|id| marked.contains(id));
+            rows.push(json!({"kind":"rally","clip":clip,"favorite":favorite,"label":"Розыгрыш"}));
+        }
+    }
+    for event in input["touch_annotations"].as_array().into_iter().flatten() {
+        if event["touch_attributed"].as_bool() != Some(true) {
+            continue;
+        }
+        let Some(frame) = event["frame_index"].as_u64().filter(|&frame| frame < total) else {
+            continue;
+        };
+        let Some(clip) = clip(
+            frame.saturating_sub(30),
+            frame.saturating_add(30).min(total - 1),
+        ) else {
+            continue;
+        };
+        let reviewed = &event["reviewed_action"];
+        let action = (reviewed["action_verified"].as_bool() == Some(true))
+            .then(|| reviewed["action_kind"].as_str())
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .or_else(|| event["kind"].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or("unknown_touch");
+        let player = event["player_id"].as_str().unwrap_or_default();
+        let name = event["player_name"].as_str().unwrap_or_default();
+        if !player.is_empty() && !name.is_empty() {
+            players.insert(player, name);
+        }
+        let label = match action {
+            "attack" => "Атака",
+            "block" => "Блок",
+            "serve" => "Подача",
+            "dig" => "Приём",
+            "overhead_pass" => "Верхняя передача",
+            "low_touch" => "Касание снизу",
+            _ => "Касание",
+        };
+        let label = if name.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} · {name}")
+        };
+        rows.push(
+            json!({"kind":"touch","clip":clip,"action":action,"player":player,"label":label}),
+        );
+    }
+    json!({"rows":rows,"players":players.into_iter().collect::<Vec<_>>()})
+}
+
+fn creative_filter(input: &Value) -> Value {
+    let action = input["action"].as_str().unwrap_or_default();
+    let player = input["player"].as_str().unwrap_or_default();
+    let kind = input["kind"].as_str().unwrap_or("rallies");
+    let indices: Vec<_> = input["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let matches = match kind {
+                "touches" => {
+                    row["kind"] == "touch"
+                        && (action.is_empty() || row["action"] == action)
+                        && (player.is_empty() || row["player"] == player)
+                }
+                "rallies" => row["kind"] == "rally",
+                "favorites" => row["kind"] == "rally" && row["favorite"].as_bool() == Some(true),
+                _ => false,
+            };
+            matches.then_some(index)
+        })
+        .collect();
+    json!(indices)
+}
+
 #[no_mangle]
 pub extern "C" fn volley_domain_call(operation: u32) -> i32 {
     OUTPUT.with(|out| out.borrow_mut().clear());
@@ -200,6 +407,13 @@ pub extern "C" fn volley_domain_call(operation: u32) -> i32 {
     let value = match operation {
         1 => chain(&input),
         2 => montage(&input),
+        3 => creative_catalog(&input),
+        4 => creative_filter(&input),
+        5 => crate::preview_timeline::next_rally(&input),
+        6 => crate::analysis_stages::call(&input),
+        7 => crate::player_review::call(&input),
+        8 => crate::montage_review::call(&input),
+        9 => crate::training_review::call(&input),
         _ => return 0,
     };
     match serde_json::to_vec(&value) {
@@ -281,6 +495,56 @@ mod tests {
             choice["display_name"],
             chain(&input)["choices"][0]["display_name"]
         );
+    }
+
+    #[test]
+    fn project_launch_groups_rallies_across_videos_without_mixing_launches() {
+        let first = "11111111111111111111111111111111";
+        let second = "22222222222222222222222222222222";
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let c = "cccccccccccccccccccccccccccccccc";
+        let ar = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+        let br = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1";
+        let cr = "ccccccccccccccccccccccccccccccc1";
+        let at = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2";
+        let bt = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+        let ct = "ccccccccccccccccccccccccccccccc2";
+        let input = json!({
+            "videos":["a.mp4","b.mp4"],
+            "overviews":{
+                "a.mp4":{"stages":[{"key":"fusion","items":[{"id":a},{"id":c}]},
+                    {"key":"tracking","items":[{"id":ar,"source_fusion_id":a},{"id":cr,"source_fusion_id":c}]}]},
+                "b.mp4":{"stages":[{"key":"fusion","items":[{"id":b}]},
+                    {"key":"tracking","items":[{"id":br,"source_fusion_id":b}]}]}
+            },
+            "runs":[{"video":"a.mp4","rally_run_id":at,"source_replay_id":ar},
+                    {"video":"b.mp4","rally_run_id":bt,"source_replay_id":br},
+                    {"video":"a.mp4","rally_run_id":ct,"source_replay_id":cr}],
+            "launches":[
+                {"id":first,"created_at":100,"members":[
+                    {"video":"a.mp4","analysis_id":a,"postprocessing_id":at},
+                    {"video":"b.mp4","analysis_id":b,"postprocessing_id":bt}]},
+                {"id":second,"created_at":200,"members":[
+                    {"video":"a.mp4","analysis_id":c,"postprocessing_id":ct},
+                    {"video":"b.mp4","analysis_id":b,"postprocessing_id":bt}]}
+            ]
+        });
+        let result = chain(&input);
+        let choices = result["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 2);
+        let first_key = json!(["", "launch", first]).to_string();
+        let second_key = json!(["", "launch", second]).to_string();
+        assert_eq!(result["byAnalysis"][&first_key][0]["rally_run_id"], at);
+        assert_eq!(result["byAnalysis"][&first_key][1]["rally_run_id"], bt);
+        assert_eq!(result["byAnalysis"][&second_key][0]["rally_run_id"], ct);
+        assert_eq!(result["byAnalysis"][&second_key][1]["rally_run_id"], bt);
+        let mut hidden = input;
+        hidden["launches"][0]["hidden"] = json!(true);
+        let result = chain(&hidden);
+        assert_eq!(result["choices"].as_array().unwrap().len(), 1);
+        assert!(result["byAnalysis"][&first_key].is_null());
+        assert_eq!(result["byAnalysis"][&second_key][1]["rally_run_id"], bt);
     }
 
     #[test]

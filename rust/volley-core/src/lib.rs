@@ -1,5 +1,6 @@
 pub mod action_prediction;
 pub mod action_review;
+mod ball_flight;
 pub mod ball_interpolation;
 pub mod continuity;
 pub mod contracts;
@@ -14,10 +15,10 @@ pub mod motion;
 pub mod rallies;
 pub mod rally_contact_context;
 pub mod rally_reconstruction;
+pub mod rally_score;
 pub mod rally_selector;
 pub mod reid;
 pub mod statistics;
-pub mod touch;
 pub mod touch_pipeline;
 pub mod tracker;
 

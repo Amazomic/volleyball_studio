@@ -31,15 +31,15 @@ use uuid::Uuid;
 use volley_media::{
     montage::{
         can_stream_copy, compose_args_for_layout, compose_follow_args, concat_playlist,
-        encode_flags, native_clip_format, output_profile_for_layout, soundtrack_args,
-        soundtrack_is_audio, verify_mp4_quality, verify_original_segment, CameraPoint,
-        OriginalClip, SelectedClip, VideoLayout,
+        encode_flags, native_clip_format, original_audio_args, output_profile_for_layout,
+        soundtrack_args, soundtrack_is_audio, verify_mp4_quality, verify_original_segment,
+        CameraPoint, OriginalClip, SelectedClip, VideoLayout,
     },
     probe,
 };
 
-const MAX_CLIPS: usize = 80;
-const MAX_TOTAL_SECONDS: f64 = 600.0;
+pub(crate) const MAX_CLIPS: usize = 80;
+pub(crate) const MAX_TOTAL_SECONDS: f64 = 600.0;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -210,7 +210,7 @@ fn validate_audio(state: &AppState, request: &MontageRequest) -> Result<Option<P
     Ok(Some(path))
 }
 
-fn prepare_request(state: &AppState, request: MontageRequest) -> Result<Planned, ApiError> {
+fn prepare_request(state: &AppState, mut request: MontageRequest) -> Result<Planned, ApiError> {
     if !state.writes_enabled {
         return Err(storage::conflict(
             "Монтаж разрешён только в рабочем хранилище",
@@ -345,6 +345,9 @@ fn prepare_request(state: &AppState, request: MontageRequest) -> Result<Planned,
             fitted.push(clip);
         }
         clips = fitted;
+        if let Some(tracks) = request.camera_tracks.as_mut() {
+            tracks.truncate(clips.len());
+        }
         total = clips.iter().map(OriginalClip::duration_sec).sum();
     }
     if total > MAX_TOTAL_SECONDS {
@@ -613,6 +616,19 @@ fn validate_rendered(path: &Path, expected_duration: f64) -> Result<(), String> 
     Ok(())
 }
 
+fn externalize_follow_filter(args: &mut [String], path: &Path) -> Result<(), String> {
+    let index = args
+        .iter()
+        .position(|arg| arg == "-filter_complex")
+        .filter(|index| index + 1 < args.len())
+        .ok_or("Missing follow camera filter graph")?;
+    fs::write(path, &args[index + 1])
+        .map_err(|error| format!("Cannot save follow camera filter graph: {error}"))?;
+    args[index] = "-/filter_complex".into();
+    args[index + 1] = path.to_string_lossy().into_owned();
+    Ok(())
+}
+
 async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch::Receiver<bool>) {
     let receipt_path = plan.output_dir.join("selection.json");
     let output = plan.output_dir.join("montage.mp4");
@@ -753,16 +769,20 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
         if !used_copy {
             // Construct and validate both encoder plans BEFORE starting
             // FFmpeg. Never silently run an empty command on plan failure.
-            let gpu_args = if plan.layout == VideoLayout::VerticalFollow {
+            let mut gpu_args = if plan.layout == VideoLayout::VerticalFollow {
                 compose_follow_args(&paths, &formats, &follow_tracks, plan.camera_zoom, &joined, true)?
             } else {
                 compose_args_for_layout(&paths, &formats, &joined, None, true, plan.layout)?
             };
-            let cpu_args = if plan.layout == VideoLayout::VerticalFollow {
+            let mut cpu_args = if plan.layout == VideoLayout::VerticalFollow {
                 compose_follow_args(&paths, &formats, &follow_tracks, plan.camera_zoom, &joined, false)?
             } else {
                 compose_args_for_layout(&paths, &formats, &joined, None, false, plan.layout)?
             };
+            if plan.layout == VideoLayout::VerticalFollow {
+                externalize_follow_filter(&mut gpu_args, &segments.join("follow-gpu.filtergraph"))?;
+                externalize_follow_filter(&mut cpu_args, &segments.join("follow-cpu.filtergraph"))?;
+            }
             encode_with_fallback(
                 |gpu| {
                     if gpu {
@@ -788,6 +808,7 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
         })
         .await
         .map_err(|e| format!("Montage join verify task: {e}"))??;
+        let mut has_audio = plan.audio.is_some();
         let final_path = if let Some(audio) = &plan.audio {
             let with_music = segments.join("with_music.mp4");
             let args = soundtrack_args(
@@ -816,10 +837,26 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             .map_err(|e| format!("Montage music verify task: {e}"))??;
             with_music
         } else {
-            joined
+            let with_original = segments.join("with_original_audio.mp4");
+            let audio_video = joined.clone();
+            let audio_clips = plan.clips.clone();
+            let audio_output = with_original.clone();
+            let args = tokio::task::spawn_blocking(move || {
+                original_audio_args(&audio_video, &audio_clips, &audio_output, total_duration)
+            }).await.map_err(|e| format!("Montage original audio task: {e}"))??;
+            if let Some(args) = args {
+                status.lock().await.total += 1;
+                run_ffmpeg(
+                    args, total_duration, &status, join_index + 1,
+                    "Сохранение исходного звука", &mut cancel,
+                ).await?;
+                has_audio = true;
+                with_original
+            } else {
+                joined
+            }
         };
         let verify_final = final_path.clone();
-        let has_audio = plan.audio.is_some();
         let quality = tokio::task::spawn_blocking(move || {
             verify_mp4_quality(&verify_final, final_profile, total_duration, has_audio)
         })
@@ -838,6 +875,7 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             "id":plan.job_id,
             "project_id":plan.project_id,
             "render_source":"original_recording",
+            "audio_source":if plan.audio.is_some() { "music" } else if has_audio { "original_recording" } else { "none" },
             "montage_materials":plan.materials,
             "preferred_rally_run_id":plan.preferred_rally_run_id,
             "original_sources":plan.original_sources.iter().map(|(path,proof)| json!({"source":path,"proof":proof})).collect::<Vec<_>>(),
@@ -850,6 +888,8 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             "output_fps":final_profile.2,
             "quality_policy":if plan.layout==VideoLayout::VerticalFollow {
                 "portrait_follow_sha_verified_ball_crop_lanczos_h264"
+            }else if plan.layout==VideoLayout::VerticalBlur {
+                "portrait_9x16_fit_blurred_source_background_lanczos_h264"
             }else if plan.layout==VideoLayout::Vertical {
                 "portrait_9x16_fit_letterbox_lanczos_h264_crf15_nvenc_cq17"
             }else{
@@ -1176,6 +1216,9 @@ pub async fn native_library(
                 videos.push(video);
             }
         }
+        if project_id.is_none() {
+            videos.extend(crate::quick_reel::list_completed(&state));
+        }
         videos.sort_by(|a, b| {
             b["created_at"]
                 .as_u64()
@@ -1192,7 +1235,7 @@ pub async fn native_library(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MontageDeleteRequest {
-    project_id: String,
+    project_id: Option<String>,
     job_id: String,
 }
 
@@ -1205,15 +1248,13 @@ pub async fn native_delete(
     if !state.writes_enabled {
         return Err(storage::conflict("Удаление недоступно в режиме чтения"));
     }
-    let _guard = project_guard::write_guard(&state, &request.project_id)?;
-    if state
-        .montage
-        .has_active_for_project(&request.project_id)
-        .await
-    {
+    let Some(project_id) = request.project_id else {
+        return crate::quick_reel::delete_completed(&state, &request.job_id).await;
+    };
+    let _guard = project_guard::write_guard(&state, &project_id)?;
+    if state.montage.has_active_for_project(&project_id).await {
         return Err(storage::conflict("Дождитесь завершения текущего монтажа"));
     }
-    let project_id = request.project_id;
     let job_id = request.job_id;
     let state_copy = state.clone();
     tokio::task::spawn_blocking(move || {
@@ -1526,6 +1567,399 @@ mod highlight_cancellation_tests {
             recognition_archive: false,
         }))
     }
+
+    #[tokio::test]
+    async fn montage_preserves_original_audio_and_silent_clip_timing() {
+        let root = std::env::temp_dir().join(format!("volley-source-audio-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("original.mp4");
+        let silent = root.join("silent.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=320x180:r=30:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=48000:duration=2",
+                "-af",
+                "volume=enable='lt(t,1)':volume=0",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&source)
+            .args(["-an", "-c:v", "copy"])
+            .arg(&silent)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+        let output = root.join("render");
+        let clips = vec![
+            OriginalClip::from_analysis(&silent, 0, 14, 0.0).unwrap(),
+            OriginalClip::from_analysis(&source, 0, 14, 1.0).unwrap(),
+        ];
+        let plan_for = |clips: Vec<OriginalClip>, output_dir, audio| {
+            let original_sources = clips
+                .iter()
+                .map(|clip| {
+                    (
+                        clip.source.clone(),
+                        volley_media::preparation::source_provenance(&clip.source).unwrap(),
+                    )
+                })
+                .collect();
+            Planned {
+                project_id: "abcdef012345".into(),
+                job_id: "montage_test".into(),
+                original_sources,
+                materials: Vec::new(),
+                preferred_rally_run_id: None,
+                clips,
+                output_dir,
+                audio,
+                audio_volume: 40.0,
+                encoder: "cpu".into(),
+                layout: VideoLayout::Original,
+                target_duration_sec: None,
+                camera_zoom: default_camera_zoom(),
+                camera_tracks: None,
+                verified_highlights: None,
+                report_outro: None,
+                recognition_sources: Vec::new(),
+            }
+        };
+        let plan = plan_for(clips, output.clone(), None);
+        let status = fixture_status();
+        let (_tx, rx) = watch::channel(false);
+        render(plan, status.clone(), rx).await;
+        let snapshot = status.lock().await;
+        assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
+        verify_mp4_quality(&output.join("montage.mp4"), (320, 180, 30.0), 1.0, true).unwrap();
+        let decoded = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(output.join("montage.mp4"))
+            .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        let samples = decoded
+            .stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|sample| f32::from_le_bytes(*sample))
+            .collect::<Vec<_>>();
+        let energy = |start: usize, end: usize| {
+            samples[start..end]
+                .iter()
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                / (end - start) as f64
+        };
+        assert!(energy(4800, 19200) < 0.000001);
+        assert!(energy(28800, 43200) > 0.001);
+        drop(snapshot);
+        for (name, source_path, audio, expected_audio, audio_source) in [
+            ("single", &source, None, true, "original_recording"),
+            ("silent", &silent, None, false, "none"),
+            ("music", &source, Some(source.clone()), true, "music"),
+        ] {
+            let output = root.join(name);
+            let plan = plan_for(
+                vec![OriginalClip::from_analysis(source_path, 0, 14, 1.0).unwrap()],
+                output.clone(),
+                audio,
+            );
+            let status = fixture_status();
+            let (_tx, rx) = watch::channel(false);
+            render(plan, status.clone(), rx).await;
+            let snapshot = status.lock().await;
+            assert_eq!(snapshot.state, "complete", "{name}: {}", snapshot.error);
+            verify_mp4_quality(
+                &output.join("montage.mp4"),
+                (320, 180, 30.0),
+                0.5,
+                expected_audio,
+            )
+            .unwrap();
+            let receipt: Value =
+                serde_json::from_slice(&fs::read(output.join("selection.json")).unwrap()).unwrap();
+            assert_eq!(receipt["audio_source"], audio_source);
+        }
+        let source25 = root.join("original25.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&source)
+            .args([
+                "-vf", "fps=25", "-c:v", "libx264", "-threads", "1", "-c:a", "copy",
+            ])
+            .arg(&source25)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+        for (name, second_source, fps, duration) in [
+            ("native25", &source25, 25.0, 1.04),
+            ("mixed25_30", &source, 30.0, 31.0 / 30.0),
+        ] {
+            let output = root.join(name);
+            let plan = plan_for(
+                vec![
+                    OriginalClip::from_analysis(&source25, 0, 14, 0.0).unwrap(),
+                    OriginalClip::from_analysis(second_source, 0, 14, 1.0).unwrap(),
+                ],
+                output.clone(),
+                None,
+            );
+            let status = fixture_status();
+            let (_tx, rx) = watch::channel(false);
+            render(plan, status.clone(), rx).await;
+            let snapshot = status.lock().await;
+            assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
+            let decoded = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+                .arg(output.join("montage.mp4"))
+                .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(decoded.status.success());
+            let samples = decoded
+                .stdout
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|sample| f32::from_le_bytes(*sample))
+                .collect::<Vec<_>>();
+            let transition_energy = samples[24240..24720]
+                .iter()
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                / 480.0;
+            assert!(
+                transition_energy < 0.000001,
+                "audio precedes the second video clip: {transition_energy}"
+            );
+            verify_mp4_quality(&output.join("montage.mp4"), (320, 180, fps), duration, true)
+                .unwrap();
+            assert!(
+                (probe(&output.join("montage.mp4")).unwrap().duration_sec - duration).abs() < 0.002
+            );
+            drop(snapshot);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn duration_fitting_keeps_follow_tracks_aligned_and_renders_portrait() {
+        let root = std::env::temp_dir().join(format!("volley-follow-fit-{}", Uuid::new_v4()));
+        let repository_root = root.join("original");
+        let data_root = root.join("sandbox");
+        let project_id = "abcdef012345";
+        fs::create_dir_all(repository_root.join("project")).unwrap();
+        fs::create_dir_all(data_root.join("projects").join(project_id)).unwrap();
+        let source = repository_root.join("project/match.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=30:duration=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=48000:duration=3",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        storage::write_json_atomic(
+            &data_root.join("projects/projects.json"),
+            &json!({"schema":1,"projects":[{"id":project_id,"name":"Match","videos":["match.mp4"]}]}),
+        ).unwrap();
+        let state = AppState {
+            repository_root,
+            data_root,
+            writes_enabled: true,
+            montage: MontageManager::new(),
+            preparation: preparation::PreparationManager::new(),
+            preview_limit: tokio::sync::Semaphore::new(1),
+            touch_limit: tokio::sync::Semaphore::new(1),
+            continuity_limit: tokio::sync::Semaphore::new(1),
+            reid_limit: tokio::sync::Semaphore::new(1),
+            identity_limit: tokio::sync::Semaphore::new(1),
+            statistics_limit: tokio::sync::Semaphore::new(1),
+            marks_limit: tokio::sync::Semaphore::new(1),
+            quick_reel: crate::quick_reel::QuickReelManager::new(),
+            inference_limit: tokio::sync::Semaphore::new(1),
+            full_inference: crate::inference_full::FullInferenceManager::new(),
+        };
+        let clips = (0..3)
+            .map(|i| SelectedClip {
+                video: "match.mp4".into(),
+                start_frame: i * 30,
+                end_frame: i * 30 + 29,
+                analysis_offset_sec: None,
+            })
+            .collect();
+        let tracks: Vec<Vec<CameraPoint>> = [0.2, 0.4, 0.6]
+            .into_iter()
+            .map(|x| {
+                vec![
+                    CameraPoint {
+                        time_sec: 0.0,
+                        x,
+                        y: 0.5,
+                    },
+                    CameraPoint {
+                        time_sec: 0.9,
+                        x: x + 0.1,
+                        y: 0.5,
+                    },
+                ]
+            })
+            .collect();
+        let audio_root = state.data_root.join("uploads/music");
+        fs::create_dir_all(&audio_root).unwrap();
+        let audio_name = format!("track_{}.m4a", "a".repeat(32));
+        let music = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&source)
+            .args(["-vn", "-c:a", "copy"])
+            .arg(audio_root.join(&audio_name))
+            .output()
+            .unwrap();
+        assert!(music.status.success());
+        let plan = prepare_request(
+            &state,
+            MontageRequest {
+                project_id: project_id.into(),
+                clips,
+                materials: Vec::new(),
+                preferred_rally_run_id: None,
+                audio_file: Some(audio_name),
+                audio_volume: 40.0,
+                encoder: Some("cpu".into()),
+                layout: VideoLayout::VerticalFollow,
+                include_recognition_data: false,
+                target_duration_sec: Some(1.5),
+                camera_zoom: 1.0,
+                camera_tracks: Some(tracks.clone()),
+                report_outro: None,
+                verified_highlights: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.clips.len(), 2);
+        assert_eq!(plan.clips[1].end_frame, 44);
+        assert_eq!(plan.camera_tracks.as_deref(), Some(&tracks[..2]));
+        let output = plan.output_dir.clone();
+        let status = fixture_status();
+        let (_tx, rx) = watch::channel(false);
+        render(plan, status.clone(), rx).await;
+        let snapshot = status.lock().await;
+        assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
+        verify_mp4_quality(&output.join("montage.mp4"), (102, 180, 30.0), 1.5, true).unwrap();
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(output.join("selection.json")).unwrap()).unwrap();
+        assert_eq!(receipt["layout"], "vertical_follow");
+        assert_eq!(receipt["camera_tracking_sha_verified"], true);
+        drop(snapshot);
+        let long_tracks: Vec<Vec<CameraPoint>> = (0..5)
+            .map(|clip| {
+                (0..100)
+                    .map(|i| CameraPoint {
+                        time_sec: i as f64 * 0.03,
+                        x: 0.15 + clip as f64 * 0.1 + i as f64 * 0.001,
+                        y: 0.5,
+                    })
+                    .collect()
+            })
+            .collect();
+        let long_plan = prepare_request(
+            &state,
+            MontageRequest {
+                project_id: project_id.into(),
+                clips: (0..5)
+                    .map(|_| SelectedClip {
+                        video: "match.mp4".into(),
+                        start_frame: 0,
+                        end_frame: 89,
+                        analysis_offset_sec: None,
+                    })
+                    .collect(),
+                materials: Vec::new(),
+                preferred_rally_run_id: None,
+                audio_file: None,
+                audio_volume: 40.0,
+                encoder: Some("cpu".into()),
+                layout: VideoLayout::VerticalFollow,
+                include_recognition_data: false,
+                target_duration_sec: Some(10.5),
+                camera_zoom: 1.0,
+                camera_tracks: Some(long_tracks.clone()),
+                report_outro: None,
+                verified_highlights: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(long_plan.camera_tracks.as_deref(), Some(&long_tracks[..4]));
+        let long_output = long_plan.output_dir.clone();
+        let long_status = fixture_status();
+        let (_tx, rx) = watch::channel(false);
+        render(long_plan, long_status.clone(), rx).await;
+        let snapshot = long_status.lock().await;
+        assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
+        verify_mp4_quality(
+            &long_output.join("montage.mp4"),
+            (102, 180, 30.0),
+            10.5,
+            true,
+        )
+        .unwrap();
+        drop(snapshot);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn cancelled_player_montage_deletes_own_output_only() {
         let root =

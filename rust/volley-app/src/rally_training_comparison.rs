@@ -17,6 +17,7 @@ use volley_core::rally_reconstruction::{preliminary_rally_intervals, RallySettin
 const MAX_MANIFEST: u64 = 16 * 1024;
 const MAX_TRAJECTORY_DATA: u64 = 16 * 1024 * 1024;
 const MAX_COMPARE_INTERVALS: usize = 4096;
+const DEFAULT_MIN_TRAJECTORY_SECONDS: f64 = 1.5;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +30,10 @@ pub struct CompareQuery {
     max_touch_gap_frames: Option<u64>,
     simulate: Option<bool>,
     calibrate: Option<bool>,
+    mode: Option<String>,
+    min_trajectory_seconds: Option<f64>,
+    merge_gap_seconds: Option<f64>,
+    stationary_ball_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -403,7 +408,7 @@ fn fit_trajectory_settings(
     for min_impacts in [1, 2, 3, 4, 5] {
         for context in [0, 15, 30, 45, 60, 90] {
             for duration in [15, 30, 45, 60, 90, 120] {
-                for gap in [90, 105, 120] {
+                for gap in [90, 105, 120, 180, 240, 360] {
                     let candidate = RallySettings {
                         min_touch_candidates: min_impacts,
                         suggested_context_frames: context,
@@ -448,17 +453,94 @@ fn compare(state: &AppState, run: &ValidatedRun, query: &CompareQuery) -> Result
         .transpose()?;
     let reviewed = truth.as_ref().is_some_and(|(_, _, reviewed)| *reviewed);
     let calibration_requested = query.calibrate.unwrap_or(false);
-    let saved = saved_impacts(
-        state,
-        run,
-        query.simulate.unwrap_or(false) || calibration_requested,
-    )?;
-    let (trajectory, impacts, parameters, status, source, calibration) = if let Some((
-        impacts,
-        mut settings,
-        source,
-    )) = saved
+    let mode = query.mode.as_deref().unwrap_or("continuous");
+    if mode != "continuous" {
+        return Err(storage::bad_request(
+            "Only continuous-ball rally detection is supported",
+        ));
+    }
+    if (mode == "continuous"
+        && (calibration_requested
+            || query.min_impacts.is_some()
+            || query.context_frames.is_some()
+            || query.min_duration_frames.is_some()
+            || query.max_touch_gap_frames.is_some()))
+        || (mode == "impacts" && query.min_trajectory_seconds.is_some())
     {
+        return Err(storage::bad_request(
+            "Training rally parameters do not match selected algorithm",
+        ));
+    }
+    let saved = if mode == "impacts" {
+        saved_impacts(
+            state,
+            run,
+            query.simulate.unwrap_or(false) || calibration_requested,
+        )?
+    } else {
+        None
+    };
+    let (trajectory, impacts, parameters, status, source, calibration) = if mode == "continuous" {
+        let seconds = query
+            .min_trajectory_seconds
+            .unwrap_or(DEFAULT_MIN_TRAJECTORY_SECONDS);
+        if !seconds.is_finite() || !(0.1..=120.0).contains(&seconds) {
+            return Err(storage::bad_request(
+                "Continuous ball minimum must be 0.1–120 seconds",
+            ));
+        }
+        let merge_seconds = query
+            .merge_gap_seconds
+            .unwrap_or(crate::cpu_retrack::ball_track::CONTINUOUS_MERGE_SECONDS);
+        let stationary_ms = query
+            .stationary_ball_ms
+            .unwrap_or(crate::cpu_retrack::ball_track::DEFAULT_STATIONARY_BALL_MS);
+        crate::inference_full::PrimaryRallySettings {
+            min_trajectory_seconds: seconds,
+            merge_gap_seconds: merge_seconds,
+            stationary_ball_ms: stationary_ms,
+            ..Default::default()
+        }
+        .validate()
+        .map_err(storage::bad_request)?;
+        let replay_root = projects::project_root(state)
+            .join(&run.project_id)
+            .join("native_cpu_replays")
+            .join(&run.replay_id);
+        let replay = safe_file(
+            &replay_root,
+            "tracked_frames.jsonl",
+            64 * 1024 * 1024 * 1024,
+        )
+        .map_err(storage::bad_request)?;
+        let motion = crate::cpu_retrack::ball_track::continuous_ball_analysis(
+            &replay,
+            &run.replay_sha,
+            run.frames,
+            run.min_ball_score,
+            seconds,
+            merge_seconds,
+            stationary_ms,
+        )
+        .map_err(storage::bad_request)?;
+        let stops = motion.stationary.clone();
+        let unseen = motion.unobserved.clone();
+        let segments = motion
+            .merged
+            .into_iter()
+            .map(|(start, end)| Interval::new(start, end, run.frames))
+            .collect::<Result<Vec<_>, _>>()?;
+        (
+            segments,
+            Vec::new(),
+            json!({"min_trajectory_seconds":seconds,"min_ball_score":run.min_ball_score,
+                   "merge_gap_seconds":merge_seconds,"stationary_ball_ms":stationary_ms,
+                   "stationary_intervals":stops,"unobserved_intervals":unseen}),
+            "ready",
+            "saved_cpu_replay_continuous_ball",
+            None,
+        )
+    } else if let Some((impacts, mut settings, source)) = saved {
         if let Some(n) = query.min_impacts {
             settings.min_touch_candidates = n;
         }
@@ -503,7 +585,7 @@ fn compare(state: &AppState, run: &ValidatedRun, query: &CompareQuery) -> Result
             json!({"min_impacts":settings.min_touch_candidates,
                 "context_frames":settings.suggested_context_frames,
                 "min_duration_frames":settings.min_rally_frames,
-                "max_touch_gap_frames":settings.max_without_touch_frames.min(120)}),
+                "max_touch_gap_frames":settings.max_without_touch_frames}),
             "ready",
             source,
             calibration,
@@ -524,14 +606,19 @@ fn compare(state: &AppState, run: &ValidatedRun, query: &CompareQuery) -> Result
         )
     };
     let simulated_touches = impacts_within_rallies(&impacts, &trajectory);
-    let cpu_vs_simulated_touches = (status == "ready")
+    let unassigned_touches = impacts
+        .iter()
+        .copied()
+        .filter(|frame| simulated_touches.binary_search(frame).is_err())
+        .collect::<Vec<_>>();
+    let cpu_vs_simulated_touches = (status == "ready" && mode == "impacts")
         .then(|| touch_annotation::compare_touch_frames(&cpu_touches, &simulated_touches));
     let reference_touches = truth.as_ref().map(|(_, touches, _)| touches.as_slice());
     let touch_reference = if reviewed {
         reference_touches.map(|touches| {
             json!({
                 "cpu":touch_annotation::compare_touch_frames(touches, &cpu_touches),
-                "trajectory":if status == "ready" {
+                "trajectory":if status == "ready" && mode == "impacts" {
                     Some(touch_annotation::compare_touch_frames(touches, &simulated_touches))
                 } else {None}
             })
@@ -556,15 +643,20 @@ fn compare(state: &AppState, run: &ValidatedRun, query: &CompareQuery) -> Result
         "project_id":run.project_id,"video":run.video,
         "rally_run_id":run.run_id,"source_replay_sha256":run.replay_sha,
         "source_touch_sha256":run.touch_sha,"source_rally_sha256":run.rally_sha,
-        "trajectory_status":status,
-        "trajectory_detector_version":"ball_down_up_v1",
+        "trajectory_status":status,"mode":mode,
+        "trajectory_detector_version":if mode == "continuous" {
+            "coherent_vballnet_motion_v2"
+        } else { "ball_down_up_v1" },
         "trajectory_impacts":impacts,"parameters":parameters,
         "simulated_touch_candidates":simulated_touches,
+        "unassigned_touch_candidates":unassigned_touches,
         "cpu_touch_candidates":cpu_touches,
         "touch_metrics":{"cpu_trajectory":cpu_vs_simulated_touches,
                          "reference":touch_reference},
         "calibration":calibration,
-        "simulation_touch_status":"unverified_ball_direction_change",
+        "simulation_touch_status":if mode == "continuous" {
+            "not_calculated"
+        } else { "unverified_ball_direction_change" },
         "cpu_rallies":cpu,"trajectory_rallies":trajectory,
         "reference_rallies":reference,"reference_reviewed":reviewed,
         "metrics":{"cpu_trajectory":if status=="ready" {Some(cpu_trajectory)} else {None},
@@ -593,6 +685,38 @@ pub async fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn training_touch_scope_keeps_stationary_barriers() {
+        let intervals = vec![(0, 50), (100, 150), (300, 350)];
+        let separated = crate::cpu_retrack::ball_track::merge_continuous_intervals_with_pauses(
+            &intervals,
+            4.0,
+            &[(52, 98)],
+        )
+        .unwrap();
+        assert_eq!(separated, vec![(0, 50), (100, 150), (300, 350)]);
+        let merged = crate::cpu_retrack::ball_track::merge_continuous_intervals_with_pauses(
+            &intervals,
+            4.0,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(merged, vec![(0, 150), (300, 350)]);
+    }
+
+    #[test]
+    fn training_continuity_settings_are_distinct_from_impact_settings() {
+        let parsed: CompareQuery = serde_json::from_value(json!({
+            "project_id":"p","rally_run_id":"r","mode":"continuous",
+            "min_trajectory_seconds":3.5,"stationary_ball_ms":1100,"simulate":true
+        }))
+        .unwrap();
+        assert_eq!(parsed.mode.as_deref(), Some("continuous"));
+        assert_eq!(parsed.min_trajectory_seconds, Some(3.5));
+        assert_eq!(parsed.stationary_ball_ms, Some(1100));
+        assert!(parsed.min_impacts.is_none());
+    }
 
     #[test]
     fn one_to_one_matching_distinguishes_extra_and_missing_rallies() {
@@ -646,13 +770,13 @@ mod tests {
             suggested_context_frames: 0,
             ..RallySettings::default()
         };
+        assert_eq!(settings.max_without_touch_frames, 90);
+        assert!(preliminary_rally_intervals(&impacts, 500, settings).is_empty());
+        settings.max_without_touch_frames = 120;
         assert_eq!(
             preliminary_rally_intervals(&impacts, 500, settings).len(),
             1
         );
-        settings.max_without_touch_frames = 90;
-        assert!(preliminary_rally_intervals(&impacts, 500, settings).is_empty());
-        settings.max_without_touch_frames = 120;
         settings.min_touch_candidates = 4;
         assert!(preliminary_rally_intervals(&impacts, 500, settings).is_empty());
     }

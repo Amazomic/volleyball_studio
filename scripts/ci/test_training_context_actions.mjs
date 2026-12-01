@@ -6,10 +6,13 @@ const read=path=>readFileSync(new URL("../../"+path,import.meta.url),"utf8");
 const js=read("rust/volley-app/static/studio.js");
 const html=read("rust/volley-app/static/studio.html");
 const css=read("rust/volley-app/static/studio.css");
-assert.match(html,/id="studio-comparison-recalculate">Смоделировать розыгрыши и касания/);
+assert.match(html,/id="studio-comparison-recalculate">Рассчитать розыгрыши/);
+assert.match(html,/id="studio-annotation-classify" disabled>Определить тип касания/);
 assert.ok(html.includes('id="studio-annotation-context-actions"'));
 assert.ok(css.includes(".video-wrap.training-annotation #studio-video-overlay"));
 assert.ok(js.includes("showAnnotationContext(item.frame,e,item.id)"));
+assert.ok(js.includes('overlay.canvas.addEventListener("contextmenu"'));
+assert.ok(js.includes('timeline.track.addEventListener("contextmenu"'));
 assert.ok(js.includes("comparison.data.simulated_touch_candidates"));
 
 class Node {
@@ -29,6 +32,7 @@ class Node {
   append(...items){this.children.push(...items);}
   replaceChildren(...items){this.children=[...items];}
   addEventListener(name,callback){this.listeners[name]=callback;}
+  setAttribute(name,value){this[name]=value;}
   click(){this.listeners.click?.({stopPropagation:()=>{}});}
 }
 const elements=new Map();
@@ -55,7 +59,9 @@ const context={
     addEventListener:(name,callback)=>{keys=callback;}},
   comparison,comparisonMatches:()=>true,comparisonTime:frame=>(frame/30).toFixed(2)+" с",
   annotation,annotationReady:()=>Boolean(annotation.data),
-  training:{active:true,poseAdvanced:{open:false}},
+  manualTouchKinds:{serve:"Подача",attack:"Атака",block:"Блок",
+    overhead_pass:"Передача сверху",dig:"Приём снизу"},
+  training:{active:true,poseAdvanced:{open:false}},reference:{active:false},
   s:{project:"p",video:"v",run:"r"},
   ui:{video:{pause:()=>{paused=true;}}},
   overlay:{canvas},
@@ -102,4 +108,18 @@ assert.deepEqual(JSON.parse(JSON.stringify(input.at(-1).fields)),{start:200,end:
 showAnnotationContext(300,{});
 keys({key:"Escape"});
 assert.equal(elements.get("studio-annotation-context").classList.contains("hidden"),true);
-console.log("Training context actions: video click, simulated touch confirmation, manual touch, rally bounds, keyboard dismissal: OK");
+canvas.listeners.click({});
+assert.equal(elements.get("studio-annotation-context").classList.contains("hidden"),true,
+  "Ordinary left click must never open the action menu");
+let prevented=false;
+canvas.listeners.contextmenu({preventDefault(){prevented=true;},clientX:240,clientY:130});
+assert.equal(prevented,true);
+assert.equal(elements.get("studio-annotation-context").classList.contains("hidden"),false,
+  "Right click opens the annotation actions");
+keys({key:"Escape"});
+assert.equal(elements.get("studio-annotation-context").classList.contains("hidden"),true);
+context.training.poseAdvanced.open=true;
+canvas.listeners.contextmenu({preventDefault(){throw Error("Do not intercept pose context menu");}});
+assert.equal(elements.get("studio-annotation-context").classList.contains("hidden"),true,
+  "Right click must not enter annotation mode while pose editing");
+console.log("Training context actions: right-click only, candidate confirmation, manual touch, rally bounds and Escape: OK");

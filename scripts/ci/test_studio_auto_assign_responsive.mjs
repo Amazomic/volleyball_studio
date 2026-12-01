@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {previewWasmWindow} from "./helpers/preview_wasm.mjs";
 import {runInNewContext} from "node:vm";
 
 const js=readFileSync(new URL("../../rust/volley-app/static/studio_tracks.js",import.meta.url),"utf8");
@@ -7,7 +8,7 @@ const css=readFileSync(new URL("../../rust/volley-app/static/studio.css",import.
 assert.match(css,/\.track-auto-assign\.is-working/);
 assert.match(js,/galleryAuto\.disabled=.*autoAssignInFlight/);
 const start=js.indexOf("  const autoAssignSimilar=async(forcedThreshold)=>{");
-const end=js.indexOf("  const refreshPhotoMatches=async(scope,token)=>{",start);
+const end=js.indexOf("  const refreshPhotoMatches=async(scope,token,progressId)=>{",start);
 assert.ok(start>=0&&end>start);
 const handler=js.slice(start,end);
 assert.ok(!handler.includes("state.busy=true"),"Auto-link must not lock the whole player UI");
@@ -19,7 +20,9 @@ let calls=0,refreshes=0,disabledUpdates=0;
 const events=[],tasks=[],notices=[];
 const state={busy:false,writable:true,total:2,roster:[{id:"athlete"}],project:"p",
   video:"v",sourceSha:"a".repeat(64),comparisonIds:new Set([7,8]),replay:"r",token:3,
-  photoScoreLoading:false,photoScoresPromise:null,autoAssignPending:null};
+  photoScoreLoading:false,photoScoresPromise:null,autoAssignPending:null,
+  bindingEpoch:0,unassignedIds:new Set([7,8]),rows:[{track_id:7},{track_id:8}],
+  filteredTotal:2,offset:0,limit:24,selected:new Set()};
 const working=new Set();
 const attrs=new Map();
 const galleryAuto={classList:{add:v=>working.add(v),remove:v=>working.delete(v)},
@@ -34,12 +37,13 @@ const context={
   reidUnlock:()=>{disabledUpdates++},
   unlock:()=>{},
   reviewNote:(msg,error)=>notices.push({msg,error}),
-  loadPage:async()=>{refreshes++},
+  animateTrackCards:fn=>fn(),renderRows:()=>{},renderGroupCards:()=>{},updateUnassignedLabel:()=>{},
+  loadPage:async()=>{refreshes++;assert.equal(state.unassignedIds.has(7),false,"Cards removed before refresh")},
   post:async(_,body)=>{calls++;assert.equal(body.auto_threshold_percent,80);return new Promise((resolve,reject)=>{
     resolveRequest=resolve;rejectRequest=reject;
   })},
   CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail}},
-  window:{VolleyballTasks:{set:(id,task)=>tasks.push({id,task}),
+  window:{...previewWasmWindow(),VolleyballTasks:{set:(id,task)=>tasks.push({id,task}),
     clear:id=>tasks.push({id,clear:true})},
     dispatchEvent:event=>events.push(event)}
 };
@@ -55,9 +59,12 @@ assert.equal(tasks[0].task.progress,null,"Do not fabricate percentage");
 assert.match(galleryStatus.textContent,/Можно продолжать работу/);
 await context.run();
 assert.equal(calls,1,"Double click must not launch duplicate requests");
-resolveRequest({automatic_count:2,threshold_percent:80,automatic_assignments:{"7":"athlete","8":"athlete"}});
+state.token++; // A concurrent gallery read must not discard the committed mutation.
+resolveRequest({automatic_count:2,threshold_percent:80,automatic_assignments:{"7":"athlete","8":"athlete"},unassigned_track_ids:[],identity_revision:"new"});
 await running;
 assert.equal(refreshes,1);
+assert.equal(state.rows.length,0);
+assert.equal(state.filteredTotal,0);
 assert.equal(events.length,1);
 assert.equal(tasks.at(-1).clear,true);
 assert.equal(working.has("is-working"),false);
@@ -84,7 +91,7 @@ const queued=state.autoAssignPending;
 state.autoAssignPending=null;
 const resumed=context.run(queued.threshold);
 assert.equal(calls,3,"Only after existing photo comparison is done, assign");
-resolveRequest({automatic_count:1,threshold_percent:80,automatic_assignments:{"7":"athlete"}});
+resolveRequest({automatic_count:1,threshold_percent:80,automatic_assignments:{"7":"athlete"},unassigned_track_ids:[8],identity_revision:"newer"});
 await resumed;
 assert.equal(refreshes,2);
 assert.equal(tasks.at(-1).clear,true);

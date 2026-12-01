@@ -113,6 +113,7 @@ const context={s,ui:{analysis,run:cpu,video:{currentTime:0}},overlay:{raw:false}
   CustomEvent:class{constructor(type){this.type=type;}},
   reset(){counters.reset++;s.run="";},
   options,refreshPicker(){},chainSnapshot:{read:()=>null,save(){}},
+  request:async path=>({schema:"volley-studio-pipeline/1",project_id:new URL(path,"http://localhost").searchParams.get("project_id"),status:"idle"}),
   previewCache:{load:async path=>path.includes("/runs")?{runs:[]}:overview},
   url:(path,params)=>path+"?"+new URLSearchParams(params),
   sourceSelection:{save(){}},
@@ -200,15 +201,97 @@ assert.equal(completeState.analysis,primaryB);
 // Deleting the last GPU chain must trigger the analysis button state update.
 const tabSource=readFileSync(new URL("../../rust/volley-app/static/studio_tabs.js",import.meta.url),"utf8");
 const start=tabSource.indexOf('  window.addEventListener("volley:chain-change"');
-const end=tabSource.indexOf('  ui.project.addEventListener("change"',start);
+const end=tabSource.indexOf('  window.addEventListener("volley:track-photo-covers"',start);
 assert.ok(start>=0&&end>start);
 let updates=0,chainHandler;
 runInNewContext(tabSource.slice(start,end),{
   window:{addEventListener:(_,handler)=>{chainHandler=handler;}},
   state:{tab:"analysis"},projectId:()=>"abc",
-  ui:{video:{options:[],value:""}},updateProfile:()=>{updates++;}
+  ui:{video:{options:[],value:""}},updateProfile:()=>{updates++;},renderGraphSummary:()=>{}
 });
 chainHandler({detail:{project_id:"abc",video:""}});
 assert.equal(updates,1,"Removing all analyses must update postprocess availability");
 
 console.log("PASS: primary analysis selection, completion, deletion and empty-state guards.");
+
+const freshCalls=[];
+context.previewCache.load=async(path,ttl,persist,fresh)=>{
+  freshCalls.push({path,fresh});
+  if(path.includes("/runs"))return {runs:[]};
+  throw Error("Temporary overview failure");
+};
+let saves=0,builds=0;
+context.chainSnapshot.save=()=>{saves++;};
+context.window.VolleyStudioChain.build=()=>{builds++;return chain([primaryA],{});};
+await assert.rejects(context.loadChain("","",false),/индекс|стадии|каталог/i);
+assert.equal(builds,0,"Incomplete source catalog must not fabricate an orphan analysis");
+assert.equal(saves,0,"Incomplete source catalog must not be cached");
+assert.ok(freshCalls.every(call=>call.fresh===true),"Catalog revalidation must bypass stale metadata cache");
+
+let release;
+context.window.VolleyballUi.ready=new Promise(resolve=>{release=resolve;});
+s.project="abc";s.analysis=primaryA;s.run=runA;
+analysis.value=primaryA;cpu.value=runA;
+let reads=0;
+context.chainSnapshot.read=()=>{reads++;return null;};
+context.previewCache.load=async path=>path.includes("/runs")?{runs:[]}:overview;
+context.window.VolleyStudioChain.build=()=>chain([], {});
+const stale=context.loadChain(primaryA,runA,false,true);
+assert.equal(s.analysis,"","Old analysis must be cleared before WASM readiness");
+assert.equal(s.run,"","Old CPU run must be cleared before WASM readiness");
+s.project="other";
+s.projectVideos=[];
+const current=context.loadChain("","",false,true);
+release();
+await Promise.all([stale,current]);
+assert.equal(reads,0,"Explicit project switching must not restore a persisted snapshot");
+assert.equal(s.project,"other");
+assert.equal(s.analysis,"");
+
+s.project="abc";s.projectVideos=["match.mp4"];
+s.pipelineBlocks=new Map();s.pipelineCompleted=new Map();
+context.request=async()=>({schema:"volley-studio-pipeline/1",project_id:"abc",id:"active",status:"running"});
+context.window.VolleyStudioChain.build=()=>chain([primaryA],{[primaryA]:[run(runA)]});
+context.chainSnapshot.read=()=>chain([primaryA],{[primaryA]:[run(runA)]});
+await context.loadChain(primaryA,runA,false);
+assert.equal(s.run,"","Running analysis must not restore a historical CPU snapshot");
+assert.equal(s.analysis,"","Running analysis must not restore a historical GPU snapshot");
+assert.equal(cpu.disabled,true);
+assert.equal(s.pipelineBlocks.get("abc"),"active");
+context.request=async()=>({schema:"volley-studio-pipeline/1",project_id:"abc",id:"active",status:"cancelled"});
+await context.loadChain(primaryA,runA,false);
+assert.equal(s.run,"","Cancelled analysis must not automatically resurrect previous results");
+assert.equal(s.pipelineBlocks.has("abc"),false);
+assert.equal(s.analysis,"","Cancelled analysis must keep the preview empty");
+assert.equal(analysis.disabled,false,"Historical analyses remain available for explicit selection");
+
+context.request=async()=>({schema:"volley-studio-pipeline/1",project_id:"abc",id:"new",status:"running"});
+await context.loadChain(primaryA,runA,false);
+context.request=async()=>({schema:"volley-studio-pipeline/1",project_id:"abc",id:"new",status:"complete",
+  video:"match.mp4",analysis_id:"b",postprocessing_id:runB});
+context.window.VolleyStudioChain.build=()=>chain([primaryA,primaryB],{[primaryA]:[run(runA)],[primaryB]:[run(runB)]});
+await context.loadChain(primaryA,runA,false);
+assert.equal(s.analysis,primaryB);
+assert.equal(s.run,runB,"Completion must select the actual new CPU run");
+
+context.request=async()=>({schema:"volley-studio-pipeline/1",project_id:"abc",id:"gpu",status:"running"});
+await context.loadChain(primaryB,runB,false);
+context.request=async()=>({schema:"volley-studio-pipeline/1",project_id:"abc",id:"gpu",status:"complete",
+  video:"match.mp4",analysis_id:"b",postprocessing_id:null});
+await context.loadChain(primaryB,runB,false);
+assert.equal(s.analysis,primaryB);
+assert.equal(s.run,"","GPU-only completion must not select a historical CPU run");
+await assert.rejects(context.loadChain(primaryA,"c".repeat(32),false,true,true),/Новая версия анализа/);
+assert.equal(s.run,"","Missing exact CPU result must not fall back to older results");
+
+let clears=0;
+const canvas={get width(){return 640;},set width(value){assert.equal(value,640);clears++;}};
+const overlayContext={overlay:{source:{},canvas,controllers:new Map(),fetching:new Set(),
+  cache:new Map(),rawFrames:new Map(),failed:new Map(),presentedTime:9},
+  overlayMessage(){},invalidateOverlayLabels(){},drawOverlay(){}};
+runInNewContext(slice("  const setOverlaySource=",'  window.addEventListener("volley:court-calibration-updated"')+
+  "\nthis.setOverlaySource=setOverlaySource;",overlayContext);
+overlayContext.setOverlaySource(null);
+assert.equal(clears,1,"A hidden canvas must clear even when it has zero client dimensions");
+assert.equal(overlayContext.overlay.source,null);
+console.log("PASS: active/failed/completed analysis preview isolation and hidden-canvas clearing.");

@@ -17,8 +17,7 @@ workspace `rust/Cargo.toml` (контракт: `AGENTS.md`).
 ## Полный локальный прогон (для изменений приложения перед коммитом/PR)
 
 Windows native, требуется Rust (stable, clippy, таргет
-`wasm32-unknown-unknown`), Node.js 22+ и git-lfs (модели `models/`, `ov/` и
-медиа `examples/` хранятся в LFS; после клона — `git lfs install && git lfs pull`):
+`wasm32-unknown-unknown`), Node.js 22+ и git-lfs (модели `models/`, `ov/` хранятся в LFS; после клона — `git lfs install && git lfs pull`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\check-all.ps1
@@ -66,7 +65,7 @@ done
 | `scripts/ci/test_rust_lifecycle.sh` (WSL) | свободный репозиторный lock: живой сервер на 8875 должен быть остановлен | изменения lifecycle/lock/shutdown |
 | `scripts/ci/test_rust_faults.sh`, `test_rust_shutdown_race.sh` (WSL) | изолированный /tmp, тестовые порты | изменения обработки ошибок/остановки |
 | `scripts/ci/test_rust_cuda_runtime.sh`, `smoke_rust_ort.sh` (WSL) | `libonnxruntime.so` + CUDA provider (`scripts/setup_rust_ort_cuda.sh`, `ORT_DYLIB_PATH`) | изменения GPU-инференса |
-| `scripts/ci/test_rust_real_media_84.mjs`, `test_rust_benchmark_84.mjs`, `benchmark_rust_parity_84.mjs`, `audit_python_baseline_84.mjs` | реальные видео, ffmpeg, GPU, замороженный Python-чекпойнт | изменения распознавания/качества; приёмка этапа 84/85 |
+| `scripts/ci/test_rust_real_media_84.mjs`, `test_rust_benchmark_84.mjs`, `benchmark_rust_parity_84.mjs`, `audit_python_baseline_84.mjs` | реальные видео, ffmpeg, GPU, замороженный Python-чекпойнт | исторические проверки паритета; для текущей архитектуры выбирать актуальные размеченные сцены |
 | `scripts/ci/test_rust_parity_84.mjs` | Node.js; синтетические временные фикстуры, без GPU и реального матча | математика и строгие контракты оценщика; не измерение точности |
 | `scripts/ci/test_rust_docker_smoke.sh` | Docker | изменения Dockerfile/упаковки |
 
@@ -92,9 +91,12 @@ done
 
 Каждый проверенный инкремент = коммит в `develop` + запись в
 `docs/RUST_MIGRATION.md` с фактическими командами и результатами
-PASS/FAIL/NOT TESTED. Исторический критерий production-переключения связан с
-приёмкой этапа 85 (`docs/RUST_ROADMAP.md`). Обычные review и merge — в
+PASS/FAIL/NOT TESTED. Приёмка миграции закрыта на этапе 85 решением владельца; исторический Python-паритет не блокирует изменения. Production и качество текущей архитектуры требуют независимых проверок. Обычные review и merge — в
 `develop`; `master` обновляется исключительно при выпуске проверенной версии.
 Автоматического merge gate нет.
 
 Документационные исправления уже опубликованной версии не меняют тег и бинарные артефакты; для них достаточно проверки ссылок, путей и `git diff --check`, если не затронуты исполняемые контракты.
+
+### Внешнее медиа для опциональных RF-DETR CUDA-тестов
+
+Укажите `VOLLEY_AB_MODEL_ROOT` (репозиторий с весами моделей) и `VOLLEY_AB_SOURCE` (внешний тестовый клип с видимыми людьми, не менее 11 кадров при 5 fps). Оба ignored-теста в `rust/volley-inference/src/person.rs` требуют эти пути. Бенчмарк `scripts/benchmark_pose_models.py` требует явного `--source <path>`. Исторические отчёты сохраняют исходные пути.

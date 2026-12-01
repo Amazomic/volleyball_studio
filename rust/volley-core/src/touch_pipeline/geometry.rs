@@ -1,5 +1,5 @@
 //! Independent geometric touch proposals: ball-trajectory breaks near an observed player.
-//! Unlike RAVEL Touch peaks, this path can recover contacts without neural Touch logits.
+//! Unlike confidence-only touch peaks, this path can recover contacts without neural Touch logits.
 //! It is deliberately conservative: a ball flight near a person alone is not a Touch.
 
 use super::{center, pixel_bbox, standing_height, TouchFrame};
@@ -13,16 +13,16 @@ pub(super) struct GeometryContact {
     pub motion: MotionEvidence,
     pub ball_x: f64,
     pub ball_y: f64,
+    pub ball_occluded_at_contact: bool,
 }
 
-/// Do not interpret a switch from RAVEL to VballNet (or back) as an impact.
+/// Do not interpret a switch to an unsupported ball source as an impact.
 pub(super) fn stable_ball_source(frames: &[TouchFrame], index: usize) -> bool {
     stable_ball_source_with_min_samples(frames, index, 3)
 }
 
-/// Pose-confirmed contacts can tolerate a few missing VballNet frames: two
-/// observations per side still give the motion fitter independent samples.
-/// Legacy geometry keeps the stricter three-per-side gate.
+/// Pose-confirmed contacts use two trajectory points per side;
+/// legacy geometry keeps the three-per-side gate.
 pub(super) fn stable_ball_source_with_min_samples(
     frames: &[TouchFrame],
     index: usize,
@@ -31,15 +31,18 @@ pub(super) fn stable_ball_source_with_min_samples(
     if index < 5 || index + 5 >= frames.len() || !(2..=3).contains(&min_samples) {
         return false;
     }
-    let source = match frames[index].selected_ball.as_ref() {
-        Some(ball) => ball.source_model.as_str(),
-        None => return false,
-    };
+    if !frames[index]
+        .selected_ball
+        .as_ref()
+        .is_some_and(|ball| ball.is_trajectory_point())
+    {
+        return false;
+    }
     let mut left = 0;
     let mut right = 0;
     for (relative, frame) in frames[index - 5..=index + 5].iter().enumerate() {
         if let Some(ball) = frame.selected_ball.as_ref() {
-            if ball.source_model != source {
+            if !ball.is_trajectory_point() {
                 return false;
             }
             if relative < 5 {
@@ -52,21 +55,25 @@ pub(super) fn stable_ball_source_with_min_samples(
     left >= min_samples && right >= min_samples
 }
 
-/// Pose-confirmed contact may span a short missing-ball island. Two actual
-/// observations on each side within nine frames remain mandatory.
+/// Pose-confirmed contact may span an actual missing-ball island. Two
+/// trajectory points on each side within nine frames remain mandatory.
 pub(super) fn stable_pose_ball_source(frames: &[TouchFrame], index: usize) -> bool {
     const WINDOW: usize = 9;
     if index < WINDOW || index + WINDOW >= frames.len() {
         return false;
     }
-    let Some(source) = frames[index].selected_ball.as_ref() else {
+    if !frames[index]
+        .selected_ball
+        .as_ref()
+        .is_some_and(|ball| ball.is_trajectory_point())
+    {
         return false;
     };
     let mut before = 0;
     let mut after = 0;
     for (relative, row) in frames[index - WINDOW..=index + WINDOW].iter().enumerate() {
         if let Some(ball) = &row.selected_ball {
-            if ball.source_model != source.source_model {
+            if !ball.is_trajectory_point() {
                 return false;
             }
             if relative < WINDOW {
@@ -113,7 +120,7 @@ fn single_frame_outlier(frames: &[TouchFrame], index: usize, width: f64, height:
 }
 
 /// The motion fitter sees up to five observations on either side of an impact.
-/// A single bad localization must not become a nearby RAVEL or geometric Touch.
+/// A single bad localization must not become a nearby false geometric Touch.
 pub(super) fn motion_window_has_outlier(
     frames: &[TouchFrame],
     index: usize,
@@ -177,7 +184,7 @@ fn touching_player(
         let reach_y = (reach_bottom - reach_top) * 0.5;
         let reach =
             ((ball_x - (x1 + x2) * 0.5) / reach_x).hypot((ball_y - reach_mid) / reach_y.max(1.0));
-        // A geometry-only proposal must be closer than the broader RAVEL gate.
+        // A geometry-only proposal must be closer than the broader distance gate.
         let reach_limit = (0.55 + max_reach_ratio * 0.65).clamp(0.58, 1.0);
         if reach > reach_limit {
             continue;
@@ -215,7 +222,7 @@ fn settled_ball_after(frames: &[TouchFrame], index: usize, width: f64, height: f
     let Some(origin) = frames.get(index).and_then(|row| row.selected_ball.as_ref()) else {
         return false;
     };
-    if origin.source_model != "vballnet" {
+    if !origin.is_trajectory_point() {
         return false;
     }
     let point = center(origin.bbox_xyxy_norm);
@@ -226,7 +233,7 @@ fn settled_ball_after(frames: &[TouchFrame], index: usize, width: f64, height: f
         let Some(ball) = row
             .selected_ball
             .as_ref()
-            .filter(|b| b.source_model == "vballnet")
+            .filter(|b| b.is_trajectory_point())
         else {
             continue;
         };
@@ -240,6 +247,15 @@ fn settled_ball_after(frames: &[TouchFrame], index: usize, width: f64, height: f
     }
     samples >= MIN_SETTLED_SAMPLES && far == 0
 }
+fn strong_forward_speed_impulse(motion: MotionEvidence) -> bool {
+    motion.angle < 25.0
+        && motion.speed_before >= 2.0
+        && motion.speed_after >= 18.0
+        && motion.speed_after >= 2.5 * motion.speed_before
+        && motion.speed_after - motion.speed_before >= 12.0
+        && motion.residual >= 12.0
+}
+
 /// Scan the bounded chunk. Unobserved ball/player frames never become proposals.
 pub(super) fn detect(
     frames: &[TouchFrame],
@@ -265,7 +281,7 @@ pub(super) fn detect(
         let Some(ball) = frame
             .selected_ball
             .as_ref()
-            .filter(|ball| ball.source_model == "vballnet")
+            .filter(|ball| ball.is_trajectory_point())
         else {
             continue;
         };
@@ -279,11 +295,12 @@ pub(super) fn detect(
         {
             continue;
         }
-        // A large speed change without a turn can be tracking noise or a
-        // freely flying ball passing a player. Geometry alone cannot certify
-        // an impact without an observed change in flight direction; the
-        // independent RTMPose/body-contact path may confirm real interceptions.
-        if speed < 2.0 || motion.residual < 8.0_f64.max(0.45 * speed) || motion.angle < 5.0 {
+        let acceleration_impulse = strong_forward_speed_impulse(motion);
+        if speed < 2.0
+            || motion.residual < 8.0_f64.max(0.45 * speed)
+            || (motion.angle < 5.0 && !acceleration_impulse)
+            || (acceleration_impulse && motion_window_has_outlier(frames, index, width, height))
+        {
             continue;
         }
         let box_ = ball.bbox_xyxy_norm;
@@ -319,6 +336,7 @@ pub(super) fn detect(
             motion,
             ball_x: x,
             ball_y: y,
+            ball_occluded_at_contact: false,
         });
     }
     result
@@ -339,7 +357,7 @@ pub(super) fn detect_observed_vertical_rebounds(
     }
     let observed = |index: usize| -> Option<[f64; 2]> {
         let ball = frames.get(index)?.selected_ball.as_ref()?;
-        if ball.source_model != "vballnet" || ball.score < 0.35 {
+        if !ball.passes_ball_score(0.35) {
             return None;
         }
         let p = center(ball.bbox_xyxy_norm);
@@ -428,6 +446,7 @@ pub(super) fn detect_observed_vertical_rebounds(
             },
             ball_x: b[0],
             ball_y: b[1],
+            ball_occluded_at_contact: false,
         });
     }
     proposals
@@ -456,7 +475,7 @@ fn witnessed_strike_before_gap(
         let Some(ball) = frames[anchor]
             .selected_ball
             .as_ref()
-            .filter(|ball| ball.source_model == "vballnet" && ball.score >= 0.35)
+            .filter(|ball| ball.passes_ball_score(0.35))
         else {
             continue;
         };
@@ -540,7 +559,7 @@ pub(super) fn detect_gap_rebounds(
     }
     let center_px = |i: usize| -> Option<[f64; 2]> {
         let ball = frames[i].selected_ball.as_ref()?;
-        if ball.source_model != "vballnet" {
+        if !ball.is_trajectory_point() {
             return None;
         }
         let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
@@ -621,14 +640,112 @@ pub(super) fn detect_gap_rebounds(
             }
             Some(velocity)
         };
-        let (Some(v_before), Some(v_after)) =
-            (fit_velocity(before, true), fit_velocity(after, false))
-        else {
+        let Some(v_after) = fit_velocity(after, false) else {
+            continue;
+        };
+        let v_before = fit_velocity(before, true).or_else(|| {
+            let previous = before.checked_sub(1)?;
+            if v_after[1] > -15.0 {
+                return None;
+            }
+            let velocity = fit_velocity(previous, true)?;
+            if velocity[1] < 18.0 {
+                return None;
+            }
+            let last = center_px(previous)?;
+            let deviation = (a[0] - last[0] - velocity[0]).hypot(a[1] - last[1] - velocity[1]);
+            (deviation <= (velocity[0].hypot(velocity[1]) * 1.15).max(16.0)).then_some(velocity)
+        });
+        let Some(v_before) = v_before else {
             continue;
         };
         let speed_before = v_before[0].hypot(v_before[1]);
         let speed_after = v_after[0].hypot(v_after[1]);
         let top_speed = speed_before.max(speed_after);
+        if speed_before < 3.0 && (14.0..=60.0).contains(&speed_after) {
+            let preceding: Vec<_> = (before.saturating_sub(6)..=before)
+                .filter_map(center_px)
+                .collect();
+            let outbound = (after..(after + 8).min(frames.len()))
+                .filter(|&i| center_px(i).is_some())
+                .count();
+            if preceding.len() >= 4
+                && outbound >= 4
+                && preceding
+                    .iter()
+                    .all(|point| (point[0] - a[0]).hypot(point[1] - a[1]) <= 14.0)
+            {
+                let delta = [b[0] - a[0], b[1] - a[1]];
+                let flight_time =
+                    (delta[0] * v_after[0] + delta[1] * v_after[1]) / speed_after.powi(2);
+                let projected = [
+                    b[0] - flight_time * v_after[0],
+                    b[1] - flight_time * v_after[1],
+                ];
+                let cross_track_error = (projected[0] - a[0]).hypot(projected[1] - a[1]);
+                if flight_time.is_finite()
+                    && flight_time >= 1.0
+                    && flight_time <= (after - before - 1) as f64
+                    && cross_track_error <= 16.0
+                {
+                    let impact = (after as f64 - flight_time).round() as usize;
+                    if impact > before && impact < after {
+                        let anchor_ball = frames[before].selected_ball.as_ref().unwrap();
+                        let [x1, y1, x2, y2] = anchor_ball.bbox_xyxy_norm;
+                        let radius = ((x2 - x1) * width + (y2 - y1) * height) * 0.25;
+                        if let Some((track_id, cost, player_score)) = touching_player(
+                            frames,
+                            impact,
+                            ReachEvidence {
+                                width,
+                                height,
+                                ball_x: a[0],
+                                ball_y: a[1],
+                                ball_radius: radius,
+                                max_reach_ratio,
+                                strong_reversal: false,
+                            },
+                        ) {
+                            let stable_player = frames[before]
+                                .players
+                                .iter()
+                                .any(|p| p.track_id == track_id)
+                                && frames[after].players.iter().any(|p| p.track_id == track_id)
+                                && frames[before..=after]
+                                    .iter()
+                                    .filter(|row| {
+                                        row.players.iter().any(|p| p.track_id == track_id)
+                                    })
+                                    .count()
+                                    >= 5;
+                            if stable_player {
+                                result.push(GeometryContact {
+                                    frame: impact,
+                                    track_id,
+                                    probability: (0.60
+                                        + 0.15 * speed_after / (speed_after + 12.0)
+                                        + 0.10 * player_score
+                                        + 0.10 * (1.0 - cost.min(1.0)))
+                                    .min(0.87),
+                                    motion: MotionEvidence {
+                                        motion_frame: impact as i64,
+                                        speed_before,
+                                        speed_after,
+                                        angle: 0.0,
+                                        residual: (v_after[0] - v_before[0])
+                                            .hypot(v_after[1] - v_before[1]),
+                                    },
+                                    ball_x: a[0],
+                                    ball_y: a[1],
+                                    ball_occluded_at_contact: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if speed_before < 3.0 || speed_after < 3.0 {
             continue;
         }
@@ -689,6 +806,55 @@ pub(super) fn detect_gap_rebounds(
             // athlete that disappears at impact AND reappears on the
             // outbound flight can support this weaker proposal.
             witnessed_strike_before_gap(frames, before, after, predicted, radius, width, height)
+        } else if after - before <= 10
+            && impact <= before + 2
+            && v_before[1] >= 18.0
+            && v_after[1] <= -15.0
+            && angle >= 130.0
+            && residual >= 35.0
+            && (b[0] - a[0]).abs() <= (radius * 10.0).max(85.0)
+        {
+            touching_player(
+                frames,
+                before,
+                ReachEvidence {
+                    width,
+                    height,
+                    ball_x: a[0],
+                    ball_y: a[1],
+                    ball_radius: radius,
+                    max_reach_ratio,
+                    strong_reversal: true,
+                },
+            )
+            .and_then(|(track_id, cost, score)| {
+                let player = frames[before]
+                    .players
+                    .iter()
+                    .find(|player| player.track_id == track_id)?;
+                let bbox = pixel_bbox(player.bbox_xyxy_norm, width, height);
+                let player_height = bbox[3] - bbox[1];
+                let observed_player_frames = frames[before.saturating_sub(2)..=after]
+                    .iter()
+                    .filter(|frame| {
+                        frame
+                            .players
+                            .iter()
+                            .any(|player| player.track_id == track_id)
+                    })
+                    .count();
+                if a[1] > bbox[1] + 0.45 * player_height
+                    || error > 0.90 * player_height.max(100.0)
+                    || observed_player_frames < 6
+                    || !frames[after]
+                        .players
+                        .iter()
+                        .any(|player| player.track_id == track_id)
+                {
+                    return None;
+                }
+                Some((before, track_id, cost, score))
+            })
         } else {
             None
         };
@@ -723,6 +889,7 @@ pub(super) fn detect_gap_rebounds(
             },
             ball_x: anchor_ball[0],
             ball_y: anchor_ball[1],
+            ball_occluded_at_contact: false,
         });
     }
     result
@@ -977,6 +1144,73 @@ mod gap_tests {
             hits.iter().any(|hit| (939..=944).contains(&hit.frame_index)
                 && hit.provisional_track_id == Some(12)),
             "real observed turn must create a player-linked proposal: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn near_straight_acceleration_at_21_7s_is_a_touch_only_near_player() {
+        let make_frames = |speed_out: f64| -> Vec<TouchFrame> {
+            (0..27u64)
+                .map(|i| {
+                    let y = if i <= 12 {
+                        490.0 + (12.0 - i as f64) * 4.0
+                    } else {
+                        490.0 - (i as f64 - 12.0) * speed_out
+                    };
+                    TouchFrame {
+                        frame_index: 639 + i,
+                        players: vec![TouchPlayer {
+                            track_id: 11,
+                            score: 0.90,
+                            touch_probability: None,
+                            bbox_xyxy_norm: [0.47, 0.48, 0.54, 0.76],
+                        }],
+                        selected_ball: Some(TouchBall {
+                            source_model: "vballnet".into(),
+                            score: 0.80,
+                            bbox_xyxy_norm: [
+                                (960.0 - 8.0) / 1920.0,
+                                (y - 8.0) / 1080.0,
+                                (960.0 + 8.0) / 1920.0,
+                                (y + 8.0) / 1080.0,
+                            ],
+                        }),
+                    }
+                })
+                .collect()
+        };
+        let accelerated = make_frames(28.0);
+        let events =
+            evaluate_block(&accelerated, 1920, 1080, 639, 666, TouchSettings::default()).unwrap();
+        assert!(
+            events.iter().any(|e| {
+                (649..=654).contains(&e.frame_index)
+                    && e.provisional_track_id == Some(11)
+                    && e.speed_after_px_frame > e.speed_before_px_frame * 2.5
+                    && e.direction_change_deg < 5.0
+            }),
+            "near-straight hand acceleration must be proposed: {events:?}"
+        );
+        let mut no_player = accelerated.clone();
+        for frame in &mut no_player {
+            frame.players.clear();
+        }
+        assert!(
+            evaluate_block(&no_player, 1920, 1080, 639, 666, TouchSettings::default())
+                .unwrap()
+                .is_empty()
+        );
+        let continuous = make_frames(4.0);
+        assert!(
+            evaluate_block(&continuous, 1920, 1080, 639, 666, TouchSettings::default())
+                .unwrap()
+                .is_empty()
+        );
+        let slowing = make_frames(0.8);
+        assert!(
+            evaluate_block(&slowing, 1920, 1080, 639, 666, TouchSettings::default())
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -1347,6 +1581,32 @@ mod gap_tests {
                 .as_ref()
                 .is_some_and(|b| b.source_model == "vballnet")
         }));
+        let mut interpolated = clean.clone();
+        for row in &mut interpolated {
+            if let Some(ball) = &mut row.selected_ball {
+                ball.source_model = super::super::INTERPOLATED_BALL_SOURCE.to_owned();
+            }
+        }
+        let from_canonical =
+            evaluate_block(&interpolated, 1280, 720, 380, 421, TouchSettings::default()).unwrap();
+        assert_eq!(
+            from_canonical
+                .iter()
+                .map(|event| (
+                    event.frame_index,
+                    event.motion_frame_index,
+                    event.provisional_track_id
+                ))
+                .collect::<Vec<_>>(),
+            events
+                .iter()
+                .map(|event| (
+                    event.frame_index,
+                    event.motion_frame_index,
+                    event.provisional_track_id
+                ))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// A landmark at frame 475 and another at 477..=484 must not erase
@@ -1430,7 +1690,7 @@ mod gap_tests {
     }
 
     #[test]
-    fn straight_flight_and_ravel_ball_are_not_gap_contacts() {
+    fn straight_flight_and_unsupported_ball_are_not_gap_contacts() {
         let frames = exclude_ball_teleports(&flight_at_13_seconds(false), 1280, 720);
         assert!(detect_gap_rebounds(&frames, 1280.0, 720.0, 0.70).is_empty());
         let mut frames = exclude_ball_teleports(&flight_at_13_seconds(true), 1280, 720);
@@ -1438,7 +1698,116 @@ mod gap_tests {
             .selected_ball
             .as_mut()
             .unwrap()
-            .source_model = "ravel".into();
+            .source_model = "unsupported".into();
         assert!(detect_gap_rebounds(&frames, 1280.0, 720.0, 0.70).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod stabilized_gap_rebound_tests {
+    use super::*;
+    use crate::touch_pipeline::{evaluate_block, TouchBall, TouchPlayer, TouchSettings};
+
+    fn interrupted_overhead_rebound(with_player: bool, reversal: bool) -> Vec<TouchFrame> {
+        (407..=440_u64)
+            .map(|frame_index| {
+                let y = if frame_index <= 418 {
+                    Some(500.0 + 26.0 * (frame_index as f64 - 418.0))
+                } else if frame_index == 419 {
+                    Some(500.0)
+                } else if frame_index < 428 {
+                    None
+                } else if reversal {
+                    Some(250.0 - 18.0 * (frame_index as f64 - 428.0))
+                } else {
+                    Some(250.0 + 18.0 * (frame_index as f64 - 428.0))
+                };
+                TouchFrame {
+                    frame_index,
+                    players: if with_player {
+                        vec![TouchPlayer {
+                            track_id: 6,
+                            score: 0.90,
+                            touch_probability: None,
+                            bbox_xyxy_norm: [
+                                630.0 / 1280.0,
+                                505.0 / 720.0,
+                                710.0 / 1280.0,
+                                700.0 / 720.0,
+                            ],
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    selected_ball: y.map(|y| TouchBall {
+                        source_model: "vballnet".into(),
+                        score: 0.7,
+                        bbox_xyxy_norm: [
+                            (650.0 - 7.0) / 1280.0,
+                            (y - 7.0) / 720.0,
+                            (650.0 + 7.0) / 1280.0,
+                            (y + 7.0) / 720.0,
+                        ],
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn overhead_rebound_survives_ball_stabilizer_gap_near_14_seconds() {
+        let frames = interrupted_overhead_rebound(true, true);
+        let witness = touching_player(
+            &frames,
+            12,
+            ReachEvidence {
+                width: 1280.0,
+                height: 720.0,
+                ball_x: 650.0,
+                ball_y: 500.0,
+                ball_radius: 7.0,
+                max_reach_ratio: 0.75,
+                strong_reversal: true,
+            },
+        );
+        assert!(
+            witness.is_some(),
+            "Expected observed body near the rebound: {witness:?}"
+        );
+        let contacts = detect_gap_rebounds(&frames, 1280.0, 720.0, 0.75);
+        assert_eq!(
+            contacts.len(),
+            1,
+            "Gap must retain the physical rebound: {contacts:?}"
+        );
+        assert_eq!(contacts[0].frame, 12);
+        assert_eq!(contacts[0].motion.motion_frame, 13);
+        assert_eq!(contacts[0].track_id, 6);
+        assert!(
+            evaluate_block(&frames, 1280, 720, 407, 441, TouchSettings::default())
+                .unwrap()
+                .iter()
+                .any(|contact| contact.frame_index == 419 && contact.motion_frame_index == 420)
+        );
+        assert!(detect_gap_rebounds(
+            &interrupted_overhead_rebound(false, true),
+            1280.0,
+            720.0,
+            0.75
+        )
+        .is_empty());
+        assert!(detect_gap_rebounds(
+            &interrupted_overhead_rebound(true, false),
+            1280.0,
+            720.0,
+            0.75
+        )
+        .is_empty());
+        let mut foot_level = interrupted_overhead_rebound(true, true);
+        for frame in &mut foot_level {
+            frame.players[0].bbox_xyxy_norm =
+                [630.0 / 1280.0, 290.0 / 720.0, 710.0 / 1280.0, 600.0 / 720.0];
+        }
+        assert!(detect_gap_rebounds(&foot_level, 1280.0, 720.0, 0.75).is_empty());
     }
 }

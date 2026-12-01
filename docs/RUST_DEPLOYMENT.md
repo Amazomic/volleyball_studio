@@ -1,6 +1,10 @@
-# Volleyball Studio — deployment (Rust beta and source builds)
+# Volleyball Studio — действующее развёртывание из исходников
 
-**Current release:** [v0.1.0-beta.1](releases/v0.1.0-beta.1.md) on `master`, built from Rust source commit `437b446` (release-doc commit `ddb2a82`). **Pre-release, not production-ready**: `GET /internal/rewrite-status` reports `production_ready=false`. Ongoing development stays in `develop`; the published release tag is immutable.
+**Актуальная ветка — `develop`.** Для HOME-PC используется нативный Windows Rust, отдельный чистый deployment-клон и единая очередь `scripts/deploy-volley-queue.ps1`. Начинайте с разделов Windows ниже. Linux/Docker — отдельные способы развёртывания, а не запасной путь запуска HOME-PC. Модели и GPU-зависимости предоставляются отдельно. Историческая бета не отражает текущий код и не является критериями готовности.
+
+## Исторический релиз (не текущая инструкция)
+
+Бета [v0.1.0-beta.1](releases/v0.1.0-beta.1.md) опубликована на `master` из Rust-коммита `437b446`. Её архивы неизменяемы; сведения ниже относятся только к этой версии. Текущая готовность проверяется отдельно.
 
 ## Installed beta archives (no compiler required)
 
@@ -12,60 +16,85 @@ Download both formats from [GitHub Releases](https://github.com/Amazomic/volleyb
 - **External inference requirements:** supply compatible models and native runtimes separately; the UI starting successfully is **not** proof of successful GPU inference. An extracted beta archive is a standalone application root, not the full source repository/model distribution. For model-based work, provision the expected model locations and dependencies in the selected runtime environment. Do not open the only copy of production projects or overwrite existing results.
 - **Verified scope:** the published Windows/Linux archives were extracted and their servers started on isolated loopback ports, with `/studio` and embedded WASM returning HTTP 200. The full Rust/Node local gate passed, but real-match accuracy, complete GPU inference and MP4 export were **NOT TESTED** as release acceptance. `production_ready=false` remains correct.
 
-## Build from source on Windows / WSL (developer workflow)
+## Обязательная доставка агентских задач
 
-The following `start-volley-ui.cmd` commands apply to a **repository checkout**, not a downloaded beta ZIP. The source launcher compiles as needed and uses the isolated WSL sandbox; its defaults differ from the prebuilt Windows launcher.
+Каждая задача проходит [контракт веток и развёртывания](AGENT_DELIVERY_POLICY.md): отдельные локальные task-ветка и worktree → проверки → последовательная интеграция с актуальным `develop` → push только `origin/develop` → сборка на точном опубликованном SHA → проверенный безопасный restart → HTTP 200, корректный PID и совпадение SHA на странице. Даже изменения только документации не считаются «Выполнено» до подтверждения живой сборки на новом коммите.
+
+`master` не изменять без прямого указания пользователя. Если активен другой агент, не использовать его дерево. Если `/internal/rewrite-status` сообщает активные задания, запуск небезопасен или скомпилированный SHA отличается — не прерывать Studio и сообщить «Не завершено» вместо заявления о готовом результате. Только после успешной проверки дать ссылку [на локальную Studio](http://127.0.0.1:8875/studio), указав commit SHA. Ссылка предназначена для компьютера с запущенной Studio.
+
+## Build from source on Windows (developer workflow)
+### Очередь финальной сборки Studio
+
+После каждого push в `origin/develop` **вместо самостоятельного перезапуска** используйте одну команду (из любого отдельного task-worktree):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-volley-queue.ps1 -DeploymentRoot 'C:/Users/amazomic/AppData/Local/SentinelX/workspace/volley-native-deploy'
+```
+
+`DeploymentRoot` — путь к выделенному чистому клону с веткой `develop`; его можно сохранить в `VOLLEY_STUDIO_DEPLOY_ROOT`. Одновременные вызовы сериализуются через OS mutex, берут только свежий `origin/develop` и пропускают сборку, если точный SHA уже обслуживается. Скрипт сначала собирает `/build`, затем при отсутствии активных задач использует штатные `/stop` и `/daemon` и сверяет SHA на `/studio`. При ошибке не останавливает неизвестные процессы. Прямой `/restart` остаётся аварийной ручной командой, не механизмом штатного завершения задач.
+
+The following `start-volley-ui.cmd` commands apply to a **repository checkout**, not a downloaded beta ZIP. Starting, detaching or restarting the source Studio is allowed only from an independent clean Git clone with checked-out `develop` at the exact `origin/develop` SHA. The Rust native entrypoint also enforces develop, origin/develop and clean tracked content plus staged changes for source checkouts, with platform-native Git validation, preventing direct-binary bypass. Standalone release archives without Git metadata remain supported. Feature branches, `master`, detached HEAD and outdated develop are rejected before a build or shutdown; `status`, `stop`, `doctor` and `check` remain available for diagnosis and safe recovery. A separate clone avoids disturbing an existing dirty `develop` worktree. The source launcher builds and runs a native Windows executable using an isolated Windows data root; data from the old WSL sandbox must be migrated and verified separately.
 
 The Rust launcher never starts/stops Python or changes original videos,
 historical results, or the global player cache.
 
-## Windows and WSL — one working instance
+## Native Windows source launch — one working Studio
 
-Prerequisites: Ubuntu-25.04 in WSL, Rust offline toolchain, FFmpeg and
-FFprobe, Node.js only for CI, local NVIDIA GPU and explicitly provisioned
-Linux ONNX Runtime for CUDA inference.
+Prerequisites: Windows 11, native Rust `x86_64-pc-windows-msvc` (including
+`wasm32-unknown-unknown` for the web UI), Visual Studio MSVC, Git Bash for
+Linux-script syntax checks, FFmpeg/FFprobe on `PATH`, ONNX Runtime
+`onnxruntime.dll` and `onnxruntime_providers_cuda.dll` with matching NVIDIA
+CUDA/cuDNN DLLs for actual GPU inference. The loader requires ONNX Runtime
+API 22 or newer. Provide an absolute path via `-OrtLibrary` or
+`ORT_DYLIB_PATH`, or place the GPU runtime and its dependencies in
+`.studio-runtime/ort/` in the clean deployment clone. The launcher adds
+that library directory to the Studio process's DLL search path. The Windows
+system copy of ONNX Runtime may expose an older API. Models must be populated
+in the clean deployment clone.
 
-Use from the checkout root:
-
-~~~bat
-start-volley-ui.cmd
-start-volley-ui.cmd /status
-start-volley-ui.cmd /stop
-start-volley-ui.cmd /restart
-start-volley-ui.cmd /doctor
-start-volley-ui.cmd /check
-~~~
-
-The source-built app stays in the foreground at http://127.0.0.1:8875/studio. The legacy /studio/rust path redirects here.
-Legacy Python port 8765 is never automatically touched or killed.
-A second launch reuses the running Rust process, and an exclusive file
-lock based on the **canonical repository root** prevents a second
-instance on another port or with a different Rust data directory.
-
-PowerShell supports optional settings and the same safe actions:
+The Windows source launcher no longer invokes `wsl.exe` or a Linux ELF.
+Invoke it only from a clean, separate `develop` checkout with HEAD equal to
+`origin/develop`. The queue remains the sole final deployment mechanism.
 
 ~~~powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-volley-rust-dev.ps1 -Action Start
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-volley-rust-dev.ps1 -Action Status
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-volley-rust-dev.ps1 -Action Restart
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-volley-rust-dev.ps1 -Action Doctor
+.\start-volley-ui.cmd /doctor
+.\start-volley-ui.cmd /status
+.\start-volley-ui.cmd /build
+.\start-volley-ui.cmd /daemon
+.\start-volley-ui.cmd /stop
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-volley-rust-dev.ps1 -Action Status -Bind 127.0.0.1:8876
 ~~~
 
-Optional parameters: -Bind 127.0.0.1:8875, -Distro Ubuntu-25.04,
--DataRoot /absolute/wsl/path, -ReadOnly, -OrtLibrary /absolute/wsl/path/
-libonnxruntime.so and -OpenvinoLibrary /absolute/wsl/path/libopenvino_c.so.
-Writable Rust data defaults to $HOME/.cache/volley-rust-sandbox outside
-the repository. Original models, videos, Python runs and source code
-are not modified.
+`/build` builds WASM and native Windows `volley-app.exe` and copies the
+binary to a SHA-named file in `.studio-runtime/bin/`; this avoids
+Windows locking the running executable while a newer commit builds.
+`/daemon` launches the staged binary and records its PID, executable
+path, port, SHA and a private shutdown token. `/stop` validates
+HTTP identity, Win32 executable and the absence of active jobs/streams,
+then sends an authenticated local request; no forced process termination.
+An unknown port owner, including the previous WSL instance, blocks the switch.
 
-Before sending SIGTERM, the WSL controller verifies the returned PID,
-the expected Rust executable path and checkout working directory using
-/proc, and GET /internal/rewrite-status must report shutdown_safe=true
-and active_jobs=[]. GPU inference, FFmpeg montage, CPU processing, video
-preparation, and Quick Reel jobs block restart. SIGINT and SIGTERM both
-use native Tokio graceful shutdown; no force kill, Python process kill,
-or generic port-based termination is present. Full shutdown race fault
-injection is deferred to stage83.
+The Windows deployment queue verifies the previous executable and its data
+directory before stopping a running Studio. If the candidate fails to start
+or fails its live SHA check, the queue attempts to restart the verified
+previous executable with its embedded UI and prior data directory. The
+deployment request still reports failure. For a running writable Studio
+whose legacy owner record lacks the data directory, pass the verified
+existing directory as the queue's `-RuntimeDataRoot`. The queue leaves the
+running process untouched if it cannot verify a rollback target.
+
+Writable data defaults to `%LOCALAPPDATA%/VolleyballStudio/data` or
+`VOLLEY_STUDIO_DATA_ROOT`. `-DataRoot C:/absolute/path` selects a
+separate Windows data directory. Use `-ReadOnly` for disposable
+smoke tests only. Existing WSL data under
+`/home/amazomic/.cache/volley-rust-sandbox` does **not** migrate
+automatically. Preserve it until uploads, project revisions, media paths,
+models, GPU runtime and saved evidence are validated on Windows. Do not
+replace the running WSL server because a Windows executable serves a blank
+UI. A test on `8876` is not a completed cutover to `8875`.
+
+Historical Linux/WSL and Docker launch scripts remain for Linux releases
+and isolated Docker checks; HOME-PC Studio must use Windows-native launch.
 
 ## Native offline Linux source build
 
@@ -157,8 +186,7 @@ node scripts/ci/test_rust_packaging.mjs
 
 Actual CUDA completed inference requires provisioning native ONNX
 Runtime and passing the optional real-model smoke. Full match GPU,
-memory, cancellation, security and Python-vs-Rust parity remain stage
-83/84 acceptance; stage85 decides on production or rollback.
+memory, cancellation and security remain independent quality checks. Historical stage 85 was closed by owner decision on 2026-11-27 for the changed Rust architecture; this does not certify production readiness.
 
 **Linux ABI gate:** the WSL Ubuntu-25.04 offline prebuilt ELF requires
  GLIBC_2.39. Debian Bookworm (glibc 2.36) is not suitable for that
@@ -182,9 +210,11 @@ The test only starts its own disposable non-root container with
 ## Historical stage83 security and fault-injection acceptance
 
 An Axum lifecycle barrier closes the status-to-SIGTERM race: after
- confirming zero in-flight requests and active native tasks, incoming
- requests are denied. SIGTERM during HTTP/GPU/CPU/FFmpeg work is
- refused and audited, never force-killed. The global request gate
+ confirming zero in-flight handlers, unfinished response bodies and active
+ native tasks, incoming requests are denied. The guard owns the response
+ body rather than only the handler future; incomplete streaming downloads
+ and Range responses cannot cause a false-safe shutdown. SIGTERM during
+ HTTP/GPU/CPU/FFmpeg work is refused, never force-killed. The global request gate
  rejects foreign Host, Origin and Sec-Fetch-Site headers on all routes.
 
 Prepared MP4 cache reuse now requires a SHA-256 and byte-size manifest
@@ -277,7 +307,7 @@ in the setup script. Windows NVIDIA driver 616.92; GPU detected in WSL:
 GeForce RTX 5070 Ti Laptop, 12227 MiB.
 
 Actual diagnostics: ldd CUDA provider resolved all shared objects;
-Rust GPU model test passed for VballNetV4c and RAVEL-013 using
+Rust GPU model test passed for VBallNet V4c and the former player detector using
 CUDAExecutionProvider (not Python/CPU fallback). The actual running
 Rust web server at 127.0.0.1:8875 opened both CUDA ONNX model
 sessions through POST /api/inference/native/preflight with
@@ -287,7 +317,6 @@ results -> fusion -> provisional CPU tracking -> Touch candidates ->
 rally proposals. It is synthetic functional validation, NOT human
 ground truth or measured real-match parity.
 
-The original stage84 NO-GO verdict remains valid until independent
-same-source Python/Rust match quality and Docker acceptance are done.
+The original stage84 NO-GO verdict remains a historical result, not a migration blocker after the 2026-11-27 owner decision. Current match quality and Docker acceptance require independent evidence.
 This hotfix fixes runtime availability, not every possible reel
 selection or lack of qualifying game rallies.

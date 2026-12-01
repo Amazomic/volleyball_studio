@@ -15,7 +15,7 @@ const slice=(begin,end)=>{
 };
 const values={
   "studio-gpu-stride":9,"studio-gpu-memory":0,"studio-gpu-threads":0,
-  "studio-gpu-person-stride":10,
+  "studio-gpu-person-stride":10,"studio-gpu-touch-pose-stride":1,"studio-gpu-background-pose-stride":10,
 };
 const boxes={
   "studio-gpu-pose-enabled":{value:"1"},
@@ -41,10 +41,12 @@ assert.equal(api.gpuProfile().pose_stride,10);
 assert.ok(html.indexOf('id="studio-gpu-interpolate-players"')>html.indexOf('id="studio-post-heading"'));
 boxes["studio-gpu-interpolate-players"].checked=false;
 api.saveAnalysisSettings();
+assert.ok(!html.includes('id="studio-gpu-parallel-rally-poses"'));
 assert.equal(state.saved.fields["studio-gpu-interpolate-players"][1],"0");
 assert.ok(!("studio-gpu-interpolate-pose" in state.saved.fields));
 boxes["studio-gpu-interpolate-players"].checked=true;
 api.restoreAnalysisSettings("abc123def456");
+assert.equal(api.gpuProfile().parallel_rally_poses,true);
 assert.equal(api.postProfile().interpolate_players,false);
 assert.equal(api.postProfile().interpolate_pose,true);
 state.saved={video:"clip.mp4",fields:{"studio-gpu-threads":["8","12"]}};

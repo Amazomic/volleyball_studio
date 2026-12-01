@@ -1,16 +1,46 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {previewWasmWindow} from "./helpers/preview_wasm.mjs";
 import {runInNewContext} from "node:vm";
 
 const js=readFileSync(new URL("../../rust/volley-app/static/studio.js",import.meta.url),"utf8");
 const html=readFileSync(new URL("../../rust/volley-app/static/studio.html",import.meta.url),"utf8");
+const css=readFileSync(new URL("../../rust/volley-app/static/studio.css",import.meta.url),"utf8");
+assert.doesNotMatch(html,/id="studio-overlay-stabilizer"/);
+assert.match(html,/id="studio-debug-stabilizer-compare"[^>]*aria-pressed="false"[^>]*>Оба<\/button>/);
+for(const id of ["studio-ball-stabilizer-controls","studio-debug-stabilizer-gap",
+  "studio-debug-stabilizer-step","studio-debug-stabilizer-stats"]){
+  assert.ok(!html.includes('id="'+id+'"'),
+    "Both must not render any Ball Stabilizer settings panel: "+id);
+}
+assert.ok(!js.includes("stabilizer_gap:Number("));
+assert.ok(!js.includes("stabilizer_max_step:Number("));
+assert.match(js,/stabilizer:true/,"Both must request filtering from the Rust algorithm without custom settings");
+assert.ok(!css.includes("#studio-ball-stabilizer-controls"),
+  "Both must have no dedicated settings layout");
+const trajectoryModes=html.match(/<div id="studio-debug-trajectory-switch"[\s\S]*?<\/div>/)?.[0]||"";
+assert.deepEqual([...trajectoryModes.matchAll(/<button[^>]*id="([^"]+)"[^>]*>([^<]+)<\/button>/g)]
+  .map(match=>[match[1],match[2]]),[
+    ["studio-debug-trajectory-before","Сырые"],
+    ["studio-debug-trajectory-after","После Ball Stabilizer"],
+    ["studio-debug-stabilizer-compare","Оба"]
+  ],"The Debug trajectory control has exactly three exclusive display modes");
+assert.match(trajectoryModes,/id="studio-debug-trajectory-legend"[^>]*hidden/);
+assert.match(css,/\.trajectory-raw\{background:#47e2ff\}/);
+assert.match(css,/\.trajectory-stabilized\{background:#f1bd51\}/);
+assert.match(css,/#studio-preview-view:not\(\.training-workspace\) #studio-debug-stabilizer-compare\{display:none\}/);
+assert.match(js,/\["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23"\]\.includes\(stats\?\.version\)/,
+  "Debug comparison must read historical V3/V4/V5 results alongside V6/V7/V8/V9/V10");
 assert.match(html,/id="studio-overlay-processed"[^>]*role="tab"/);
 assert.match(html,/id="studio-overlay-raw"[^>]*role="tab"/);
 assert.match(html,/id="studio-raw-people-visible"/);
-const start=js.indexOf("  const rawFusion=()=>");
+const start=js.indexOf("  const selectedFusion=video=>");
 const end=js.indexOf("  const setOverlaySource=",start);
 assert.ok(start>=0&&end>start,"Preview overlay window helpers must exist");
-const script=js.slice(start,end)+
+const colorStart=js.indexOf("  const playerTeamColor=");
+const colorEnd=js.indexOf(";",colorStart)+1;
+assert.ok(colorStart>=0&&colorEnd>colorStart);
+const script=js.slice(colorStart,colorEnd)+js.slice(start,end)+
   "\nthis.drawOverlay=drawOverlay;this.overlayWindowStart=overlayWindowStart;this.prefetchOverlayAtFrame=prefetchOverlayAtFrame;";
 
 const oldRecord={
@@ -34,7 +64,7 @@ const ctx={
   measureText(){return {width:20};},
   fillRect(){},fillText(value,x,y){renderedLabels.push(value);labelPositions.push({value,x,y});}
 };
-const s={project:"p",analysis:"a",chain:{choices:[{value:"a",kind:"fusion",id:"f"}]},run:"r",video:"v",videoKey:"p:v"};
+const s={project:"p",analysis:"a",chain:{choices:[{value:"a",kind:"fusion",video:"v",id:"f"}]},run:"r",video:"v",videoKey:"p:v"};
 const ui={video:{currentTime:90/30,src:"/api/video-media"}};
 const overlayLabels={key:"",names:new Map(),loaded:false};
 const overlay={
@@ -43,7 +73,7 @@ const overlay={
   fetching:new Set(),failed:new Map()
 };
 const timeline={data:{project_id:"p",rally_run_id:"r",video:"v",total_frames:300}};
-const scope={s,ui,overlay,overlayLabels,timeline,setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout(){},
+const scope={s,ui,window:previewWasmWindow(),overlay,overlayLabels,timeline,setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout(){},
   playerLabelKey:(project,run,video,sha)=>[project,run,video,sha].join(":"),
   requestOverlayLabels:()=>{},
   overlayContext:()=>({ctx,x:0,y:0,width:100,height:100}),
@@ -79,7 +109,7 @@ assert.equal(outlines,2,"No stale boxes outside source window");
 assert.equal(calls.filter(s=>s.includes("start_frame=120")).length,1);
 // GPU overlays must remain useful without a CPU run or saved Touchs.
 overlay.raw=true;s.run="";
-overlay.rawBall={value:"70"};overlay.rawRavelBall={value:"55"};
+overlay.rawBall={value:"70"};
 overlay.rawVballVisible={checked:true};overlay.rawPeopleVisible={checked:true};
 overlay.rawPlayer={value:"60"};overlay.rawBall={value:"0"};
 overlay.rawPoseVisible={checked:false};overlay.rawPose={value:"35"};
@@ -87,7 +117,7 @@ overlay.flags.touches=true;
 overlay.cache.set("p:gpu:f:v:0",{
   start_frame:0,end_frame:180,frames:[{frame:45,raw:{
     balls:[{source:"vballnet",point:[0.2,0.2],score:0.8},
-      {source:"ravel",point:[0.3,0.3],score:0.7}],
+      {source:"unsupported",point:[0.3,0.3],score:0.7}],
     players:[{box:[0.1,0.2,0.3,0.8],score:0.9,touch_probability:0.9}],poses:[]
   }}]
 });
@@ -96,8 +126,8 @@ scope.drawOverlay();
 assert.deepEqual(ballColors,["#47e2ff"],"Only VBallNet supplies the ball");
 assert.equal(outlines,3,"Raw player boxes are independent of a CPU replay");
 assert.equal(actionColors.length,0,"Raw contact probabilities cannot draw CPU Touchs");
-assert.ok(!renderedLabels.some(label=>String(label).includes("RAVEL p(contact)")),
-  "RAVEL probabilities are not displayed in the new player overlay");
+assert.ok(!renderedLabels.some(label=>String(label).includes("legacy p(contact)")),
+  "legacy probabilities are not displayed in the new player overlay");
 ballColors.length=0;overlay.rawPeopleVisible.checked=false;
 scope.drawOverlay();
 assert.deepEqual(ballColors,["#47e2ff"],"People overlays can be hidden independently");
@@ -123,6 +153,32 @@ scope.drawOverlay();
 assert.equal(poseFills.length,17);
 assert.ok(poseFills.every(value=>value===1));
 overlay.rawPoseVisible.checked=false;
+const comparisonRecord={
+  width:100,height:100,start_frame:0,end_frame:180,
+  frames:[
+    {frame:44,raw:{balls:[{source:"vballnet",point:[0.2,0.25],score:0.2}]},
+      stabilized_ball:[0.3,0.3],ball_interpolated:false,ball_rejected:false},
+    {frame:45,raw:{balls:[{source:"vballnet",point:[0.92,0.86],score:0.2}]},
+      stabilized_ball:[0.32,0.35],ball_interpolated:true,ball_rejected:false}
+  ]
+};
+overlay.cache.set("p:gpu-stabilizer:f:v:0",comparisonRecord);
+overlay.stabilizerView=true;
+overlay.rawBallTrail={checked:false};
+overlay.rawBall.value="99";
+overlay.rawVballVisible.checked=false;
+overlay.rawPoseVisible.checked=true;
+ui.video.currentTime=45/30;
+actionColors.length=0;ballColors.length=0;poseFills.length=0;
+scope.drawOverlay();
+assert.equal(actionColors.filter(color=>color==="#47e2ff").length,0,
+  "Both must not connect raw VBallNet detections, even across consecutive frames or a teleport");
+assert.equal(ballColors.filter(color=>color==="#47e2ff").length,2,
+  "Both displays exactly the two measured VBallNet observations as cyan dots");
+assert.ok(actionColors.includes("#f1bd51"),"Both draws the gold stabilized trajectory in the same frame");
+assert.ok(ballColors.includes("#47e2ff"),"Both displays unfiltered raw detections below the raw confidence slider");
+assert.deepEqual(poseFills,[],"Both compares ball trajectories without unrelated RTMPose skeletons");
+overlay.stabilizerView=false;overlay.rawPoseVisible.checked=false;
 actionColors.length=0;
 overlay.raw=false;s.run="r";
 timeline.data.schema="volley-native-rally-timeline/1";
@@ -132,14 +188,14 @@ timeline.data.touch_annotations=[
   {frame_index:45,kind:"block",ball_position_px:[30,30],contact_verified:true},
   {frame_index:45,kind:null,ball_position_px:[40,40],contact_verified:true}
 ];
-overlay.actionFlags={attack:true,block:true};
+overlay.actionFlags={attack:true,block:true,unknown_touch:true};
 oldRecord.width=100;oldRecord.height=100;
 oldRecord.replay_sha256=timeline.data.source_replay_sha256;
 actionColors.length=0;
 scope.drawOverlay();
 assert.deepEqual(actionColors,["#ff6b6b","#c38cff","#c6bf96"],
   "Processed mode alone shows classified CPU Touchs");
-overlay.flags.players=false;overlay.actionFlags={attack:false,block:true};
+overlay.flags.players=false;overlay.actionFlags={attack:false,block:true,unknown_touch:true};
 oldRecord.width=100;oldRecord.height=100;
 oldRecord.replay_sha256=timeline.data.source_replay_sha256;
 overlay.source.events=[
@@ -151,7 +207,12 @@ actionColors.length=0;
 renderedLabels.length=0;
 scope.drawOverlay();
 assert.deepEqual(actionColors,["#c38cff","#c6bf96"],
-  "Processed mode hides disabled attack but renders CPU block and unclassified touch");
+  "A subset preserves explicitly enabled unknown touches");
+overlay.actionFlags.unknown_touch=false;
+actionColors.length=0;scope.drawOverlay();
+assert.deepEqual(actionColors,["#c38cff"],
+  "Unknown touches disappear only when their own filter is disabled");
+overlay.actionFlags.unknown_touch=true;
 assert.ok(renderedLabels.some(label=>label.startsWith("≈ Блок · ")),"Block must be labeled as such with its provisional ID");
 assert.ok(!renderedLabels.includes("Касание?"),"Legacy card touch labels are forbidden");
 timeline.data.touch_annotations=[];
@@ -161,40 +222,103 @@ assert.equal(actionColors.length,0,
   "Legacy card motion_events alone cannot create a Touch annotation");
 const initStart=js.indexOf("  if(overlay.mode){");
 const initEnd=js.indexOf("  const startOverlayFrameLoop=",initStart);
-let changed,redraws=0;
+let changed,redraws=0,timelineRedraws=0,cardRedraws=0;
 const checkbox={dataset:{overlayAction:"attack"},checked:false,addEventListener:(name,fn)=>{if(name==="change")changed=fn;}};
 const input={addEventListener(){}};
 const controls={querySelectorAll:()=>[checkbox],classList:{toggle(){},remove(){},add(){}}};
+const rawClasses=new Set(["hidden"]);
+const rawControls={classList:{
+  toggle(name,force){if(force===false)rawClasses.delete(name);else if(force===true)rawClasses.add(name);else if(rawClasses.has(name))rawClasses.delete(name);else rawClasses.add(name);},
+  add(name){rawClasses.add(name);},remove(name){rawClasses.delete(name);}
+}};
 const tab=()=>({attributes:{},closest:()=>controls,addEventListener(name,fn){this[name]=fn;},setAttribute(name,value){this.attributes[name]=value;}});
-const initOverlay={mode:tab(),rawMode:tab(),rawControls:controls,actionControls:controls,canvas:{closest:()=>controls},
+const trainingMode={active:false,panel:{classList:{add(){}}}};
+const initOverlay={mode:tab(),rawMode:tab(),stabilizerMode:tab(),
+  debugTrajectorySwitch:controls,debugTrajectoryLegend:controls,debugBefore:tab(),debugAfter:tab(),
+  rawControls,actionControls:controls,canvas:{closest:()=>controls},
   rawBall:input,rawVballVisible:input,rawPeopleVisible:input,
-  rawPlayer:input,rawPose:input,rawPoseVisible:input,actionFlags:{attack:true}};
+  rawPlayer:input,rawPose:input,rawPoseVisible:input,
+  flags:{touches:true},actionFlags:{attack:true,unknown_touch:true}};
 runInNewContext(js.slice(initStart,initEnd),{
-  overlay:initOverlay,$:()=>({}),window:{addEventListener(){}},
-  training:{active:false,panel:{classList:{add(){}}}},comparison:{epoch:0},
+  overlay:initOverlay,$:()=>({classList:{remove(){}},disabled:false,addEventListener(){},value:"0.55"}),window:{addEventListener(){}},
+  training:trainingMode,reference:{active:false,epoch:0,entries:[],picker:{classList:{add(){}}},analysis:{setAttribute(){}},toggle:{setAttribute(){}}},comparison:{epoch:0},
   annotation:{lane:{querySelectorAll:()=>[]}},hideAnnotationContext(){},trainingEditorReset(){},
-  updateRawDetectorLabel(){},placeTrainingTimeline(){},
-  drawOverlay:()=>{redraws++;},drawTimeline:()=>{},
-  setOverlaySource:()=>{},rawFusion:()=>({id:"f"}),s:{run:"",video:""},
+  updateRawDetectorLabel(){},updateReferenceModeUi(){},placeTrainingTimeline(){},
+  drawOverlay:()=>{redraws++;},drawTimeline:()=>{timelineRedraws++;},
+  refreshRallyCardTouchTicks:()=>{cardRedraws++;},updateOverlayToggles:()=>{},
+  setOverlaySource:()=>{},rawFusion:()=>({id:"f"}),s:{run:"",video:"",current:""},
+  cards:()=>{},
   timeline:{status:{textContent:""},data:null},
   ensurePreviewVideo:()=>{},prefetchOverlayAtFrame:()=>{},overlayMessage:()=>{}
 });
 changed();
 assert.equal(initOverlay.actionFlags.attack,false,"Checkbox disables the matching action");
 assert.equal(redraws,1,"Changing the checkbox redraws the player");
+assert.equal(timelineRedraws,1,"Changing the checkbox redraws timeline markers");
+assert.equal(cardRedraws,1,"Changing the checkbox redraws rally card markers");
 initOverlay.rawMode.click();
 assert.equal(initOverlay.raw,true);
 assert.equal(initOverlay.rawMode.attributes["aria-selected"],"true");
 initOverlay.mode.click();
 assert.equal(initOverlay.raw,false);
 assert.equal(initOverlay.mode.attributes["aria-selected"],"true");
+initOverlay.stabilizerMode.click();
+assert.notEqual(initOverlay.stabilizerView,true,
+  "The normal preview must not enter Ball Stabilizer comparison");
+trainingMode.active=true;
+initOverlay.stabilizerMode.click();
+assert.equal(trainingMode.active,true,"Debug comparison must not leave Debug");
+assert.equal(initOverlay.raw,true,"Debug comparison must request raw GPU observations");
+assert.equal(initOverlay.stabilizerView,true);
+assert.equal(initOverlay.stabilizerMode.attributes["aria-pressed"],"true");
+assert.equal(rawClasses.has("hidden"),true,
+  "Both must keep the GPU controls panel hidden");
+assert.equal(initOverlay.debugBefore.attributes["aria-pressed"],"false");
+assert.equal(initOverlay.debugAfter.attributes["aria-pressed"],"false");
+initOverlay.debugAfter.click();
+assert.equal(trainingMode.active,true);
+assert.equal(initOverlay.raw,false,"After stabilization must restore CPU observations");
+assert.equal(initOverlay.stabilizerView,false);
+assert.equal(initOverlay.stabilizerMode.attributes["aria-pressed"],"false");
+assert.equal(initOverlay.debugAfter.attributes["aria-pressed"],"true");
+trainingMode.active=false;
+assert.match(html,/id="studio-debug-trajectory-before"[^>]*aria-pressed="false"/);
+assert.match(html,/id="studio-debug-trajectory-after"[^>]*aria-pressed="true"/);
+initOverlay.debugBefore.click();
+assert.equal(initOverlay.trajectoryVariant,"before");
+assert.equal(initOverlay.debugBefore.attributes["aria-pressed"],"true");
+initOverlay.debugAfter.click();
+assert.equal(initOverlay.trajectoryVariant,"after");
+assert.equal(initOverlay.debugAfter.attributes["aria-pressed"],"true");
 // The actual presented timestamp wins over currentTime while decoding.
-overlay.presentedTime=90/30;
+overlay.presentedTime=90/30-0.0007;
 ui.video.currentTime=180/30;
 overlay.flags.players=true;overlay.flags.touches=false;
 const beforePresented=outlines;
 scope.drawOverlay();
 assert.equal(outlines,beforePresented+1,"Presentation timestamp must control boxes during decode lag");
+
+const savedBallFrames=oldRecord.frames,oldArc=ctx.arc,oldLineTo=ctx.lineTo;
+const marker=[],trail=[];
+oldRecord.frames=[
+  {frame:89,ball:[0.2,0.2],players:[]},
+  {...savedBallFrames.find(row=>row.frame===90),ball:[0.4,0.5]}
+];
+ctx.arc=(px,py)=>marker.push([px,py]);
+ctx.lineTo=(px,py)=>trail.push([px,py]);
+overlay.flags.players=false;overlay.flags.trajectory=true;
+scope.drawOverlay();
+assert.deepEqual(marker,[[40,50]],"Ball marker must use the nearest analyzed sample of the actual presented frame");
+assert.deepEqual(trail,[[40,50]],"Trajectory endpoint must use the same sample as the ball marker");
+overlay.flags.players=true;overlay.flags.trajectory=false;
+oldRecord.frames=savedBallFrames;ctx.arc=oldArc;ctx.lineTo=oldLineTo;
+overlay.presentedTime=null;
+ui.video.currentTime=90/30;ui.video.paused=true;ui.video.requestVideoFrameCallback=()=>{};
+scope.drawOverlay();
+assert.equal(outlines,beforePresented+1,"Do not draw from currentTime while waiting for a paused frame");
+delete ui.video.requestVideoFrameCallback;delete ui.video.paused;
+ui.video.currentTime=180/30;
+
 overlay.presentedTime=null;
 s.videoKey="p:other";
 scope.drawOverlay();
@@ -357,3 +481,40 @@ await flush();
 assert.equal(labelsApi.overlayLabels.names.size,0,
   "Foreign replay hashes must never produce athlete names");
 console.log("Studio preview overlay frame continuity: OK");
+
+const loopStart=js.indexOf("  const startOverlayFrameLoop=");
+const loopEnd=js.indexOf('  window.addEventListener("resize",drawOverlay);',loopStart);
+assert.ok(loopStart>=0&&loopEnd>loopStart);
+const handlers=new Map(),callbacks=new Map();
+let callbackId=0;
+const media={paused:true,seeking:false,currentTime:1.04,
+  addEventListener(name,fn){handlers.set(name,fn);},
+  requestVideoFrameCallback(fn){callbacks.set(++callbackId,fn);return callbackId;},
+  cancelVideoFrameCallback(id){callbacks.delete(id);}
+};
+const clockOverlay={loop:0,presentedTime:null};
+const rendered=[];
+runInNewContext(js.slice(loopStart,loopEnd),{
+  ui:{video:media},overlay:clockOverlay,
+  drawOverlay(){rendered.push(clockOverlay.presentedTime);},
+  updateRallyCardProgress(){},overlayContext(){}
+});
+const emit=name=>handlers.get(name)?.();
+const present=seconds=>{
+  assert.equal(callbacks.size,1,"Exactly one video frame callback must be armed");
+  const [id,callback]=callbacks.entries().next().value;
+  callbacks.delete(id);callback(0,{mediaTime:seconds});
+};
+emit("loadedmetadata");present(1);
+media.paused=false;emit("playing");present(1.033333);
+media.currentTime=1.09;media.paused=true;emit("pause");
+assert.equal(clockOverlay.presentedTime,1.033333,"Pause must preserve the frame actually displayed");
+media.seeking=true;media.currentTime=2.09;emit("seeking");
+assert.equal(clockOverlay.presentedTime,null);
+media.seeking=false;emit("seeked");
+assert.equal(clockOverlay.presentedTime,null,"Do not guess a frame from the seek target");
+present(2.066667);
+assert.equal(clockOverlay.presentedTime,2.066667,"Paused seek must capture presented mediaTime");
+media.seeking=true;emit("seeking");present(3.0);
+media.seeking=false;emit("seeked");
+assert.equal(clockOverlay.presentedTime,3,"Seeked must not discard a frame already presented");

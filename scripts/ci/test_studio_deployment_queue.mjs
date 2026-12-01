@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import {readFileSync,mkdtempSync,rmSync,existsSync,readFileSync as read,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {spawn,spawnSync} from "node:child_process";
+
+const root=resolve(import.meta.dirname,"../..");
+const ps=join(root,"scripts","deploy-volley-queue.ps1");
+const text=readFileSync(ps,"utf8");
+assert.match(text,/System\.Threading\.Mutex/);
+assert.match(text,/WaitOne\(/);
+assert.match(text,/origin\/develop/);
+assert.match(text,/Get-LiveSha/);
+assert.match(text,/\/build/);
+assert.match(text,/\/stop/);
+assert.match(text,/\/daemon/);
+assert.match(text,/Global\\VolleyballStudioDeploy_/);
+assert.match(text,/studio-build-commit/);
+assert.match(text,/\$ErrorActionPreference="Continue"/);
+assert.match(text,/\$exitCode=\$LASTEXITCODE/);
+assert.doesNotMatch(text,/Коммит сборки/);
+assert.match(text,/finally\s*\{/);
+assert.match(text,/function Wait-For-Idle/);
+assert.match(text,/shutdown_safe/);
+assert.match(text,/active_jobs/);
+assert.match(text,/SUPERSEDED:/);
+assert.match(text,/\[int\]\$RestartFromPid=0/);
+assert.match(text,/if\(\(Restart-Satisfied\) -and \(Published-Sha\) -eq \$published\)/);
+assert.match(text,/if\(\$live -eq \$target -and \(Restart-Satisfied\)\)/);
+assert.match(text,/\$deployedPid -eq \$previousPid/);
+assert.match(text,/VOLLEY_STUDIO_RESTART_GENERATION/);
+assert.match(text,/Invoke-Launcher "\/status"/);
+assert.match(text,/if\(\$local -eq \$published -and \(Get-LiveSha\) -eq \$published\)/);
+assert.ok(text.indexOf("if($local -eq $published") < text.indexOf("        Wait-For-Idle",text.indexOf("function Invoke-Deployment")),"Already-live SHA must skip before waiting for active jobs");
+if(process.platform==="win32"){
+  const start=text.indexOf("function Restart-Satisfied {"),end=text.indexOf("function Invoke-Deployment {",start);
+  assert.ok(start>=0&&end>start);
+  const probe=text.slice(start,end)+[
+    '$ErrorActionPreference="Stop"',
+    'function Get-LivePid {return $fakePid}',
+    '$RestartFromPid=0; $fakePid=0; if(-not (Restart-Satisfied)){throw "normal deploy"}',
+    '$RestartFromPid=41; $fakePid=41; if(Restart-Satisfied){throw "same PID must rebuild"}',
+    '$fakePid=0; if(Restart-Satisfied){throw "missing live PID"}',
+    '$fakePid=42; if(-not (Restart-Satisfied)){throw "already restarted"}'
+  ].join("\n");
+  const result=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(probe,"utf16le").toString("base64")],{encoding:"utf8",windowsHide:true});
+  assert.equal(result.status,0,result.stderr);
+}
+if(process.platform==="win32"){
+  const temp=mkdtempSync(join(tmpdir(),"volley-deploy-queue-test-"));
+  const trace=join(temp,"trace.txt"),state=join(temp,"state.txt");
+  const run=version=>new Promise((done,reject)=>{
+    const child=spawn("powershell.exe",[
+      "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",ps,
+      "-Action","Probe","-DeploymentRoot",join(temp,"fake-deploy"),
+      "-ProbeTrace",trace,"-ProbeState",state,"-ProbeVersion",version,
+      "-ProbeDelayMilliseconds","170","-LockTimeoutSeconds","15"
+    ],{windowsHide:true});
+    let stdout="",stderr="";
+    child.stdout.on("data",chunk=>stdout+=chunk);
+    child.stderr.on("data",chunk=>stderr+=chunk);
+    child.on("error",reject);
+    child.on("close",code=>code===0?done(stdout):reject(new Error(`exit ${code}: ${stderr} ${stdout}`)));
+  });
+  try{
+    await Promise.all(Array.from({length:4},()=>run("v1")));
+    let lines=read(trace,"utf8").trim().split(/\r?\n/);
+    assert.equal(lines.filter(x=>x==="build:v1").length,1,"Concurrent identical requests must build only once");
+    assert.equal(lines.filter(x=>x==="skip:v1").length,3);
+    await Promise.all([run("v2"),run("v2")]);
+    lines=read(trace,"utf8").trim().split(/\r?\n/);
+    assert.equal(lines.filter(x=>x==="build:v2").length,1);
+    assert.equal(lines.filter(x=>x==="skip:v2").length,1);
+    assert.equal(read(state,"utf8").trim(),"v2");
+  }finally{rmSync(temp,{recursive:true,force:true});}
+}
+if(process.platform==="win32"){
+  const temp=mkdtempSync(join(tmpdir(),"volley-daemon-inherit-"));
+  try{
+    writeFileSync(join(temp,"start-volley-ui.cmd"),'@echo off\r\nstart "" /b powershell.exe -NoProfile -Command Start-Sleep -Seconds 8\r\necho launched\r\n');
+    const start=Date.now();
+    const elapsed=await new Promise((done,reject)=>{
+      const child=spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",ps,"-Action","LauncherProbe","-DeploymentRoot",temp],{windowsHide:true});
+      let output="";
+      child.stdout.on("data",chunk=>output+=chunk);
+      child.stderr.on("data",chunk=>output+=chunk);
+      child.on("error",reject);
+      child.on("exit",code=>code===0?done(Date.now()-start):reject(new Error(`exit ${code}: ${output}`)));
+    });
+    assert.ok(elapsed<5000,`Launcher waited for detached child: ${elapsed}ms`);
+    writeFileSync(join(temp,"start-volley-ui.cmd"),'@echo off\r\nexit /b 17\r\n');
+    const failed=await new Promise((done,reject)=>{
+      const child=spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",ps,"-Action","LauncherProbe","-DeploymentRoot",temp],{windowsHide:true});
+      let output="";
+      child.stdout.on("data",chunk=>output+=chunk);
+      child.stderr.on("data",chunk=>output+=chunk);
+      child.on("error",reject);
+      child.on("close",code=>done({code,output}));
+    });
+    assert.notEqual(failed.code,0);
+    assert.match(failed.output,/exit 17/);
+  }finally{rmSync(temp,{recursive:true,force:true});}
+}
+if(process.platform==="win32"){
+  const start=text.indexOf("function Restore-Previous(");
+  const end=text.indexOf("\ntry{",start);
+  const probe=text.slice(start,end)+[
+    '$ErrorActionPreference="Stop"',
+    '$MaxBuildAttempts=1; $RestartFromPid=0; $RuntimeReadOnly=$false; $RuntimeDataRoot=""; $bindUrl="http://127.0.0.1:8875"; $script:running="previous"; $script:stops=0; $script:rollbackAvailable=$true',
+    'function Confirm-Checkout {}',
+    'function Published-Sha {return "candidate"}',
+    'function Git-Text {return "previous"}',
+    'function Get-LiveSha {return $script:running}',
+    'function Get-LivePid {if($script:running){return 41}; return 0}',
+    'function Wait-For-Idle {}',
+    'function Update-Checkout {return "candidate"}',
+    'function Get-Rollback($pidBefore) {if($pidBefore -ne 41){throw "wrong rollback PID"}; if(-not $script:rollbackAvailable){throw "rollback unavailable"}; return @{binary="previous.exe";sha="previous";readOnly=$true;dataRoot=$null}}',
+    'function Stop-When-Idle {$script:stops++; $script:running=""}',
+    'function Invoke-Launcher($command) {if($command -eq "/daemon"){if($env:VOLLEY_STUDIO_ROLLBACK_BINARY -eq "previous.exe" -and $env:VOLLEY_STUDIO_RESTART_READONLY -eq "1"){$script:running="previous"}else{throw "candidate startup failure"}}}',
+    '$failed=$false; try{Invoke-Deployment}catch{if($_ -notmatch "candidate startup failure"){throw}; $failed=$true}',
+    'if(-not $failed -or $script:running -ne "previous" -or $script:stops -ne 1 -or $env:VOLLEY_STUDIO_ROLLBACK_BINARY){throw "Failed deployment did not restore previous Studio"}',
+    '$script:rollbackAvailable=$false; $rejected=$false; try{Invoke-Deployment}catch{if($_ -notmatch "rollback unavailable"){throw}; $rejected=$true}',
+    'if(-not $rejected -or $script:running -ne "previous" -or $script:stops -ne 1){throw "Unverified rollback allowed shutdown"}'
+  ].join("\n");
+  const result=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(probe,"utf16le").toString("base64")],{encoding:"utf8",windowsHide:true});
+  assert.equal(result.status,0,result.stdout+result.stderr);
+}
+console.log("PASS: deployment queue serializes builds and coalesces duplicate requests");

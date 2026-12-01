@@ -132,9 +132,9 @@ MP4, MOV, MKV, AVI, WEBM, M4V, MTS · до 30 файлов · до 32 ГиБ к�
 Обрезка видео и разметка площадки	Video trimming and court annotation
 Отрезок: —	Trim range: —
 ▶ / Пауза	Play / Pause
-Установить начало по курсору	Set start at playhead
-Установить конец по курсору	Set end at playhead
-Передвиньте курсор на шкале под видео и задайте начало или конец фрагмента. Для площадки отметьте 4 угла по часовой стрелке; точки можно перетаскивать.	Move the playhead on the timeline below the video and set the clip start or end. Mark four court corners clockwise; points can be dragged.
+Установить начало по метке	Set start at playhead
+Установить конец по метке	Set end at playhead
+Передвиньте метку на временной шкале и задайте начало или конец фрагмента. Для площадки отметьте 4 угла по часовой стрелке; точки можно перетаскивать.	Move the playhead on the timeline below the video and set the clip start or end. Mark four court corners clockwise; points can be dragged.
 Начало, сек	Start, sec
 Конец, сек	End, sec
 Разметить поле	Mark court
@@ -159,9 +159,11 @@ MP4, MOV, MKV, AVI, WEBM, M4V, MTS · до 30 файлов · до 32 ГиБ к�
 ● Касания	● Touches
 ⌁ Траектория	⌁ Trajectory
 ▢ Игроки	▢ Players
+◉ Команды	◉ Teams
 Выберите розыгрыш справа	Choose a rally on the right
 ▶ Воспроизвести	▶ Play
 ♫ Звук	♫ Sound
+🔇 Без звука	🔇 Muted
 ⛶ На весь экран	⛶ Fullscreen
 Режим воспроизведения	Playback mode
 Розыгрыши по очереди	Rallies in sequence
@@ -253,6 +255,7 @@ CPU-параметры создают отдельную постобработ�
 Показывать или скрывать касания	Show or hide touches
 Показывать или скрывать траекторию мяча	Show or hide the ball trajectory
 Показывать или скрывать рамки игроков	Show or hide player boxes
+Синие — первая сторона сетки, красные — вторая; серые — сторона не определена	Blue — first side of the net, red — second; gray — unknown side
 Управление видео	Video controls
 Воспроизвести	Play
 Отключить звук	Mute
@@ -268,6 +271,8 @@ CPU-параметры создают отдельную постобработ�
 Касания	Touches
 Мяч: голубой — VballNet, оранжевый — RF-DETR + RTMPose. Жёлтая рамка — вероятность касания.	Ball: cyan is VballNet, orange is RF-DETR + RTMPose. A yellow box marks touch probability.
 Виды касаний — оценка CPU	Touch types — CPU estimates
+Типы касаний — оценка CPU	Touch types — CPU estimates
+Касание	Unclassified touch
 Атака	Attack
 Блок	Block
 Подача	Serve
@@ -326,7 +331,9 @@ RTMPose · шаг кадров (1–9)	RTMPose · frame stride (1–9)
 Нажмите, чтобы открыть проводник Windows. Перетаскивание тоже откроет выбор файлов.	Click to open Windows Explorer. Dropping files also opens the file picker.
 Выберите исходные видео через проводник. Сохраняются только ссылки на оригиналы: без копирования и SHA-256.	Choose source videos in Explorer. Selection stores only references: no copies or SHA-256 calculation.
 ▱ Поле и сетка	▱ Court and net
-Дообучение	Training
+Дебаг	Debug
+Параметры дебага	Debug settings
+⚙ Настройки и сохранение	⚙ Settings and saving
 RTMPose-M · плавные точки (между измерениями — интерполяция)	RTMPose-M · smooth joints (interpolated between observations)
 Точные измерения раз в несколько кадров; между ними только визуальная интерполяция. Без Track ID.	Measured every few frames; visual interpolation between observations. No Track ID.
 Обучение на движениях игрока	Learn from player movement
@@ -387,12 +394,17 @@ RTMPose-M · плавные точки (между измерениями — и
 Для персонального рилса используются только короткие фрагменты вокруг проверенных касаний.	Player reels use short clips around verified contacts.
 VBallNet определяет мяч.	VBallNet detects the ball.
 Детектор игроков + RTMPose	Player detector + RTMPose
+Детектор игроков	Player detector
+Обрабатывать позы для розыгрышей параллельно	Process rally poses in parallel
+VBallNet определяет мяч. Выбранный RF-DETR и RTMPose определяют игроков и скелеты. Результат сохраняется для повторной постобработки.	VBallNet detects the ball. The selected RF-DETR and RTMPose detect players and body landmarks. The result is saved for post-processing.
 определяет игроков и скелеты. Результат сохраняется для повторной постобработки.	detects players and skeletons. Results are saved for repeated postprocessing.
 Исходное видео	Source video
 Шаг анализа мяча	Ball analysis stride
-Шаг окон VBallNet в кадрах: от 1 до 9. Меньший шаг увеличивает перекрытие окон и время анализа.	VBallNet window stride: 1–9 frames. A smaller stride increases overlap and processing time.
-Игроки и позы · шаг, кадров	Players and poses · stride, frames
-Детектор игроков и RTMPose работают на одних кадрах, по реальным рамкам детектора. Промежуточные кадры не передаются в эти нейросети.	The player detector and RTMPose use the same frames and observed detector boxes. Intermediate frames are not sent to these models.
+Шаг VBallNet: 9 кадров, фиксирован для общего GPU-конвейера.	VBallNet uses a fixed 9-frame step in the shared GPU pipeline.
+RF-DETR · шаг, кадров	RF-DETR · stride, frames
+Шаг кадра для игроков рядом с касанием	Frame stride for players near a contact
+Шаг кадров для всех остальных игроков	Frame stride for all other players
+RF-DETR измеряет рамки игроков на каждом N-м кадре. RTMPose использует отдельные настройки частоты поз.	RF-DETR measures player boxes every Nth frame. RTMPose uses independent pose sampling settings.
 Видео: 30 кадров в секунду (30 FPS). Каждый 10-й кадр → 3 раза/с.	Video: 30 frames per second (30 FPS). Every 10th frame → 3 samples/s.
 Видео: 30 кадров в секунду (30 FPS). Каждый кадр → 30 раз/с.	Video: 30 frames per second (30 FPS). Every frame → 30 samples/s.
 Дополнительные настройки	Additional settings
@@ -412,7 +424,7 @@ VBallNet + RTMPose: контакты и изломы ±0,1 с	VBallNet + RTMPose
 Мин. поворот мяча при пропуске VBallNet, градусы	Minimum ball turn across VBallNet gaps, degrees
 Окно объединения изломов, кадров	Trajectory change merge window, frames
 Технические пороги	Technical thresholds
-Максимум без нового касания другого игрока, кадров	Maximum gap without another player's contact, frames
+Максимум между касаниями, кадров	Maximum gap between touches, frames
 Журнал выполнения ·	Execution log ·
 Фактические вызовы Rust и аргументы отдельно от внешних процессов (FFmpeg).	Actual Rust calls and arguments, separate from external processes (FFmpeg).
 История	History
@@ -482,6 +494,11 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Розыгрыши: CPU против траектории мяча	Rallies: CPU versus ball trajectory
 Сравнение по одной версии видео, без повторного GPU-анализа	Compare one video version without rerunning GPU analysis
 Рассчитать по траектории	Calculate from trajectory
+Алгоритм розыгрышей	Rally detection algorithm
+Устойчивая траектория мяча	Coherent ball trajectory
+Перегибы траектории	Trajectory deflections
+Минимальная устойчивая траектория (секунды)	Minimum coherent trajectory (seconds)
+Смоделировать розыгрыши	Simulate rallies
 Перегибов для розыгрыша	Deflections per rally
 Запас до/после (кадры)	Padding before/after (frames)
 Мин. длина (кадры)	Minimum duration (frames)
@@ -527,3 +544,222 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Взять расчёт для правок	Use predictions for editing
 Сохранить данные касаний	Save touch annotations
 Взять CPU-метки за основу	Use CPU annotations as starting point
+
+Розыгрыши по касаниям	Touch-based rallies
+Розыгрыши по траектории мяча	Ball-trajectory rallies
+Розыгрыши по мячу	Ball-based rallies
+Отображение розыгрышей в списке и на временной шкале	Rally filters for list and timeline
+По мячу	From ball trajectory
+По касаниям	From touches
+Отображение розыгрышей на временной шкале	Rally layers on the timeline
+Тестирование алгоритмов в плеере	Test algorithms in the player
+По касаниям · CPU	From touches · CPU
+По траектории мяча	From ball trajectory
+Нет данных	No data
+Сохраните разметку четырёх углов площадки:	Save the four court corners:
+Нет расчёта	Not calculated
+Объединять при паузе меньше	Merge if the gap is shorter than
+Кандидаты касаний по мячу	Ball-based touch candidates
+Определение касания	Touch detection
+Розыгрыш по мячу не выбран	No ball-trajectory rally selected
+Выберите розыгрыш по траектории. CPU-касания в дебаге не отображаются.	Select a ball-trajectory rally. CPU contacts are hidden in debug.
+Определение типа касания	Touch type classification
+Рассчитать розыгрыши	Calculate rallies
+Рассчитать касания	Calculate touches
+Определить тип касания	Classify touch type
+Типы ещё не рассчитаны · нажмите «Определить тип касания»	Touch types not calculated · click «Classify touch type»
+Касание · тип не определён	Touch · type unknown
+Тип определён у	Classified type for
+Типы рассчитаны по RTMPose	Types classified with RTMPose
+Устаревшие CPU-метки недоступны для разметки	Legacy CPU labels cannot seed annotations
+Кандидаты из отдельного расчёта траектории VBallNet, без CPU-касаний и типов.	Candidates from a separate VBallNet trajectory calculation, without CPU contacts or touch types.
+Тип вычисляется только отдельным анализатором позы, а не из CPU-постобработки.	Type can be determined only by a separate pose-based analyzer, not from CPU postprocessing.
+Тип не определён	Type not determined
+Касание? · по мячу	Touch candidate · ball motion
+Касание? · по мячу · мяч не виден	Touch candidate · ball motion · ball not visible
+Нажмите «Рассчитать касания по мячу»	Run «Calculate ball-based touches»
+Сначала включите определение касаний	Enable touch detection first
+Типы отключены · CPU-постобработка не используется	Types off · CPU postprocessing not used
+Тип не определён: отдельная классификация RTMPose пока недоступна	Type unknown: independent RTMPose classification not available yet
+Нет расчёта касаний · используется только VBallNet	Touches not calculated · VBallNet only
+Не рассчитаны · отдельно от розыгрышей	Not calculated · separate from rallies
+Максимальная пауза между розыгрышами для объединения, секунды	Maximum pause to merge adjacent rallies, seconds
+Отображение тестовых розыгрышей	Test rally visibility
+Касания CPU (автоматические)	CPU touches (automatic)
+Ручная разметка	Manual annotation
+Кандидаты по мячу (не подтверждены)	Ball touch candidates (unverified)
+Не подтверждены игроками. Дополнительная функция расчёта по траектории.	Not verified against players. Optional trajectory-based touch detection.
+с	sec
+
+Розыгрыши по непрерывной траектории мяча	Rallies from continuous ball motion
+Используется во всех этапах анализа, без повторного GPU-инференса	Used throughout analysis without repeating GPU inference
+Архивный CPU-источник (не используется)	Legacy CPU source (disabled)
+Архивные розыгрыши	Archived rallies
+Детекция розыгрышей по траектории мяча	Ball trajectory rally detection
+
+Автопривязка игроков, сходство от (%)	Auto-assign players, similarity from (%)
+Конвейер анализа	Analysis pipeline
+Настройки стадии	Stage settings
+Готово	Done
+Граф стадий анализа	Analysis stage graph
+Закрыть настройки	Close settings
+Подготовка видео	Video preparation
+Поиск мяча	Ball detection
+Поиск игроков	Player detection
+Позы игроков	Player poses
+Данные GPU	GPU evidence
+Трекинг ID	ID tracking
+Результат	Result
+Привязка игроков	Player linking
+Разметка	Timeline
+Кэш GPU	GPU cache
+Время и кадры по стадиям	Stage times and frames
+Типы касаний	Touch types
+Непрерывная траектория, с	Continuous trajectory, s
+Объединение розыгрышей, с	Rally merge gap, s
+Детекция мяча	Ball detection
+Публикация	Publishing
+
+⚙ Параметры касаний	⚙ Touch settings
+Поиск столкновений по траектории	Trajectory-based collision search
+Столкновения по траектории VBallNet	VBallNet trajectory collisions
+Плавная параболическая дуга полёта игнорируется. Резкий излом направления между двумя участками траектории — кандидат столкновения, а не подтверждённое касание игрока.	Smooth parabolic flight is ignored. A sudden change of direction between two flight arcs is a collision candidate, not a confirmed player touch.
+Минимальный угол излома траектории, °	Minimum trajectory turn angle, °
+Допустимый разрыв дуг, пикс.	Maximum arc join mismatch, px
+Допустимая ошибка параболы, пикс.	Maximum ballistic fit error, px
+Минимальный интервал между столкновениями, кадры	Minimum spacing between collisions, frames
+Параметры действуют только в «Дебаге». Для проверки изменений нажмите «Рассчитать касания».	Settings apply only in Debug. Recalculate touches to test a change.
+Изменения остаются в черновике до сохранения. Эталонные метки не подменяют физический поиск столкновений; для изменения чувствительности используйте параметры у плеера.	Changes remain a draft until saved. Reference labels do not replace collision detection; adjust sensitivity in the player settings.
+02 · 1 фаза	02 · Phase 1
+03 · 2 фаза	03 · Phase 2
+1 фаза	Phase 1
+2 фаза	Phase 2
+▶ 1 фаза	▶ Phase 1
+▶ 2 фаза	▶ Phase 2
+Последний запуск	Latest run
+После анализа здесь будет виден последний результат.	The latest result will appear here after analysis.
+Выберите результат 1 фазы	Select Phase 1 result
+Выберите результат 2 фазы	Select Phase 2 result
+О 1 фазе	About Phase 1
+Запустить отдельно 1 фазу (GPU) и сохранить её результат	Run Phase 1 (GPU) separately and save its result
+Запустить отдельно 2 фазу (CPU) на выбранных GPU-данных	Run Phase 2 (CPU) separately on the selected GPU evidence
+Инструменты отладки	Debug tools
+Расчёт по видео	Video calculations
+Параметры расчёта	Calculation parameters
+Режим дебага	Debug mode
+Выбрать эталонное видео	Select reference video
+Режим:	Mode:
+Анализ проекта	Project analysis
+Просмотр эталонов	Reference viewer
+Просмотр проверенной разметки без изменения результатов анализа	View verified annotations without changing analysis results
+Эталонное видео	Reference video
+Загрузка эталонов…	Loading references…
+Нет выбранного эталона	No reference selected
+ПЕРЕД ФИНАЛЬНЫМ МОНТАЖОМ	BEFORE FINAL EDITING
+Предпросмотр будущего ролика	Preview your montage
+Последовательное воспроизведение из оригинального видео без рендера. Кадрирование, музыка и эффекты применяются при создании MP4.	Play the selected original video segments in order without rendering. Cropping, music and effects are applied when creating the MP4.
+▶ Смотреть подборку	▶ Preview selection
+↺ С начала	↺ Start over
+Добавьте розыгрыши в монтаж, чтобы начать просмотр.	Add rallies to the montage to start previewing.
+Монтажная лента ·	Montage timeline ·
+Перетаскивайте карточки или используйте стрелки. Экспорт повторит этот порядок.	Drag cards or use the arrows. The export will preserve this order.
+Нажмите «Добавить в монтаж» под нужным видео. Избранное остаётся сохранённым в предпросмотре.	Click Add to montage under a chosen clip. Favorites remain saved in the rally preview.
+Предпросмотр и порядок монтажа	Montage preview and order
+Предпросмотр монтажной подборки	Montage selection preview
+Каталог избранных розыгрышей	Favorite rally catalog
+
+Неподвижный мяч (мс)	Stationary ball (ms)
+Неподвижный мяч, мс	Stationary ball, ms
+До начала розыгрыша, мс	Before rally start, ms
+После конца розыгрыша, мс	After rally end, ms
+Возврат ID по слабой детекции, кадров (0 = выкл)	Restore lost ID from weak detections, frames (0 = off)
+Совпадение рамки потерянного ID, IoU	Lost ID box overlap, IoU
+Сравнить исходные GPU-детекции VBallNet со стабилизированной траекторией только в дебаге	Compare raw VBallNet GPU detections with the stabilized trajectory in Debug only
+После Ball Stabilizer	After Ball Stabilizer
+Оба	Both
+Цвета сравнения	Comparison colors
+Параметры сравнения траекторий	Trajectory comparison settings
+✎ Разметить касание	✎ Mark touch
+Сохранить эталон	Save reference
+Пауза → нажмите на точку контакта с мячом → выберите тип касания	Pause → click the ball contact point → choose touch type
+Записать ручные касания и типы в эталон	Save manual touches and types as reference
+
+≈ Подачи	≈ Serves
+≈ Подачи взяты из начала траектории каждого розыгрыша в предпросмотре. Это кандидаты, а не подтверждённые касания; без привязанного Track ID подача учитывается только в общем числе.	≈ Serves come from the beginning of each rally's ball trajectory in Preview. These are candidates, not confirmed touches; without an assigned Track ID, a serve appears only in the total.
+1 фаза · Первичный анализ	Phase 1 · Primary analysis
+2 фаза · Постобработка	Phase 2 · Post-processing
+Нейросеть · GPU	Neural network · GPU
+Алгоритм · CPU	Algorithm · CPU
+Маска игровых интервалов	Rally interval mask
+Геометрия поз · внутри Touch Detector	Pose geometry · within Touch Detector
+ReID · сопоставление на CPU	ReID · matching on CPU
+Кадры видео	Video frames
+Детекции мяча	Ball detections
+Игровые интервалы	Rally intervals
+Рамки игроков	Player boxes
+Мяч из CPU replay	Ball observations from CPU replay
+Стабилизированная траектория	Stabilized trajectory
+Наблюдения из CPU replay	Observations from CPU replay
+Сохранённые позы	Saved poses
+События внутри детектора	Events within the detector
+Границы розыгрышей	Rally boundaries
+Версия CPU replay	CPU replay version
+Результат Touch Detector	Touch Detector output
+Розыгрыши с участниками	Rallies with participants
+Фотографии игроков	Player photos
+Отключено	Disabled
+При наличии	When available
+Из кэша	From cache
+Пропущено	Skipped
+Публикация розыгрышей	Publish rallies
+Версия для сохранения поз	Version for publishing poses
+Кадры для сравнения	Frames for comparison
+Связи	Connections
+Обзор	Overview
+Геометрия поз	Pose geometry
+Алгоритм	Algorithm
+Ошибка	Error
+Устройство ReID	ReID device
+Авто	Auto
+Проверяет исходное видео и выбранный интервал.	Checks the source video and selected interval.
+Находит мяч на кадрах видео.	Detects the ball in video frames.
+Убирает ошибочные точки и восстанавливает пропуски траектории мяча.	Removes erroneous points and fills gaps in the ball trajectory.
+Определяет начало и конец розыгрышей по движению мяча и касаниям пола.	Finds rally boundaries from ball movement and floor contacts.
+Находит игроков на кадрах розыгрыша.	Detects players in rally frames.
+Связывает рамки одного игрока и восстанавливает пропуски его движения.	Links player boxes and fills gaps in their movement.
+Находит возможные касания мяча и выбирает игроков для анализа поз.	Finds possible ball contacts and selects players for pose analysis.
+Определяет положение тела игроков.	Estimates player body poses.
+Закрепляет устойчивые ID игроков и связывает рамки с позами.	Assigns stable player IDs and links boxes with poses.
+Определяет игрока и тип касания мяча.	Identifies the player and type of ball contact.
+Сохраняет розыгрыши и их события для просмотра.	Saves rallies and their events for review.
+Сравнивает фотографии и связывает треки с известными игроками.	Compares photos and links tracks to known players.
+Буфер ReID (МиБ)	ReID buffer (MiB)
+
+Прогресс видео проекта	Project video progress
+Назад на 0,1 секунды	Back 0.1 seconds
+Вперёд на 0,1 секунды	Forward 0.1 seconds
+Английский язык интерфейса	English interface
+Творчество	Creative
+Добавить в монтаж	Add to montage
+Добавление фрагмента в монтаж	Add clip to montage
+Выбор фрагмента	Select clip
+Начало, сек.	Start, sec.
+Конец, сек.	End, sec.
+Отметить начало	Mark start
+Отметить конец	Mark end
+Выберите произвольные фрагменты исходных видео.	Select custom clips from source videos.
+Монтаж сохраняет порядок добавленных фрагментов.	Montage preserves the order of added clips.
+Отметьте начало и конец фрагмента.	Mark the start and end of the clip.
+Тип фрагмента	Fragment type
+Любой	Any
+Вручную	Manual
+Смотреть подборку	Preview selection
+Смотреть	Preview
+Перетащите фрагменты сюда	Drag clips here
+Предпросмотр фрагмента	Clip preview
+Фрагмент завершён	Clip finished
+Просмотр подборки завершён	Sequence preview finished
+Нет подходящих фрагментов.	No matching clips.
+Загрузка фрагментов…	Loading clips…
+Касание снизу	Low contact
+Общая длительность всех розыгрышей	Total duration of all rallies

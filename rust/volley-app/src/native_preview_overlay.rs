@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::native_player_tracks::NativeReviewedOwners;
 use crate::{
-    inference_stream,
+    cpu_touches, inference_stream,
     native_player_tracks::{self},
     native_preview_pose, native_rally_evidence, preparation, projects,
     storage::{self, safe_file, safe_folder, ApiResult},
@@ -26,6 +26,7 @@ use std::{
 
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 mod continuity;
+pub(crate) mod team_sides;
 const MAX_REPLAY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_LINE_BYTES: u64 = 512 * 1024 + 1;
 const MAX_WINDOW: u64 = 180;
@@ -42,8 +43,8 @@ pub struct OverlayQuery {
     count: u64,
     raw: Option<bool>,
     pose: Option<bool>,
+    team_sides: Option<bool>,
     ball_confidence: Option<u8>,
-    ravel_ball_confidence: Option<u8>,
     player_confidence: Option<u8>,
     touch_confidence: Option<u8>,
 }
@@ -347,6 +348,56 @@ fn index_for(path: &Path, sha: &str, frames: u64) -> Result<ReplayIndex, String>
     Ok(entry)
 }
 
+pub(crate) fn for_each_verified_scoped_frame<F>(
+    path: &Path,
+    sha: &str,
+    frames: u64,
+    scope: &[(u64, u64)],
+    mut visit: F,
+) -> Result<usize, String>
+where
+    F: FnMut(Option<(u64, &[u8])>) -> Result<(), String>,
+{
+    if scope
+        .iter()
+        .any(|&(start, end)| start > end || end >= frames)
+        || scope.windows(2).any(|pair| pair[0].1 >= pair[1].0)
+    {
+        return Err("Invalid verified source search intervals".into());
+    }
+    if scope.is_empty() {
+        return Ok(0);
+    }
+    let index = index_for(path, sha, frames)?;
+    let mut reader =
+        BufReader::new(File::open(path).map_err(|e| format!("Open scoped source: {e}"))?);
+    let mut source_rows_read = 0usize;
+    for &(start, end) in scope {
+        let anchor = start / STRIDE * STRIDE;
+        reader
+            .seek(SeekFrom::Start(index.offsets[(start / STRIDE) as usize]))
+            .map_err(|e| format!("Seek scoped source: {e}"))?;
+        for frame in anchor..=end {
+            let line = bounded_line(&mut reader)?.ok_or("Scoped source is truncated")?;
+            source_rows_read += 1;
+            if frame >= start {
+                visit(Some((frame, &line)))?;
+            }
+        }
+        visit(None)?;
+    }
+    let after = fs::metadata(path).map_err(|e| format!("Scoped source metadata: {e}"))?;
+    if after.len() != index.size
+        || after.modified().ok() != index.modified
+        || volley_media::preparation::file_change_stamp(path, &after) != index.change
+    {
+        return Err("Scoped source changed after index verification".into());
+    }
+    if index.change.is_none() {
+        index_for(path, sha, frames)?;
+    }
+    Ok(source_rows_read)
+}
 fn box_norm(value: &Value) -> Option<[f64; 4]> {
     let array = value.as_array()?;
     if array.len() != 4 {
@@ -399,7 +450,12 @@ fn overlay_players(frame: &Value) -> Vec<Value> {
                 .as_u64()
                 .is_some_and(|id| !inferred.contains(&id))
         })
-        .filter_map(|p| box_norm(&p["detection"]["bbox_xyxy_norm"]))
+        .filter_map(|p| {
+            Some((
+                p["track_id"].as_u64()?,
+                box_norm(&p["detection"]["bbox_xyxy_norm"])?,
+            ))
+        })
         .collect::<Vec<_>>();
     players
         .into_iter()
@@ -410,21 +466,53 @@ fn overlay_players(frame: &Value) -> Vec<Value> {
             if p["is_verified_athlete"] != false {
                 return None;
             }
-            let bb = box_norm(&p["detection"]["bbox_xyxy_norm"])?;
+            let bb = box_norm(
+                p.get("full_track_box")
+                    .unwrap_or(&p["detection"]["bbox_xyxy_norm"]),
+            )?;
+            let occluder = p["occluding_track_id"].as_u64();
+            let occluders = p["occluding_track_ids"].as_array();
+            let occluded_by = |other: u64| {
+                Some(other) == occluder
+                    || occluders.is_some_and(|ids| ids.iter().any(|id| id.as_u64() == Some(other)))
+            };
             if inferred.contains(&id)
                 && observed_boxes
                     .iter()
-                    .any(|measured| boxes_clash(bb, *measured))
+                    .any(|(other, measured)| !occluded_by(*other) && boxes_clash(bb, *measured))
             {
                 return None;
             }
             let mut player = json!({"id":id,"box":bb,"interpolated":inferred.contains(&id)});
+            if p["visible_regions"].is_array() {
+                player["visible_regions"] = p["visible_regions"].clone();
+                player["occluding_track_ids"] = p["occluding_track_ids"].clone();
+            }
+            if let Some(occluder) = occluder {
+                player["occluding_track_id"] = json!(occluder);
+            }
             if p["pose"]
                 .as_array()
                 .is_some_and(|points| points.len() == 17)
             {
                 player["pose"] = p["pose"].clone();
                 player["pose_interpolated"] = json!(p["pose_interpolated"] == true);
+                if p["pose_interpolation_frames"].is_array() {
+                    player["pose_interpolation_frames"] = p["pose_interpolation_frames"].clone();
+                }
+                if p["pose_source"].is_string() {
+                    player["pose_source"] = p["pose_source"].clone();
+                }
+                if !inferred.contains(&id) && p["pose_interpolated"] != true {
+                    if let Some(point) = serde_json::from_value(p["pose"].clone())
+                        .ok()
+                        .map(|joints| volley_core::tracker::PoseEvidence { joints })
+                        .filter(volley_core::tracker::PoseEvidence::valid)
+                        .and_then(|pose| pose.torso())
+                    {
+                        player["torso_point"] = json!(point);
+                    }
+                }
             }
             Some(player)
         })
@@ -434,7 +522,6 @@ fn overlay_players(frame: &Value) -> Vec<Value> {
 fn raw_frame(
     frame: &Value,
     ball_threshold: u8,
-    ravel_ball_threshold: u8,
     player_threshold: u8,
     touch_threshold: u8,
 ) -> Value {
@@ -453,15 +540,8 @@ fn raw_frame(
         .filter_map(|item| {
             let detection = &item["detection"];
             let source = item["source_model"].as_str()?;
-            if !matches!(source, "ravel" | "vballnet")
-                || !above(
-                    &detection["score"],
-                    if source == "ravel" {
-                        ravel_ball_threshold
-                    } else {
-                        ball_threshold
-                    },
-                )
+            if source != "vballnet"
+                || !above(&detection["score"], ball_threshold)
             {
                 return None;
             }
@@ -522,42 +602,26 @@ fn gated_ball_observations(samples: &[Option<(&str, [f64; 2])>]) -> Vec<Option<[
     repaired_ball_observations(samples, 1280, 720, &vec![Vec::new(); samples.len()]).0
 }
 
+type OverlayFrameFilters<'a> = (Option<(u8, u8, u8)>, Option<(&'a [u64], f64)>);
+
 fn extract_frames(
     source: (&Path, &str, u64),
     window: (u64, u64),
     scope: &native_rally_evidence::RallyWindows,
-    dimensions: (u32, u32),
-    min_ball_score: f64,
-    raw_thresholds: Option<(u8, u8, u8, u8)>,
-    ball_scope: Option<(&[u64], f64)>,
+    _dimensions: (u32, u32),
+    _min_ball_score: f64,
+    filters: OverlayFrameFilters<'_>,
+    canonical_ball: Option<&[cpu_touches::CanonicalBallFrame]>,
 ) -> Result<Vec<Value>, String> {
+    let (raw_thresholds, _) = filters;
     let (path, sha, total) = source;
     let (start, end) = window;
-    let (width, height) = dimensions;
     let index = index_for(path, sha, total)?;
-    let starts = scope
-        .intervals
-        .iter()
-        .map(|(start, _)| *start)
-        .filter(|start| *start > 0)
-        .fold(vec![0], |mut starts, start| {
-            starts.push(start);
-            starts
-        });
-    let (rally_starts, tracking_score) = ball_scope.unwrap_or((&starts, min_ball_score));
-    let ball_mask = crate::cpu_retrack::ball_track::read(
-        path,
-        sha,
-        total,
-        width,
-        height,
-        tracking_score,
-        rally_starts,
-    )?;
-    // Teleport islands can last ten frames; ballistic fit needs one extra
-    // real observation on each side. Preserve this halo for every page.
     let read_start = start.saturating_sub(30);
     let read_end = end.saturating_add(30).min(total);
+    if canonical_ball.is_some_and(|rows| rows.len() != (read_end - read_start) as usize) {
+        return Err("Canonical ball trajectory window does not match replay".into());
+    }
     let anchor = read_start / STRIDE * STRIDE;
     let offset = index.offsets[(read_start / STRIDE) as usize];
     let mut file = File::open(path).map_err(|e| format!("Open indexed replay: {e}"))?;
@@ -579,91 +643,56 @@ fn extract_frames(
         {
             return Err("Overlay frame provenance mismatch".into());
         }
-        let ball = frame["selected_ball"]["detection"]["score"]
-            .as_f64()
-            .filter(|score| {
-                score.is_finite() && *score >= min_ball_score && ball_mask.accepted[i as usize]
-            })
-            .and_then(|_| box_norm(&frame["selected_ball"]["detection"]["bbox_xyxy_norm"]))
+        let ball_before = (frame["selected_ball"]["source_model"] == "vballnet")
+            .then(|| box_norm(&frame["selected_ball"]["detection"]["bbox_xyxy_norm"]))
+            .flatten()
             .map(|bb| json!([(bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5]));
+        let ball = if let Some(rows) = canonical_ball {
+            let row = &rows[(i - read_start) as usize];
+            row.validate(i)?;
+            json!(row.ball)
+        } else {
+            Value::Null
+        };
         let in_rally = scope.contains(i);
         let players = if in_rally {
             overlay_players(&frame)
         } else {
             Vec::new()
         };
-        let raw = raw_thresholds
-            .map(|(ball, ravel, player, touch)| raw_frame(&frame, ball, ravel, player, touch));
+        let raw =
+            raw_thresholds.map(|(ball, player, touch)| raw_frame(&frame, ball, player, touch));
         output.push(json!({
-            "frame":i,"ball":ball,"ball_source":frame["selected_ball"]["source_model"],
+            "frame":i,"ball":ball,"ball_before":ball_before,
+            "ball_source":frame["selected_ball"]["source_model"],
             "raw":raw,"in_rally":in_rally,"players":players,
-            "ball_candidates_count":ball_mask.candidate_counts[i as usize],
-            "ball_candidate_accepted":ball_mask.accepted[i as usize],
-            "ball_candidate_rejected":ball_mask.rejected[i as usize],
-            "leading_ball_track_id":ball_mask.track_ids[i as usize],
+
         }));
     }
-    let samples = output
-        .iter()
-        .map(|row| {
-            let source = row["ball_source"].as_str()?;
-            let ball = row["ball"].as_array()?;
-            Some((source, [ball[0].as_f64()?, ball[1].as_f64()?]))
-        })
-        .collect::<Vec<_>>();
-    let player_boxes = output
-        .iter()
-        .map(|row| {
-            row["players"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|player| box_norm(&player["box"]))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let accepted = samples
-        .iter()
-        .map(|sample| {
-            sample
-                .filter(|(source, _)| *source == "vballnet")
-                .map(|(_, point)| point)
-        })
-        .collect::<Vec<_>>();
-    let track_ids = &ball_mask.track_ids[read_start as usize..read_end as usize];
-    let mut gated = accepted.clone();
-    let mut synthetic = vec![false; accepted.len()];
-    for &(rally_start, rally_end) in &scope.intervals {
-        let begin = rally_start.max(read_start);
-        let end = rally_end.saturating_add(1).min(read_end);
-        if begin >= end {
-            continue;
+    if let Some(rows) = canonical_ball {
+        for row in &mut output {
+            let frame = row["frame"].as_u64().ok_or("Missing overlay frame")?;
+            let canonical = &rows[(frame - read_start) as usize];
+            row["ball_origin"] = json!(if canonical.ball.is_none() {
+                None
+            } else if canonical.interpolated {
+                Some("vballnet_interpolated")
+            } else {
+                Some("vballnet")
+            });
+            row["ball_interpolated"] = json!(canonical.interpolated);
+            row["ball_rejected"] = json!(canonical.rejected);
+            row.as_object_mut().unwrap().remove("ball_source");
         }
-        let begin = (begin - read_start) as usize;
-        let end = (end - read_start) as usize;
-        let (points, inferred) = volley_core::touch_pipeline::repair_accepted_vballnet_trajectory(
-            &accepted[begin..end],
-            &player_boxes[begin..end],
-            &track_ids[begin..end],
-            width,
-            height,
-        );
-        gated[begin..end].copy_from_slice(&points);
-        synthetic[begin..end].copy_from_slice(&inferred);
+        return Ok(output
+            .into_iter()
+            .filter(|row| row["frame"].as_u64().is_some_and(|f| f >= start && f < end))
+            .collect());
     }
-    for ((row, ball), inferred) in output.iter_mut().zip(gated).zip(synthetic) {
-        // Reject outliers even if their model confidence is high; distinguish
-        // every inferred position from an actual VBallNet detection.
-        let origin = if ball.is_none() {
-            None
-        } else if inferred {
-            Some("vballnet_interpolated")
-        } else {
-            Some("vballnet")
-        };
-        row["ball_origin"] = json!(origin);
-        row["ball_interpolated"] = json!(inferred);
-        row["ball"] = json!(ball);
+    for row in &mut output {
+        row["ball_origin"] = Value::Null;
+        row["ball_interpolated"] = json!(false);
+        row["ball_rejected"] = json!(false);
         row.as_object_mut().unwrap().remove("ball_source");
     }
     Ok(output
@@ -674,6 +703,34 @@ fn extract_frames(
                 .is_some_and(|frame| frame >= start && frame < end)
         })
         .collect())
+}
+
+fn canonical_ball_window(
+    path: &Path,
+    sha: &str,
+    total: u64,
+    start: u64,
+    end: u64,
+) -> Result<Vec<cpu_touches::CanonicalBallFrame>, String> {
+    let index = index_for(path, sha, total)?;
+    let anchor = start / STRIDE * STRIDE;
+    let offset = index.offsets[(start / STRIDE) as usize];
+    let mut file = File::open(path).map_err(|e| format!("Open canonical ball trajectory: {e}"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("Seek canonical ball trajectory: {e}"))?;
+    let mut reader = BufReader::new(file);
+    let mut rows = Vec::with_capacity((end - start) as usize);
+    for i in anchor..end {
+        let line = bounded_line(&mut reader)?.ok_or("Canonical ball trajectory truncated")?;
+        if i < start {
+            continue;
+        }
+        let row: cpu_touches::CanonicalBallFrame = serde_json::from_slice(&line)
+            .map_err(|e| format!("Invalid canonical ball trajectory: {e}"))?;
+        row.validate(i)?;
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 pub async fn get(
@@ -695,14 +752,10 @@ pub async fn get(
     }
     let thresholds = (
         query.ball_confidence.unwrap_or(50),
-        query
-            .ravel_ball_confidence
-            .or(query.ball_confidence)
-            .unwrap_or(50),
         query.player_confidence.unwrap_or(50),
         query.touch_confidence.unwrap_or(50),
     );
-    if thresholds.0 > 100 || thresholds.1 > 100 || thresholds.2 > 100 || thresholds.3 > 100 {
+    if thresholds.0 > 100 || thresholds.1 > 100 || thresholds.2 > 100 {
         return Err(storage::bad_request("Confidence must be between 0 and 100"));
     }
     let raw_thresholds = query.raw.unwrap_or(false).then_some(thresholds);
@@ -743,29 +796,65 @@ pub async fn get(
     }
     let replay_path = safe_file(&replay_dir, "tracked_frames.jsonl", MAX_REPLAY_BYTES)
         .map_err(storage::bad_request)?;
-    let replay_sha = run.replay_sha.clone();
-    let total = run.frames;
-    let interpolate_players = manifest["interpolate_players"].as_bool().unwrap_or(true);
-    let interpolate_pose = manifest["interpolate_pose"].as_bool().unwrap_or(true);
-    let start = query.start_frame;
-    let preview_run = run.clone();
-    let fusion_for_pose = if query.pose.unwrap_or(false) {
+    let touch_dir = projects::project_root(&state)
+        .join(&query.project_id)
+        .join("native_cpu_touch_runs")
+        .join(&run.touch_id);
+    safe_folder(&touch_dir).map_err(storage::bad_request)?;
+    let touch_manifest: Value = serde_json::from_slice(
+        &fs::read(
+            safe_file(&touch_dir, "manifest.json", MAX_MANIFEST_BYTES)
+                .map_err(storage::bad_request)?,
+        )
+        .map_err(|e| storage::bad_request(format!("Read touch source: {e}")))?,
+    )
+    .map_err(|e| storage::bad_request(format!("Invalid touch source: {e}")))?;
+    let canonical_source = if touch_manifest.get("ball_stabilizer").is_some() {
         Some(
-            manifest["source_fusion_id"]
-                .as_str()
-                .filter(|id| volley_core::contracts::job_id(id))
-                .ok_or_else(|| storage::bad_request("CPU replay has no valid GPU fusion for pose"))?
-                .to_owned(),
+            cpu_touches::verified_ball_trajectory(
+                &projects::project_root(&state).join(&query.project_id),
+                &touch_manifest["ball_stabilizer"],
+                &query.project_id,
+                &run.video,
+                &run.replay_id,
+                &run.replay_sha,
+                run.frames,
+            )
+            .map_err(storage::bad_request)?,
         )
     } else {
         None
     };
-    let pose_root = projects::project_root(&state).join(&query.project_id);
+    let replay_sha = run.replay_sha.clone();
+    let total = run.frames;
+    let start = query.start_frame;
+    let preview_run = run.clone();
+    let include_pose = query.pose.unwrap_or(false);
+    let include_teams = query.team_sides.unwrap_or(false);
     let identity_state = state.clone();
-    let continuity_state = state.clone();
-    let (frames, poses_available) = tokio::task::spawn_blocking(move || {
-        let windows = native_rally_evidence::verified_track_windows(&preview_run)
-            .map_err(|e| format!("Unverified rally scope: {e}"))?;
+    let has_canonical_ball = canonical_source.is_some();
+    let (frames, poses_available, ball_policy) = tokio::task::spawn_blocking(move || {
+        let timeline = native_rally_evidence::generate_saved(
+            &preview_run,
+            native_rally_evidence::Choice::Timeline,
+        )?
+        .value;
+        let rallies = timeline["rallies"]
+            .as_array()
+            .ok_or("Missing saved rallies")?;
+        let intervals = rallies
+            .iter()
+            .map(|row| {
+                Ok((
+                    row["start_frame"].as_u64().ok_or("Invalid saved start")?,
+                    row["end_frame"].as_u64().ok_or("Invalid saved end")?,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let windows = native_rally_evidence::RallyWindows {
+            intervals,
+            contexts: Default::default(),
+        };
         let rally_dir = preview_run
             .rally_file
             .parent()
@@ -775,18 +864,28 @@ pub async fn get(
                 .map_err(|e| e.to_string())?,
         )
         .map_err(|_| "Invalid rally ball policy manifest")?;
-        let ball_scope = crate::cpu_retrack::ball_track::saved_scope(&saved)?;
-        let (context_start, context_end) = continuity::context(start, end, &windows.intervals);
+        let ball_policy = saved["ball_tracking_policy"].as_str().map_or_else(
+            || json!(crate::cpu_retrack::ball_track::POLICY),
+            |policy| json!(policy),
+        );
+        let (context_start, context_end) = (start, end);
+        let read_start = context_start.saturating_sub(30);
+        let read_end = context_end.saturating_add(30).min(total);
+        let canonical_rows = if let Some((path, sha)) = &canonical_source {
+            Some(canonical_ball_window(
+                path, sha, total, read_start, read_end,
+            )?)
+        } else {
+            None
+        };
         let mut frames = extract_frames(
             (&replay_path, &replay_sha, total),
             (context_start, context_end),
             &windows,
             (preview_run.width, preview_run.height),
             preview_run.min_ball_score,
-            raw_thresholds,
-            ball_scope
-                .as_ref()
-                .map(|(starts, score)| (starts.as_slice(), *score)),
+            (raw_thresholds, None),
+            canonical_rows.as_deref(),
         )?;
         let (owners, _) = native_player_tracks::statistics_owners(
             &identity_state,
@@ -796,55 +895,58 @@ pub async fn get(
         )
         .map_err(|_| "Player identity unavailable for overlay")?;
         mark_identity_conflicts(&mut frames, &owners.owners);
-        let reviewed = native_player_tracks::reviewed_owners(
-            &continuity_state,
-            &preview_run.project_id,
-            &preview_run.video,
-            &preview_run.replay_id,
-        )
-        .map_err(|_| "Confirmed player links unavailable for interpolation")?;
-        if reviewed.source_sha != preview_run.replay_sha {
-            return Err("Confirmed player links belong to another CPU replay".into());
-        }
-        let poses_available = if let Some(fusion) = fusion_for_pose {
-            native_preview_pose::enrich_exact(
-                &pose_root,
-                &fusion,
-                context_start,
-                context_end,
-                &mut frames,
-            )?;
-            native_preview_pose::processed_window_policy(
-                &pose_root,
-                &fusion,
-                total,
-                context_start,
-                context_end,
-                &mut frames,
-                Some(interpolate_pose),
-            )?
-        } else {
-            false
-        };
-        continuity::fill(
-            &mut frames,
-            &windows.intervals,
-            &reviewed.owners,
-            interpolate_players,
-        );
+        let poses_available = include_pose
+            && frames.iter().any(|row| {
+                row["players"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|player| player["pose"].is_array())
+            });
         if poses_available {
             continuity::append_poses(&mut frames);
         }
-        frames.retain(|row| row["frame"].as_u64().is_some_and(|f| f >= start && f < end));
-        Ok::<_, String>((frames, poses_available))
+        if include_teams {
+            for row in &mut frames {
+                let Some(frame) = row["frame"].as_u64() else {
+                    continue;
+                };
+                let idx = windows
+                    .intervals
+                    .partition_point(|(start, _)| *start <= frame);
+                if idx == 0 || !windows.contains(frame) {
+                    continue;
+                }
+                let metadata = &rallies[idx - 1]["metadata"];
+                if let Some(players) = row["players"].as_array_mut() {
+                    for player in players {
+                        let id = player["id"].as_u64();
+                        let member = |key: &str| {
+                            metadata[key].as_array().is_some_and(|ids| {
+                                ids.iter().any(|value| value.as_u64() == id && id.is_some())
+                            })
+                        };
+                        player["team_side"] = json!(if member("team_1") && !member("team_2") {
+                            Some("near")
+                        } else if member("team_2") && !member("team_1") {
+                            Some("far")
+                        } else {
+                            None
+                        });
+                    }
+                }
+            }
+        }
+        Ok::<_, String>((frames, poses_available, ball_policy))
     })
     .await
     .map_err(|e| storage::internal(format!("Overlay task failure: {e}")))?
     .map_err(storage::bad_request)?;
     Ok(Json(json!({
         "schema":"volley-native-preview-overlay/1",
-        "continuity_policy":"cpu_rally_linear_v1",
-        "ball_policy":"vballnet_leading_ball_rally_v1",
+        "continuity_policy":"saved_cpu_replay",
+        "ball_policy":ball_policy,
+        "ball_trajectory_source":if has_canonical_ball {"ball_stabilizer_file_v1"} else {"unavailable"},
         "expected_balls":1,
         "fps":30,
         "project_id":run.project_id,"video":run.video,
@@ -874,8 +976,8 @@ pub(crate) async fn training_frame(
             count: 13,
             raw: None,
             pose: Some(true),
+            team_sides: None,
             ball_confidence: None,
-            ravel_ball_confidence: None,
             player_confidence: None,
             touch_confidence: None,
         }),
@@ -893,6 +995,12 @@ pub struct GpuOverlayQuery {
     fusion_id: String,
     start_frame: u64,
     count: u64,
+    #[serde(default)]
+    stabilizer: bool,
+    #[serde(default)]
+    stabilizer_gap: Option<usize>,
+    #[serde(default)]
+    stabilizer_max_step: Option<f64>,
 }
 
 fn gpu_raw_frame(frame: &Value, expected: u64) -> Result<Value, String> {
@@ -929,15 +1037,13 @@ fn gpu_raw_frame(frame: &Value, expected: u64) -> Result<Value, String> {
         let source = row["source_model"]
             .as_str()
             .ok_or("Missing GPU ball model")?;
-        let model = match source {
-            "vballnet" => "ball",
-            "ravel" => "players",
-            _ => return Err("Unrecognized GPU ball model".into()),
-        };
+        if source != "vballnet" {
+            return Err("Unrecognized GPU ball model".into());
+        }
         let candidate: volley_core::fusion::Candidate =
             serde_json::from_value(row["detection"].clone())
                 .map_err(|_| "Invalid GPU ball candidate")?;
-        candidate.validate(first, model)?;
+        candidate.validate(first, "ball")?;
         if candidate.frame_index != expected || candidate.class_name != "ball" {
             return Err("GPU ball candidate is out of frame".into());
         }
@@ -955,13 +1061,26 @@ fn extract_gpu_frames(
     start: u64,
     end: u64,
 ) -> Result<Vec<Value>, String> {
+    extract_gpu_frames_with_stabilizer(path, sha, total, start, end, None)
+}
+
+fn extract_gpu_frames_with_stabilizer(
+    path: &Path,
+    sha: &str,
+    total: u64,
+    start: u64,
+    end: u64,
+    settings: Option<volley_core::ball_interpolation::BallStabilizerSettings>,
+) -> Result<Vec<Value>, String> {
     use crate::pose_inference::interpolation::{interpolate_boxes, FrameBoxes, MAX_GAP_FRAMES};
     use std::collections::VecDeque;
+    use volley_core::ball_interpolation::{stabilize_ball_motion, ScoredBallSample};
 
-    // Read real detections on both sides of an API window. The synthetic
-    // overlay must not change when the player crosses a 180-frame boundary.
-    let context_start = start.saturating_sub(MAX_GAP_FRAMES);
-    let context_end = end.saturating_add(MAX_GAP_FRAMES).min(total);
+    let margin = settings.map_or(MAX_GAP_FRAMES, |v| {
+        MAX_GAP_FRAMES.max((v.max_gap_frames + 18) as u64)
+    });
+    let context_start = start.saturating_sub(margin);
+    let context_end = end.saturating_add(margin).min(total);
     let index = index_for(path, sha, total)?;
     let anchor = context_start / STRIDE * STRIDE;
     let offset = index.offsets[(context_start / STRIDE) as usize];
@@ -971,6 +1090,7 @@ fn extract_gpu_frames(
     let mut reader = BufReader::new(file);
     let mut output = Vec::with_capacity((end - start) as usize);
     let mut measured = VecDeque::with_capacity((context_end - context_start) as usize);
+    let mut ball_samples = Vec::new();
     for i in anchor..context_end {
         let line = bounded_line(&mut reader)?.ok_or("GPU frame evidence truncated")?;
         if i < context_start {
@@ -979,6 +1099,19 @@ fn extract_gpu_frames(
         let row: Value =
             serde_json::from_slice(&line).map_err(|_| "Malformed GPU frame evidence")?;
         let raw = gpu_raw_frame(&row, i)?;
+        if settings.is_some() {
+            for ball in raw["balls"].as_array().ok_or("Invalid GPU ball samples")? {
+                let point: [f64; 2] = serde_json::from_value(ball["point"].clone())
+                    .map_err(|_| "Invalid raw ball point")?;
+                let confidence: f32 = serde_json::from_value(ball["score"].clone())
+                    .map_err(|_| "Invalid raw ball confidence")?;
+                ball_samples.push(ScoredBallSample {
+                    frame: (i - context_start) as usize,
+                    point,
+                    confidence,
+                });
+            }
+        }
         measured.push_back(FrameBoxes {
             frame: i,
             boxes: crate::pose_inference::boxes(&row),
@@ -987,8 +1120,26 @@ fn extract_gpu_frames(
             output.push(json!({"frame":i,"raw":raw}));
         }
     }
+    let stabilized = if let Some(settings) = settings {
+        Some(
+            stabilize_ball_motion(
+                &ball_samples,
+                (context_end - context_start) as usize,
+                settings,
+            )
+            .map_err(str::to_owned)?,
+        )
+    } else {
+        None
+    };
     for item in &mut output {
         let current = item["frame"].as_u64().ok_or("Invalid raw frame index")?;
+        if let Some(stabilized) = &stabilized {
+            let index = (current - context_start) as usize;
+            item["stabilized_ball"] = json!(stabilized.points[index]);
+            item["ball_interpolated"] = json!(stabilized.interpolated[index]);
+            item["ball_rejected"] = json!(stabilized.rejected_frames.binary_search(&index).is_ok());
+        }
         let original = measured
             .iter()
             .find(|v| v.frame == current)
@@ -1045,8 +1196,13 @@ fn gpu_person_detector(project_root: &Path, fusion: &Value) -> &'static str {
     {
         return "unknown";
     }
-    match model["person_pipeline"].as_str() {
-        Some(pipeline) if pipeline.starts_with("rfdetr_medium_") => "rfdetr-medium",
+    let pipeline = model["person_pipeline"].as_str();
+    if let Some(detector) =
+        pipeline.and_then(volley_inference::person::DetectorVariant::from_pipeline_tag)
+    {
+        return detector.id();
+    }
+    match pipeline {
         // Read-only historical evidence remains viewable after retiring
         // its detector; do not label it as a current RF-DETR run.
         Some(pipeline) if pipeline.starts_with("rtmdet_nano_") => "legacy",
@@ -1054,7 +1210,7 @@ fn gpu_person_detector(project_root: &Path, fusion: &Value) -> &'static str {
         _ => "unknown",
     }
 }
-type GpuSourceInspection = (PathBuf, String, u64, u32, u32, PathBuf, &'static str);
+type GpuSourceInspection = (PathBuf, String, u64, u32, u32, PathBuf, &'static str, f64);
 
 fn inspect_gpu_source(
     state: &AppState,
@@ -1128,6 +1284,22 @@ fn inspect_gpu_source(
     let path =
         safe_file(&folder, "frames.jsonl", MAX_REPLAY_BYTES).map_err(storage::bad_request)?;
     let person_detector = gpu_person_detector(&root, &manifest);
+    let range: Option<volley_media::raw_decoder::AnalysisRange> =
+        serde_json::from_value(manifest["analysis_range"].clone())
+            .map_err(|e| storage::bad_request(format!("Invalid GPU interval: {e}")))?;
+    if let Some(range) = range {
+        range
+            .validate(dimensions.duration_sec)
+            .map_err(storage::bad_request)?;
+    }
+    let analysis_offset = crate::native_rally_evidence::preview_ball_offset(
+        &root,
+        &plan.source,
+        &manifest,
+        &manifest["sources"]["vballnet"]["job_id"],
+        manifest["sources"]["vballnet"].get("sha256"),
+        range.map_or(0.0, |r| r.start_sec),
+    );
     Ok((
         path,
         sha,
@@ -1136,6 +1308,7 @@ fn inspect_gpu_source(
         dimensions.height,
         root,
         person_detector,
+        analysis_offset,
     ))
 }
 
@@ -1146,19 +1319,31 @@ pub async fn gpu(
     if query.count == 0 || query.count > MAX_WINDOW {
         return Err(storage::bad_request("Invalid GPU overlay window"));
     }
-    let (path, sha, total, width, height, root, person_detector) = tokio::task::spawn_blocking({
-        let state = state.clone();
-        let query = GpuOverlayQuery {
-            project_id: query.project_id.clone(),
-            video: query.video.clone(),
-            fusion_id: query.fusion_id.clone(),
-            start_frame: query.start_frame,
-            count: query.count,
-        };
-        move || inspect_gpu_source(&state, &query)
-    })
-    .await
-    .map_err(|e| storage::internal(format!("GPU source inspect task: {e}")))??;
+    let mut settings = volley_core::ball_interpolation::BallStabilizerSettings::default();
+    if query.stabilizer {
+        settings.max_gap_frames = query.stabilizer_gap.unwrap_or(settings.max_gap_frames);
+        settings.max_step_fraction = query
+            .stabilizer_max_step
+            .unwrap_or(settings.max_step_fraction);
+        settings.validate().map_err(storage::bad_request)?;
+    }
+    let (path, sha, total, width, height, root, person_detector, analysis_offset) =
+        tokio::task::spawn_blocking({
+            let state = state.clone();
+            let query = GpuOverlayQuery {
+                project_id: query.project_id.clone(),
+                video: query.video.clone(),
+                fusion_id: query.fusion_id.clone(),
+                start_frame: query.start_frame,
+                count: query.count,
+                stabilizer: query.stabilizer,
+                stabilizer_gap: query.stabilizer_gap,
+                stabilizer_max_step: query.stabilizer_max_step,
+            };
+            move || inspect_gpu_source(&state, &query)
+        })
+        .await
+        .map_err(|e| storage::internal(format!("GPU source inspect task: {e}")))??;
     if query.start_frame >= total {
         return Err(storage::bad_request("GPU overlay frame is beyond source"));
     }
@@ -1166,8 +1351,13 @@ pub async fn gpu(
     let end = start.saturating_add(query.count).min(total);
     let fusion = query.fusion_id.clone();
     let response_sha = sha.clone();
+    let stabilize = query.stabilizer;
     let (frames, pose_run_id) = tokio::task::spawn_blocking(move || {
-        let mut frames = extract_gpu_frames(&path, &sha, total, start, end)?;
+        let mut frames = if stabilize {
+            extract_gpu_frames_with_stabilizer(&path, &sha, total, start, end, Some(settings))?
+        } else {
+            extract_gpu_frames(&path, &sha, total, start, end)?
+        };
         let pose_run_id =
             native_preview_pose::raw_window(&root, &fusion, total, start, end, &mut frames)?;
         Ok::<_, String>((frames, pose_run_id))
@@ -1175,10 +1365,24 @@ pub async fn gpu(
     .await
     .map_err(|e| storage::internal(format!("GPU overlay task: {e}")))?
     .map_err(storage::bad_request)?;
+    let stabilizer_stats = if query.stabilizer {
+        json!({
+            "version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+            "settings":settings,
+            "raw":frames.iter().map(|row| row["raw"]["balls"].as_array().map_or(0, Vec::len)).sum::<usize>(),
+            "accepted":frames.iter().filter(|row| row["stabilized_ball"].is_array() && row["ball_interpolated"] == false).count(),
+            "rejected":frames.iter().filter(|row| row["ball_rejected"] == true).count(),
+            "interpolated":frames.iter().filter(|row| row["ball_interpolated"] == true).count()
+        })
+    } else {
+        Value::Null
+    };
     Ok(Json(json!({"schema":"volley-native-gpu-overlay/1",
+        "ball_stabilizer":stabilizer_stats,
         "project_id":query.project_id,"video":query.video,"fusion_id":query.fusion_id,
         "source_fusion_sha256":response_sha,"fps":30,
         "width":width,"height":height,"total_frames":total,"person_detector":person_detector,
+        "analysis_offset_sec":analysis_offset,
         "start_frame":start,"end_frame":end,"frames":frames,
         "poses_available":pose_run_id.is_some(),"pose_run_id":pose_run_id,
         "touches_verified":false,"athlete_identities_verified":false})))
@@ -1186,6 +1390,27 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_keeps_an_interpolated_track_behind_its_recorded_occluder() {
+        let observed = |id| {
+            json!({"track_id":id,"is_verified_athlete":false,
+            "detection":{"bbox_xyxy_norm":[0.44,0.46,0.49,0.62]}})
+        };
+        let mut row = json!({"frame_index":495,"interpolated_track_ids":[7],"tracked_players":[
+            observed(4),
+            {"track_id":7,"is_verified_athlete":false,"occluding_track_id":4,
+             "detection":{"bbox_xyxy_norm":[0.45,0.45,0.48,0.53]}}
+        ]});
+        let players = overlay_players(&row);
+        assert_eq!(players.len(), 2);
+        assert_eq!(players[1]["occluding_track_id"], 4);
+        row["tracked_players"]
+            .as_array_mut()
+            .unwrap()
+            .push(observed(9));
+        assert!(overlay_players(&row).iter().all(|player| player["id"] != 7));
+    }
+
     use super::*;
 
     #[test]
@@ -1307,6 +1532,62 @@ mod tests {
     }
 
     #[test]
+    fn ball_stabilizer_overlay_keeps_raw_and_marks_false_and_interpolated_frames() {
+        let root =
+            std::env::temp_dir().join(format!("volley-ball-stabilizer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("frames.jsonl");
+        let mut evidence = Vec::new();
+        for frame in 0..63_u64 {
+            let x = if frame == 20 {
+                0.92
+            } else {
+                0.20 + frame as f64 * 0.003
+            };
+            let ball = if (31..=33).contains(&frame) {
+                Vec::new()
+            } else {
+                vec![json!({"source_model":"vballnet","detection":{
+                    "frame_index":frame,"class_name":"ball",
+                    "score":if frame == 6 { 0.49 } else { 0.93 },
+                    "bbox_xyxy_norm":[x-0.005,0.4,x+0.005,0.41]
+                }})]
+            };
+            let row = json!({
+                "frame_index":frame,"player_candidates":[],"ball_candidates":ball,
+                "player_track_ids_confirmed":false,"touches_confirmed":false
+            });
+            evidence.extend(serde_json::to_vec(&row).unwrap());
+            evidence.push(b'\n');
+        }
+        fs::write(&path, &evidence).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&evidence));
+        let raw = extract_gpu_frames(&path, &sha, 63, 10, 45).unwrap();
+        assert!(raw[10].get("stabilized_ball").is_none());
+        let result = extract_gpu_frames_with_stabilizer(
+            &path,
+            &sha,
+            63,
+            10,
+            45,
+            Some(volley_core::ball_interpolation::BallStabilizerSettings::default()),
+        )
+        .unwrap();
+        assert_eq!(result[10]["frame"], 20);
+        assert_eq!(result[10]["raw"]["balls"][0]["score"], 0.93);
+        assert_eq!(result[10]["ball_rejected"], true);
+        assert_eq!(result[10]["ball_interpolated"], true);
+        assert!(result[10]["stabilized_ball"][0].as_f64().unwrap() < 0.4);
+        assert_eq!(result[22]["frame"], 32);
+        assert_eq!(result[22]["ball_interpolated"], true);
+        assert!(result[22]["raw"]["balls"].as_array().unwrap().is_empty());
+        assert_eq!(result[24]["ball_rejected"], false);
+        assert_eq!(result[24]["ball_interpolated"], false);
+        assert!(result[24]["stabilized_ball"].is_array());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn raw_gpu_fusion_refuses_fabricated_track_provenance() {
         let row = json!({"frame_index":0,"player_track_ids_confirmed":true,
             "touches_confirmed":false,"player_candidates":[],"ball_candidates":[]});
@@ -1410,39 +1691,38 @@ mod tests {
     #[test]
     fn raw_fusion_players_are_not_dependent_on_cpu_replay() {
         let frame = json!({"player_candidates":[{"score":0.6,"touch_probability":0.9,"bbox_xyxy_norm":[0.2,0.2,0.4,0.8]}]});
-        let raw = raw_frame(&frame, 50, 50, 60, 80);
+        let raw = raw_frame(&frame, 50, 60, 80);
         assert_eq!(raw["players"].as_array().unwrap().len(), 1);
         assert_eq!(raw["touches"].as_array().unwrap().len(), 1);
     }
     #[test]
     fn raw_thresholds_filter_ball_player_and_touch_independently() {
         let frame = json!({
-            "ball_candidates":[{"source_model":"vballnet","detection":{"score":0.7,"bbox_xyxy_norm":[0.1,0.1,0.2,0.2]}},{"source_model":"ravel","detection":{"score":0.8,"bbox_xyxy_norm":[0.3,0.3,0.4,0.4]}}],
+            "ball_candidates":[{"source_model":"vballnet","detection":{"score":0.7,"bbox_xyxy_norm":[0.1,0.1,0.2,0.2]}},{"source_model":"invalid","detection":{"score":0.8,"bbox_xyxy_norm":[0.3,0.3,0.4,0.4]}}],
             "raw_player_candidates":[{"score":0.6,"touch_probability":0.9,"bbox_xyxy_norm":[0.2,0.2,0.4,0.8]}]
         });
-        let raw = raw_frame(&frame, 80, 90, 70, 80);
+        let raw = raw_frame(&frame, 80, 70, 80);
         assert_eq!(raw["balls"].as_array().unwrap().len(), 0);
         assert_eq!(raw["players"].as_array().unwrap().len(), 0);
         assert_eq!(raw["touches"].as_array().unwrap().len(), 1);
-        let raw = raw_frame(&frame, 70, 90, 60, 95);
+        let raw = raw_frame(&frame, 70, 60, 95);
         assert_eq!(raw["balls"].as_array().unwrap().len(), 1);
         assert_eq!(raw["players"].as_array().unwrap().len(), 1);
         assert_eq!(raw["touches"].as_array().unwrap().len(), 0);
-        let raw = raw_frame(&frame, 90, 80, 60, 95);
-        assert_eq!(raw["balls"].as_array().unwrap().len(), 1);
-        assert_eq!(raw["balls"][0]["source"], "ravel");
+        let raw = raw_frame(&frame, 90, 60, 95);
+        assert!(raw["balls"].as_array().unwrap().is_empty());
     }
     #[test]
     fn processed_overlay_uses_only_vball_observations() {
         let samples = vec![
-            Some(("ravel", [0.1, 0.1])),
+            Some(("invalid", [0.1, 0.1])),
             Some(("vballnet", [0.0, 0.2])),
             Some(("vballnet", [0.1, 0.2])),
             Some(("vballnet", [0.2, 0.2])),
-            Some(("ravel", [0.3, 0.2])),
-            Some(("ravel", [0.9, 0.9])),
+            Some(("invalid", [0.3, 0.2])),
+            Some(("invalid", [0.9, 0.9])),
             Some(("vballnet", [0.5, 0.2])),
-            Some(("ravel", [0.6, 0.2])),
+            Some(("invalid", [0.6, 0.2])),
         ];
         let result = gated_ball_observations(&samples);
         let expected = vec![
@@ -1462,7 +1742,7 @@ mod tests {
                         && (actual[1] - expected[1]).abs() < 1e-12
                 ),
                 (None, None) => (),
-                _ => panic!("RAVEL cannot become an observed processed ball"),
+                _ => panic!("unsupported cannot become an observed processed ball"),
             }
         }
     }
@@ -1498,7 +1778,7 @@ mod tests {
             &scope,
             (1280, 720),
             0.35,
-            None,
+            (None, None),
             None,
         )
         .unwrap();
@@ -1507,14 +1787,14 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn processed_overlay_interpolates_vballnet_without_reusing_ravel_ball() {
+    fn processed_overlay_reads_saved_ball_without_repairing_missing_data() {
         let root = std::env::temp_dir().join(format!("volley-ball-gap-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("tracked_frames.jsonl");
         let mut data = Vec::new();
         for frame in 0..8u64 {
             let source = if (3..=4).contains(&frame) {
-                "ravel"
+                "invalid"
             } else {
                 "vballnet"
             };
@@ -1555,19 +1835,40 @@ mod tests {
             &scope,
             (640, 360),
             0.35,
-            Some((50, 50, 50, 50)),
+            (Some((50, 50, 50)), None),
             None,
         )
         .unwrap();
         assert_eq!(frames.len(), 2);
         for row in &frames {
-            assert_eq!(row["ball_interpolated"], true);
-            assert_eq!(row["ball_origin"], "vballnet_interpolated");
-            assert!(row["ball"][0].as_f64().unwrap() < 0.55);
-            assert_eq!(row["raw"]["balls"][0]["source"], "ravel");
+            assert_eq!(row["ball_interpolated"], false);
+            assert!(row["ball_origin"].is_null());
+            assert!(row["ball"].is_null());
+            assert!(row["raw"]["balls"].as_array().unwrap().is_empty());
         }
-        assert!((frames[0]["ball"][0].as_f64().unwrap() - 0.35).abs() < 1e-12);
-        assert!((frames[1]["ball"][0].as_f64().unwrap() - 0.45).abs() < 1e-12);
+        let canonical = (0..8u64)
+            .map(|frame| cpu_touches::CanonicalBallFrame {
+                frame,
+                ball: Some([0.21 + frame as f64 * 0.01, 0.48]),
+                interpolated: frame == 3,
+                rejected: frame == 4,
+            })
+            .collect::<Vec<_>>();
+        let canonical_rows = extract_frames(
+            (&path, &sha, 8),
+            (3, 5),
+            &scope,
+            (640, 360),
+            0.35,
+            (Some((50, 50, 50)), None),
+            Some(&canonical),
+        )
+        .unwrap();
+        assert_eq!(canonical_rows[0]["ball"], json!([0.24, 0.48]));
+        assert_eq!(canonical_rows[0]["ball_before"], Value::Null);
+        assert_eq!(canonical_rows[0]["ball_interpolated"], true);
+        assert_eq!(canonical_rows[1]["ball"], json!([0.25, 0.48]));
+        assert_eq!(canonical_rows[1]["ball_rejected"], true);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1596,7 +1897,7 @@ mod tests {
         fs::write(&path, &data).unwrap();
         let sha = format!("{:x}", Sha256::digest(&data));
         for (intervals, filled) in [
-            (vec![(0, 11)], true),
+            (vec![(0, 11)], false),
             (vec![(0, 4), (5, 11)], false),
             (vec![(0, 3), (6, 11)], false),
             (vec![], false),
@@ -1611,8 +1912,8 @@ mod tests {
                 &scope,
                 (1280, 720),
                 0.35,
+                (None, Some((&[0], 0.35))),
                 None,
-                Some((&[0], 0.35)),
             )
             .unwrap();
             for row in frames {
@@ -1685,7 +1986,7 @@ mod tests {
             &active,
             (640, 360),
             0.35,
-            None,
+            (None, None),
             None,
         )
         .unwrap();

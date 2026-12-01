@@ -1,3 +1,152 @@
+#[test]
+fn old_three_photo_matches_are_not_reported_as_current_gallery_evidence() {
+    let old = json!({"automatic_identity_evidence":{
+        "photo_sample_policy":"three_observations_v1",
+        "matches":{"7":[{"player_id":"abcdef012345","cosine_similarity":0.91,"samples_used":3}]}
+    }});
+    assert!(gallery_photo_hints(&old).as_object().unwrap().is_empty());
+}
+
+#[test]
+fn five_independent_photos_are_compared_per_track_id() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let ctx = context(&root, sha, tracks);
+    let vectors = BTreeMap::from([(7, vec![1.0_f32, 0.0])]);
+    let alternatives = BTreeMap::from([(7, vec![vec![1.0_f32, 0.0]; 4])]);
+    let references = vec![PhotoReference {
+        player_id: "abcdef012345".into(),
+        vector: vec![1.0, 0.0],
+        project_id: "other".into(),
+        video: "other.mp4".into(),
+        replay_id: "other".into(),
+        track_id: 17,
+    }];
+    let result = photo_match_candidates_with_samples(
+        &ctx,
+        &base_document(&ctx),
+        &vectors,
+        &alternatives,
+        &references,
+    )
+    .unwrap();
+    assert_eq!(result["7"][0]["samples_used"], 5);
+    assert_eq!(
+        result["7"][0]["sample_similarities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_links_use_four_agreeing_frames_when_one_crop_drops_the_mean() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let matches = json!({"7":[
+        {"player_id":"abcdef012345","cosine_similarity":0.719,"samples_used":5,
+         "sample_similarities":[0.808,0.699,0.904,0.866,0.316]},
+        {"player_id":"123456abcdef","cosine_similarity":0.552,"samples_used":5,
+         "sample_similarities":[0.606,0.571,0.577,0.675,0.332]}
+    ]});
+    let doc = base_document(&ctx);
+    assert_eq!(
+        choose_automatic_photo_links_at_threshold(&ctx, &doc, &matches, 0.75)
+            .unwrap()
+            .get(&7)
+            .map(String::as_str),
+        Some("abcdef012345")
+    );
+    let mut switched = matches;
+    switched["7"][1]["sample_similarities"][4] = json!(0.91);
+    assert!(
+        choose_automatic_photo_links_at_threshold(&ctx, &doc, &switched, 0.75)
+            .unwrap()
+            .is_empty()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_links_accept_two_inconsistent_frames_above_threshold() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let matches = json!({"7":[
+        {"player_id":"abcdef012345","cosine_similarity":0.81,"samples_used":5,
+         "sample_similarities":[0.99,0.96,0.94,0.65,0.51]},
+        {"player_id":"123456abcdef","cosine_similarity":0.43,"samples_used":5,
+         "sample_similarities":[0.42,0.43,0.44,0.43,0.43]}
+    ]});
+    assert_eq!(
+        choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches)
+            .unwrap()
+            .get(&7)
+            .map(String::as_str),
+        Some("abcdef012345")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_links_reject_nearly_equal_athlete_scores() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let matches = json!({"7":[
+        {"player_id":"abcdef012345","cosine_similarity":0.76,"samples_used":5},
+        {"player_id":"123456abcdef","cosine_similarity":0.75,"samples_used":5}
+    ]});
+    let selected = choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches).unwrap();
+    assert!(selected.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn gallery_photo_hints_omit_heavy_evidence_and_keep_all_candidates() {
+    let doc = json!({"automatic_identity_evidence":{"photo_sample_policy":"five_observations_v2","matches":{"7":[
+        {"player_id":"a","cosine_similarity":0.89,"samples_used":5,"sample_similarities":[0.8,0.9,0.97],"reference_track_id":11,"reference_kind":"saved_photo","name":"Player A"},
+        {"player_id":"b","cosine_similarity":0.85,"samples_used":5,"sample_similarities":[0.8,0.87,0.88],"reference_track_id":12,"reference_kind":"saved_photo"},
+        {"player_id":"c","cosine_similarity":0.60,"samples_used":5,"sample_similarities":[0.6,0.6,0.6],"reference_track_id":13,"reference_kind":"saved_photo"}
+    ]}}});
+    let hints = gallery_photo_hints(&doc);
+    let options = hints["7"].as_array().unwrap();
+    assert_eq!(options.len(), 3);
+    assert_eq!(options[0]["cosine_similarity"], 0.89);
+    assert_eq!(options[1]["player_id"], "b");
+    assert_eq!(options[2]["player_id"], "c");
+    assert!(options[0].get("sample_similarities").is_none());
+    assert!(options[0].get("name").is_none());
+    assert_eq!(
+        doc["automatic_identity_evidence"]["matches"]["7"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn automatic_links_keep_decisive_athlete_scores() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let matches = json!({"7":[
+        {"player_id":"abcdef012345","cosine_similarity":0.81,"samples_used":5},
+        {"player_id":"123456abcdef","cosine_similarity":0.49,"samples_used":5}
+    ]});
+    let selected = choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches).unwrap();
+    assert_eq!(selected.get(&7).map(String::as_str), Some("abcdef012345"));
+    fs::remove_dir_all(root).unwrap();
+}
+
 use super::*;
 use sha2::{Digest, Sha256};
 #[test]
@@ -453,6 +602,42 @@ fn conflicting_automatic_owner_yields_to_explicit_confirmation() {
 }
 
 #[test]
+fn manual_assignment_displaces_overlapping_automatic_id_without_distinct_pair() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster
+        .insert("123456abcdef".into(), "Другой игрок".into());
+    ctx.tracks.insert(12, ctx.tracks[&7].clone());
+    let mut unrelated = ctx.tracks[&7].clone();
+    unrelated.first += 100;
+    unrelated.last += 100;
+    unrelated.visible_spans = vec![(110, 114)];
+    ctx.tracks.insert(13, unrelated);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 12, 13]).unwrap();
+    let reviewed = BTreeMap::from([(7, "abcdef012345".to_owned())]);
+    let previous = json!({"12":"abcdef012345","13":"123456abcdef"});
+    assert!(tracks_co_visible(&ctx.tracks[&7], &ctx.tracks[&12]));
+    assert_eq!(measured_conflict_frame(&ctx, 7, 12), None);
+    assert_eq!(
+        conflicting_automatic_links(&ctx, &reviewed, &previous),
+        BTreeSet::from([12]),
+        "manual confirmation must replace an overlapping provisional auto ID"
+    );
+    let mut doc = base_document(&ctx);
+    doc["assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_assignments"] = json!({"13":"123456abcdef"});
+    doc["automatic_suppressed_ids"] = json!([12]);
+    doc["automatic_identity_evidence"] = json!({
+        "photo_sample_policy":"five_observations_v2",
+        "matches":{"13":[{"player_id":"123456abcdef","cosine_similarity":0.83,"samples_used":5}]}
+    });
+    reconcile_automatic_photo_links(&ctx, &mut doc).unwrap();
+    assert_eq!(doc["automatic_assignments"], json!({"13":"123456abcdef"}));
+    assert!(validated(Some(&serde_json::to_vec(&doc).unwrap()), &ctx).is_ok());
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn single_distinct_pair_frame_is_not_conclusive_manual_conflict() {
     let (root, _, sha) = fixture();
     let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
@@ -540,6 +725,96 @@ fn real_simultaneous_owner_assignments_are_reported_as_conflicts() {
 }
 
 #[test]
+fn overlapping_duplicate_boxes_do_not_block_high_confidence_photo_links() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let mut first = ctx.tracks[&7].clone();
+    let mut second = first.clone();
+    first.visible_spans = vec![(1, 8)];
+    second.visible_spans = vec![(4, 10)];
+    let pair = (7, 8);
+    let duplicate = PairGeometry {
+        same_position: 3,
+        distinct_position: 2,
+        first_distinct_frame: Some(7),
+    };
+    first.observed_pairs.insert(pair, duplicate.clone());
+    second.observed_pairs.insert(pair, duplicate);
+    ctx.tracks.insert(7, first);
+    ctx.tracks.insert(8, second);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    assert!(!tracks_co_visible(&ctx.tracks[&7], &ctx.tracks[&8]));
+    assert_eq!(measured_conflict_frame(&ctx, 7, 8), None);
+    let matches = json!({
+        "7":[{"player_id":"abcdef012345","cosine_similarity":0.87,"samples_used":5}],
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.85,"samples_used":5}]
+    });
+    let chosen = choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches).unwrap();
+    assert_eq!(chosen.len(), 2);
+    let mut doc = base_document(&ctx);
+    doc["automatic_assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_identity_evidence"]["matches"] = matches;
+    doc["automatic_identity_evidence"]["photo_sample_policy"] = json!("five_observations_v2");
+    reconcile_automatic_photo_links(&ctx, &mut doc).unwrap();
+    assert_eq!(
+        doc["automatic_assignments"],
+        json!({
+            "7":"abcdef012345","8":"abcdef012345"
+        })
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn measured_distinct_players_remain_incompatible_despite_photo_similarity() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let mut first = ctx.tracks[&7].clone();
+    let mut second = first.clone();
+    first.visible_spans = vec![(1, 8)];
+    second.visible_spans = vec![(4, 10)];
+    let pair = (7, 8);
+    let distinct = PairGeometry {
+        same_position: 0,
+        distinct_position: 4,
+        first_distinct_frame: Some(4),
+    };
+    first.observed_pairs.insert(pair, distinct.clone());
+    second.observed_pairs.insert(pair, distinct);
+    ctx.tracks.insert(7, first);
+    ctx.tracks.insert(8, second);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    assert!(tracks_co_visible(&ctx.tracks[&7], &ctx.tracks[&8]));
+    assert_eq!(measured_conflict_frame(&ctx, 7, 8), Some(4));
+    let matches = json!({
+        "7":[{"player_id":"abcdef012345","cosine_similarity":0.91,"samples_used":5}],
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.89,"samples_used":5}]
+    });
+    assert_eq!(
+        choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches)
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut doc = base_document(&ctx);
+    doc["automatic_assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_identity_evidence"]["matches"] = matches;
+    let page = filtered_page(&ctx, &doc, "rev", 0, 20, Some("unassigned"), None).unwrap();
+    assert_eq!(page["unassigned_track_ids"], json!([8]));
+    assert_eq!(
+        page["tracks"][0]["automatic_conflicting_track_ids"],
+        json!([7])
+    );
+    assert_eq!(
+        page["tracks"][0]["automatic_unassigned_reason"],
+        "identity_conflict_or_ambiguity"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn photo_links_join_lost_tracks_without_real_co_visibility() {
     let (root, _, sha) = fixture();
     let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
@@ -607,7 +882,7 @@ fn manual_confirmation_keeps_unrelated_existing_auto_link() {
             {"player_id":"123456abcdef","cosine_similarity":0.88}
         ]
     });
-    doc["automatic_identity_evidence"]["photo_sample_policy"] = json!("three_observations_v1");
+    doc["automatic_identity_evidence"]["photo_sample_policy"] = json!("five_observations_v2");
     reconcile_automatic_photo_links(&ctx, &mut doc).unwrap();
     assert_eq!(doc["automatic_assignments"], json!({"7":"abcdef012345"}));
     let unassigned = filtered_page(&ctx, &doc, "rev", 0, 10, Some("unassigned"), None).unwrap();
@@ -845,7 +1120,7 @@ fn automatic_photo_links_enforce_threshold_and_conflicting_tracks() {
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[&7], "abcdef012345");
     doc["excluded_ids"] = json!([7]);
-    let below = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.99}],"8":[{"player_id":"abcdef012345","cosine_similarity":0.799}]});
+    let below = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.99}],"8":[{"player_id":"abcdef012345","cosine_similarity":0.649}]});
     assert!(choose_automatic_photo_links(&ctx, &doc, &below)
         .unwrap()
         .is_empty());
@@ -899,9 +1174,9 @@ fn saved_threshold_is_used_to_reconcile_auto_matches_and_restore_slider() {
     doc["automatic_assignments"] = json!({"7":"abcdef012345"});
     doc["automatic_identity_evidence"] = json!({
         "threshold":0.94,
-        "photo_sample_policy":"three_observations_v1",
+        "photo_sample_policy":"five_observations_v2",
         "matches":{"7":[{"player_id":"abcdef012345","cosine_similarity":0.91,
-            "samples_used":3}]}
+            "samples_used":5}]}
     });
     reconcile_automatic_photo_links(&ctx, &mut doc).unwrap();
     assert_eq!(doc["automatic_assignments"], json!({}));
@@ -1006,6 +1281,7 @@ fn context(root: &Path, sha: String, tracks: BTreeMap<u64, Aggregate>) -> Inputs
         video: "match.mp4".into(),
         replay_id: "0123456789abcdef0123456789abcdef".into(),
         source_sha: sha,
+        analysis_offset_sec: 0.0,
         tracks,
         roster: BTreeMap::from([("abcdef012345".into(), "Ильнур".into())]),
         sidecar: root
@@ -1108,13 +1384,13 @@ fn reviewed_group_counts_only_unassigned_tracks_and_recomputes_average() {
 #[test]
 fn legacy_automatic_similarity_threshold_is_not_reused() {
     let mut doc = json!({"automatic_identity_evidence":{"threshold":0.35}});
-    assert_eq!(saved_automatic_photo_threshold(&doc), 0.80);
-    doc["automatic_identity_evidence"]["photo_sample_policy"] = json!("three_observations_v1");
+    assert_eq!(saved_automatic_photo_threshold(&doc), 0.65);
+    doc["automatic_identity_evidence"]["photo_sample_policy"] = json!("five_observations_v2");
     assert_eq!(saved_automatic_photo_threshold(&doc), 0.35);
 }
 
 #[test]
-fn auto_assignment_requires_three_samples_when_sample_count_is_known() {
+fn auto_assignment_requires_five_samples_when_sample_count_is_known() {
     let (root, _, sha) = fixture();
     let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
     let ctx = context(&root, sha, tracks);
@@ -1124,8 +1400,8 @@ fn auto_assignment_requires_three_samples_when_sample_count_is_known() {
     assert!(choose_automatic_photo_links(&ctx, &doc, &incomplete)
         .unwrap()
         .is_empty());
-    let complete = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.80,
-        "samples_used":3}]});
+    let complete = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.65,
+        "samples_used":5}]});
     assert_eq!(
         choose_automatic_photo_links(&ctx, &doc, &complete)
             .unwrap()
@@ -1133,8 +1409,8 @@ fn auto_assignment_requires_three_samples_when_sample_count_is_known() {
             .map(String::as_str),
         Some("abcdef012345")
     );
-    let below = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.799,
-        "samples_used":3}]});
+    let below = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.649,
+        "samples_used":5}]});
     assert!(choose_automatic_photo_links(&ctx, &doc, &below)
         .unwrap()
         .is_empty());
@@ -1142,7 +1418,52 @@ fn auto_assignment_requires_three_samples_when_sample_count_is_known() {
 }
 
 #[test]
-fn competing_player_photo_is_checked_against_a_second_real_frame() {
+fn automatic_photo_assignment_survives_one_outlier_among_five_photos() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let ctx = context(&root, sha, tracks);
+    let matches = json!({"7":[{"player_id":"abcdef012345",
+        "cosine_similarity":0.8698449155663521,"samples_used":5,
+        "sample_similarities":[0.9944988646698238,0.7353747583795271,
+            0.9042089076403408,0.8777005440789862,0.8374415030630823]}]});
+    let (_, chosen) =
+        refresh_automatic_photo_links(&ctx, &base_document(&ctx), &matches, 0.65).unwrap();
+    assert_eq!(chosen.get(&7).map(String::as_str), Some("abcdef012345"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_photo_assignment_accepts_unstable_samples_above_threshold() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let ctx = context(&root, sha, tracks);
+    for scores in [
+        [0.95, 0.93, 0.90, 0.42, 0.40],
+        [0.97, 0.61, 0.59, 0.59, 0.59],
+    ] {
+        let score = scores.iter().sum::<f64>() / 5.0;
+        let matches = json!({"7":[{"player_id":"abcdef012345",
+            "cosine_similarity":score,"samples_used":5,
+            "sample_similarities":scores}]});
+        let (_, chosen) =
+            refresh_automatic_photo_links(&ctx, &base_document(&ctx), &matches, 0.65).unwrap();
+        assert_eq!(chosen.get(&7).map(String::as_str), Some("abcdef012345"));
+        assert_eq!(
+            automatic_unassigned_reason(7, &base_document(&ctx), &matches, 0.65),
+            "identity_conflict_or_ambiguity"
+        );
+        assert!(
+            refresh_automatic_photo_links(&ctx, &base_document(&ctx), &matches, 0.90)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn competing_player_photo_with_clear_aggregate_match_is_assigned() {
     let (root, _, sha) = fixture();
     let indexed = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
     let mut ctx = context(&root, sha, indexed);
@@ -1152,8 +1473,8 @@ fn competing_player_photo_is_checked_against_a_second_real_frame() {
     ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [12, 13]).unwrap();
     let main = BTreeMap::from([(12, vec![0.90, 0.43]), (13, vec![0.95, 0.31])]);
     let alternatives = BTreeMap::from([
-        (12, vec![vec![0.96, 0.28], vec![0.96, 0.28]]),
-        (13, vec![vec![0.10, 0.995], vec![0.10, 0.995]]),
+        (12, vec![vec![0.96, 0.28]; 4]),
+        (13, vec![vec![0.10, 0.995]; 4]),
     ]);
     let references = vec![
         PhotoReference {
@@ -1191,14 +1512,14 @@ fn competing_player_photo_is_checked_against_a_second_real_frame() {
     .unwrap();
     assert_eq!(verified["12"][0]["player_id"], "abcdef012345");
     assert_eq!(verified["13"][0]["player_id"], "123456abcdef");
-    assert_eq!(verified["13"][0]["samples_used"], 3);
+    assert_eq!(verified["13"][0]["samples_used"], 5);
     assert!(verified["13"][0]["sample_similarities"]
         .as_array()
-        .is_some_and(|scores| scores.len() == 3));
+        .is_some_and(|scores| scores.len() == 5));
 
     let chosen = choose_automatic_photo_links(&ctx, &base_document(&ctx), &verified).unwrap();
     assert_eq!(chosen.get(&12).map(String::as_str), Some("abcdef012345"));
-    assert!(!chosen.contains_key(&13));
+    assert_eq!(chosen.get(&13).map(String::as_str), Some("123456abcdef"));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1558,7 +1879,7 @@ fn native_ball_extrema_from_sha_bound_cpu_frames_refuse_model_switches() {
     assert!(extract_native_ball_trajectory(&path, 50, &sha, 0, 1201, 640, 360).is_err());
     let mut altered = bytes;
     let index = altered.windows(8).position(|w| w == b"vballnet").unwrap();
-    altered[index..index + 8].copy_from_slice(b"ravel   ");
+    altered[index..index + 8].copy_from_slice(b"invalid ");
     fs::write(&path, altered).unwrap();
     assert!(extract_native_ball_trajectory(&path, 50, &sha, 0, 50, 640, 360).is_err());
     fs::remove_dir_all(root).unwrap();
@@ -1751,12 +2072,31 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
     let original = read_internal(&state, &query).unwrap();
     assert_eq!(original["total_tracks"], 2);
     assert_eq!(original["revision"], "absent");
+    assert_eq!(original["automatic_link_health"]["saved_count"], 0);
+    assert_eq!(original["automatic_link_health"]["effective_count"], 0);
+    assert_eq!(original["automatic_link_health"]["reason"], "current");
     assert_eq!(original["source_kind"], "native_gpu_cpu_replay");
     assert_eq!(
         original["evidence_source"]["tracked_frames_sha256"],
         source_sha
     );
     assert_eq!(original["evidence_source"]["frame_rate"]["numerator"], 30);
+    let legacy_ctx = source(&state, id, video, replay).unwrap();
+    let mut legacy = base_document(&legacy_ctx);
+    legacy["automatic_assignments"] = json!({"7":"abcdef012345","8":"fedcba654321"});
+    legacy["automatic_identity_evidence"] = json!({"model_fingerprint":"outdated"});
+    storage::write_json_atomic(&legacy_ctx.sidecar, &legacy).unwrap();
+    let retained = read_internal(&state, &query).unwrap();
+    assert_eq!(retained["automatic_link_health"]["saved_count"], 2);
+    assert_eq!(retained["automatic_link_health"]["effective_count"], 2);
+    assert_eq!(retained["assigned_count"], 2);
+    assert_eq!(retained["unassigned_track_ids"], json!([]));
+    assert!(automatic_links_revision(&state, id, video, replay)
+        .unwrap()
+        .is_some());
+    let unchanged: Value = serde_json::from_slice(&fs::read(&legacy_ctx.sidecar).unwrap()).unwrap();
+    assert_eq!(unchanged, legacy);
+    fs::remove_file(&legacy_ctx.sidecar).unwrap();
     let assign = TrackEdit {
         project_id: id.into(),
         video: video.into(),
@@ -1769,7 +2109,24 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
         offset: 0,
         limit: 10,
     };
-    let saved = change(&state, &assign).unwrap();
+    let state = Arc::new(state);
+    let held = project_guard::write_guard(&state, id).unwrap();
+    let saved = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let request = tokio::spawn(edit(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(assign.clone()),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let finished_while_locked = request.is_finished();
+        drop(held);
+        let Json(saved) = request.await.unwrap().unwrap();
+        assert!(
+            !finished_while_locked,
+            "A competing writer must queue rather than fail"
+        );
+        saved
+    });
     assert_eq!(saved["assigned_count"], 1);
     assert_eq!(saved["tracks"][0]["assigned_player_name"], "Ильнур");
     let saved = change(
@@ -1883,7 +2240,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
         .enable_all()
         .build()
         .unwrap();
-    let shared = Arc::new(state);
+    let shared = state.clone();
     runtime.block_on(async {
         let jpeg = photo(
             State(shared.clone()),
@@ -2038,6 +2395,12 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
             let result = reid_review(State(shared.clone()), HeaderMap::new(), Json(compare_req)).await.unwrap().0;
             assert_eq!(result["schema"], "volley-native-player-photo-comparison/1");
             assert_eq!(result["photo_count"], 1);
+            let feature_file = album_path.join("reid-features.json");
+            let features: Value = serde_json::from_slice(&fs::read(&feature_file).unwrap()).unwrap();
+            assert_eq!(features["schema"], "volley-native-player-reid-features/1");
+            assert_eq!(features["player_id"], "abcdef012345");
+            let saved_sha = album["photos"][0]["image_sha256"].as_str().unwrap();
+            assert_eq!(features["features"][saved_sha].as_array().map(Vec::len), Some(256));
             assert_eq!(result["auto_assign_enabled"], false);
             assert_eq!(result["player_matches"]["7"][0]["player_id"], "abcdef012345");
             let score = result["player_matches"]["7"][0]["cosine_similarity"].as_f64().unwrap();
@@ -2128,6 +2491,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
                     rally_run_id: None,
                     track_ids: vec![7],
                     transient: false,
+                    reid_device: Default::default(),
                     expected_source_sha256: source_sha.clone(),
                 }),
             )
@@ -2158,6 +2522,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
                     rally_run_id: None,
                     track_ids: vec![7],
                     transient: false,
+                    reid_device: Default::default(),
                     expected_source_sha256: source_sha.clone(),
                 }),
             )
@@ -2184,6 +2549,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
                     rally_run_id: None,
                     track_ids: vec![7],
                     transient: false,
+                    reid_device: Default::default(),
                     expected_source_sha256: "0".repeat(64),
                 })
             )
@@ -2247,6 +2613,45 @@ fn photo_crop_is_bounded_and_rejects_corrupted_geometry() {
 }
 
 #[test]
+fn unassigned_gallery_orders_saved_similarity_before_pagination() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let sample = ctx.tracks[&7].clone();
+    ctx.tracks.clear();
+    for id in [7, 8, 9, 10] {
+        ctx.tracks.insert(id, sample.clone());
+    }
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8, 9, 10]).unwrap();
+    let mut doc = base_document(&ctx);
+    doc["automatic_identity_evidence"] = json!({
+        "photo_sample_policy":PHOTO_SAMPLE_POLICY,
+        "matches":{
+            "7":[{"player_id":"abcdef012345","cosine_similarity":0.61}],
+            "8":[{"player_id":"abcdef012345","cosine_similarity":0.93}],
+            "9":[{"player_id":"abcdef012345","cosine_similarity":0.82}],
+            "10":[{"player_id":"not-on-roster","cosine_similarity":0.99}]
+        }
+    });
+    let first = filtered_page(&ctx, &doc, "revision", 0, 2, Some("unassigned"), None).unwrap();
+    let second = filtered_page(&ctx, &doc, "revision", 2, 2, Some("unassigned"), None).unwrap();
+    let ids = |page: &Value| {
+        page["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["track_id"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), vec![8, 9]);
+    assert_eq!(ids(&second), vec![7, 10]);
+    doc["assignments"]["8"] = json!("abcdef012345");
+    let remaining = filtered_page(&ctx, &doc, "revision", 0, 2, Some("unassigned"), None).unwrap();
+    assert_eq!(ids(&remaining), vec![9, 7]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn track_gallery_filters_owners_before_pagination() {
     let (root, _, sha) = fixture();
     let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
@@ -2262,6 +2667,10 @@ fn track_gallery_filters_owners_before_pagination() {
     assert_eq!(unassigned["player_track_counts"]["abcdef012345"], 2);
     assert_eq!(unassigned["filtered_total"], 1);
     assert_eq!(unassigned["unassigned_track_ids"], json!([9]));
+    assert_eq!(
+        unassigned["automatic_unassigned_reasons"],
+        json!({"9":"no_photo_match"})
+    );
     let player = filtered_page(
         &ctx,
         &doc,
@@ -2284,6 +2693,246 @@ fn track_gallery_filters_owners_before_pagination() {
         Some("unknown")
     )
     .is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_reid_explains_why_specific_tracks_remain_unassigned() {
+    let doc = json!({"automatic_suppressed_ids":[11]});
+    let matches = json!({
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.90,"samples_used":1}],
+        "9":[{"player_id":"abcdef012345","cosine_similarity":0.68,"samples_used":5}],
+        "10":[{"player_id":"abcdef012345","cosine_similarity":0.88,"samples_used":5}]
+    });
+    assert_eq!(
+        automatic_unassigned_reason(7, &doc, &matches, 0.75),
+        "no_photo_match"
+    );
+    assert_eq!(
+        automatic_unassigned_reason(8, &doc, &matches, 0.75),
+        "insufficient_observations"
+    );
+    assert_eq!(
+        automatic_unassigned_reason(9, &doc, &matches, 0.75),
+        "below_similarity_threshold"
+    );
+    assert_eq!(
+        automatic_unassigned_reason(10, &doc, &matches, 0.75),
+        "identity_conflict_or_ambiguity"
+    );
+    assert_eq!(
+        automatic_unassigned_reason(11, &doc, &matches, 0.75),
+        "manually_suppressed"
+    );
+}
+
+#[test]
+fn paginated_gallery_explains_every_pending_id_without_claiming_manual_links() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    for id in 8..=12 {
+        ctx.tracks.insert(id, ctx.tracks[&7].clone());
+    }
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), 7..=12).unwrap();
+    let mut doc = base_document(&ctx);
+    doc["assignments"] = json!({"12":"abcdef012345"});
+    doc["automatic_suppressed_ids"] = json!([11]);
+    doc["automatic_identity_evidence"] = json!({
+        "threshold":0.75,
+        "photo_sample_policy":"five_observations_v2",
+        "photo_count":3,
+        "matches":{
+            "8":[{"player_id":"abcdef012345","cosine_similarity":0.90,"samples_used":1}],
+            "9":[{"player_id":"abcdef012345","cosine_similarity":0.68,"samples_used":5}],
+            "10":[{"player_id":"abcdef012345","cosine_similarity":0.88,"samples_used":5}]
+        }
+    });
+    let view = filtered_page(&ctx, &doc, "revision", 0, 1, Some("unassigned"), None).unwrap();
+    assert_eq!(view["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        view["automatic_unassigned_reasons"],
+        json!({
+            "7":"no_photo_match",
+            "8":"insufficient_observations",
+            "9":"below_similarity_threshold",
+            "10":"identity_conflict_or_ambiguity",
+            "11":"manually_suppressed"
+        })
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn refreshing_photo_scores_revalidates_old_automatic_links_without_assigning_new_ids() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let mut next = ctx.tracks[&7].clone();
+    next.first += 100;
+    next.last += 100;
+    next.visible_spans = vec![(next.first, next.last)];
+    next.observed_pairs.clear();
+    ctx.tracks.insert(8, next);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    let mut doc = base_document(&ctx);
+    doc["automatic_assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_identity_evidence"] = json!({
+        "threshold":0.75,
+        "photo_sample_policy":"five_observations_v2",
+        "matches":{
+            "7":[{"player_id":"abcdef012345","cosine_similarity":0.9,"samples_used":5}],
+            "8":[{"player_id":"abcdef012345","cosine_similarity":0.95,"samples_used":5}]
+        }
+    });
+    reconcile_saved_automatic_photo_links(&ctx, &mut doc).unwrap();
+    assert_eq!(doc["automatic_assignments"], json!({"7":"abcdef012345"}));
+    doc["automatic_identity_evidence"]["matches"]["7"][0]["samples_used"] = json!(1);
+    reconcile_saved_automatic_photo_links(&ctx, &mut doc).unwrap();
+    assert_eq!(doc["automatic_assignments"], json!({}));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_saved_automatic_links_survive_stale_photo_evidence() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let mut next = ctx.tracks[&7].clone();
+    next.first += 100;
+    next.last += 100;
+    next.visible_spans = vec![(next.first, next.last)];
+    next.observed_pairs.clear();
+    ctx.tracks.insert(8, next);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    let mut doc = base_document(&ctx);
+    doc["automatic_assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_identity_evidence"] = json!({
+        "model_fingerprint":"old_model",
+        "photo_sample_policy":"three_observations_v1",
+        "matches":{}
+    });
+    let encoded = serde_json::to_vec(&doc).unwrap();
+    let mut loaded = validated(Some(&encoded), &ctx).unwrap();
+    reconcile_automatic_photo_links(&ctx, &mut loaded).unwrap();
+    assert_eq!(loaded["automatic_assignments"], json!({"7":"abcdef012345"}));
+    assert_eq!(loaded["assignments"], json!({}));
+    let view = filtered_page(&ctx, &loaded, "rev", 0, 10, Some("unassigned"), None).unwrap();
+    assert_eq!(view["unassigned_track_ids"], json!([8]));
+    let matches = json!({"7":[{"player_id":"abcdef012345","cosine_similarity":0.1}],
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.95,"samples_used":5}]});
+    let (updated, chosen) = refresh_automatic_photo_links(&ctx, &loaded, &matches, 0.75).unwrap();
+    assert_eq!(chosen, BTreeMap::from([(8, "abcdef012345".into())]));
+    assert_eq!(
+        updated["automatic_assignments"],
+        json!({"7":"abcdef012345","8":"abcdef012345"})
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn refreshed_photo_candidates_keep_existing_bindings_and_only_add_unassigned_ids() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let mut next = ctx.tracks[&7].clone();
+    next.first += 100;
+    next.last += 100;
+    next.visible_spans = vec![(next.first, next.last)];
+    next.observed_pairs.clear();
+    ctx.tracks.insert(8, next);
+    ctx.tracks.insert(9, ctx.tracks[&7].clone());
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8, 9]).unwrap();
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let mut doc = base_document(&ctx);
+    doc["automatic_assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_binding_policy"] = json!("preserve_existing_v1");
+    let matches = json!({
+        "7":[{"player_id":"123456abcdef","cosine_similarity":0.99,"samples_used":5}],
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.95,"samples_used":5}],
+        "9":[{"player_id":"abcdef012345","cosine_similarity":0.98,"samples_used":5}]
+    });
+    doc["automatic_identity_evidence"] = json!({
+        "threshold":0.75,
+        "photo_sample_policy":"five_observations_v2",
+        "matches":matches
+    });
+    let encoded = serde_json::to_vec(&doc).unwrap();
+    let mut reloaded = validated(Some(&encoded), &ctx).unwrap();
+    reconcile_automatic_photo_links(&ctx, &mut reloaded).unwrap();
+    assert_eq!(
+        reloaded["automatic_assignments"],
+        json!({"7":"abcdef012345"})
+    );
+    let before = filtered_page(&ctx, &reloaded, "rev", 0, 10, Some("unassigned"), None).unwrap();
+    assert_eq!(before["unassigned_track_ids"], json!([8, 9]));
+    let (updated, chosen) = refresh_automatic_photo_links(&ctx, &reloaded, &matches, 0.75).unwrap();
+    assert_eq!(chosen, BTreeMap::from([(8, "abcdef012345".into())]));
+    assert_eq!(
+        updated["automatic_assignments"],
+        json!({"7":"abcdef012345","8":"abcdef012345"})
+    );
+    assert_eq!(updated["assignments"], json!({}));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manual_binding_keeps_its_confirmation_when_other_automatic_links_are_revalidated() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let another = ctx.tracks[&7].clone();
+    ctx.tracks.insert(8, another);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    let mut doc = base_document(&ctx);
+    doc["assignments"]["7"] = json!("abcdef012345");
+    doc["automatic_assignments"]["8"] = json!("abcdef012345");
+    let previous = doc["automatic_assignments"].clone();
+    reconcile_automatic_photo_links(&ctx, &mut doc).unwrap();
+    assert_eq!(doc["assignments"]["7"], "abcdef012345");
+    assert_eq!(doc["automatic_assignments"], json!({}));
+    assert_eq!(
+        revised_automatic_links(&previous, &doc["automatic_assignments"], &[7]),
+        BTreeSet::from([8]),
+    );
+    assert!(revised_automatic_links(&previous, &doc["automatic_assignments"], &[8]).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn excluded_tracks_never_appear_as_assignable_unassigned_ids() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let second = ctx.tracks[&7].clone();
+    ctx.tracks.insert(8, second);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    let mut doc = base_document(&ctx);
+    doc["excluded_ids"] = json!([7]);
+    let unassigned = filtered_page(&ctx, &doc, "rev", 0, 10, Some("unassigned"), None).unwrap();
+    assert_eq!(unassigned["unassigned_track_ids"], json!([8]));
+    assert_eq!(unassigned["filtered_total"], 1);
+    assert_eq!(unassigned["tracks"][0]["track_id"], 8);
+    let excluded = filtered_page(&ctx, &doc, "rev", 0, 10, Some("excluded"), None).unwrap();
+    assert_eq!(excluded["filtered_total"], 1);
+    assert_eq!(excluded["excluded_track_ids"], json!([7]));
+    assert_eq!(excluded["tracks"][0]["track_id"], 7);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_null_automatic_links_preserve_manual_assignments() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let ctx = context(&root, sha, tracks);
+    let mut doc = base_document(&ctx);
+    doc["assignments"]["7"] = json!("abcdef012345");
+    doc["automatic_assignments"] = Value::Null;
+    let loaded = validated(Some(&serde_json::to_vec(&doc).unwrap()), &ctx).unwrap();
+    assert_eq!(loaded["automatic_assignments"], json!({}));
+    assert_eq!(loaded["assignments"], doc["assignments"]);
+    doc["automatic_assignments"] = json!([7]);
+    assert!(validated(Some(&serde_json::to_vec(&doc).unwrap()), &ctx).is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -2385,4 +3034,211 @@ fn manual_photo_enrollment_keeps_automatic_links_and_unassigned_counter_stable()
         &revisions_after,
         &different_roster
     ));
+}
+
+#[test]
+fn large_reid_match_evidence_fits_native_assignment_sidecar() {
+    let root = std::env::temp_dir().join(format!("large-reid-sidecar-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("links.json");
+    let matches = (1..=2086_u64)
+        .map(|track| {
+            let candidates = (0..8_u64)
+                .map(|player| {
+                    json!({
+                        "player_id":format!("{player:012x}"),
+                        "name":format!("Игрок {player}"),
+                        "cosine_similarity":0.813456789123_f64,
+                        "sample_similarities":[0.811123456789,0.812123456789,0.817123456789],
+                        "samples_used":5,
+                        "reference_track_id":track + 4000,
+                        "reference_kind":"saved_photo"
+                    })
+                })
+                .collect::<Vec<_>>();
+            (track.to_string(), json!(candidates))
+        })
+        .collect::<serde_json::Map<String, Value>>();
+    let doc = json!({"automatic_identity_evidence":{"matches":matches}});
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    assert!(bytes.len() > 2 * 1024 * 1024);
+    assert!(bytes.len() < MAX_LINKS as usize);
+    versioned_store::write_json_checked(&root, &file, &doc, MAX_LINKS).unwrap();
+    let loaded = versioned_store::read_optional_bounded(&file, MAX_LINKS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&loaded).unwrap(), doc);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn strict_reid_group_links_a_short_fragment_only_with_three_frame_anchor() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    let mut second = ctx.tracks[&7].clone();
+    second.first = 5;
+    second.last = 15;
+    second.visible_spans = vec![(12, 15)];
+    second.observed_pairs.clear();
+    ctx.tracks.get_mut(&7).unwrap().visible_spans = vec![(0, 4)];
+    ctx.tracks.insert(8, second);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    let mut embedding = vec![0.0_f32; volley_inference::reid_openvino::DIMENSIONS];
+    embedding[0] = 1.0;
+    let vectors = BTreeMap::from([(7, embedding.clone()), (8, embedding)]);
+    let matches = json!({
+        "7":[{"player_id":"abcdef012345","cosine_similarity":0.86,"samples_used":5}],
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.70,"samples_used":1}]
+    });
+    let groups = photo_comparison::strict_visual_identity_groups(&ctx, &vectors, &matches);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["track_ids"], json!([7, 8]));
+    let initial = choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches).unwrap();
+    assert_eq!(initial.len(), 1);
+    let linked = choose_automatic_photo_links_with_groups(
+        &ctx,
+        &base_document(&ctx),
+        &matches,
+        &json!(groups),
+        0.75,
+    )
+    .unwrap();
+    assert_eq!(linked.len(), 2);
+    assert_eq!(linked.get(&8).map(String::as_str), Some("abcdef012345"));
+    ctx.tracks.get_mut(&8).unwrap().visible_spans = vec![(2, 8)];
+    assert!(photo_comparison::strict_visual_identity_groups(&ctx, &vectors, &matches).is_empty());
+    let blocked = choose_automatic_photo_links_with_groups(
+        &ctx,
+        &base_document(&ctx),
+        &matches,
+        &json!(groups),
+        0.75,
+    )
+    .unwrap();
+    assert_eq!(blocked.len(), 1);
+    assert!(!blocked.contains_key(&8));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ambiguous_or_unverified_visual_group_does_not_invent_an_athlete() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let mut second = ctx.tracks[&7].clone();
+    second.first = 18;
+    second.last = 24;
+    second.visible_spans = vec![(18, 24)];
+    ctx.tracks.insert(8, second);
+    ctx.known = VerifiedTrackSet::new(ctx.evidence.clone(), [7, 8]).unwrap();
+    let mut embedding = vec![0.0_f32; volley_inference::reid_openvino::DIMENSIONS];
+    embedding[0] = 1.0;
+    let vectors = BTreeMap::from([(7, embedding.clone()), (8, embedding)]);
+    let ambiguous = json!({
+        "7":[{"player_id":"abcdef012345","cosine_similarity":0.90,"samples_used":5}],
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.72,"samples_used":1},
+             {"player_id":"123456abcdef","cosine_similarity":0.68,"samples_used":1}]
+    });
+    assert!(photo_comparison::strict_visual_identity_groups(&ctx, &vectors, &ambiguous).is_empty());
+    let forged = json!([{"player_id":"abcdef012345",
+        "policy":"unsupported","track_ids":[7,8]}]);
+    let chosen = choose_automatic_photo_links_with_groups(
+        &ctx,
+        &base_document(&ctx),
+        &ambiguous,
+        &forged,
+        0.75,
+    )
+    .unwrap();
+    assert_eq!(chosen.len(), 1);
+    assert!(!chosen.contains_key(&8));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reset_player_links_allows_auto_assignment_again_above_seventy_five_percent() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let ctx = context(&root, sha, tracks);
+    let mut doc = base_document(&ctx);
+    doc["assignments"] = json!({"7":"abcdef012345"});
+    doc["automatic_assignments"] = json!({"8":"abcdef012345"});
+    doc["automatic_suppressed_ids"] = json!([7, 8]);
+    let (removed, changed) = reset_saved_player_links(&mut doc).unwrap();
+    assert_eq!(removed, 2);
+    assert!(changed);
+    assert_eq!(doc["assignments"], json!({}));
+    assert_eq!(doc["automatic_assignments"], json!({}));
+    assert_eq!(doc["automatic_suppressed_ids"], json!([]));
+    let matches =
+        json!({"7":[{"player_id":"abcdef012345", "cosine_similarity":0.91, "samples_used":5}]});
+    let (_, linked) = refresh_automatic_photo_links(&ctx, &doc, &matches, 0.75).unwrap();
+    assert_eq!(linked.get(&7).map(String::as_str), Some("abcdef012345"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reset_player_links_removes_old_suppression_without_existing_links() {
+    let mut doc = json!({"assignments":{},"automatic_assignments":{},
+        "automatic_suppressed_ids":[7],"excluded_ids":[9]});
+    let (removed, changed) = reset_saved_player_links(&mut doc).unwrap();
+    assert_eq!(removed, 0);
+    assert!(changed);
+    assert_eq!(doc["automatic_suppressed_ids"], json!([]));
+    assert_eq!(doc["excluded_ids"], json!([9]));
+}
+
+#[test]
+fn explicit_auto_assignment_recovers_links_suppressed_by_a_previous_reset() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let ctx = context(&root, sha, tracks);
+    let mut doc = base_document(&ctx);
+    doc["automatic_suppressed_ids"] = json!([7]);
+    let matches = json!({"7":[{"player_id":"abcdef012345",
+        "cosine_similarity":0.91, "samples_used":5}]});
+    assert!(refresh_automatic_photo_links(&ctx, &doc, &matches, 0.75)
+        .unwrap()
+        .1
+        .is_empty());
+    reenable_user_requested_auto_assignments(&mut doc, "postprocess_auto_assign");
+    assert_eq!(doc["automatic_suppressed_ids"], json!([7]));
+    reenable_user_requested_auto_assignments(&mut doc, "auto_assign");
+    let (_, chosen) = refresh_automatic_photo_links(&ctx, &doc, &matches, 0.75).unwrap();
+    assert_eq!(chosen.get(&7).map(String::as_str), Some("abcdef012345"));
+    assert_eq!(doc["automatic_suppressed_ids"], json!([]));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn explicit_similarity_threshold_ignores_sample_vetoes_and_survives_reload() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let mut doc = base_document(&ctx);
+    reenable_user_requested_auto_assignments(&mut doc, "auto_assign");
+    for (samples, scores) in [
+        (5, json!([0.98, 0.97, 0.94, 0.62, 0.49])),
+        (1, json!([0.80])),
+    ] {
+        let matches = json!({"7":[
+            {"player_id":"abcdef012345","cosine_similarity":0.80,"samples_used":samples,"sample_similarities":scores},
+            {"player_id":"123456abcdef","cosine_similarity":0.78,"samples_used":5}
+        ]});
+        let (mut updated, chosen) =
+            refresh_automatic_photo_links(&ctx, &doc, &matches, 0.73).unwrap();
+        assert_eq!(chosen.get(&7).map(String::as_str), Some("abcdef012345"));
+        updated["automatic_identity_evidence"]["matches"] = matches;
+        updated["automatic_identity_evidence"]["photo_sample_policy"] =
+            json!("five_observations_v2");
+        updated["automatic_identity_evidence"]["threshold"] = json!(0.73);
+        reconcile_automatic_photo_links(&ctx, &mut updated).unwrap();
+        let view = filtered_page(&ctx, &updated, "rev", 0, 20, Some("unassigned"), None).unwrap();
+        assert_eq!(view["unassigned_track_ids"], json!([]));
+        assert_eq!(view["assigned_count"], 1);
+    }
+    fs::remove_dir_all(root).unwrap();
 }

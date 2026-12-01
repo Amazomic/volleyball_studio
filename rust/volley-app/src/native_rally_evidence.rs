@@ -12,7 +12,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use volley_core::action_prediction::{ActionKind, ActionPrediction};
+use volley_core::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
 use volley_core::event_evidence::{
     bounded_clips, interpret_motion, verify_rally_interval, Interval, MotionInput,
 };
@@ -75,10 +75,13 @@ pub(crate) fn finalize_touch(
         && event
             .provisional_track_id
             .is_some_and(|id| retain_rally_touch(last, event.frame_index, id, pose_supported));
-    let kind = if attributed && pose_supported {
+    let kind = if attributed && event.supports_action_estimate() {
+        let predicted = event.predicted_kind();
         match context {
-            Some((_, _, kind)) => *kind,
-            None => event.action_prediction().map(|value| value.kind),
+            Some((_, _, kind)) => predicted
+                .and(*kind)
+                .filter(|kind| *kind != ActionKind::LowTouch),
+            None => predicted,
         }
     } else {
         None
@@ -110,12 +113,21 @@ struct NativeSurfaceEvent {
     surface: String,
     outcome: String,
     evidence: String,
+    #[serde(default)]
+    position: Option<[f64; 2]>,
     provisional: bool,
 }
 impl NativeSurfaceEvent {
     fn valid(&self, start: u64, end: u64) -> bool {
         self.provisional
             && (start..=end).contains(&self.frame_index)
+            && self
+                .position
+                .is_none_or(|p| p.iter().all(|v| v.is_finite() && (-0.5..=1.5).contains(v)))
+            && (!matches!(
+                self.evidence.as_str(),
+                "trajectory_ground_contact_v3" | "trajectory_ground_contact_after_net_v1"
+            ) || self.position.is_some())
             && matches!(
                 (
                     self.surface.as_str(),
@@ -126,6 +138,8 @@ impl NativeSurfaceEvent {
                     "floor",
                     "near_half" | "far_half" | "out" | "line_uncertain",
                     "nine_observed_ball_frames_vertical_reversal"
+                        | "trajectory_ground_contact_v3"
+                        | "trajectory_ground_contact_after_net_v1"
                 ) | (
                     "net",
                     "possible_deflection",
@@ -142,6 +156,10 @@ struct NativeRally {
     ball_observations: u64,
     ball_coverage: f64,
     motion_supported_touch_proposals: u64,
+    #[serde(default)]
+    stable_track_count: Option<u8>,
+    #[serde(default)]
+    method: Option<String>,
     first_touch_frame: u64,
     last_touch_frame: u64,
     max_touch_probability: f64,
@@ -154,6 +172,8 @@ struct NativeRally {
     #[serde(default)]
     surface_event_candidates: Vec<NativeSurfaceEvent>,
     reviewed: bool,
+    #[serde(default)]
+    metadata: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -200,8 +220,31 @@ impl NativeMotion {
     pub(crate) fn ball_occluded_at_contact(&self) -> bool {
         self.ball_occluded_at_contact
     }
-    pub(crate) fn action_prediction(&self) -> Option<&ActionPrediction> {
-        self.action_prediction.as_ref()
+    fn supports_action_estimate(&self) -> bool {
+        (self.body_contact_supported && self.contact_landmark.is_some())
+            || (self.physical_motion_supported
+                && !self.ball_occluded_at_contact
+                && self.provisional_track_id.is_some()
+                && self.direction_change_deg >= 45.0
+                && self.velocity_residual_px_frame >= 12.0
+                && self.action_prediction.as_ref().is_some_and(|prediction| {
+                    prediction.kind == ActionKind::OverheadPass
+                        && prediction.method == PredictionMethod::PoseKeypointsMotionV1
+                }))
+    }
+    pub(crate) fn predicted_kind(&self) -> Option<ActionKind> {
+        self.action_prediction
+            .as_ref()
+            .filter(|prediction| {
+                matches!(
+                    prediction.method,
+                    PredictionMethod::PoseKeypointsMotionV1
+                        | PredictionMethod::LearnedPoseV1
+                        | PredictionMethod::CourtPoseMotionV1
+                )
+            })
+            .map(|prediction| prediction.kind)
+            .filter(|kind| *kind != ActionKind::LowTouch)
     }
     pub(crate) fn valid(&self, frames: u64, width: u32, height: u32) -> bool {
         self.frame_index < frames
@@ -222,7 +265,8 @@ impl NativeMotion {
                 .is_none_or(|part| part.valid(width, height))
             && (!self.ball_occluded_at_contact
                 || self.body_contact_supported
-                || self.inferred_body_reach_supported)
+                || self.inferred_body_reach_supported
+                || self.provisional_track_id.is_none())
             && (!self.inferred_body_reach_supported
                 || self.ball_occluded_at_contact && !self.body_contact_supported)
             && !self.athlete_identity_verified
@@ -297,6 +341,7 @@ pub(crate) struct ValidatedRun {
     pub(crate) touch_sha: String,
     pub(crate) frames: u64,
     pub(crate) source_duration_sec: f64,
+    pub(crate) analysis_range: Option<volley_media::raw_decoder::AnalysisRange>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) context: u64,
@@ -436,13 +481,28 @@ pub(crate) fn inspect_project(
         .ok_or_else(|| storage::bad_request("Invalid saved context padding"))?;
     volley_media::preparation::verify_source_provenance(&plan.source, &rally["original_source"])
         .map_err(storage::conflict)?;
+    if rally["analysis_range"] != touch["analysis_range"] {
+        return Err(storage::conflict(
+            "Rally and Touch analysis intervals differ",
+        ));
+    }
     if rally["original_source"] != touch["original_source"] {
         return Err(storage::conflict(
             "Rally and Touch original content differs",
         ));
     }
     let source_info = volley_media::probe(&plan.source).map_err(storage::bad_request)?;
-    if frames as f64 / 30.0 > source_info.duration_sec + 0.067 {
+    let analysis_range: Option<volley_media::raw_decoder::AnalysisRange> =
+        serde_json::from_value(rally["analysis_range"].clone())
+            .map_err(|e| storage::bad_request(format!("Invalid saved analysis range: {e}")))?;
+    if let Some(range) = analysis_range {
+        range
+            .validate(source_info.duration_sec)
+            .map_err(storage::bad_request)?;
+    }
+    let analyzed_duration =
+        analysis_range.map_or(source_info.duration_sec, |r| r.end_sec - r.start_sec);
+    if frames as f64 / 30.0 > analyzed_duration + 0.067 {
         return Err(storage::bad_request(
             "Rally source frames exceed original video's timeline",
         ));
@@ -465,6 +525,7 @@ pub(crate) fn inspect_project(
         touch_sha,
         frames,
         source_duration_sec: source_info.duration_sec,
+        analysis_range,
         width: dimensions.width,
         height: dimensions.height,
         context,
@@ -502,6 +563,68 @@ pub(crate) struct PreviewContent {
 }
 /// Hash-verify all source evidence; expose only 1..80 selected candidates.
 pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewContent, String> {
+    generate_inner(run, choice, false)
+}
+
+pub(crate) fn generate_saved(run: &ValidatedRun, choice: Choice) -> Result<PreviewContent, String> {
+    if matches!(&choice, Choice::Timeline) {
+        if let Some(value) = saved_analysis_timeline(run)? {
+            return Ok(PreviewContent {
+                value,
+                clips: Vec::new(),
+            });
+        }
+    }
+    generate_inner(run, choice, true)
+}
+
+const MAX_ANALYSIS_TIMELINE: u64 = 128 * 1024 * 1024;
+
+pub(crate) fn save_analysis_timeline(run: &ValidatedRun, folder: &Path) -> Result<String, String> {
+    let timeline = generate(run, Choice::Timeline)?.value;
+    let path = folder.join("analysis_timeline.json");
+    crate::versioned_store::write_json_checked(folder, &path, &timeline, MAX_ANALYSIS_TIMELINE)?;
+    let bytes = crate::versioned_store::read_optional_bounded(&path, MAX_ANALYSIS_TIMELINE)?
+        .ok_or("Missing saved analysis timeline")?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+pub(crate) fn saved_analysis_timeline(run: &ValidatedRun) -> Result<Option<Value>, String> {
+    let folder = run.rally_file.parent().ok_or("Missing rally folder")?;
+    let manifest = read_manifest(folder, "Rally")?;
+    let Some(sha) = manifest["analysis_timeline_sha256"].as_str() else {
+        return Ok(None);
+    };
+    let bytes = crate::versioned_store::read_optional_bounded(
+        &folder.join("analysis_timeline.json"),
+        MAX_ANALYSIS_TIMELINE,
+    )?
+    .ok_or("Missing saved analysis timeline")?;
+    if format!("{:x}", Sha256::digest(&bytes)) != sha {
+        return Err("Saved analysis timeline SHA mismatch".into());
+    }
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if value["schema"] != "volley-native-rally-timeline/1"
+        || value["project_id"] != run.project_id
+        || value["video"] != run.video
+        || value["rally_run_id"] != run.run_id
+        || value["total_frames"].as_u64() != Some(run.frames)
+        || value["source_rallies_sha256"] != run.rally_sha
+        || value["source_touches_sha256"] != run.touch_sha
+        || value["source_replay_sha256"] != run.replay_sha
+        || !value["rallies"].is_array()
+        || !value["touch_annotations"].is_array()
+    {
+        return Err("Saved analysis timeline provenance mismatch".into());
+    }
+    Ok(Some(value))
+}
+
+fn generate_inner(
+    run: &ValidatedRun,
+    choice: Choice,
+    saved_only: bool,
+) -> Result<PreviewContent, String> {
     let (offset, limit, manual, filter, sort_by, marked, timeline) = match choice {
         Choice::Page {
             offset,
@@ -583,7 +706,12 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             || !item.max_touch_probability.is_finite()
             || !(0.0..=1.0).contains(&item.max_touch_probability)
             || item.ball_observations > end - start + 1
-            || item.motion_supported_touch_proposals < 1
+            || item.stable_track_count.is_some_and(|count| count > 128)
+            || (item.motion_supported_touch_proposals == 0
+                && !matches!(
+                    item.method.as_deref(),
+                    Some("coherent_vballnet_motion_v2" | "primary_gpu_rally_mask_v1")
+                ))
             || item.first_touch_frame < start
             || item.last_touch_frame > end
             || item.first_touch_frame > item.last_touch_frame
@@ -614,6 +742,7 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
                     "surface":event.surface,
                     "outcome":event.outcome,
                     "evidence":event.evidence,
+                    "position":event.position,
                     "provisional":true,
                 }));
             }
@@ -635,11 +764,19 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
                     }
                 }
             }
-            timeline_rallies.push(json!({
+            let mut row = json!({
                 "candidate_id":item.candidate_id.clone(),
                 "start_frame":start,
                 "end_frame":end,
-            }));
+                "motion_event_count":item.motion_supported_touch_proposals,
+            });
+            if let Some(count) = item.stable_track_count {
+                row["stable_track_count"] = json!(count);
+            }
+            if let Some(metadata) = item.metadata.as_ref() {
+                row["metadata"] = metadata.clone();
+            }
+            timeline_rallies.push(row);
         }
         let chosen = if timeline {
             false
@@ -736,7 +873,79 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             return Err("A selected rally ID is stale or absent".into());
         }
     }
+    if timeline && saved_only {
+        return Ok(PreviewContent {
+            value: json!({
+                "schema":"volley-native-rally-timeline/1",
+                "fps":30,"project_id":run.project_id,"rally_run_id":run.run_id,
+                "video":run.video,"total_frames":run.frames,"video_duration_sec":run.source_duration_sec,
+                "analysis_offset_sec":run.analysis_range.map_or(0.0, |r| r.start_sec),
+                "analysis_range":run.analysis_range,"rallies":timeline_rallies,
+                "touch_frames":[],"raw_touch_candidates":run.expected_touches,
+                "estimated_actions":[],"touch_annotations":[],"serve_proposals":[],
+                "surface_contact_candidates":surface_timeline,"contextual_contacts":timeline_contexts,
+                "authoritative_game_events":false,"source_rallies_sha256":run.rally_sha,
+                "source_touches_sha256":run.touch_sha,"source_replay_sha256":run.replay_sha,
+            }),
+            clips: Vec::new(),
+        });
+    }
     if timeline {
+        let mut serve_proposals = if run
+            .touch_file
+            .parent()
+            .is_some_and(|dir| dir.join("manifest.json").is_file())
+        {
+            let touch_dir = run.touch_file.parent().ok_or("Missing touch directory")?;
+            let touch_manifest = read_manifest(touch_dir, "Touch")?;
+            if let Some(expected_count) = touch_manifest["initial_serve_proposal_count"].as_u64() {
+                let preliminary = fs::read(safe_file(
+                    touch_dir,
+                    "preliminary_rallies.json",
+                    64 * 1024 * 1024,
+                )?)
+                .map_err(|e| format!("Read initial serve source: {e}"))?;
+                let checksum = format!("{:x}", Sha256::digest(&preliminary));
+                if touch_manifest["preliminary_rally_sha256"].as_str() != Some(checksum.as_str()) {
+                    return Err("Initial serve source SHA mismatch".into());
+                }
+                let preliminary: Value = serde_json::from_slice(&preliminary)
+                    .map_err(|e| format!("Invalid initial serve source: {e}"))?;
+                let proposals = preliminary["initial_serve_proposals"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if proposals.len() as u64 != expected_count {
+                    return Err("Initial serve count mismatch".into());
+                }
+                proposals
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        if serve_proposals.len() > intervals.len()
+            || serve_proposals.iter().any(|proposal| {
+                let Some(start) = proposal["rally_start_frame"].as_u64() else {
+                    return true;
+                };
+                let at = proposal["trajectory_start_frame"].as_u64().unwrap_or(start);
+                proposal["kind"] != "serve"
+                    || proposal["source"] != "rally_trajectory_start_v1"
+                    || proposal["identity_verified"] != false
+                    || at < start
+                    || at >= start.saturating_add(crate::cpu_touches::INITIAL_SERVE_SEARCH_FRAMES)
+                    || !intervals
+                        .iter()
+                        .any(|interval| interval.start <= at && at <= interval.end)
+                    || proposal["provisional_track_id"]
+                        .as_u64()
+                        .is_some_and(|id| id == 0 || id > i64::MAX as u64)
+            })
+        {
+            return Err("Invalid initial serve proposals".into());
+        }
         // The complete source-scoped index is SHA-verified in one bounded pass,
         // independent of pagination or visual filters.
         let mut contacts = BoundedReader::open(&run.touch_file)?;
@@ -748,6 +957,7 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
         // Complete postprocessing result, including physical Touch candidates
         // whose action type could not be classified. Never mix with GPU boxes.
         let mut touch_annotations = Vec::<Value>::new();
+        let mut measured_serves = BTreeSet::new();
         let mut prior = None;
         while let Some(bytes) = contacts.line()? {
             let event: NativeMotion = serde_json::from_slice(&bytes)
@@ -759,15 +969,15 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             }
             prior = Some(event.frame_index);
             raw_touch_count += 1;
-            let Some(_) = event.provisional_track_id else {
-                continue;
-            };
             let contextual = timeline_contexts.get(&event.frame_index);
             let rally_index =
                 intervals.partition_point(|interval| interval.end < event.frame_index);
             let in_rally = intervals
                 .get(rally_index)
                 .is_some_and(|interval| interval.start <= event.frame_index);
+            if event.provisional_track_id.is_none() && !in_rally {
+                continue;
+            }
             let mut outside = BTreeMap::new();
             let final_touch = finalize_touch(
                 &event,
@@ -786,9 +996,14 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             let touch_attributed = final_touch.attributed;
             let verified_contact = final_touch.pose_supported;
             let predicted_kind = final_touch.kind;
+            if predicted_kind == Some(ActionKind::Serve) {
+                if let Some(id) = event.provisional_track_id {
+                    measured_serves.insert((event.frame_index, id));
+                }
+            }
             touch_annotations.push(json!({
                 "frame_index":event.frame_index,
-                "kind":predicted_kind.map(ActionKind::as_str),
+                "kind":predicted_kind.map(ActionKind::as_str).unwrap_or("unknown_touch"),
                 "ball_position_px":[event.ball_x_px,event.ball_y_px],
                 "provisional_track_id":event.provisional_track_id,
                 "contact_landmark":event.contact_landmark,
@@ -808,6 +1023,15 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
         if raw_touch_count != run.expected_touches || contacts.finish() != run.touch_sha {
             return Err("Touch count or SHA-256 mismatch during rally timeline".into());
         }
+        for proposal in &mut serve_proposals {
+            if proposal["trajectory_start_frame"]
+                .as_u64()
+                .zip(proposal["provisional_track_id"].as_u64())
+                .is_some_and(|key| measured_serves.contains(&key))
+            {
+                proposal["matched_physical_touch"] = json!(true);
+            }
+        }
         return Ok(PreviewContent {
             value: json!({
                 "schema": "volley-native-rally-timeline/1",
@@ -817,11 +1041,14 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
                 "video": run.video,
                 "total_frames": run.frames,
                 "video_duration_sec": run.source_duration_sec,
+                "analysis_offset_sec": run.analysis_range.map_or(0.0, |r| r.start_sec),
+                "analysis_range":run.analysis_range,
                 "rallies": timeline_rallies,
                 "touch_frames": touch_frames,
                 "raw_touch_candidates": raw_touch_count,
                 "estimated_actions": estimated_actions,
                 "touch_annotations": touch_annotations,
+                "serve_proposals": serve_proposals,
                 "surface_contact_candidates": surface_timeline,
                 "contextual_contacts":timeline_contexts,
                 "authoritative_game_events": false,
@@ -893,13 +1120,14 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             video: run.video.clone(),
             start_frame: clip.start_frame,
             end_frame: clip.end_frame,
-            analysis_offset_sec: Some(0.0),
+            analysis_offset_sec: Some(run.analysis_range.map_or(0.0, |r| r.start_sec)),
         };
         let scoped = verify_rally_interval("native_cpu", &id, interval, clip.clone(), run.frames)?;
         record["source_interval_contract"] = json!(scoped);
         record["manual_clip"] = json!({
             "video":run.video,"start_frame":clip.start_frame,
-            "end_frame":clip.end_frame,"analysis_offset_sec":0.0
+            "end_frame":clip.end_frame,
+            "analysis_offset_sec":run.analysis_range.map_or(0.0, |r| r.start_sec)
         });
         record["clip_boundaries_provisional"] = json!(true);
         record["manual_selection_only"] = json!(true);
@@ -917,12 +1145,42 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
     }
     // Verify the complete Touch source as it is streamed, attaching only
     // physical evidence from intervals on the requested preview page.
+    if saved_only {
+        for card in &mut cards {
+            let touches = card["metadata"]["touches"].as_array().cloned();
+            if let Some(touches) = touches {
+                let mut counts = BTreeMap::<String, u64>::new();
+                let mut unknown = 0;
+                for touch in &touches {
+                    match touch["kind"].as_str() {
+                        Some(kind) if kind != "unknown_touch" => {
+                            *counts.entry(kind.to_owned()).or_default() += 1
+                        }
+                        _ => unknown += 1,
+                    }
+                }
+                card["motion_event_count"] = json!(touches.len());
+                card["estimated_action_counts"] = json!(counts);
+                card["unclassified_action_count"] = json!(unknown);
+                card["motion_events"] = json!([]);
+            } else {
+                card["motion_event_count"] = Value::Null;
+                card["estimated_action_counts"] = Value::Null;
+                card["unclassified_action_count"] = Value::Null;
+            }
+            card["raw_motion_event_count"] = card["motion_supported_touch_proposals"].clone();
+        }
+    }
     let mut contacts = BoundedReader::open(&run.touch_file)?;
     let mut prior = None;
     let mut count = 0u64;
     let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); cards.len()];
 
     while let Some(bytes) = contacts.line()? {
+        if saved_only {
+            count += 1;
+            continue;
+        }
         let event: NativeMotion = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Invalid native Touch evidence row: {e}"))?;
         if !event.valid(run.frames, run.width, run.height)
@@ -982,14 +1240,14 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             }
             let prev = row["motion_event_count"].as_u64().unwrap_or(0);
             row["motion_event_count"] = json!(prev + 1);
-            let resolved_kind = if pose_verified {
+            let resolved_kind = if event.supports_action_estimate() {
+                let predicted = event.predicted_kind();
                 if let Some(ref resolved) = context {
-                    resolved["estimated_kind"].as_str()
+                    predicted
+                        .and_then(|_| resolved["estimated_kind"].as_str())
+                        .filter(|kind| *kind != "low_touch")
                 } else {
-                    event
-                        .action_prediction
-                        .as_ref()
-                        .map(|prediction| prediction.kind.as_str())
+                    predicted.map(ActionKind::as_str)
                 }
             } else {
                 None
@@ -1012,7 +1270,7 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
                     .map_err(|e| format!("Serialize motion evidence: {e}"))?;
                 detail["frame_index"] = json!(event.frame_index);
                 detail["ball_position_px"] = json!([event.ball_x_px, event.ball_y_px]);
-                detail["action_prediction"] = if pose_verified {
+                detail["action_prediction"] = if event.supports_action_estimate() {
                     json!(event.action_prediction)
                 } else {
                     Value::Null
@@ -1022,7 +1280,7 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
                 } else {
                     "nearest_player"
                 });
-                if pose_verified {
+                if event.supports_action_estimate() {
                     if let Some(ref rally_context) = context {
                         detail["rally_context"] = rally_context.clone();
                     }
@@ -1049,6 +1307,8 @@ pub(crate) fn generate(run: &ValidatedRun, choice: Choice) -> Result<PreviewCont
             "project_id":run.project_id,
             "video":run.video,
             "rally_run_id":run.run_id,
+            "analysis_offset_sec":run.analysis_range.map_or(0.0, |r| r.start_sec),
+            "analysis_range":run.analysis_range,
             "source_replay_id":run.replay_id,
             "source_touch_id":run.touch_id,
             "total_candidates":intervals.len(),
@@ -1108,7 +1368,17 @@ impl RallyWindows {
     }
 }
 pub(crate) fn verified_track_windows(run: &ValidatedRun) -> Result<RallyWindows, String> {
+    verified_track_windows_with_serves(run).map(|(windows, _)| windows)
+}
+
+pub(crate) fn verified_track_windows_with_serves(
+    run: &ValidatedRun,
+) -> Result<(RallyWindows, Vec<Value>), String> {
     let timeline = generate(run, Choice::Timeline)?.value;
+    let serve_proposals = timeline["serve_proposals"]
+        .as_array()
+        .cloned()
+        .ok_or("Missing verified initial serve proposals")?;
     let rows = timeline["rallies"]
         .as_array()
         .ok_or("Missing verified rally intervals")?;
@@ -1128,10 +1398,13 @@ pub(crate) fn verified_track_windows(run: &ValidatedRun) -> Result<RallyWindows,
     }
     let contexts = serde_json::from_value(timeline["contextual_contacts"].clone())
         .map_err(|e| format!("Invalid final contact context: {e}"))?;
-    Ok(RallyWindows {
-        intervals,
-        contexts,
-    })
+    Ok((
+        RallyWindows {
+            intervals,
+            contexts,
+        },
+        serve_proposals,
+    ))
 }
 
 /// Full native source validation is delegated to generate(), then a second
@@ -1233,4 +1506,100 @@ fn manual_plan(
         return Err("Manual montage must last at least one second".into());
     }
     Ok(result.clips)
+}
+
+/// The old zero-copy decoder used the first packet (including discarded
+/// edit-list preroll) as time zero. Correct only a proven legacy GPU source,
+/// never a new scan or a different backend. Keep immutable frame IDs intact.
+fn legacy_nvdec_source_matches(
+    model: &Value,
+    owner: &Value,
+    job_id: &str,
+    sha: Option<&Value>,
+) -> bool {
+    model["schema"] == "volley-native-gpu-model-detections/1"
+        && model["status"] == "model_raw_detections_complete"
+        && model["model"] == "ball"
+        && model["job_id"] == job_id
+        && model["decode_backend"] == "nvdec_zero_copy"
+        && model["timeline_origin"].is_null()
+        && model["project_id"] == owner["project_id"]
+        && model["video"] == owner["video"]
+        && model["source_identity"] == owner["source_identity"]
+        && model["original_source"] == owner["original_source"]
+        && model["analysis_range"] == owner["analysis_range"]
+        && sha.is_none_or(|sha| model["sha256"] == *sha)
+}
+
+pub(crate) fn preview_ball_offset(
+    root: &std::path::Path,
+    source: &std::path::Path,
+    owner: &Value,
+    job_id: &Value,
+    sha: Option<&Value>,
+    nominal: f64,
+) -> f64 {
+    let Some(job_id) = job_id
+        .as_str()
+        .filter(|id| volley_core::contracts::job_id(id))
+    else {
+        return nominal;
+    };
+    let runs = root.join("native_gpu_runs");
+    if storage::safe_folder(&runs).is_err() {
+        return nominal;
+    }
+    let Ok(model) = crate::native_rally_evidence::read_manifest(&runs.join(job_id), "ball") else {
+        return nominal;
+    };
+    if !legacy_nvdec_source_matches(&model, owner, job_id, sha) {
+        return nominal;
+    }
+    // Bounded prefix probe, read-only. No guessed offsets or cache rewrites.
+    match volley_media::nvdec::legacy_preroll_offset(source) {
+        Ok(offset) => nominal + offset,
+        Err(error) => {
+            eprintln!("Legacy preview timing unavailable: {error}");
+            nominal
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_preview_timing_tests {
+    use super::*;
+
+    #[test]
+    fn only_matching_unversioned_nvdec_ball_runs_receive_legacy_timing() {
+        let job = "a".repeat(32);
+        let owner = json!({"project_id":"p","video":"match.mp4","source_identity":{"bytes":123},
+            "original_source":{"sha256":"source"},"analysis_range":{"start_sec":47.7}});
+        let mut model = owner.clone();
+        model["schema"] = json!("volley-native-gpu-model-detections/1");
+        model["status"] = json!("model_raw_detections_complete");
+        model["model"] = json!("ball");
+        model["job_id"] = json!(job);
+        model["decode_backend"] = json!("nvdec_zero_copy");
+        model["sha256"] = json!("ball-sha");
+        assert!(legacy_nvdec_source_matches(
+            &model,
+            &owner,
+            &job,
+            Some(&json!("ball-sha"))
+        ));
+        assert!(!legacy_nvdec_source_matches(
+            &model,
+            &owner,
+            &job,
+            Some(&json!("other"))
+        ));
+        model["timeline_origin"] = json!("container_start_time_v2");
+        assert!(!legacy_nvdec_source_matches(&model, &owner, &job, None));
+        model["timeline_origin"] = Value::Null;
+        model["decode_backend"] = json!("software");
+        assert!(!legacy_nvdec_source_matches(&model, &owner, &job, None));
+        model["decode_backend"] = json!("nvdec_zero_copy");
+        model["video"] = json!("other.mp4");
+        assert!(!legacy_nvdec_source_matches(&model, &owner, &job, None));
+    }
 }

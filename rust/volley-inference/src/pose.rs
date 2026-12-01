@@ -48,7 +48,7 @@ impl PoseEngine {
             .join(MODEL_FILE)
             .canonicalize()
             .map_err(|e| format!("RTMPose-M ONNX not installed in models/: {e}"))?;
-        if !path.starts_with(&models) || !path.is_file() {
+        if !path.is_file() {
             return Err("RTMPose model path is outside approved model directory".into());
         }
         let len = path
@@ -58,7 +58,8 @@ impl PoseEngine {
         if !(1024..=256 * 1024 * 1024).contains(&len) {
             return Err("RTMPose model size outside validated range".into());
         }
-        #[cfg(target_os = "linux")]
+        crate::verify_model_sha(&path, MODEL_SHA256)?;
+        #[cfg(any(target_os = "linux", windows))]
         let _ = crate::runtime_library(device)?;
         ort::init()
             .commit()
@@ -145,6 +146,65 @@ impl PoseEngine {
         self.infer_batch_original(rgb, IMAGE_WIDTH, IMAGE_HEIGHT, boxes)
     }
 
+    pub fn allocate_cuda_pose_input(
+        &self,
+        batch: usize,
+    ) -> Result<crate::cuda_input::CudaInput, String> {
+        if !(1..=8).contains(&batch) {
+            return Err("RTMPose CUDA input batch must contain 1..8 players".into());
+        }
+        crate::cuda_input::allocate(&self.session, &[batch as i64, 3, 256, 192], 0)
+    }
+
+    pub fn infer_cuda_pose_input(
+        &mut self,
+        input: &Tensor<f32>,
+        width: usize,
+        height: usize,
+        boxes: &[[f64; 4]],
+    ) -> Result<Vec<[Keypoint; KPT_COUNT]>, String> {
+        if boxes.is_empty() || boxes.len() > 8 {
+            return Err("RTMPose CUDA inference expects 1..8 player boxes".into());
+        }
+        for &bbox in boxes {
+            crop_geometry_at(bbox, width, height)?;
+        }
+        let output = crate::cuda_input::run(
+            &mut self.session,
+            input,
+            &[boxes.len() as i64, 3, 256, 192],
+            "input",
+            &["simcc_x", "simcc_y"],
+            0,
+        )?;
+        let xs = output
+            .iter()
+            .find(|tensor| tensor.name == "simcc_x")
+            .ok_or("RTMPose CUDA SimCC X missing")?;
+        let ys = output
+            .iter()
+            .find(|tensor| tensor.name == "simcc_y")
+            .ok_or("RTMPose CUDA SimCC Y missing")?;
+        if xs.dimensions != [boxes.len() as i64, 17, 384]
+            || ys.dimensions != [boxes.len() as i64, 17, 512]
+        {
+            return Err("RTMPose CUDA output dimensions are incompatible".into());
+        }
+        boxes
+            .iter()
+            .enumerate()
+            .map(|(i, &bbox)| {
+                decode_simcc_at(
+                    &xs.data[i * 17 * 384..(i + 1) * 17 * 384],
+                    &ys.data[i * 17 * 512..(i + 1) * 17 * 512],
+                    bbox,
+                    width,
+                    height,
+                )
+            })
+            .collect()
+    }
+
     pub fn infer_batch_original(
         &mut self,
         rgb: &[u8],
@@ -152,15 +212,32 @@ impl PoseEngine {
         height: usize,
         boxes: &[[f64; 4]],
     ) -> Result<Vec<[Keypoint; KPT_COUNT]>, String> {
+        self.infer_batch_original_visible(rgb, width, height, boxes, &vec![None; boxes.len()])
+    }
+
+    pub fn infer_batch_original_visible(
+        &mut self,
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+        boxes: &[[f64; 4]],
+        visibility: &[Option<Vec<[f64; 4]>>],
+    ) -> Result<Vec<[Keypoint; KPT_COUNT]>, String> {
         if boxes.is_empty() {
             return Ok(Vec::new());
         }
-        if boxes.len() > 8 {
-            return Err("RTMPose batch is limited to eight players".into());
+        if boxes.len() > 8 || boxes.len() != visibility.len() {
+            return Err("RTMPose batch is limited to eight aligned players".into());
         }
         let mut crops = Vec::with_capacity(boxes.len() * 3 * 256 * 192);
-        for &bbox in boxes {
-            crops.extend(crop_and_normalize_at(rgb, width, height, bbox)?);
+        for (&bbox, visible) in boxes.iter().zip(visibility) {
+            crops.extend(crop_and_normalize_visible(
+                rgb,
+                width,
+                height,
+                bbox,
+                visible.as_deref(),
+            )?);
         }
         let tensor = Tensor::from_array((vec![boxes.len() as i64, 3, 256, 192], crops))
             .map_err(|e| e.to_string())?;
@@ -228,6 +305,21 @@ fn crop_geometry_at(
     Ok((cx, cy, crop_w, crop_h))
 }
 
+pub fn cuda_crop_geometry(
+    boxes: &[[f64; 4]],
+    width: usize,
+    height: usize,
+) -> Result<Vec<[f32; 4]>, String> {
+    boxes
+        .iter()
+        .copied()
+        .map(|bbox| {
+            let (cx, cy, w, h) = crop_geometry_at(bbox, width, height)?;
+            Ok([cx as f32, cy as f32, w as f32, h as f32])
+        })
+        .collect()
+}
+
 fn pixel(rgb: &[u8], width: usize, height: usize, x: isize, y: isize, c: usize) -> f32 {
     if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
         return 0.0;
@@ -240,6 +332,16 @@ fn crop_and_normalize_at(
     width: usize,
     height: usize,
     bbox: [f64; 4],
+) -> Result<Vec<f32>, String> {
+    crop_and_normalize_visible(rgb, width, height, bbox, None)
+}
+
+fn crop_and_normalize_visible(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    bbox: [f64; 4],
+    visible: Option<&[[f64; 4]]>,
 ) -> Result<Vec<f32>, String> {
     let (cx, cy, crop_w, crop_h) = crop_geometry_at(bbox, width, height)?;
     if rgb.len() != width * height * 3 {
@@ -255,10 +357,21 @@ fn crop_and_normalize_at(
             let x0 = fx.floor() as isize;
             let wx = (fx - x0 as f64) as f32;
             for c in 0..3 {
-                let a = pixel(rgb, width, height, x0, y0, c) * (1.0 - wx)
-                    + pixel(rgb, width, height, x0 + 1, y0, c) * wx;
-                let b = pixel(rgb, width, height, x0, y0 + 1, c) * (1.0 - wx)
-                    + pixel(rgb, width, height, x0 + 1, y0 + 1, c) * wx;
+                let sample = |sx: isize, sy: isize| {
+                    let px = (sx as f64 + 0.5) / width as f64;
+                    let py = (sy as f64 + 0.5) / height as f64;
+                    if visible.is_some_and(|parts| {
+                        !parts
+                            .iter()
+                            .any(|r| px >= r[0] && px < r[2] && py >= r[1] && py < r[3])
+                    }) {
+                        MEAN[c]
+                    } else {
+                        pixel(rgb, width, height, sx, sy, c)
+                    }
+                };
+                let a = sample(x0, y0) * (1.0 - wx) + sample(x0 + 1, y0) * wx;
+                let b = sample(x0, y0 + 1) * (1.0 - wx) + sample(x0 + 1, y0 + 1) * wx;
                 data[c * INPUT_HEIGHT * INPUT_WIDTH + y * INPUT_WIDTH + x] =
                     ((1.0 - wy) * a + wy * b - MEAN[c]) / STD[c];
             }
@@ -319,6 +432,31 @@ fn decode_simcc_at(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn visible_crop_neutralizes_all_pixels_outside_visible_body() {
+        let (width, height) = (100, 100);
+        let bbox = [0.25, 0.20, 0.75, 0.80];
+        let visible = [[0.25, 0.20, 0.75, 0.45]];
+        let mut first = vec![220u8; width * height * 3];
+        let mut second = vec![25u8; width * height * 3];
+        for y in 20..45 {
+            for x in 25..75 {
+                let i = (y * width + x) * 3;
+                first[i..i + 3].fill(100);
+                second[i..i + 3].fill(100);
+            }
+        }
+        let a =
+            super::crop_and_normalize_visible(&first, width, height, bbox, Some(&visible)).unwrap();
+        let b = super::crop_and_normalize_visible(&second, width, height, bbox, Some(&visible))
+            .unwrap();
+        assert_eq!(a, b);
+        assert_ne!(
+            super::crop_and_normalize_at(&first, width, height, bbox).unwrap(),
+            super::crop_and_normalize_at(&second, width, height, bbox).unwrap()
+        );
+    }
+
     #[test]
     #[ignore = "Requires PERSON_PREVIEW_RGB and CUDA runtime"]
     fn pose_batch_matches_individual_inference_with_tolerance() {

@@ -15,6 +15,7 @@ pub enum VideoLayout {
     #[default]
     Original,
     Vertical,
+    VerticalBlur,
     /// Portrait crop, following a source-verified moving ball trajectory.
     VerticalFollow,
 }
@@ -433,6 +434,25 @@ pub fn compose_args_for_layout(
         let mut filters = Vec::new();
         let mut refs = String::new();
         for (index, _) in clips.iter().enumerate() {
+            if layout == VideoLayout::VerticalBlur {
+                let (w, h, _, _) = formats[index];
+                let base = format!("[{index}:v:0]setpts=PTS-STARTPTS,fps={target_fps:.8},setsar=1");
+                if u64::from(w) * u64::from(max_height) == u64::from(h) * u64::from(max_width) {
+                    filters.push(format!("{base},scale={max_width}:{max_height}:flags=lanczos,format=yuv420p[v{index}]"));
+                } else {
+                    let bg_w = (max_width / 16 * 2).max(2);
+                    let bg_h = (max_height / 16 * 2).max(2);
+                    let sigma = (f64::from(bg_h) / 18.0).max(1.0);
+                    filters.push(format!(
+                        "{base},split=2[bg{index}][fg{index}];\
+                         [bg{index}]scale={bg_w}:{bg_h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={bg_w}:{bg_h},gblur=sigma={sigma:.2}:steps=2,scale={max_width}:{max_height}:flags=bilinear,setsar=1[b{index}];\
+                         [fg{index}]scale={max_width}:{max_height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1[f{index}];\
+                         [b{index}][f{index}]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,format=yuv420p[v{index}]"
+                    ));
+                }
+                refs.push_str(&format!("[v{index}]"));
+                continue;
+            }
             let fit = if layout == VideoLayout::Vertical {
                 format!("scale={max_width}:{max_height}:force_original_aspect_ratio=decrease:flags=lanczos,")
             } else {
@@ -493,25 +513,33 @@ fn follow_expression(points: &[CameraPoint], x_axis: bool) -> Result<String, Str
         previous = point.time_sec;
     }
     let ordinate = |point: &CameraPoint| if x_axis { point.x } else { point.y };
-    let mut expr = format!("{:.6}", ordinate(points.last().unwrap()));
-    for pair in points.windows(2).rev() {
-        let a = &pair[0];
-        let b = &pair[1];
-        let delta = b.time_sec - a.time_sec;
-        let interpolate = format!(
-            "({:.6}+({:.6})*(t-{:.6})/{:.6})",
-            ordinate(a),
-            ordinate(b) - ordinate(a),
-            a.time_sec,
-            delta
-        );
-        expr = format!("if(lt(t,{:.4}),{interpolate},{expr})", b.time_sec);
+    fn interpolate(points: &[CameraPoint], ordinate: &impl Fn(&CameraPoint) -> f64) -> String {
+        match points {
+            [point] => format!("{:.6}", ordinate(point)),
+            [a, b] => format!(
+                "({:.6}+({:.6})*(t-{:.6})/{:.6})",
+                ordinate(a),
+                ordinate(b) - ordinate(a),
+                a.time_sec,
+                b.time_sec - a.time_sec
+            ),
+            _ => {
+                let middle = points.len() / 2;
+                let left = interpolate(&points[..=middle], ordinate);
+                let right = interpolate(&points[middle..], ordinate);
+                format!("if(lt(t,{:.4}),{left},{right})", points[middle].time_sec)
+            }
+        }
     }
-    let first = points.first().unwrap();
+    let first = &points[0];
+    let last = &points[points.len() - 1];
+    let expr = interpolate(points, &ordinate);
     let result = format!(
-        "if(lt(t,{:.4}),{:.6},{expr})",
+        "if(lt(t,{:.4}),{:.6},if(lt(t,{:.4}),{expr},{:.6}))",
         first.time_sec,
-        ordinate(first)
+        ordinate(first),
+        last.time_sec,
+        ordinate(last)
     );
     Ok(result.replace(',', "\\,"))
 }
@@ -564,7 +592,7 @@ pub fn compose_follow_args(
         let y = format!("max(0\\,min(ih-oh\\,ih*({center_y})-oh/2))");
         filters.push(format!(
             "[{index}:v:0]setpts=PTS-STARTPTS,fps={fps:.8},\
-             crop={crop_w}:{crop_h}:{x}:{y}:exact=1,\
+             crop={crop_w}:{crop_h}:{x}:{y}:exact=0,\
              scale={width}:{height}:flags=lanczos,setsar=1,format=yuv420p[v{index}]"
         ));
         refs.push_str(&format!("[v{index}]"));
@@ -590,7 +618,6 @@ pub fn compose_follow_args(
     Ok(args)
 }
 /// Add a looped soundtrack while keeping the encoded video bit-for-bit.
-/// Since clip extraction discards source audio, soundtrack is the only audio.
 pub fn soundtrack_args(
     video: &Path,
     soundtrack: &Path,
@@ -647,6 +674,101 @@ pub fn soundtrack_args(
         "+faststart".into(),
         output.to_string_lossy().into_owned(),
     ])
+}
+
+pub fn original_audio_args(
+    video: &Path,
+    clips: &[OriginalClip],
+    output: &Path,
+    duration_sec: f64,
+) -> Result<Option<Vec<String>>, String> {
+    if clips.is_empty()
+        || clips.len() > 80
+        || !duration_sec.is_finite()
+        || duration_sec <= 0.0
+        || clips.iter().map(OriginalClip::duration_sec).sum::<f64>() > duration_sec + 0.001
+    {
+        return Err("Некорректная длительность исходного звука".into());
+    }
+    let audio = clips
+        .iter()
+        .map(|clip| soundtrack_is_audio(&clip.source))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !audio.iter().any(|present| *present) {
+        return Ok(None);
+    }
+    let rendered = probe(video)?;
+    let output_fps = rendered
+        .fps
+        .filter(|fps| fps.is_finite() && *fps > 0.0)
+        .ok_or("Неизвестна кадровая частота монтажа")?;
+    let duration_sec = rendered.duration_sec;
+    let mut args = vec![
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-filter_complex_threads".into(),
+        "2".into(),
+        "-i".into(),
+        video.to_string_lossy().into_owned(),
+    ];
+    let mut filters = Vec::with_capacity(clips.len() + 1);
+    let mut input = 1;
+    for (index, (clip, present)) in clips.iter().zip(audio).enumerate() {
+        let receipt = clip.receipt();
+        let rendered_duration =
+            (receipt.frames as f64 / receipt.native_fps * output_fps).round() / output_fps;
+        let source = if present {
+            args.extend([
+                "-ss".into(),
+                format!("{:.6}", receipt.start_sec),
+                "-t".into(),
+                format!("{:.6}", receipt.duration_sec),
+                "-i".into(),
+                clip.source.to_string_lossy().into_owned(),
+            ]);
+            let source = format!("[{input}:a:0]aresample=48000:async=1:first_pts=0,");
+            input += 1;
+            source
+        } else {
+            "anullsrc=r=48000:cl=stereo,".into()
+        };
+        filters.push(format!(
+            "{source}aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration={:.6},apad=whole_dur={rendered_duration:.6},atrim=duration={rendered_duration:.6},asetpts=PTS-STARTPTS[a{index}]",
+            receipt.duration_sec
+        ));
+    }
+    let labels = (0..clips.len())
+        .map(|index| format!("[a{index}]"))
+        .collect::<String>();
+    filters.push(format!(
+        "{labels}concat=n={}:v=0:a=1,apad=whole_dur={duration_sec:.6},atrim=duration={duration_sec:.6}[original]",
+        clips.len()
+    ));
+    args.extend([
+        "-filter_complex".into(),
+        filters.join(";"),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "[original]".into(),
+        "-c:v".into(),
+        "copy".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-ar".into(),
+        "48000".into(),
+        "-t".into(),
+        format!("{duration_sec:.6}"),
+        "-movflags".into(),
+        "+faststart".into(),
+        output.to_string_lossy().into_owned(),
+    ]);
+    Ok(Some(args))
 }
 
 /// FFprobe evidence for a finished MP4. This validates the VIDEO stream

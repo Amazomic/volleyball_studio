@@ -112,7 +112,7 @@ fn replay_touches_and_rallies(
     let replay_id = replay["replay_id"]
         .as_str()
         .ok_or("Missing CPU Replay ID")?;
-    let touch = crate::cpu_touches::process_discovery(
+    let touch = crate::cpu_touches::process(
         app,
         &crate::cpu_touches::TouchRequest {
             project_id: "012345abcdef".to_owned(),
@@ -210,7 +210,7 @@ fn real_uu_match_gpu_ab_legacy_vs_shared() -> Result<(), String> {
         if !extraction.success() {
             return Err(format!("Cannot extract the user's uu match: {extraction}"));
         }
-        9.1
+        6.0
     };
     crate::storage::write_json_atomic(
         &data.join("projects/projects.json"),
@@ -280,7 +280,9 @@ fn real_uu_match_gpu_ab_legacy_vs_shared() -> Result<(), String> {
         &source,
         &source_info,
         duration,
+        None,
         config(ModelKind::Ball),
+        volley_inference::person::DetectorVariant::RfDetrMedium,
         1,
     )?;
     let people = super::new_context(
@@ -290,7 +292,9 @@ fn real_uu_match_gpu_ab_legacy_vs_shared() -> Result<(), String> {
         &source,
         &source_info,
         duration,
+        None,
         config(ModelKind::Players),
+        volley_inference::person::DetectorVariant::RfDetrMedium,
         stride,
     )?;
     let start = Instant::now();
@@ -308,7 +312,7 @@ fn real_uu_match_gpu_ab_legacy_vs_shared() -> Result<(), String> {
         memory,
         threads,
         &abort,
-        |_, _| Ok(()),
+        |_, _, _, _| Ok(()),
     )?;
     let old_time = start.elapsed().as_secs_f64();
     println!(
@@ -326,12 +330,17 @@ fn real_uu_match_gpu_ab_legacy_vs_shared() -> Result<(), String> {
         video,
         &source,
         duration,
+        None,
         stride,
         true,
+        volley_inference::person::DetectorVariant::RfDetrMedium,
         memory,
         threads,
+        super::PrimaryRallySettings::default(),
+        Default::default(),
+        None,
         &abort,
-        |_| Ok(()),
+        |_, _, _, _| Ok(()),
     )?;
     let shared_fusion = fusion_pair(&app, video, &joint.ball_job_id, &joint.player_job_id)?;
     let shared_pose = joint
@@ -575,5 +584,585 @@ fn real_uu_match_gpu_ab_legacy_vs_shared() -> Result<(), String> {
     println!(
         "AB PASS: exact input pixels and ball/person evidence; pose within strict numerical tolerance; CPU tracking, touches and rallies agree"
     );
+    Ok(())
+}
+
+type PoseBenchmarkRun = (f64, u64, Value, String, String, Vec<Value>, Vec<Value>);
+
+#[test]
+#[ignore = "requires CUDA models, isolated sample and explicit benchmark inputs"]
+fn original_pose_single_decode_benchmark() -> Result<(), String> {
+    let original = PathBuf::from(std::env::var("VOLLEY_AB_SOURCE").map_err(|e| e.to_string())?);
+    let repo = PathBuf::from(std::env::var("VOLLEY_AB_MODEL_ROOT").map_err(|e| e.to_string())?);
+    let base = std::env::temp_dir().join(format!("volley-pose-perf-{}", Uuid::new_v4().simple()));
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let _cleanup = IsolatedGpuFixture(base.clone());
+    let data = base.join("sandbox");
+    let uploads = data.join("uploads/project_sources");
+    fs::create_dir_all(&uploads).map_err(|e| e.to_string())?;
+    fs::create_dir_all(data.join("projects/012345abcdef")).map_err(|e| e.to_string())?;
+    let video = "bench.mp4";
+    let source = uploads.join(video);
+    let sample_start = std::env::var("VOLLEY_AB_SAMPLE_START_SEC").unwrap_or_else(|_| "28".into());
+    let sample_duration =
+        std::env::var("VOLLEY_AB_SAMPLE_DURATION_SEC").unwrap_or_else(|_| "4".into());
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-ss"])
+        .arg(&sample_start)
+        .arg("-i")
+        .arg(&original)
+        .arg("-t")
+        .arg(&sample_duration)
+        .args(["-map", "0:v:0", "-an", "-c:v", "copy", "-y"])
+        .arg(&source)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("Cannot create isolated benchmark sample".into());
+    }
+    crate::storage::write_json_atomic(
+        &data.join("projects/projects.json"),
+        &json!({"schema":1,"projects":[{"id":"012345abcdef","name":"Pose perf","videos":[video]}]}),
+    )
+    .map_err(|e| format!("Create benchmark project: {e:?}"))?;
+    let app = state(repo, data);
+    let abort = AtomicBool::new(false);
+    let info = volley_media::probe(&source)?;
+    let run = |shared_pose: bool| -> Result<PoseBenchmarkRun, String> {
+        let started = Instant::now();
+        let pair = super::run_joint_pair(
+            &app,
+            "012345abcdef",
+            video,
+            &source,
+            info.duration_sec,
+            None,
+            1,
+            shared_pose,
+            volley_inference::person::DetectorVariant::RfDetrMedium,
+            0,
+            4,
+            super::PrimaryRallySettings::default(),
+            Default::default(),
+            None,
+            &abort,
+            |_, _, _, _| Ok(()),
+        )?;
+        let gpu_sec = started.elapsed().as_secs_f64();
+        if std::env::var("VOLLEY_ZERO_COPY_PRIMARY").as_deref() == Ok("1") && !pair.zero_copy {
+            return Err(format!(
+                "GPU A/B requires nvdec_zero_copy, fallback={:?}",
+                pair.fallback_reason
+            ));
+        }
+        let ball_sha = model_hash(&app.data_root, &pair.ball_job_id)?;
+        let person_sha = model_hash(&app.data_root, &pair.player_job_id)?;
+        let resolved = crate::projects::canonical_source(&app, video)
+            .map_err(|error| format!("Benchmark video lookup: {error:?}"))?;
+        let recorded = manifest(&app.data_root, "native_gpu_runs", &pair.ball_job_id)?
+            ["original_source"]
+            .clone();
+        let canonical_proof = volley_media::preparation::source_provenance(&resolved)?;
+        if recorded != canonical_proof {
+            return Err(format!(
+                "GPU A/B original differs: requested={} resolved={} recorded={} actual={}",
+                source.display(),
+                resolved.display(),
+                recorded,
+                canonical_proof
+            ));
+        }
+        let fusion = fusion_pair(&app, video, &pair.ball_job_id, &pair.player_job_id)?;
+        let pose = if shared_pose {
+            pair.pending_pose
+                .ok_or("Missing shared original pose")?
+                .publish(&fusion, &abort)?
+        } else {
+            crate::pose_inference::process(
+                &app,
+                "012345abcdef",
+                video,
+                fusion["fusion_id"].as_str().ok_or("Missing fusion id")?,
+                0,
+                4,
+                &abort,
+                |_, _, _, _| Ok(()),
+            )?
+        };
+        let elapsed = started.elapsed().as_secs_f64();
+        let pose_id = pose["pose_run_id"].as_str().ok_or("Missing pose id")?;
+        let file = app
+            .data_root
+            .join("projects/012345abcdef/native_gpu_pose_runs")
+            .join(pose_id)
+            .join("poses.jsonl");
+        let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let rows = content
+            .lines()
+            .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<Value>, String>>()?;
+        let ball_rows = fs::read_to_string(
+            app.data_root
+                .join("projects/012345abcdef/native_gpu_runs")
+                .join(&pair.ball_job_id)
+                .join("detections.jsonl"),
+        )
+        .map_err(|e| e.to_string())?
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<Value>, String>>()?;
+        println!("POSE_BENCH {} parallel={} frames={} gpu_seconds={gpu_sec:.3} total_seconds={elapsed:.3} poses={} samples={} pose_sha={} ball_sha={} person_sha={}",
+            if shared_pose {"single"} else {"baseline"},
+            std::env::var("VOLLEY_PARALLEL_POSE").unwrap_or_else(|_| "default".into()),
+            pair.decoded_frames,pose["player_poses"],pose["sampled_frames"],pose["sha256"],ball_sha,person_sha);
+        Ok((
+            elapsed,
+            pair.decoded_frames,
+            pose,
+            ball_sha,
+            person_sha,
+            rows,
+            ball_rows,
+        ))
+    };
+    match std::env::var("VOLLEY_AB_VARIANT").as_deref() {
+        Ok(
+            "compare"
+            | "reverse"
+            | "pipeline"
+            | "pipeline_reverse"
+            | "pipeline_repeat_inline"
+            | "pipeline_warmed"
+            | "pipeline_warmed_reverse",
+        ) => {
+            let (baseline, shared) = match std::env::var("VOLLEY_AB_VARIANT").as_deref() {
+                Ok("pipeline_warmed") | Ok("pipeline_warmed_reverse") => {
+                    let reverse = std::env::var("VOLLEY_AB_VARIANT").as_deref()
+                        == Ok("pipeline_warmed_reverse");
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "0");
+                    let _ = run(true)?;
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "1");
+                    let _ = run(true)?;
+                    if reverse {
+                        std::env::set_var("VOLLEY_PARALLEL_POSE", "1");
+                        let shared = run(true)?;
+                        std::env::set_var("VOLLEY_PARALLEL_POSE", "0");
+                        (run(true)?, shared)
+                    } else {
+                        std::env::set_var("VOLLEY_PARALLEL_POSE", "0");
+                        let baseline = run(true)?;
+                        std::env::set_var("VOLLEY_PARALLEL_POSE", "1");
+                        (baseline, run(true)?)
+                    }
+                }
+                Ok("pipeline_repeat_inline") => {
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "0");
+                    (run(true)?, run(true)?)
+                }
+                Ok("pipeline") => {
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "0");
+                    let baseline = run(true)?;
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "1");
+                    (baseline, run(true)?)
+                }
+                Ok("pipeline_reverse") => {
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "1");
+                    let shared = run(true)?;
+                    std::env::set_var("VOLLEY_PARALLEL_POSE", "0");
+                    (run(true)?, shared)
+                }
+                Ok("reverse") => {
+                    let shared = run(true)?;
+                    (run(false)?, shared)
+                }
+                _ => (run(false)?, run(true)?),
+            };
+            if baseline.3 != shared.3 {
+                let first = baseline
+                    .6
+                    .iter()
+                    .zip(&shared.6)
+                    .enumerate()
+                    .find(|(_, (old, new))| old != new);
+                let changed = baseline
+                    .6
+                    .iter()
+                    .zip(&shared.6)
+                    .filter(|(old, new)| old != new)
+                    .count();
+                eprintln!(
+                    "BALL_AB mismatch: rows_old={} rows_new={} changed={} first={:?}",
+                    baseline.6.len(),
+                    shared.6.len(),
+                    changed,
+                    first.map(|(index, (old, new))| (index, old, new))
+                );
+            }
+            if baseline.1 != shared.1 || baseline.3 != shared.3 || baseline.4 != shared.4 {
+                return Err("GPU detection frame counts or SHA changed with native pose".into());
+            }
+            if matches!(
+                std::env::var("VOLLEY_AB_VARIANT").as_deref(),
+                Ok("pipeline" | "pipeline_reverse" | "pipeline_warmed" | "pipeline_warmed_reverse")
+            ) && baseline.2["player_poses"].as_u64().unwrap_or(0) == 0
+            {
+                return Err(
+                    "Parallel pose comparison requires actual players and pose crops".into(),
+                );
+            }
+            if baseline.2["sampled_frames"] != shared.2["sampled_frames"]
+                || baseline.2["player_poses"] != shared.2["player_poses"]
+            {
+                return Err("Pose sample or player count differs from reference".into());
+            }
+            if baseline.5.len() != shared.5.len() {
+                return Err("Pose row counts differ".into());
+            }
+            let mut row_mismatches = 0usize;
+            let mut box_mismatches = 0usize;
+            let mut keypoint_mismatches = 0usize;
+            let mut maximum_xy = 0.0f64;
+            let mut maximum_score = 0.0f64;
+            for (old, new) in baseline.5.iter().zip(&shared.5) {
+                if old == new {
+                    continue;
+                }
+                row_mismatches += 1;
+                if old["frame"] != new["frame"] {
+                    return Err("Pose frame indices differ".into());
+                }
+                let old_people = old["players"].as_array().ok_or("Bad reference pose row")?;
+                let new_people = new["players"].as_array().ok_or("Bad streamed pose row")?;
+                if old_people.len() != new_people.len() {
+                    return Err("Pose player counts differ".into());
+                }
+                for (a, b) in old_people.iter().zip(new_people) {
+                    if a["box"] != b["box"] || a["crop_origin"] != b["crop_origin"] {
+                        box_mismatches += 1;
+                    }
+                    let old_points = a["keypoints"]
+                        .as_array()
+                        .ok_or("Missing reference keypoints")?;
+                    let new_points = b["keypoints"]
+                        .as_array()
+                        .ok_or("Missing streamed keypoints")?;
+                    if old_points.len() != new_points.len() {
+                        return Err("Keypoint counts differ".into());
+                    }
+                    for (oa, nb) in old_points.iter().zip(new_points) {
+                        if oa != nb {
+                            keypoint_mismatches += 1;
+                        }
+                        let aa = oa.as_array().ok_or("Invalid reference keypoint")?;
+                        let bb = nb.as_array().ok_or("Invalid streamed keypoint")?;
+                        for index in 0..3 {
+                            let delta = (aa[index].as_f64().ok_or("Invalid reference value")?
+                                - bb[index].as_f64().ok_or("Invalid streamed value")?)
+                            .abs();
+                            if index == 2 {
+                                maximum_score = maximum_score.max(delta);
+                            } else {
+                                maximum_xy = maximum_xy.max(delta);
+                            }
+                        }
+                    }
+                }
+            }
+            println!("POSE_PARITY rows={} box_mismatches={} keypoint_mismatches={} max_xy={maximum_xy:.12} max_score={maximum_score:.12}",
+                row_mismatches, box_mismatches, keypoint_mismatches);
+            println!(
+                "POSE_SPEEDUP old={:.3}s new={:.3}s speedup={:.3}x reduction={:.2}%",
+                baseline.0,
+                shared.0,
+                baseline.0 / shared.0,
+                100.0 * (1.0 - shared.0 / baseline.0)
+            );
+            if box_mismatches != 0 || maximum_xy > 0.00001 || maximum_score > 0.001 {
+                return Err("Pose parity exceeded source-coordinate tolerances".into());
+            }
+        }
+        Ok("single") => {
+            run(true)?;
+        }
+        _ => {
+            run(false)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local CUDA ONNX models and synthetic source; isolated GPU pipeline"]
+fn primary_rally_prefilter_cuda_integration_smoke() -> Result<(), String> {
+    let original = PathBuf::from(std::env::var("VOLLEY_AB_SOURCE").map_err(|e| e.to_string())?);
+    let repository =
+        PathBuf::from(std::env::var("VOLLEY_AB_MODEL_ROOT").map_err(|e| e.to_string())?);
+    if !original.is_file() || !repository.join("models/rf-detr-medium.onnx").is_file() {
+        return Err("GPU smoke source or model unavailable".into());
+    }
+    let base = std::env::temp_dir().join(format!(
+        "volley-primary-mask-smoke-{}",
+        Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let _cleanup = IsolatedGpuFixture(base.clone());
+    let data = base.join("sandbox");
+    let uploads = data.join("uploads/project_sources");
+    fs::create_dir_all(&uploads).map_err(|e| e.to_string())?;
+    fs::create_dir_all(data.join("projects/012345abcdef")).map_err(|e| e.to_string())?;
+    let video = "synthetic.mp4";
+    let source = uploads.join(video);
+    let start = std::env::var("VOLLEY_AB_SAMPLE_START_SEC").unwrap_or_else(|_| "28".into());
+    let seconds = std::env::var("VOLLEY_AB_SAMPLE_DURATION_SEC").unwrap_or_else(|_| "6".into());
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
+        .arg(start)
+        .arg("-i")
+        .arg(&original)
+        .arg("-t")
+        .arg(seconds)
+        .args(["-map", "0:v:0", "-an", "-c:v", "copy", "-y"])
+        .arg(&source)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !output.success() {
+        return Err("Could not create isolated GPU smoke sample".into());
+    }
+    crate::storage::write_json_atomic(
+        &data.join("projects/projects.json"),
+        &json!({"schema":1,"projects":[{"id":"012345abcdef",
+            "name":"Primary GPU rally mask smoke","videos":[video]}]}),
+    )
+    .map_err(|e| format!("Seed isolated GPU smoke project: {e:?}"))?;
+    let app = state(repository, data);
+    let abort = AtomicBool::new(false);
+    let info = volley_media::probe(&source)?;
+    let analysis_range = std::env::var("VOLLEY_AB_ANALYSIS_TRIM_START")
+        .ok()
+        .map(|value| {
+            let start_sec = value
+                .parse::<f64>()
+                .map_err(|_| "Invalid GPU smoke trim start")?;
+            let interval = volley_media::raw_decoder::AnalysisRange {
+                start_sec,
+                end_sec: info.duration_sec,
+            };
+            interval.validate(info.duration_sec)?;
+            Ok::<_, String>(interval)
+        })
+        .transpose()?;
+    let analysis_duration =
+        analysis_range.map_or(info.duration_sec, |value| value.end_sec - value.start_sec);
+    let person_stride = std::env::var("VOLLEY_AB_PERSON_STRIDE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(10);
+    let detector = volley_inference::person::DetectorVariant::from_env()?;
+    let started = Instant::now();
+    let pair = super::run_joint_pair(
+        &app,
+        "012345abcdef",
+        video,
+        &source,
+        analysis_duration,
+        analysis_range,
+        person_stride,
+        true,
+        detector,
+        0,
+        4,
+        super::PrimaryRallySettings::default(),
+        Default::default(),
+        None,
+        &abort,
+        |_, _, _, _| Ok(()),
+    )?;
+    let evidence = manifest(&app.data_root, "native_gpu_runs", &pair.player_job_id)?;
+    if !evidence["person_pipeline"]
+        .as_str()
+        .is_some_and(|pipeline| pipeline.starts_with(&detector.id().replace('-', "_")))
+    {
+        return Err("Player manifest does not match selected RF-DETR variant".into());
+    }
+    if std::env::var("VOLLEY_ZERO_COPY_PRIMARY").as_deref() == Ok("1") {
+        if !pair.zero_copy || pair.backend != DecodeBackend::Nvdec {
+            return Err(format!(
+                "Zero-copy was requested but primary scan fell back: {:?}",
+                pair.fallback_reason
+            ));
+        }
+        for job in [&pair.ball_job_id, &pair.player_job_id] {
+            let evidence = manifest(&app.data_root, "native_gpu_runs", job)?;
+            if evidence["decode_backend"] != "nvdec_zero_copy"
+                || evidence["decode_pipeline"] != "gpu_resident_nvdec_primary_v1"
+            {
+                return Err("Primary GPU evidence was not produced by CUDA zero-copy".into());
+            }
+        }
+    }
+    let mask = pair
+        .rally_filter
+        .as_ref()
+        .ok_or("Primary GPU scan did not publish a rally mask")?;
+    if mask["schema"] != "volley-primary-rally-mask/1" {
+        return Err("Primary GPU mask schema mismatch".into());
+    }
+    println!(
+        "RALLY MASK: ball_frames={} detected={} uncertain={} fallback={}",
+        mask["observed_ball_frames"],
+        mask["detected"].as_array().map_or(0, Vec::len),
+        mask["uncertain"].as_array().map_or(0, Vec::len),
+        mask["fallback_reason"]
+    );
+    let selected = mask["selected_frames"]
+        .as_u64()
+        .ok_or("Primary GPU mask has no selected frame count")?;
+    if selected == 0 || selected > pair.decoded_frames {
+        return Err("Primary GPU mask selected-frame count is out of bounds".into());
+    }
+    if std::env::var("VOLLEY_AB_EXPECT_SPARSE").as_deref() == Ok("1") {
+        let mask = pair
+            .rally_filter
+            .as_ref()
+            .ok_or("Sparse GPU check requires a rally filter")?;
+        if selected >= pair.decoded_frames || mask["selected"].as_array().map_or(0, Vec::len) < 2 {
+            return Err("GPU did not skip separate non-game intervals".into());
+        }
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    println!(
+        "PRIMARY GPU MASK: zero_copy={} person_stride={} frames={} selected={} windows={} elapsed={elapsed:.3}s",
+        pair.zero_copy, person_stride, pair.decoded_frames, selected, pair.windows
+    );
+    let ball_sha = model_hash(&app.data_root, &pair.ball_job_id)?;
+    println!("PRIMARY GPU BALL SHA256: {ball_sha}");
+    if let Ok(expected) = std::env::var("VOLLEY_AB_EXPECT_BALL_SHA256") {
+        if ball_sha != expected {
+            return Err("Filtered VBallNet evidence differs from the reference run".into());
+        }
+    }
+    let fusion = fusion_pair(&app, video, &pair.ball_job_id, &pair.player_job_id)?;
+    let pose = pair
+        .pending_pose
+        .ok_or("GPU smoke did not produce RTMPose evidence")?
+        .publish(&fusion, &abort)?;
+    if pose["sampled_frames"].as_u64()
+        != Some((pair.windows as u64 * 9).div_ceil(person_stride as u64))
+    {
+        return Err("GPU smoke pose sampling disagrees with source timeline".into());
+    }
+    let (replay, touches, rallies) = replay_touches_and_rallies(&app, video, &fusion)?;
+    println!(
+        "PRIMARY GPU -> CPU: zero_copy={} frames={} players={} poses={} replay={} touches={} rallies={}",
+        pair.zero_copy,
+        pair.decoded_frames,
+        fusion["player_proposals"],
+        pose["player_poses"],
+        replay["frames"],
+        touches["touch_candidates"],
+        rallies["rallies"]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Windows CUDA/ORT and repository example video"]
+fn phase1_checkpoint_cuda_resume() -> Result<(), String> {
+    let repository =
+        PathBuf::from(std::env::var("VOLLEY_AB_MODEL_ROOT").map_err(|e| e.to_string())?);
+    let original = PathBuf::from(std::env::var("VOLLEY_AB_SOURCE").map_err(|e| e.to_string())?);
+    let base = std::env::temp_dir().join(format!("volley-resume-gpu-{}", Uuid::new_v4().simple()));
+    fs::create_dir(&base).map_err(|e| e.to_string())?;
+    let _cleanup = IsolatedGpuFixture(base.clone());
+    let data = base.join("sandbox");
+    let uploads = data.join("uploads/project_sources");
+    let project = data.join("projects/012345abcdef");
+    let checkpoints = project.join("native_studio_pipelines");
+    fs::create_dir_all(&uploads).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&checkpoints).map_err(|e| e.to_string())?;
+    let video = "resume-example.mp4";
+    let source = uploads.join(video);
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(original)
+        .args([
+            "-vf", "fps=30", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y",
+        ])
+        .arg(&source)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("Cannot create GPU example fixture".into());
+    }
+    crate::storage::write_json_atomic(&data.join("projects/projects.json"),
+        &json!({"schema":1,"projects":[{"id":"012345abcdef","name":"Resume smoke","videos":[video]}]}))
+        .map_err(|e| format!("{e:?}"))?;
+    let duration = volley_media::probe(&source)?.duration_sec;
+    let app = state(repository, data);
+    let run = |interrupt: bool| -> Result<(Result<JointPair, String>, Value), String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(StdMutex::new(RallyStageProgress::default()));
+        let result = run_joint_pair(
+            &app,
+            "012345abcdef",
+            video,
+            &source,
+            duration,
+            None,
+            3,
+            false,
+            volley_inference::person::DetectorVariant::RfDetrMedium,
+            0,
+            4,
+            PrimaryRallySettings {
+                min_trajectory_seconds: 1.0,
+                ..Default::default()
+            },
+            Default::default(),
+            Some(EarlyPoseOptions {
+                independent: None,
+                court: None,
+                sampling: Default::default(),
+                tracking: Default::default(),
+                interpolate_players: true,
+                threads: 4,
+                cancelled: cancel.clone(),
+                progress: progress.clone(),
+                reid_crops: None,
+                checkpoint_root: Some(checkpoints.clone()),
+            }),
+            &cancel,
+            |_, _, _, _| {
+                let snapshot = serde_json::to_value(&*progress.lock().map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+                if interrupt && snapshot["pose"]["rallies_completed"].as_u64().unwrap_or(0) > 0 {
+                    cancel.store(true, Ordering::Release);
+                    return Err("cancelled".into());
+                }
+                Ok(())
+            },
+        );
+        let snapshot = serde_json::to_value(&*progress.lock().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        Ok((result, snapshot))
+    };
+    let (first, before) = run(true)?;
+    println!("Interrupted: {before}");
+    if first.err().as_deref() != Some("cancelled")
+        || before["pose"]["rallies_completed"].as_u64().unwrap_or(0) == 0
+    {
+        return Err("GPU example did not reach a committed rally before interruption".into());
+    }
+    let (resumed, after) = run(false)?;
+    let resumed = resumed?;
+    println!("Resumed: {after}");
+    if after["rallies_recovered"].as_u64().unwrap_or(0)
+        < before["pose"]["rallies_completed"].as_u64().unwrap_or(0)
+        || after["pose"]["rallies_completed"] != after["pose"]["rallies_total"]
+        || resumed.early_poses.is_none()
+    {
+        return Err("Resume did not restore all committed rallies".into());
+    }
+    let _fusion = fusion_pair(&app, video, &resumed.ball_job_id, &resumed.player_job_id)?;
     Ok(())
 }

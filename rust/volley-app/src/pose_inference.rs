@@ -1,30 +1,38 @@
 //! Immutable, versioned RTMPose evidence from observed player detector boxes.
 //! Uses the prepared video and selected GPU fusion, never CPU Track IDs.
 pub(crate) mod interpolation;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod stream;
-use crate::{inference_stream, preparation, projects, AppState};
+#[cfg(test)]
+use crate::{inference_stream, preparation};
+use crate::{projects, AppState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::io::{BufRead, BufReader, BufWriter};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{Read, Write},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
 };
-#[cfg(unix)]
-pub(crate) use stream::{PendingPose, PoseStream};
+#[cfg(any(unix, windows))]
+pub(crate) use stream::{GpuPoseStage, PendingPose, PoseStream};
 use uuid::Uuid;
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 use volley_inference::decode::RawDetection;
 use volley_inference::{
     pose::{PoseEngine, MODEL_FILE, MODEL_SHA256},
     Device,
 };
-use volley_media::raw_decoder::decode_original_frames;
+#[cfg(test)]
+use volley_media::raw_decoder::{decode_original_frames_in_range, AnalysisRange};
 
 const MAX_FUSION: u64 = 64 * 1024 * 1024 * 1024;
+#[cfg(test)]
 const MAX_LINE: u64 = 512 * 1024;
 const MAX_POSES_PER_FRAME: usize = 12;
 const POSE_FILE: &str = "poses.jsonl";
@@ -112,7 +120,7 @@ pub(crate) fn boxes(frame: &Value) -> Vec<[f64; 4]> {
 /// fusion is written. This intentionally serializes the same RawDetection
 /// payload that the existing fusion reader validates, so score rounding,
 /// geometry, count and NMS guards all stay in this single owner.
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 pub(crate) fn boxes_from_raw_detections(
     detections: &[RawDetection],
     frame_index: u64,
@@ -156,6 +164,7 @@ impl PoseInputMode {
     }
 }
 
+#[cfg(test)]
 fn sampled_boxes(
     frame: &Value,
     expected_frame: u64,
@@ -171,8 +180,10 @@ fn sampled_boxes(
 
 /// Reads a bounded detector neighborhood without materializing a whole video.
 /// Only measured RF-DETR proposals can become interpolation anchors.
+#[cfg(test)]
 type PoseBoxPair = (Vec<[f64; 4]>, Vec<[f64; 4]>);
 
+#[cfg(test)]
 struct FusionBoxWindow {
     reader: BufReader<File>,
     frames: std::collections::VecDeque<interpolation::FrameBoxes>,
@@ -181,6 +192,7 @@ struct FusionBoxWindow {
     stride: usize,
 }
 
+#[cfg(test)]
 impl FusionBoxWindow {
     fn open(path: &Path, total: u64, stride: usize) -> Result<Self, String> {
         Ok(Self {
@@ -258,6 +270,7 @@ fn pose_proposals(
 
 /// Probe the selected fusion and run ONNX using one persistent CUDA session.
 /// In-progress output is never exposed; returns an immutable manifest after sync.
+#[cfg(test)]
 #[expect(clippy::too_many_arguments)]
 pub fn process(
     app: &AppState,
@@ -267,7 +280,7 @@ pub fn process(
     memory_mb: u64,
     threads: usize,
     cancel: &AtomicBool,
-    mut on_progress: impl FnMut(&'static str, f64) -> Result<(), String>,
+    mut on_progress: impl FnMut(&'static str, f64, u64, u64) -> Result<(), String>,
 ) -> Result<Value, String> {
     if !app.writes_enabled {
         return Err("Pose analysis requires writable isolated studio storage".into());
@@ -334,7 +347,8 @@ pub fn process(
             .as_u64()
             .filter(|n| *n > 0 && *n <= 48 * 3600 * 30)
             .ok_or("Fusion does not declare a valid number of frames")?;
-        on_progress("pose", 0.0)?;
+        let expected_samples = frames_expected.div_ceil(stride as u64);
+        on_progress("pose", 0.0, 0, expected_samples)?;
         let mut box_window = FusionBoxWindow::open(&frames_file, frames_expected, stride)?;
         let mut engine = PoseEngine::load(&app.repository_root, Device::Cuda, threads, memory_mb)?;
         let file = File::create(output.join("poses.jsonl.partial"))
@@ -355,9 +369,16 @@ pub fn process(
             .filter(|n| *n >= frames_expected && *n <= frames_expected + 8)
             .ok_or("GPU fusion decoded frame count is invalid")?;
         let native_video = volley_media::probe(&plan.source)?;
-        decode_original_frames(
+        let range: Option<AnalysisRange> =
+            serde_json::from_value(manifest["analysis_range"].clone())
+                .map_err(|e| format!("Invalid fused analysis interval: {e}"))?;
+        if let Some(range) = range {
+            range.validate(native_video.duration_sec)?;
+        }
+        decode_original_frames_in_range(
             &plan.source,
             decoded_frames,
+            range,
             cancel,
             |index, rgb, width, height| {
                 if index >= frames_expected || index % stride as u64 != 0 {
@@ -399,7 +420,12 @@ pub fn process(
                     .map_err(|e| format!("Write pose evidence: {e}"))?;
                 checksum.update(&row);
                 if samples.is_multiple_of(40) {
-                    on_progress("pose", (index as f64 / estimated as f64).clamp(0.0, 1.0))?;
+                    on_progress(
+                        "pose",
+                        (index as f64 / estimated as f64).clamp(0.0, 1.0),
+                        samples,
+                        expected_samples,
+                    )?;
                 }
                 Ok(())
             },
@@ -407,7 +433,6 @@ pub fn process(
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
-        let expected_samples = frames_expected.div_ceil(stride as u64);
         if samples != expected_samples {
             return Err("RTMPose sample timeline differs from RF-DETR".into());
         }
@@ -443,6 +468,7 @@ pub fn process(
             "working_stream":"original_rgb_fps30_v1",
             "original_source":manifest["original_source"],
             "source_fusion_sha256":manifest["sha256"], "source_identity":manifest["source_identity"],
+            "analysis_range":manifest["analysis_range"],
             "box_source_version":"detector_observed_and_bounded_interpolated_v1",
             "pixel_source_version":"original_full_resolution_rgb24_v1",
             "pixel_dimensions":[native_video.width,native_video.height],
@@ -453,7 +479,7 @@ pub fn process(
         });
         crate::storage::write_json_atomic(&output.join("manifest.json"), &pose_manifest)
             .map_err(|e| format!("Write pose manifest: {e:?}"))?;
-        on_progress("pose", 1.0)?;
+        on_progress("pose", 1.0, samples, expected_samples)?;
         Ok(pose_manifest)
     })();
     if result.is_err() {

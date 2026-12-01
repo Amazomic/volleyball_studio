@@ -1,6 +1,6 @@
 # Volleyball Studio — developer workspace
 
-This is the **only active application** on the migration branch.
+This is the **only active application** on develop. Rust migration is complete (85/85, owner acceptance on 2026-11-27); product quality and production readiness remain separate.
 `volley-app` is the Axum server, `volley-core` contains CPU identity,
 motion and rally logic, `volley-inference` loads native ONNX Runtime,
 `volley-media` invokes FFmpeg, and `volley-web` provides actual WASM state.
@@ -28,16 +28,25 @@ launcher option -OpenvinoLibrary /absolute/wsl/path/libopenvino_c.so.
 Run cargo test --workspace --offline with VOLLEY_TEST_OPENVINO_C_LIB set
 to the same native .so to execute the real-model smoke test. These
 temporary, SHA-bound vectors are only visual suggestions, not identities.
+
+On native Windows, install the runtime once with
+`powershell -ExecutionPolicy Bypass -File scripts/setup-openvino-windows.ps1`
+from the repository root. The launcher discovers
+`%LOCALAPPDATA%\VolleyballStudio\native-deps\openvino\openvino\libs\openvino_c.dll`
+or a 64-bit Python OpenVINO installation. `-OpenvinoLibrary` and
+`VOLLEY_OPENVINO_C_LIB` override discovery; invalid paths fail at startup
+rather than silently disabling ReID.
 Manually reviewed native player reference JPEGs have a separate, versioned,
 reversible global athlete album under the isolated Rust data root. Use
 POST /api/players/native/references (read/enroll/undo) and GET
 /api/players/native/reference-photo; enrollment requires an already confirmed
 Track ID assignment in that exact SHA-verified CPU replay. References are
 photos, not auto-confirmed identities and not yet computed embedding caches.
-This is a **partial rewrite**, not a claim of complete product parity.
-Existing Python source is retained only in Git history/checkpoint; legacy
-media and snapshots remain readable through Rust data adapters but are
-never silently modified. See `../docs/RUST_MIGRATION.md` for missing
+This is the Rust application, not a Python-backed interim runtime. It does not claim complete product parity or production readiness. Rust/WASM owns migrated client operations; retain browser integration and require measured benefit before porting further computations.
+The former Python application is retained in Git history/checkpoint; optional
+Python development, training and benchmark tools remain. Legacy media and
+snapshots remain readable through Rust data adapters but are
+never silently modified. See `../docs/RUST_MIGRATION.md` for historical
 features, decisions and test evidence.
 ## Development UI assets
 

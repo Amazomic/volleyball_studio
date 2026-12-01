@@ -286,7 +286,12 @@ fn attach_frame(
     let mut matched = false;
     let boxes: Vec<_> = tracked.iter().map(|p| valid_box(&p["box"])).collect();
     for (track_index, player) in tracked.iter_mut().enumerate() {
-        if player.get("pose").is_some() && (interpolated || reject_ambiguous) {
+        if player["visible_regions"].is_array() {
+            continue;
+        }
+        if player.get("pose").is_some()
+            && (interpolated || reject_ambiguous || player["pose_source"].is_string())
+        {
             continue;
         }
         let Some(bb) = valid_box(&player["box"]) else {
@@ -544,6 +549,7 @@ pub(crate) fn processed_window(
     )
 }
 
+#[cfg(test)]
 pub fn processed_window_policy(
     project_root: &Path,
     fusion_id: &str,
@@ -584,17 +590,6 @@ pub fn processed_window_policy(
         }
     }
     Ok(true)
-}
-
-/// Enrich only selected rally frame samples. Returns false if old GPU run has no poses.
-pub fn enrich(
-    project_root: &Path,
-    fusion_id: &str,
-    start: u64,
-    end: u64,
-    frames: &mut [Value],
-) -> Result<bool, String> {
-    enrich_with_tolerance(project_root, fusion_id, start, end, frames, false)
 }
 
 pub fn enrich_exact(

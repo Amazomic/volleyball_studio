@@ -1,12 +1,15 @@
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Track(u64),
     Athlete(String),
 }
 
+#[cfg(test)]
 fn key(
     player: &Value,
     owners: &BTreeMap<u64, String>,
@@ -21,6 +24,7 @@ fn key(
     )
 }
 
+#[cfg(test)]
 fn blend(a: &Value, b: &Value, t: f64, size: usize) -> Option<Value> {
     let a = a.as_array().filter(|v| v.len() == size)?;
     let b = b.as_array().filter(|v| v.len() == size)?;
@@ -35,6 +39,7 @@ fn blend(a: &Value, b: &Value, t: f64, size: usize) -> Option<Value> {
     Some(json!(values))
 }
 
+#[cfg(test)]
 fn joints(a: &Value, b: &Value, t: f64) -> Option<Value> {
     let a = a.as_array().filter(|v| v.len() == 17)?;
     let b = b.as_array().filter(|v| v.len() == 17)?;
@@ -50,6 +55,7 @@ fn joints(a: &Value, b: &Value, t: f64) -> Option<Value> {
     Some(json!(points))
 }
 
+#[cfg(test)]
 pub(super) fn context(start: u64, end: u64, intervals: &[(u64, u64)]) -> (u64, u64) {
     intervals
         .iter()
@@ -57,6 +63,61 @@ pub(super) fn context(start: u64, end: u64, intervals: &[(u64, u64)]) -> (u64, u
         .fold((start, end), |(lo, hi), (a, b)| {
             (lo.min(*a), hi.max(b.saturating_add(1)))
         })
+}
+
+#[cfg(test)]
+const MAX_TORSO_MISSING_FRAMES: usize = 2 * 30;
+
+#[cfg(test)]
+pub(super) fn fill_torso_points(frames: &mut [Value], intervals: &[(u64, u64)]) {
+    for &(start, end) in intervals {
+        let lo = frames.partition_point(|row| row["frame"].as_u64().unwrap_or(u64::MAX) < start);
+        let hi = frames.partition_point(|row| row["frame"].as_u64().unwrap_or(u64::MAX) <= end);
+        let rows = &mut frames[lo..hi];
+        let mut anchors = BTreeMap::<u64, Vec<(usize, Value)>>::new();
+        for (index, row) in rows.iter().enumerate() {
+            for player in row["players"].as_array().into_iter().flatten() {
+                if let Some(id) = player["id"].as_u64() {
+                    if player["torso_point"].is_array() {
+                        anchors
+                            .entry(id)
+                            .or_default()
+                            .push((index, player["torso_point"].clone()));
+                    }
+                }
+            }
+        }
+        let mut points = vec![Vec::new(); rows.len()];
+        for (id, positions) in anchors {
+            for (index, (frame, point)) in positions.iter().enumerate() {
+                points[*frame].push(json!({"track_id":id,"point":point}));
+                if let Some((next, target)) = positions.get(index + 1) {
+                    let span = next.saturating_sub(*frame);
+                    if (2..=MAX_TORSO_MISSING_FRAMES + 1).contains(&span) {
+                        for (step, row) in points[*frame + 1..*next].iter_mut().enumerate() {
+                            if let Some(position) =
+                                blend(point, target, (step + 1) as f64 / span as f64, 2)
+                            {
+                                row.push(
+                                    json!({"track_id":id,"point":position,"interpolated":true}),
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    let stop = (*frame + 1 + MAX_TORSO_MISSING_FRAMES).min(points.len());
+                    for row in &mut points[*frame + 1..stop] {
+                        row.push(json!({"track_id":id,"point":point,"predicted":true}));
+                    }
+                }
+            }
+        }
+        for (row, points) in rows.iter_mut().zip(points) {
+            if !points.is_empty() {
+                row["torso_points"] = json!(points);
+            }
+        }
+    }
 }
 
 fn same_joints(a: &Value, b: &Value) -> bool {
@@ -92,10 +153,32 @@ pub(super) fn append_poses(frames: &mut [Value]) {
         if row["in_rally"] != true {
             continue;
         }
-        let mut poses = row["pose_points"].as_array().cloned().unwrap_or_default();
+        let players = row["players"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let refined = players.iter().any(|p| {
+            matches!(
+                p["pose_source"].as_str(),
+                Some(
+                    crate::cpu_retrack::POSE_REFINEMENT_POLICY
+                        | crate::cpu_retrack::LEGACY_POSE_REFINEMENT_POLICY
+                        | crate::cpu_retrack::PREVIOUS_POSE_REFINEMENT_POLICY
+                        | crate::cpu_retrack::PREVIOUS_STABLE_TRACK_POSE_REFINEMENT_POLICY
+                        | crate::cpu_retrack::PRIOR_CROP_REFINEMENT_POLICY
+                        | crate::cpu_retrack::HISTORICAL_LEADING_CROP_POLICY
+                        | crate::cpu_retrack::PREVIOUS_TRACKED_CROP_REFINEMENT_POLICY
+                )
+            )
+        });
+        let mut poses = if refined {
+            Vec::new()
+        } else {
+            row["pose_points"].as_array().cloned().unwrap_or_default()
+        };
         let observed = !poses.is_empty() && row["pose_points_interpolated"] != true;
         let mut measured = observed;
-        for p in row["players"].as_array().into_iter().flatten() {
+        for p in players {
             if !p["pose"].is_array()
                 || poses
                     .iter()
@@ -105,8 +188,15 @@ pub(super) fn append_poses(frames: &mut [Value]) {
             }
             let interpolated = p["pose_interpolated"] == true;
             measured |= !interpolated;
-            poses.push(json!({"box":p["box"],"keypoints":p["pose"],"track_id":p["id"],
-                "interpolated":interpolated,"source":if interpolated {"cpu_rally_linear_v1"} else {"rtmpose_rgb"}}));
+            let source = p["pose_source"].as_str().unwrap_or(if interpolated {
+                "cpu_rally_linear_v1"
+            } else {
+                "rtmpose_rgb"
+            });
+            poses.push(
+                json!({"box":p["box"],"keypoints":p["pose"],"track_id":p["id"],
+                "interpolated":interpolated,"source":source}),
+            );
         }
         if !poses.is_empty() {
             row["pose_points"] = json!(poses);
@@ -118,6 +208,7 @@ pub(super) fn append_poses(frames: &mut [Value]) {
 /// Two independent interpolations can fill the same missing body in the same
 /// frame when measured Track IDs alternated. Never collapse real detections:
 /// the saved replay and athlete assignments remain authoritative.
+#[cfg(test)]
 fn same_synthetic_body(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (super::box_norm(a), super::box_norm(b)) else {
         return false;
@@ -137,6 +228,7 @@ fn same_synthetic_body(a: &Value, b: &Value) -> bool {
 /// Keep the locally best supported interpolated track, not whichever athlete
 /// happens to sort first. This operates on preview-only rows; measured source
 /// rows are never changed and IDs with distinct physical boxes stay separate.
+#[cfg(test)]
 fn remove_synthetic_duplicates(rows: &mut [Value], support: &BTreeMap<(usize, u64), usize>) {
     for (frame, row) in rows.iter_mut().enumerate() {
         let Some(players) = row["players"].as_array_mut() else {
@@ -164,9 +256,13 @@ fn remove_synthetic_duplicates(rows: &mut [Value], support: &BTreeMap<(usize, u6
         for index in ranked {
             let candidate = &players[index];
             if candidate["interpolated"] == true
-                && retained
-                    .iter()
-                    .any(|&kept| same_synthetic_body(&candidate["box"], &players[kept]["box"]))
+                && retained.iter().any(|&kept| {
+                    candidate["occluding_track_id"].as_u64() != players[kept]["id"].as_u64()
+                        && !candidate["occluding_track_ids"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|id| id == &players[kept]["id"]))
+                        && same_synthetic_body(&candidate["box"], &players[kept]["box"])
+                })
             {
                 continue;
             }
@@ -180,6 +276,7 @@ fn remove_synthetic_duplicates(rows: &mut [Value], support: &BTreeMap<(usize, u6
     }
 }
 
+#[cfg(test)]
 pub(super) fn fill(
     frames: &mut [Value],
     intervals: &[(u64, u64)],
@@ -212,11 +309,7 @@ pub(super) fn fill(
         }
         let mut boxes = BTreeMap::<Key, Vec<(usize, Value)>>::new();
         let mut poses = BTreeMap::<Key, Vec<(usize, Value)>>::new();
-        let mut balls = Vec::new();
         for (i, row) in rows.iter().enumerate() {
-            if row["ball"].is_array() && row["ball_interpolated"] != true {
-                balls.push((i, row["ball"].clone()));
-            }
             for p in row["players"].as_array().into_iter().flatten() {
                 if !interpolate_players {
                     break;
@@ -296,7 +389,7 @@ pub(super) fn fill(
                             .iter_mut()
                             .find(|p| key(p, owners, &conflicts).as_ref() == Some(&k))
                     }) {
-                        if p["pose"].is_null() {
+                        if p["pose"].is_null() && !p["visible_regions"].is_array() {
                             p["pose"] = pose;
                             p["pose_interpolated"] = json!(true);
                             p["pose_interpolation_frames"] =
@@ -306,32 +399,46 @@ pub(super) fn fill(
                 }
             }
         }
-        for pair in balls.windows(2) {
-            let ((a, left), (b, right)) = (&pair[0], &pair[1]);
-            if b <= &(a + 1) {
-                continue;
-            }
-            for (i, row) in rows.iter_mut().enumerate().take(*b).skip(a + 1) {
-                if !row["ball"].is_null() {
-                    continue;
-                }
-                let t = (i - a) as f64 / (b - a) as f64;
-                if let Some(point) = blend(left, right, t, 2) {
-                    row["ball"] = point;
-                    row["ball_interpolated"] = json!(true);
-                    row["ball_origin"] = json!("vballnet_interpolated");
-                    row["ball_interpolation_source"] = json!("cpu_rally_linear_v1");
-                    row["ball_interpolation_frames"] =
-                        json!([offset + *a as u64, offset + *b as u64]);
-                }
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refined_pose_replaces_old_unassigned_skeleton_in_processed_preview() {
+        let mut frames = [json!({
+            "in_rally":true,
+            "pose_points":[{"keypoints":vec![[0.2,0.3,0.95];17]}],
+            "players":[{"id":7,"pose":vec![[0.4,0.5,0.95];17],
+                "pose_source":crate::cpu_retrack::POSE_REFINEMENT_POLICY}]
+        })];
+        append_poses(&mut frames);
+        let poses = frames[0]["pose_points"].as_array().unwrap();
+        assert_eq!(poses.len(), 1);
+        assert_eq!(poses[0]["track_id"], 7);
+        assert_eq!(poses[0]["keypoints"][0], json!([0.4, 0.5, 0.95]));
+    }
+
+    #[test]
+    fn torso_points_fill_two_seconds_and_resume_after_longer_break() {
+        let mut frames = (0..=185)
+            .map(|frame| json!({"frame":frame,"in_rally":true,"players":[]}))
+            .collect::<Vec<_>>();
+        for (frame, x) in [(0, 0.2), (61, 0.4), (123, 0.5)] {
+            frames[frame]["players"] = json!([{"id":7,"torso_point":[x,0.5]}]);
+        }
+        fill_torso_points(&mut frames, &[(0, 184)]);
+        assert_eq!(frames[1]["torso_points"][0]["track_id"], 7);
+        assert_eq!(frames[60]["torso_points"][0]["interpolated"], true);
+        assert_eq!(frames[61]["torso_points"][0]["point"], json!([0.4, 0.5]));
+        assert!(frames[62]["torso_points"].is_null());
+        assert_eq!(frames[123]["torso_points"][0]["track_id"], 7);
+        assert_eq!(frames[183]["torso_points"][0]["predicted"], true);
+        assert!(frames[184]["torso_points"].is_null());
+        assert!(frames[185]["torso_points"].is_null());
+    }
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
@@ -351,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn fills_long_internal_box_pose_and_ball_gaps_without_extrapolation() {
+    fn fills_player_gaps_without_changing_canonical_ball() {
         let mut rows = frames(125);
         rows[1]["players"] = json!([player(7, 0.1)]);
         rows[121]["players"] = json!([player(7, 0.5)]);
@@ -362,9 +469,9 @@ mod tests {
         assert!((rows[61]["players"][0]["pose"][0][0].as_f64().unwrap() - 0.35).abs() < 1e-9);
         assert_eq!(rows[61]["players"][0]["interpolated"], true);
         assert_eq!(rows[61]["players"][0]["pose_interpolated"], true);
-        assert!((rows[61]["ball"][0].as_f64().unwrap() - 0.4).abs() < 1e-9);
-        assert!((rows[61]["ball"][1].as_f64().unwrap() - 0.5).abs() < 1e-9);
-        assert_eq!(rows[61]["ball_interpolated"], true);
+        assert_eq!(rows[61]["ball"], Value::Null);
+        assert!(rows[61]["ball_interpolated"].is_null());
+        assert_eq!(rows[1]["ball"], json!([0.1, 0.2]));
         assert_eq!(rows[0]["players"], json!([]));
         assert_eq!(rows[124]["ball"], Value::Null);
         assert_eq!(rows[1]["players"][0], player(7, 0.1));
@@ -516,14 +623,19 @@ mod tests {
     }
 
     #[test]
-    fn disabled_player_interpolation_keeps_gaps_while_ball_continues() {
+    fn disabled_player_interpolation_keeps_canonical_ball_unchanged() {
         let mut rows = frames(5);
         rows[0]["players"] = json!([player(7, 0.1)]);
         rows[4]["players"] = json!([player(7, 0.5)]);
         rows[0]["ball"] = json!([0.2, 0.3]);
+        rows[2]["ball"] = json!([0.41, 0.52]);
+        rows[2]["ball_interpolated"] = json!(true);
+        rows[2]["ball_rejected"] = json!(true);
         rows[4]["ball"] = json!([0.6, 0.7]);
+        let original = rows.clone();
         super::fill(&mut rows, &[(0, 4)], &BTreeMap::new(), false);
+        assert_eq!(rows, original);
         assert_eq!(rows[2]["players"], json!([]));
-        assert!(rows[2]["ball"].is_array());
+        assert_eq!(rows[1]["ball"], Value::Null);
     }
 }

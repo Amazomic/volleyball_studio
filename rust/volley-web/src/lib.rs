@@ -2,8 +2,13 @@
 //! No JS framework or wasm-bindgen dependencies; the browser reads/writes
 //! exactly 24 ASCII bytes through a fixed per-thread WASM memory buffer.
 //! The backend remains authoritative for source ownership and clip safety.
+mod analysis_stages;
 mod domain;
+mod montage_review;
+mod player_review;
 mod preview_scrub;
+mod preview_timeline;
+mod training_review;
 use std::cell::{Cell, RefCell};
 
 const ID_BYTES: usize = 24;
@@ -95,7 +100,7 @@ pub extern "C" fn volley_selection_at(index: u32) -> i32 {
 
 /// Authoritative WASM state for navigation and browser-only UI preferences.
 /// JS remains the platform adapter for DOM, files, media and same-origin HTTP.
-const UI_TAB_COUNT: u32 = 7;
+const UI_TAB_COUNT: u32 = 6;
 const TEXT_BYTES: usize = 512;
 const EXTRA_TEXT: &str = include_str!("studio_i18n.tsv");
 #[derive(Clone, Copy)]
@@ -209,7 +214,7 @@ const TEXT: &[(&str, &str)] = &[
     ("Видео проекта", "Project video"),
     ("Обновить стадии", "Refresh stages"),
     ("Запустить VballNet GPU", "Start VballNet GPU"),
-    ("Запустить RAVEL GPU", "Start RAVEL GPU"),
+    ("Запустить RF-DETR GPU", "Start RF-DETR GPU"),
     ("Отменить GPU-задачу", "Cancel GPU job"),
     ("Библиотека игроков", "Player library"),
     ("Новый игрок", "New player"),
@@ -223,6 +228,9 @@ const TEXT: &[(&str, &str)] = &[
         "Музыка для рилса (10–600 секунд)",
         "Reel music (10–600 seconds)",
     ),
+    ("Формат вертикального кадра", "Portrait framing"),
+    ("Весь кадр · размытый фон", "Full frame · blurred background"),
+    ("Слежение за мячом · кадрирование", "Follow ball · crop"),
     ("Создать быстрый рилс", "Create Quick Reel"),
     ("Обработка", "Processing"),
     ("Отменить обработку", "Cancel processing"),
@@ -257,6 +265,22 @@ const TEXT: &[(&str, &str)] = &[
     ("Удалить", "Delete"),
     ("Загрузка проектов…", "Loading projects…"),
     ("Вернуться к предпросмотру", "Return to preview"),
+    ("Ball Stabilizer · сравнение", "Ball Stabilizer · compare"),
+    ("Ball Stabilizer · сравнение на видео", "Ball Stabilizer · video comparison"),
+    ("Голубой — VBallNet, золотой — стабилизированная траектория, штрих — интерполяция, красный × — отброшенная детекция.", "Cyan — VBallNet, gold — stabilized trajectory, dashed — interpolation, red × — rejected detection."),
+    ("Мин. уверенность", "Min. confidence"),
+    ("Пропуск, кадров", "Gap, frames"),
+    ("Макс. скачок, доля/кадр", "Max. jump, frame fraction/frame"),
+    ("Для сравнения выберите сохранённый GPU-анализ.", "Select a saved GPU analysis for comparison."),
+    ("Ball Stabilizer · порог уверенности VBallNet", "Ball Stabilizer · VBallNet confidence threshold"),
+    ("Интерполяция · максимальный пропуск, кадров", "Interpolation · maximum gap, frames"),
+    ("Фильтр скачков · доля кадра/кадр", "Jump filter · frame fraction/frame"),
+    ("Ball Stabilizer · интерполяция траектории мяча", "Ball Stabilizer · ball trajectory interpolation"),
+    ("Источник траектории мяча в дебаге", "Debug ball trajectory source"),
+    ("Исходные положения мяча до Ball Stabilizer", "Original ball positions before Ball Stabilizer"),
+    ("Единый сохранённый файл Ball Stabilizer, используемый при поиске касаний", "Single saved Ball Stabilizer file used for touch detection"),
+    ("До стабилизации", "Before stabilization"),
+    ("После стабилизации", "After stabilization"),
 ];
 thread_local! {
     static UI:RefCell<UiState>=const{RefCell::new(UiState::initial())};
@@ -360,14 +384,12 @@ mod tests {
     #[test]
     fn navigation_preferences_and_stale_response_tokens_are_validated_in_rust() {
         volley_ui_reset();
-        assert_eq!(volley_ui_tab_count(), 7);
+        assert_eq!(volley_ui_tab_count(), 6);
         assert_eq!(volley_ui_set(0, 4), 1);
         assert_eq!(volley_ui_get(0), 4);
         assert_eq!(volley_ui_set(0, 5), 1);
         assert_eq!(volley_ui_get(0), 5);
-        assert_eq!(volley_ui_set(0, 6), 1);
-        assert_eq!(volley_ui_get(0), 6);
-        assert_eq!(volley_ui_set(0, 7), 0);
+        assert_eq!(volley_ui_set(0, 6), 0);
         for key in 1..=4 {
             assert_eq!(volley_ui_set(key, 1), 1);
             assert_eq!(volley_ui_get(key), 1);
@@ -381,8 +403,8 @@ mod tests {
         let second = volley_ui_begin_load(2);
         assert_eq!(volley_ui_current_load(2, first), 0);
         assert_eq!(volley_ui_current_load(2, second), 1);
-        assert_eq!(volley_ui_current_load(7, second), 0);
-        assert_eq!(volley_ui_begin_load(7), 0);
+        assert_eq!(volley_ui_current_load(6, second), 0);
+        assert_eq!(volley_ui_begin_load(6), 0);
         assert_eq!(volley_ui_text_copy(0), 1);
         UI_TEXT.with(|buf| assert_eq!(&buf.borrow()[..volley_ui_text_len() as usize], b"Preview"));
         assert_eq!(volley_ui_text_copy(volley_ui_text_count()), 0);

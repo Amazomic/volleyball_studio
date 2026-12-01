@@ -39,9 +39,23 @@
     const n=Math.max(0,Math.round(Number(value)||0));
     return String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");
   };
+  const playMedia=()=>{void ui.media.play().catch(()=>{});};
+  const openPlayer=(url,title,autoplay=false)=>{
+    ui.title.textContent=title;
+    ui.media.src=url;
+    if(!ui.player.open)ui.player.showModal();
+    if(autoplay)playMedia();
+  };
   const closePlayer=()=>{ui.media.pause();ui.media.removeAttribute("src");
     ui.media.load();ui.player.close();};
   ui.playerClose.addEventListener("click",closePlayer);
+  ui.player.addEventListener("keydown",event=>{
+    if(!ui.player.open||(event.code!=="Space"&&event.key!==" ")||
+       event.altKey||event.ctrlKey||event.metaKey||event.isComposing)return;
+    event.preventDefault();event.stopPropagation();
+    if(event.repeat)return;
+    if(ui.media.paused)playMedia();else ui.media.pause();
+  },true);
   ui.player.addEventListener("close",()=>{ui.media.pause();ui.media.removeAttribute("src");
     ui.media.load();});
   const hide=()=>{opened=false;loadEpoch++;ui.panel.classList.add("hidden");
@@ -69,9 +83,11 @@
       const data=await request("/api/montage/native/library");
       if(epoch!==loadEpoch||!opened)return;
       rows=Array.isArray(data.videos)?data.videos.filter(row=>
-        /^[a-f0-9]{12}$/.test(row.project_id||"")&&
-        /^montage_[a-f0-9]{32}$/.test(row.id||"")&&
-        typeof row.url==="string"&&row.url.startsWith("/api/montage/native/media?")):[];
+        (row.kind==="quick_reel"&&row.project_id===null&&
+         /^[a-f0-9]{32}$/.test(row.id||"")&&row.url==="/api/quick-reel/native/media?id="+row.id)||
+        (/^[a-f0-9]{12}$/.test(row.project_id||"")&&
+         /^montage_[a-f0-9]{32}$/.test(row.id||"")&&
+         typeof row.url==="string"&&row.url.startsWith("/api/montage/native/media?"))):[];
       draw();
     }catch(error){
       if(epoch!==loadEpoch||!opened)return;
@@ -128,25 +144,25 @@
             hide();
           }catch(error){ui.status.textContent=error.message;apply.disabled=false;}
         });
-        details.append(apply);
+        if(item.kind!=="quick_reel")details.append(apply);
         const actions=document.createElement("div");actions.className="studio-video-entry-actions";
         actions.append(button("play","Открыть видео",()=>{
-          ui.title.textContent=(item.project_name||project)+" · "+(item.label||"Видео");
-          ui.media.src=item.url;ui.player.showModal();
+          openPlayer(item.url,(item.project_name||project)+" · "+(item.label||"Видео"),true);
         }));
         const download=document.createElement("a");
         download.href=item.download_url||item.url;
-        download.download=project+"_"+item.id+".mp4";
+        download.download=(item.kind==="quick_reel"?"reel":project)+"_"+item.id+".mp4";
         download.title="Скачать MP4";download.setAttribute("aria-label","Скачать MP4");
         download.append(icon("download"));actions.append(download);
         actions.append(button("trash","Удалить видео",async()=>{
-          if(!window.confirm("Удалить готовое видео «"+(item.label||item.name)+"» из проекта «"+
+          const quick=item.kind==="quick_reel";
+          if(!window.confirm(quick?"Удалить быстрый рилс?":"Удалить готовое видео «"+(item.label||item.name)+"» из проекта «"+
              (item.project_name||project)+"»?"))return;
           ui.status.textContent="Удаляем видео…";
           try{
             const result=await request("/api/montage/native/delete",{
               method:"POST",headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({project_id:project,job_id:item.id})
+              body:JSON.stringify(quick?{job_id:item.id}:{project_id:project,job_id:item.id})
             });
             if(result.deleted!==true)throw Error("Сервер не подтвердил удаление");
             await refresh();
@@ -159,5 +175,15 @@
   };
   ui.search.addEventListener("input",draw);
   window.addEventListener("volley:project-ready",()=>{if(opened)void refresh();});
-  window.addEventListener("volley:montage-complete",()=>{if(opened)void refresh();});
+  window.addEventListener("volley:quick-reel-complete",()=>{if(opened)void refresh();});
+  window.addEventListener("volley:montage-complete",event=>{
+    if(opened)void refresh();
+    const result=event.detail;
+    if(!result||result.project_id!==$("studio-project")?.value||
+      !/^[a-f0-9]{12}$/.test(result.project_id||"")||
+      !/^montage_[a-f0-9]{32}$/.test(result.id||""))return;
+    const url="/api/montage/native/media?project_id="+result.project_id+"&job_id="+result.id;
+    if(result.media_url!==url)return;
+    openPlayer(url,"Готовое видео");
+  });
 })();

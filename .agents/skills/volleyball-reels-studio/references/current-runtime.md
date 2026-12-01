@@ -1,10 +1,12 @@
 # Действующая Rust Studio
 
+Agent discovery: GET /api/agent/v1/capabilities. See [HTTP API](agent-api.md) and [montage recipes](montage-recipes.md) for ordered Creative clips across videos. These use the existing Rust routes, not MCP.
+
 Проверено по Rust-маршрутам и схемам запросов 17.11.2026. Перед выполнением сверяй актуальный код: этот файл не заменяет сохранённые манифесты конкретного анализа.
 
 ## Запуск и обнаружение
 
-Из корня репозитория в Windows:
+Из выделенного чистого Windows deployment-клона на develop, HEAD == origin/develop (для обновления после публикации используй scripts/deploy-volley-queue.ps1):
 
 ~~~bat
 start-volley-ui.cmd /status
@@ -18,7 +20,7 @@ Rust workspace: rust/Cargo.toml. Python-приложение доступно т
 
 ## Сохранённый анализ и персональный монтаж
 
-Используй вкладку «Монтаж» с профилями «Избранное», «Игрок», «Атаки», «Отчёт». Действующий браузерный адаптер: [studio_montage_builder.js](../../../../rust/volley-app/static/studio_montage_builder.js).
+Используй вкладку «Монтаж» с профилями «Избранное», «Игрок», «Атаки», «Отчёт» и «Творчество». Действующий браузерный адаптер: [studio_montage_builder.js](../../../../rust/volley-app/static/studio_montage_builder.js).
 
 | Операция | Действующий API | Владелец |
 | --- | --- | --- |
@@ -47,13 +49,15 @@ Quick Reel — отдельный сценарий свежего анализа
 
 - POST /api/quick-reel/native/select с paths, либо pick/upload для выбора или загрузки файлов; сохрани выданные сервером selection_ids.
 - Загрузи выбранную пользователем музыку через montage/native/audio; возьми подтверждённый audio_file.
-- POST /api/quick-reel/native/start с selection_ids и обязательным audio_file.
+- POST /api/quick-reel/native/start с selection_ids, обязательным audio_file и необязательным layout: vertical_blur (по умолчанию, весь кадр с размытым фоном) или vertical_follow (кадр 9:16 со слежением за мячом по уже стабилизированной траектории).
 - GET /api/quick-reel/native/status с id; отмена — POST /api/quick-reel/native/cancel с id. После complete проверь output.file=quick_reel.mp4, output.native_original_clips_verified=true и output.mp4_quality.has_audio=true, затем используй GET /api/quick-reel/native/media с подтверждённым id. При failed, cancelled или interrupted заверши ожидание; MP4 не считается готовым.
 
-Quick Reel не переиспользует инференс проекта. Длительность связана с аудиодорожкой; отдельные target_duration_sec, player_id, count, events, style и VFX не входят в StartRequest и не должны добавляться к нему.
+Quick Reel не переиспользует инференс проекта. Только VBallNet → Ball Stabilizer → первичный Rally Detector без геометрии площадки → монтаж самых длинных розыгрышей. Последний отрезок обрезается по длительности аудио; при нехватке материала рилс короче, без повторов. Длительность связана с аудиодорожкой; отдельные target_duration_sec, player_id, count, events, style и VFX не входят в StartRequest и не должны добавляться к нему.
 
 ## Модели и ограничения
 
-Текущий детектор игроков — RF-DETR Medium; позы — RTMPose, мяч — VBallNet V4c. Исторический RAVEL evidence остаётся форматом совместимости. Точные веса, шаг наблюдений, входные размеры, FPS и способ декодирования проверяй в профиле и сохранённых манифестах: они зависят от версии и настроек.
+Текущий детектор игроков — RF-DETR Medium; позы — RTMPose, мяч — VBallNet V4c. Точные веса, шаг наблюдений, входные размеры, FPS и способ декодирования проверяй в профиле и сохранённых манифестах: они зависят от версии и настроек.
 
 В текущем монтажном API нет огненного мяча, шлейфа, библиотеки VFX, произвольного ретайминга или пользовательских подписей. /api/montage/native/library хранит готовые монтажи, а не эффекты. [Требования к событиям и будущим VFX](events-editing-vfx.md) не являются подтверждением реализации.
+
+Действующая последовательность анализа и выборочное семплирование поз: [архитектура](../../../../docs/RUST_ARCHITECTURE.md), [RTMPose](../../../../docs/RTMPOSE_PIPELINE.md), [Ball Stabilizer](../../../../docs/BALL_STABILIZER.md), [Touch Detector](../../../../docs/TRAJECTORY_TOUCH_DETECTOR.md). ReID имеет Auto/GPU/CPU; CUDA используется для подходящих пакетов, CPU — для малых пакетов в Auto или при недоступности CUDA.

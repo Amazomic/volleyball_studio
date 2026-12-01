@@ -1,10 +1,20 @@
-//! Deterministic CPU-only RAVEL touch validation: the ball must change
+//! Deterministic CPU-only physical touch validation: the ball must change
 //! velocity after subtracting gravity.  This mirrors _ball_motion_change
 //! in scripts/volleyball_studio/reprocess.py and never performs inference.
 
-mod trajectory;
-pub use trajectory::{
-    downward_to_upward_breaks, trajectory_breaks, trajectory_breaks_in_rallies, TrajectoryBreak,
+mod ground_detector;
+mod touch_detector;
+pub use ground_detector::{
+    classify_ground_contact, classify_ground_contact_with_context,
+    classify_ground_contact_with_observed, classify_net_deflection, rolling_ground_contacts,
+    terminal_ground_contacts, terminal_ground_contacts_with_context, terminal_loss_ground_contacts,
+    terminal_net_return_contacts, GroundContact, NetContact, GROUND_DETECTOR_VERSION,
+    TERMINAL_NET_RETURN_VERSION,
+};
+pub use touch_detector::{
+    downward_to_upward_breaks, trajectory_breaks, trajectory_breaks_configured,
+    trajectory_breaks_in_rallies, trajectory_direction_breaks, DirectionBreakConfig,
+    TrajectoryBreak, TrajectoryBreakConfig,
 };
 
 #[repr(C)]
@@ -38,7 +48,7 @@ pub const TOUCH_MOTION_CONFIG: MotionConfig = MotionConfig {
     gravity: 1.0,
 };
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct MotionEvidence {
     pub motion_frame: i64,
     pub speed_before: f64,

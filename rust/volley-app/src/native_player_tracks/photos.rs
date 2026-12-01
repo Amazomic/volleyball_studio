@@ -12,51 +12,18 @@ pub struct PhotoQuery {
     pub(super) photo_index: usize,
 }
 
-pub(super) fn crop_box(
-    norm: [f64; 4],
-    video_width: u32,
-    video_height: u32,
-) -> Result<[u32; 4], String> {
-    if video_width < 64
-        || video_height < 64
-        || video_width > 16384
-        || video_height > 16384
-        || !norm.iter().all(|v| v.is_finite())
-        || norm[0] < 0.0
-        || norm[1] < 0.0
-        || norm[2] > 1.0
-        || norm[3] > 1.0
-        || norm[2] <= norm[0]
-        || norm[3] <= norm[1]
-    {
-        return Err("Invalid native player bounding box".into());
-    }
-    let pad_x = (norm[2] - norm[0]) * 0.12;
-    let pad_y = (norm[3] - norm[1]) * 0.12;
-    let left = ((norm[0] - pad_x).max(0.0) * video_width as f64).floor() as u32;
-    let top = ((norm[1] - pad_y).max(0.0) * video_height as f64).floor() as u32;
-    let right = ((norm[2] + pad_x).min(1.0) * video_width as f64).ceil() as u32;
-    let bottom = ((norm[3] + pad_y).min(1.0) * video_height as f64).ceil() as u32;
-    let width = right.min(video_width).saturating_sub(left);
-    let height = bottom.min(video_height).saturating_sub(top);
-    if width < 12 || height < 12 {
-        return Err("Player detection is too small for photo preview".into());
-    }
-    Ok([left, top, width, height])
-}
 fn photo_candidate(track: &Aggregate, index: usize) -> (u64, [f64; 4]) {
-    let alternatives: Vec<_> = track
-        .photo_samples
-        .iter()
-        .filter(|sample| sample.frame != track.best_frame)
-        .collect();
+    let alternatives = independent_photo_samples(track);
     match index.checked_sub(1) {
         Some(index) if !alternatives.is_empty() => {
-            let sample = alternatives[index % alternatives.len()];
+            let sample = &alternatives[index % alternatives.len()];
             (sample.frame, sample.bbox)
         }
         _ => (track.best_frame, track.best_box),
     }
+}
+fn photo_filter([x, y, width, height]: [u32; 4]) -> String {
+    format!("crop={width}:{height}:{x}:{y},setsar=1")
 }
 pub async fn photo(
     State(state): State<Arc<AppState>>,
@@ -91,13 +58,19 @@ pub async fn photo(
         let (frame, bbox) = photo_candidate(track, query.photo_index);
         let crop = crop_box(bbox, video.width, video.height).map_err(storage::bad_request)?;
         let stamp = inference_stream::source_stamp(prepared).map_err(storage::bad_request)?;
-        Ok((prepared.to_path_buf(), frame, crop, stamp))
+        Ok((
+            prepared.to_path_buf(),
+            frame,
+            crop,
+            stamp,
+            inputs.analysis_offset_sec,
+        ))
     })
     .await
     .map_err(|e| storage::internal(format!("Player photo verification task: {e}")))??;
-    let (prepared, frame, [x, y, width, height], stamp) = photo_plan;
-    let time = format!("{:.4}", frame as f64 / 30.0);
-    let vf = format!("crop={width}:{height}:{x}:{y},scale=240:-2,setsar=1");
+    let (prepared, frame, [x, y, width, height], stamp, analysis_offset) = photo_plan;
+    let time = format!("{:.4}", analysis_offset + frame as f64 / 30.0);
+    let vf = photo_filter([x, y, width, height]);
     let mut cmd = tokio::process::Command::new("ffmpeg");
     cmd.args([
         "-nostdin",
@@ -156,8 +129,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn track_photo_filter_preserves_source_crop_resolution() {
+        assert_eq!(
+            photo_filter([40, 20, 398, 738]),
+            "crop=398:738:40:20,setsar=1"
+        );
+    }
+    #[test]
     fn photo_candidates_advance_and_wrap_with_their_own_boxes() {
         let track = Aggregate {
+            first: 6,
+            last: 18,
             best_frame: 6,
             best_box: [0.1, 0.2, 0.3, 0.4],
             photo_samples: vec![

@@ -20,10 +20,13 @@
     selected:new Set(),rallyIds:new Set(),revision:"absent",rows:[],total:0,
     roster:[],writable:false,busy:false,sourceSha:"",groupRevision:null,
     groups:[],grouped:new Set(),groupLoaded:false,groupShown:24,singleCount:0,
-    playerMatches:{},libraryPlayers:[],projectPlayerIds:new Set(),
+    playerMatches:{},similarityStatus:"not_calculated",libraryPlayers:[],projectPlayerIds:new Set(),playerTrackCounts:{},
     rosterEpoch:0,rosterBusy:false,rosterLoaded:false,tracksLoaded:false,loadingKey:null,grouping:false,
-    photoIndices:new Map(),groupNavigation:new Map(),viewPlayer:"",viewConflicts:false,filteredTotal:0,unassignedIds:new Set(),identityConflictIds:new Set(),comparisonIds:new Set(),
-    photoScoreAttempts:new Set(),photoScoreLoading:false,photoScoresPromise:null,forcePhotoScores:false,autoThresholdScope:"",autoAssignPending:null
+    photoIndices:new Map(),groupNavigation:new Map(),viewPlayer:"",viewConflicts:false,viewExcluded:false,filteredTotal:0,unassignedIds:new Set(),excludedIds:new Set(),identityConflictIds:new Set(),comparisonIds:new Set(),
+    photoScoreLoading:false,autoThresholdScope:"",autoAssignPending:null,pendingEditFailure:"",
+    unassignedReasons:{},appliedAutoThreshold:65,
+    assignmentQueue:Promise.resolve(),assignmentPending:new Set(),bindingHold:false,
+    bindingNeedsRefresh:false,bindingEpoch:0
   };
   const node=(tag,klass,text)=>{
     const n=document.createElement(tag);if(klass)n.className=klass;
@@ -38,17 +41,23 @@
     if(!response.ok)throw Error(body.message||body.error||"HTTP "+response.status);
     return body;
   };
-  const post=async (url,payload)=>{
+  const post=async (url,payload,progressId)=>{
     const response=await window.VolleyballStudioActivity.fetch(url,{method:"POST",cache:"no-store",
-      credentials:"same-origin",headers:{"Content-Type":"application/json"},
+      credentials:"same-origin",headers:{"Content-Type":"application/json",...(progressId?{"X-Volley-Refresh-Id":progressId}:{})},
       body:JSON.stringify(payload)});
     const body=await response.json().catch(()=>({}));
     if(!response.ok)throw Error(body.message||body.error||"HTTP "+response.status);
     return body;
   };
   const note=(value,error=false)=>{
+    if(state.pendingEditFailure&&!error){
+      value=state.pendingEditFailure;
+      error=true;
+    }
     ui.status.textContent=String(value);
+    ui.status.title=String(value);
     ui.status.classList.toggle("track-error",error);
+    ui.status.classList.toggle("sr-only",!error);
   };
   const options=(select,rows,valueField,labelField,placeholder)=>{
     clear(select);
@@ -89,19 +98,26 @@
       a.name.localeCompare(b.name,"ru"));
     for(const person of sorted){
       const attached=state.projectPlayerIds.has(person.id);
+      const count=attached?Number(state.playerTrackCounts[person.id]||0):0;
       const chip=node("button","track-roster-chip"+(attached?" is-attached":""),
-        (attached?"✓ ":"+ ")+person.name);
+        (attached?"✓ ":"+ ")+person.name+(attached?" · "+count+" ID":""));
       chip.type="button";
-      chip.disabled=attached||state.rosterBusy||!state.rosterLoaded;
-      chip.title=attached?"Уже добавлен в проект":"Добавить "+person.name+" в состав проекта";
-      if(!attached)chip.addEventListener("click",()=>attachPlayers([person.id]));
+      chip.disabled=state.rosterBusy||!state.rosterLoaded;
+      chip.title=attached?"Показать привязанные Track ID игрока "+person.name:
+        "Добавить "+person.name+" в состав проекта";
+      chip.addEventListener("click",()=>{
+        if(attached)window.dispatchEvent(new CustomEvent("volley:player-gallery-select",{detail:{
+          project_id:state.project,player_id:person.id,name:person.name
+        }}));
+        else void attachPlayers([person.id]);
+      });
       rosterChips.append(chip);
     }
     rosterHint.textContent=!state.rosterLoaded?
       "Читаем библиотеку и состав проекта…":
       !state.libraryPlayers.length?"В библиотеке нет игроков. Добавьте их ниже.":
       !missing.length?"Все игроки библиотеки уже включены в проект.":
-      "✓ В проекте · + Только в библиотеке. Нажмите +, чтобы разрешить привязку Track ID.";
+      "✓ В проекте · число привязанных ID. Нажмите игрока, чтобы открыть его треки; + добавляет игрока в проект.";
   };
   const showPlayerChoices=()=>{
     const chosen=ui.player.value;
@@ -178,7 +194,7 @@
       return false;
     }finally{
       if(project===state.project){
-        state.rosterBusy=false;renderRosterBar();
+        state.rosterBusy=false;renderRosterBar();unlock();
         // Reconcile the roster and any concurrent project edits.
         void loadLibraryRoster();
       }
@@ -198,43 +214,71 @@
       if(state.viewPlayer===id)viewBack.click();
       note("Игрок удалён из проекта.");
     }catch(error){if(project===state.project)note("Не удалось удалить игрока: "+error.message,true);}
-    finally{if(project===state.project){state.rosterBusy=false;void loadLibraryRoster();}}
+    finally{if(project===state.project){state.rosterBusy=false;unlock();void loadLibraryRoster();}}
   });
   rosterAddAll.addEventListener("click",()=>attachPlayers(
     state.libraryPlayers.filter(p=>!state.projectPlayerIds.has(p.id)).map(p=>p.id)
   ));
+  const showBindingStatus=(ids,status)=>{
+    if(!state.tracksLoaded)return;
+    const changed=new Set(ids.map(Number));
+    tracksPanel.querySelectorAll("[data-track-card-key]").forEach(card=>{
+      const controls=card.querySelector(".track-card-link-actions");
+      if(!controls)return;
+      const members=(controls.dataset.trackIds||"").split(",").map(Number);
+      if(!members.some(id=>changed.has(id)))return;
+      const locked=status==="pending";
+      const check=card.querySelector('input[type="checkbox"]');
+      if(check){
+        if(locked)check.checked=false;
+        check.disabled=locked;
+      }
+      card.querySelectorAll(".track-group-select").forEach(button=>{
+        button.disabled=locked||Number(controls.dataset.trackCount)>200;
+      });
+    });
+  };
   const updateCardLink=controls=>{
     const select=controls.querySelector("select");
     const link=controls.querySelector("button");
+    const ids=(controls.dataset.trackIds||"").split(",").map(Number);
+    const blocked=ids.some(id=>state.assignmentPending.has(id)||
+      (state.tracksLoaded&&!state.unassignedIds.has(id)));
     link.disabled=!state.writable||state.busy||state.rosterBusy||
-      !select.value||Number(controls.dataset.trackCount)>200;
+      blocked||!select.value||Number(controls.dataset.trackCount)>200;
   };
   const unlock=()=>{
-    const selected=state.selected.size>0 && !state.busy && state.writable;
-    ui.assign.disabled=!selected||!ui.player.value||state.rosterBusy;
-    ui.unassign.disabled=!selected;
-    ui.exclude.disabled=!selected;
-    ui.restore.disabled=!selected;
-    ui.prev.disabled=state.busy||state.offset===0;
-    ui.next.disabled=state.busy||state.offset+state.limit>=state.filteredTotal;
+    const selected=state.selected.size>0&&!state.busy&&state.writable;
+    const canAssign=selected&&[...state.selected].every(id=>
+      !state.assignmentPending.has(id)&&
+      (!state.tracksLoaded||state.unassignedIds.has(id)));
+    ui.assign.disabled=!canAssign||!ui.player.value||state.rosterBusy;
+    ui.unassign.disabled=!selected||state.assignmentPending.size>0;
+    ui.exclude.disabled=!selected||state.assignmentPending.size>0;
+    ui.restore.disabled=!selected||state.assignmentPending.size>0;
+    ui.prev.disabled=state.busy||state.assignmentPending.size>0||state.offset===0;
+    ui.next.disabled=state.busy||state.assignmentPending.size>0||state.offset+state.limit>=state.filteredTotal;
+    ui.refresh.disabled=state.busy||state.assignmentPending.size>0;
     tracksPanel.querySelectorAll(".track-card-link-actions").forEach(updateCardLink);
     tracksPanel.querySelectorAll(".track-remove-assignment").forEach(button=>{
-      button.disabled=state.busy||!state.writable;
+      button.disabled=state.busy||state.assignmentPending.size>0||!state.writable;
     });
     reidUnlock();
   };
   const reset=()=>{
-    state.token++;state.selected.clear();state.rallyIds.clear();state.offset=0;state.rows=[];
+    state.token++;state.bindingEpoch++;state.bindingHold=false;
+    state.bindingNeedsRefresh=false;state.assignmentPending.clear();
+    state.selected.clear();state.rallyIds.clear();state.offset=0;state.rows=[];
     state.total=0;state.revision="absent";state.roster=[];state.writable=false;
     state.tracksLoaded=false;state.loadingKey=null;state.grouping=false;
     state.photoIndices.clear();state.groupNavigation.clear();
     state.sourceSha="";state.groupRevision=null;state.rallyRun="";state.fallback=false;
     state.groups=[];state.grouped.clear();state.groupLoaded=false;
-    state.groupShown=24;state.singleCount=0;state.playerMatches={};
-    state.viewPlayer="";state.viewConflicts=false;state.filteredTotal=0;state.unassignedIds.clear();state.identityConflictIds.clear();
-    state.comparisonIds.clear();state.autoAssignPending=null;
+    state.groupShown=24;state.singleCount=0;state.playerMatches={};state.similarityStatus="not_calculated";
+    state.viewPlayer="";state.viewConflicts=false;state.viewExcluded=false;state.filteredTotal=0;state.unassignedIds.clear();state.excludedIds.clear();state.identityConflictIds.clear();
+    state.comparisonIds.clear();state.autoAssignPending=null;state.pendingEditFailure="";
     updateUnassignedLabel();viewBack.hidden=true;groupsMode.hidden=false;playerMode.hidden=true;setMode("singles");
-    state.rosterEpoch++;state.libraryPlayers=[];state.projectPlayerIds.clear();
+    state.rosterEpoch++;state.libraryPlayers=[];state.projectPlayerIds.clear();state.playerTrackCounts={};
     state.rosterLoaded=false;state.rosterBusy=false;
     renderRosterBar();
     galleryStatus.textContent="Группы загружаются из выбранной CPU-версии.";
@@ -332,12 +376,34 @@
     const cards=()=>[...ui.list.querySelectorAll("[data-track-card-key]"),
       ...galleryItems.querySelectorAll("[data-track-card-key]")];
     const previous=new Map(cards().map(card=>[card.dataset.trackCardKey,{
-      rect:card.getBoundingClientRect(),portraits:[...card.querySelectorAll(".track-portrait")]
+      card,rect:card.getBoundingClientRect(),portraits:[...card.querySelectorAll(".track-portrait")]
     }]));
     update();
+    const current=cards();
     const motion=document.body.dataset.uiMotion!=="reduce"&&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    for(const card of cards()){
+    const remaining=new Set(current.map(card=>card.dataset.trackCardKey));
+    const departing=[...previous].filter(([key])=>!remaining.has(key));
+    if(motion&&departing.length<=8){
+      const container=document.getElementById?.("studio-players-view");
+      for(const [,old] of departing){
+        const card=old.card;
+        if(!container||typeof card.animate!=="function")continue;
+        card.inert=true;
+        Object.assign(card.style,{
+          position:"fixed",left:old.rect.left+"px",top:old.rect.top+"px",
+          width:old.rect.width+"px",height:old.rect.height+"px",
+          margin:"0",pointerEvents:"none",zIndex:"30"
+        });
+        container.append(card);
+        const animation=card.animate([
+          {opacity:1,transform:"translateY(0) scale(1)"},
+          {opacity:0,transform:"translateY(-6px) scale(.975)"}
+        ],{duration:140,easing:"ease-in",fill:"forwards"});
+        void animation.finished.then(()=>card.remove(),()=>card.remove());
+      }
+    }
+    for(const card of current){
       const old=previous.get(card.dataset.trackCardKey);
       if(old){
         const portraits=[...card.querySelectorAll(".track-portrait")];
@@ -357,6 +423,8 @@
   const loadPage=async({preserveCards=false}={})=>{
     const project=state.project,video=state.video,replay=state.replay;
     if(!project||!video||!replay)return;
+    if(state.assignmentPending.size){note("Сохранение привязок выполняется. Список не перестраивается.");return;}
+    state.bindingHold=false;
     const token=++state.token;
     state.selected.clear();unlock();
     if(!preserveCards)ui.list.replaceChildren(node("div","empty-state","Загрузка сохранённого индекса Track ID…"));
@@ -364,7 +432,7 @@
     try{
       const result=await read(path("/api/players/native/tracks",{
         project_id:project,video,replay_id:replay,rally_run_id:state.rallyRun,
-        offset:state.offset,limit:state.limit,view:state.viewPlayer?"player":state.viewConflicts?"conflict":"unassigned",
+        offset:state.offset,limit:state.limit,view:state.viewPlayer?"player":state.viewExcluded?"excluded":state.viewConflicts?"conflict":"unassigned",
         ...(state.viewPlayer?{view_player_id:state.viewPlayer}:{})
       }));
       if(token!==state.token||project!==state.project||
@@ -380,23 +448,32 @@
         throw Error("Некорректная выборка ID выбранных розыгрышей");
       state.total=state.rallyIds.size;
       if(!Number.isSafeInteger(result.filtered_total)||result.filtered_total<0||
-        !Array.isArray(result.unassigned_track_ids)||!Array.isArray(result.comparison_track_ids))
+        !Array.isArray(result.unassigned_track_ids)||!Array.isArray(result.excluded_track_ids)||
+        !Array.isArray(result.comparison_track_ids))
         throw Error("Сервер не подтвердил фильтр привязок Track ID");
       state.filteredTotal=result.filtered_total;
       state.unassignedIds=new Set(result.unassigned_track_ids.map(Number));
+      state.unassignedReasons=result.automatic_unassigned_reasons&&
+        typeof result.automatic_unassigned_reasons==="object"&&!Array.isArray(result.automatic_unassigned_reasons)?
+        result.automatic_unassigned_reasons:{};
+      state.excludedIds=new Set(result.excluded_track_ids.map(Number));
       state.identityConflictIds=new Set((result.identity_conflict_track_ids||[]).map(Number));
       state.comparisonIds=new Set(result.comparison_track_ids.map(Number));
       state.roster=Array.isArray(result.roster)?result.roster:[];
+      const appliedThreshold=Number(result.automatic_assignment_threshold_percent);
+      state.appliedAutoThreshold=Number.isInteger(appliedThreshold)&&appliedThreshold>=1&&appliedThreshold<=99?
+        appliedThreshold:65;
       const autoScope=[project,video,replay,state.rallyRun].join("|");
       if(state.autoThresholdScope!==autoScope){
         state.autoThresholdScope=autoScope;
-        const applied=Number(result.automatic_assignment_threshold_percent);
-        galleryAutoThreshold.value=Number.isInteger(applied)&&applied>=1&&applied<=99?String(applied):"80";
+        galleryAutoThreshold.value=String(state.appliedAutoThreshold);
         galleryAutoValue.textContent=galleryAutoThreshold.value+"%";
       }
       const savedMatches=result.automatic_identity_matches;
       state.playerMatches=savedMatches&&typeof savedMatches==="object"&&!Array.isArray(savedMatches)?
         savedMatches:{};
+      state.similarityStatus=["calculated","no_reference_photos"].includes(result.similarity_status)?
+        result.similarity_status:"not_calculated";
       const previousRevision=state.revision;
       state.revision=String(result.revision||"absent");
       if(previousRevision!=="absent"&&previousRevision!==state.revision){
@@ -414,6 +491,8 @@
       state.writable=result.writable===true;
       ui.total.textContent=String(state.total);
       ui.assigned.textContent=String(result.assigned_count||0);
+      state.playerTrackCounts=result.player_track_counts&&typeof result.player_track_counts==="object"?
+        result.player_track_counts:{};
       ui.excluded.textContent=String(result.excluded_count||0);
       publishTrackCovers(result.player_track_counts);
       showPlayerChoices();
@@ -422,30 +501,14 @@
       // ReID group calculation is a secondary read, not part of the gallery
       // response. Never block card interaction while it is being refreshed.
       if(reviewReady()&&(preserveCards||!state.groupLoaded))void reviewLoad();
-      // Compute scores once for this replay on first opening the player
-      // gallery. The request runs independently of card interactions and
-      // persists photo comparisons for following page loads.
-      const unscored=[...state.comparisonIds].some(id=>
-        !Array.isArray(state.playerMatches[String(id)])||
-        !state.playerMatches[String(id)].length);
-      const savedHighMatches=[...state.unassignedIds].some(id=>
-        Array.isArray(savedMatches?.[String(id)])&&
-        savedMatches[String(id)].some(match=>Number(match.cosine_similarity)>0.80));
-      const scoreKey=[project,video,replay,state.sourceSha].join("|");
-      if(state.writable&&state.roster.length&&state.comparisonIds.size&&
-         (unscored||savedHighMatches||state.forcePhotoScores)&&
-         !state.photoScoreLoading&&!state.photoScoreAttempts.has(scoreKey)){
-        state.photoScoreAttempts.add(scoreKey);
-        state.forcePhotoScores=false;
-        const scoreTask=loadPhotoScoresOnFirstView(reviewScope(),scoreKey,token);
-        state.photoScoresPromise=scoreTask;
-        void scoreTask.then(()=>{
-          if(state.photoScoresPromise===scoreTask)state.photoScoresPromise=null;
-        },()=>{
-          if(state.photoScoresPromise===scoreTask)state.photoScoresPromise=null;
-        });
-      }
-      note(state.roster.length?
+      const health=result.automatic_link_health||{};
+      const missing=Math.max(0,Number(health.saved_count||0)-Number(health.effective_count||0));
+      if(missing){
+        note("Из "+health.saved_count+" сохранённых автопривязок временно не подтверждены "+missing+
+          (health.reason==="source_model_or_reference_changed"?
+            " · изменились модель или эталонные фотографии. Повторите сравнение.":
+            " · обнаружен конфликт идентичностей. Проверьте группу и подтверждённые ID."),true);
+      }else note(state.roster.length?
         "Track ID получены. Выберите ID и вручную назначьте игрока из состава проекта.":
         "Добавьте игроков в состав проекта через управление проектом, чтобы разрешить ручную привязку.");
     }catch(error){if(!preserveCards)ui.list.replaceChildren(node("div","empty-state","Не удалось загрузить Track ID."));
@@ -489,45 +552,55 @@
     showPhoto();
     button.append(image,fallback);
     button.addEventListener("click",()=>{
-      photoIndex=(photoIndex+1)%13;state.photoIndices.set(id,photoIndex);showPhoto();
+      photoIndex=(photoIndex+1)%5;state.photoIndices.set(id,photoIndex);showPhoto();
     });
     return button;
   };
   const playerCandidates=ids=>{
-    const members=new Set(ids);
-    const roster=new Map(state.roster.map(p=>[p.id,p.name]));
-    const byPlayer=new Map();
-    for(const id of members){
-      const options=state.playerMatches[String(id)];
-      for(const candidate of Array.isArray(options)?options:[]){
-        const score=Number(candidate.cosine_similarity);
-        if(!roster.has(candidate.player_id)||!Number.isFinite(score)||
-          score<=0||score>1)continue;
-        const current=byPlayer.get(candidate.player_id);
-        if(!current||score>current.score){
-          byPlayer.set(candidate.player_id,{
-            playerId:candidate.player_id,name:roster.get(candidate.player_id),
-            score,trackId:id,reference: candidate.reference_track_id,
-            referenceKind:candidate.reference_kind
-          });
-        }
-      }
-    }
-    return [...byPlayer.values()].sort((a,b)=>
-      b.score-a.score||a.name.localeCompare(b.name,"ru"));
+    const roster=[...state.roster].sort((a,b)=>a.name.localeCompare(b.name,"ru"));
+    let rank=0;
+    const named=roster.map((person,index)=>{
+      if(index&&person.name.localeCompare(roster[index-1].name,"ru")!==0)rank++;
+      return {id:person.id,name:person.name,rank};
+    });
+    const tracks=ids.map(id=>({id:Number(id),matches:(Array.isArray(state.playerMatches[String(id)])?
+      state.playerMatches[String(id)]:[]).filter(Boolean).map(match=>({
+      player_id:match.player_id,cosine_similarity:Number(match.cosine_similarity),
+      reference_track_id:match.reference_track_id,reference_kind:match.reference_kind
+    }))}));
+    return window.VolleyStudioChain.call(7,{kind:"candidates",roster:named,tracks});
   };
+
+  const visibleUnassigned=ids=>window.VolleyStudioChain.call(7,{kind:"visible",ids,
+    unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]});
+  const visibleUnassignedCount=()=>visibleUnassigned().length;
+  const sortBySimilarity=(items,idsOf)=>{
+    if(!items.length)return items;
+    const cards=items.map(item=>{
+      const ids=idsOf(item);
+      return {id:Number(ids[0]),score:playerCandidates(ids)[0]?.score??-1};
+    });
+    const order=window.VolleyStudioChain.call(7,{kind:"order",cards});
+    const sorted=order.map(index=>items[index]);
+    for(let i=0;i<sorted.length;i++)items[i]=sorted[i];
+    return items;
+  };
+
   const attachSuggestions=(card,ids)=>{
     const panel=node("div","track-link-suggestions");
     const candidates=playerCandidates(ids);
     const controls=node("div","track-card-link-actions");
     controls.dataset.trackCount=String(ids.length);
+    controls.dataset.trackIds=ids.join(",");
     const select=node("select");
     select.setAttribute("aria-label","Назначить игрока для "+ids.map(id=>"ID "+id).join(", "));
-    if(!candidates.length){
+    const reliableDefault=ids.length===1||(candidates[0]?.supported||0)===ids.length;
+    if(!candidates.length||!reliableDefault){
       const empty=node("option","","Выберите игрока");empty.value="";select.append(empty);
     }
     for(const match of candidates){
-      const option=node("option","",match.name+" · "+(match.score*100).toFixed(1)+"%");
+      const option=node("option","",match.name+" · "+(match.score*100).toFixed(1)+"%"+
+        (ids.length>1?" · по "+match.supported+" из "+ids.length+" ID":""));
       option.value=match.playerId;select.append(option);
     }
     const matched=new Set(candidates.map(match=>match.playerId));
@@ -536,12 +609,16 @@
       const option=node("option","",person.name+" · нет данных ReID");option.value=person.id;
       select.append(option);
     }
-    if(candidates.length)select.value=candidates[0].playerId;
+    if(candidates.length&&reliableDefault)select.value=candidates[0].playerId;
     const kind=candidates[0]?.referenceKind==="reviewed_track"?
       " · с подтверждённым ID":" · с фото";
+    const emptySimilarity=state.similarityStatus==="no_reference_photos"?
+      "Нет эталонных фото игроков":state.similarityStatus==="calculated"?
+      "Совпадений с игроками не найдено":"Не рассчитано при постобработке · проверьте журнал";
     const similarity=node("small","track-match-score",candidates.length?
-      "Лучшее сходство: "+candidates[0].name+" · "+(candidates[0].score*100).toFixed(1)+"%"+kind:
-      "Сходство не рассчитано");
+      "Сходство: "+candidates[0].name+" · "+(candidates[0].score*100).toFixed(1)+"%"+
+      (ids.length>1?" · по "+candidates[0].supported+" из "+ids.length+" ID":"")+kind:
+      emptySimilarity);
     const link=node("button","primary","Добавить игроку");
     link.type="button";
     const updateLink=()=>updateCardLink(controls);
@@ -549,6 +626,32 @@
     link.addEventListener("click",()=>bindSelected(ids,select.value));
     controls.append(select,link);
     updateLink();
+    const blocked=ids.flatMap(id=>{
+      const row=(state.rows||[]).find(item=>Number(item.track_id)===Number(id));
+      return Array.isArray(row?.automatic_conflicting_track_ids)?
+        row.automatic_conflicting_track_ids.map(other=>"ID "+other):[];
+    });
+    const descriptions={
+      manually_suppressed:"автопривязка отменена вручную",
+      below_similarity_threshold:"ниже порога "+state.appliedAutoThreshold+"%",
+      insufficient_observations:"недостаточно наблюдений (нужно 5)",
+      identity_conflict_or_ambiguity:"конфликт ID или неоднозначное сходство",
+      no_photo_match:"нет совпадения с эталонами"
+    };
+    const reasons=ids.map(id=>{
+      const row=(state.rows||[]).find(item=>Number(item.track_id)===Number(id));
+      const reason=state.unassignedReasons?.[String(id)]||row?.automatic_unassigned_reason;
+      return reason&&descriptions[reason]?"ID "+id+": "+descriptions[reason]:null;
+    }).filter(Boolean);
+    if(reasons.length){
+      const summary=reasons.slice(0,4).join(" · ")+
+        (reasons.length>4?" · и ещё "+(reasons.length-4)+" ID":"");
+      const warning=node("small","track-match-score track-auto-warning",summary);
+      warning.title=reasons.join("\n");
+      panel.append(warning);
+    }
+    if(blocked.length)panel.append(node("small","track-match-score track-auto-warning",
+      "Одновременная видимость с "+[...new Set(blocked)].join(", ")+" — проверьте ручное назначение."));
     panel.append(similarity,controls);
     card.append(panel);
   };
@@ -557,17 +660,21 @@
     ui.page.textContent=state.filteredTotal?
       (state.offset+1)+"–"+Math.min(state.offset+state.limit,state.filteredTotal)+" из "+state.filteredTotal:
       "Нет Track ID";
-    const singles=state.rows;
+    const visible=state.viewPlayer||state.viewExcluded||state.viewConflicts?null:
+      new Set(visibleUnassigned(state.rows.map(row=>Number(row.track_id))));
+    const singles=state.viewPlayer||state.viewExcluded||state.viewConflicts?
+      state.rows:sortBySimilarity(
+        state.rows.filter(row=>visible.has(Number(row.track_id))),
+        row=>[Number(row.track_id)]);
     singlesHeader.textContent="Отдельные Track ID · "+
       state.filteredTotal+
       " · на странице "+singles.length;
-    if(!state.rows.length){
-      ui.list.append(node("div","empty-state",state.viewPlayer?
-        "У игрока нет привязанных Track ID в выбранной обработке.":
+    if(!singles.length){
+      ui.list.append(node("div","empty-state",state.assignmentPending.size?
+        "Сохраняем выбранные привязки…":state.viewPlayer?
+        "У игрока нет привязанных Track ID в выбранной обработке.":state.viewExcluded?
+        "Нет исключённых Track ID в выбранной обработке.":
         "Нет непривязанных Track ID в выбранной обработке."));
-    }else if(!singles.length){
-      ui.list.append(node("div","empty-state",
-        "На этой странице ID входят в группы. Перейдите к следующей странице."));
     }
     for(const row of singles){
       const id=Number(row.track_id);
@@ -605,7 +712,13 @@
       card.append(media,info);
       // An assigned ID has one clear action: unlink it from its current player.
       // Do not offer "Add player" for IDs which already have an owner.
-      if(row.assigned_player_id){
+      if(row.excluded){
+        const restore=node("button","secondary track-restore-assignment","↺ Вернуть ID");
+        restore.type="button";
+        restore.disabled=state.busy||!state.writable;
+        restore.addEventListener("click",()=>void edit("restore",[id]));
+        card.append(restore);
+      }else if(row.assigned_player_id){
         const remove=node("button","secondary track-remove-assignment","✕ Снять привязку");
         remove.type="button";
         remove.disabled=state.busy||!state.writable;
@@ -622,77 +735,82 @@
   // Apply the authoritative edit to visible cards immediately. A subsequent
   // read reconciles filtered pages and concurrent edits without blocking UI.
   const applyLocalTrackEdit=(action,ids,owner,result)=>{
-    const changed=new Set(ids.map(Number));
-    const ownerName=state.roster.find(p=>p.id===owner)?.name||"";
-    for(const row of state.rows){
-      if(!changed.has(Number(row.track_id)))continue;
-      if(action==="assign"){
-        row.assigned_player_id=owner;
-        row.assigned_player_name=ownerName;
-        row.identity_source="manual";
-        row.identity_conflict=false;
-      }else if(action==="unassign"){
-        row.assigned_player_id=null;
-        row.assigned_player_name=null;
-        row.identity_source="none";
-      }else if(action==="exclude")row.excluded=true;
-      else if(action==="restore")row.excluded=false;
-    }
-    if(Array.isArray(result.unassigned_track_ids))
-      state.unassignedIds=new Set(result.unassigned_track_ids.map(Number));
-    if(Array.isArray(result.comparison_track_ids))
-      state.comparisonIds=new Set(result.comparison_track_ids.map(Number));
-    if(!state.viewPlayer&&!state.viewConflicts){
-      state.filteredTotal=state.unassignedIds.size;
-      state.rows=state.rows.filter(row=>state.unassignedIds.has(Number(row.track_id)));
-      if(state.filteredTotal&&state.offset>=state.filteredTotal)
-        state.offset=Math.floor((state.filteredTotal-1)/state.limit)*state.limit;
-      if(!state.filteredTotal)state.offset=0;
-    }else if(state.viewPlayer){
-      state.rows=state.rows.filter(row=>row.assigned_player_id===state.viewPlayer);
-    }
+    const projection=window.VolleyStudioChain.call(7,{kind:"edit",action,ids:ids.map(Number),owner,
+      ownerName:state.roster.find(p=>p.id===owner)?.name||"",
+      rows:state.rows,unassigned:[...state.unassignedIds],excluded:[...(state.excludedIds||[])],
+      comparison:[...(state.comparisonIds||[])],reasons:state.unassignedReasons,
+      viewPlayer:state.viewPlayer,viewConflicts:state.viewConflicts,viewExcluded:state.viewExcluded,
+      offset:state.offset,limit:state.limit,filteredTotal:state.filteredTotal,
+      result:{unassigned_track_ids:result.unassigned_track_ids,excluded_track_ids:result.excluded_track_ids,
+        comparison_track_ids:result.comparison_track_ids}});
+    state.rows.splice(0,state.rows.length,...projection.rows);
+    state.unassignedIds=new Set(projection.unassigned);
+    state.excludedIds=new Set(projection.excluded);
+    state.comparisonIds=new Set(projection.comparison);
+    if(projection.reasons)state.unassignedReasons=projection.reasons;
+    state.offset=projection.offset;state.filteredTotal=projection.filteredTotal;
     updateUnassignedLabel();
     ui.assigned.textContent=String(result.assigned_count||0);
     ui.excluded.textContent=String(result.excluded_count||0);
     animateTrackCards(()=>{renderRows();renderGroupCards();unlock();});
   };
-  const edit=async (action,chosenIds=null,chosenOwner=null)=>{
+  const edit=async (action,chosenIds=null,chosenOwner=null,queued=false)=>{
     const ids=chosenIds||Array.from(state.selected);
     const owner=chosenOwner||ui.player.value;
-    if(state.busy||!ids.length||ids.length>200||!state.replay)return false;
+    if(state.busy||(!queued&&state.assignmentPending?.size)||!ids.length||ids.length>200||!state.replay)return false;
     if(action==="assign"&&!owner){note("Выберите игрока.",true);return false;}
     const project=state.project,video=state.video,replay=state.replay;
+    const epoch=state.bindingEpoch;
     const revision=state.revision,offset=state.offset;
     let confirmed=false;
-    state.busy=true;unlock();
+    if(!queued){state.busy=true;unlock();}
     try{
       const payload={project_id:project,video,replay_id:replay,
         rally_run_id:state.rallyRun,
         action,track_ids:ids,expected_revision:revision,offset,limit:state.limit};
       if(action==="assign")payload.player_id=owner;
-      const result=await post("/api/players/native/tracks",payload);
-      if(project!==state.project||video!==state.video||replay!==state.replay)return false;
+      let result;
+      try{
+        result=await post("/api/players/native/tracks",payload);
+      }catch(error){
+        if(!String(error.message).includes("Track bindings changed; refresh the revision"))throw error;
+        const refreshed=await read(path("/api/players/native/tracks",{
+          project_id:project,video,replay_id:replay,rally_run_id:state.rallyRun,
+          offset:0,limit:1,view:"unassigned"
+        }));
+        if(project!==state.project||video!==state.video||replay!==state.replay||epoch!==state.bindingEpoch)return false;
+        payload.expected_revision=String(refreshed.revision);
+        result=await post("/api/players/native/tracks",payload);
+      }
+      if(project!==state.project||video!==state.video||replay!==state.replay||epoch!==state.bindingEpoch)return false;
+      state.pendingEditFailure="";
       state.revision=String(result.revision);
       state.lastDisplacedAutomatic=Array.isArray(result.displaced_automatic_track_ids)?
         result.displaced_automatic_track_ids.map(Number):[];
-      state.selected.clear();
+      if(queued)ids.forEach(id=>state.selected.delete(Number(id)));
+      else state.selected.clear();
       applyLocalTrackEdit(action,ids,owner,result);
+      if(queued)state.bindingNeedsRefresh=true;
       window.dispatchEvent(new CustomEvent("volley:track-assignments-updated",{detail:{
         project_id:project,video,replay_id:replay
       }}));
       confirmed=true;
-      note("Привязки сохранены. Обновляем карточки без блокировки.");
+      note("Привязка сохранена.");
       return true;
     }catch(e){
-      if(project===state.project&&video===state.video&&replay===state.replay)
-        note(e.message,true);
+      if(project===state.project&&video===state.video&&replay===state.replay){
+        state.pendingEditFailure="ID "+ids.join(", ")+": "+e.message;
+        note(state.pendingEditFailure,true);
+      }
       return false;
     }finally{
       // Only the assignment POST owns the global mutation lock. Heavy
       // gallery/ReID reads and photo enrollment do not.
-      state.busy=false;unlock();
-      if(confirmed&&project===state.project&&video===state.video&&replay===state.replay)
-        void loadPage({preserveCards:true});
+      if(!queued){
+        state.busy=false;unlock();
+        if(confirmed&&project===state.project&&video===state.video&&replay===state.replay)
+          void loadPage({preserveCards:true});
+      }
     }
   };
   // Multiple photo saves for the same athlete need ordered album revisions.
@@ -710,24 +828,63 @@
   const bindSelected=async (ids,playerId)=>{
     if(!playerId||state.busy||state.rosterBusy||!ids.length||
       !state.projectPlayerIds.has(playerId))return;
+    const requested=[...new Set(ids.map(Number))];
+    state.assignmentPending ||=new Set();
+    if(requested.some(id=>state.assignmentPending.has(id)))return;
+    if(state.tracksLoaded&&requested.some(id=>!state.unassignedIds.has(id))){
+      note("Состав группы изменился. Обновите список перед повторной привязкой.",true);
+      return;
+    }
     const scope={project_id:state.project,player_id:playerId,video:state.video,
       replay_id:state.replay,rally_run_id:state.rallyRun,
       expected_source_sha256:state.sourceSha};
     // Preserve the selected image for EVERY ID before the refresh removes
     // its card. Different IDs in a ReID group often show different angles.
-    const samples=ids.map(trackId=>({
+    const observed=new Map((state.rows||[]).map(row=>[Number(row.track_id),
+      Number(row.observations||0)*Number(row.best_score||0)]));
+    const samples=[...new Set(ids)].sort((a,b)=>
+      (observed.get(b)||0)-(observed.get(a)||0)).slice(0,3).map(trackId=>({
       trackId,photoIndex:state.photoIndices.get(trackId)||0
     }));
-    if(!await edit("assign",ids,playerId))return;
+    const epoch=state.bindingEpoch;
+    state.bindingHold=true;
+    if(state.tracksLoaded)state.token++;
+    requested.forEach(id=>{state.assignmentPending.add(id);state.selected.delete(id);});
+    showBindingStatus(requested,"pending");
+    animateTrackCards(()=>{renderRows();renderGroupCards();updateUnassignedLabel();unlock();});
+    const task=(state.assignmentQueue||Promise.resolve()).then(()=>{
+      if(epoch!==state.bindingEpoch||scope.project_id!==state.project||
+        scope.video!==state.video||scope.replay_id!==state.replay||
+        scope.rally_run_id!==state.rallyRun)return false;
+      return edit("assign",requested,playerId,true);
+    }).catch(error=>{note(String(error.message||error),true);return false;});
+    state.assignmentQueue=task;
+    let saved=false;
+    try{saved=await task;}
+    finally{
+      if(epoch===state.bindingEpoch){
+        requested.forEach(id=>state.assignmentPending.delete(id));
+        if(!saved)animateTrackCards(()=>{renderRows();renderGroupCards();updateUnassignedLabel();unlock();});
+        else unlock();
+        if(!state.assignmentPending.size){
+          if(state.bindingNeedsRefresh){
+            state.bindingNeedsRefresh=false;
+            void loadPage({preserveCards:true});
+          }else state.bindingHold=false;
+        }
+      }
+    }
+    if(!saved||epoch!==state.bindingEpoch)return;
     if(scope.project_id!==state.project||scope.replay_id!==state.replay)return;
     const displaced=Array.isArray(state.lastDisplacedAutomatic)?
       state.lastDisplacedAutomatic:[];
     const notice=displaced.length?
-      " Автоматические привязки ID "+displaced.join(", ")+" сняты из-за подтверждения; проверьте их.":"";
-    note("Track ID привязаны. Фото сохраняются отдельно; можно продолжать работу."+notice,
+      " Конфликтующие автопривязки ID "+displaced.join(", ")+" сняты: это существовавшие ID, проверьте их повторно.":"";
+    note("Непривязанных Track ID: "+state.unassignedIds.size+
+      ". Эталонные фото сохраняются в фоне, можно продолжать работу."+notice,
       displaced.length>0);
     return enqueuePhotoEnrollment(playerId,async()=>{
-      let saved=0,alreadySaved=0;
+      let saved=0,alreadySaved=0,limited=0;
       const failures=[];
       try{
         const album=await post("/api/players/native/references",{
@@ -737,6 +894,7 @@
         let photos=Array.isArray(album.photos)?album.photos:[];
         for(const {trackId,photoIndex} of samples){
           if(scope.project_id!==state.project||scope.replay_id!==state.replay)break;
+          if(photos.length>=12){limited++;break;}
           const existing=photos.some(photo=>
             photo.project_id===scope.project_id&&photo.video===scope.video&&
             photo.replay_id===scope.replay_id&&photo.track_id===trackId&&
@@ -759,14 +917,15 @@
         }
         if(saved)window.dispatchEvent(new Event("volley:player-photo-saved"));
         if(scope.project_id===state.project&&scope.replay_id===state.replay){
-          const summary="Track ID привязаны. Сохранено фото: "+saved+
-            (alreadySaved?" · уже было: "+alreadySaved:"");
-          note((failures.length?summary+" · ошибки: "+failures.join("; "):summary)+notice,
-            failures.length>0||displaced.length>0);
+          const summary="Привязка ID сохранена. Эталоны: "+saved+
+            (alreadySaved?" · уже были: "+alreadySaved:"")+
+            (limited?" · достигнут лимит 12 автоматических эталонов":"");
+          note((failures.length?summary+" · не удалось добавить фото: "+failures.join("; "):summary)+notice,
+            displaced.length>0);
         }
       }catch(error){
         if(scope.project_id===state.project&&scope.replay_id===state.replay)
-          note("Track ID привязаны, но фото не сохранены: "+error.message,true);
+          note("Привязка ID сохранена. Эталонные фото не добавлены: "+error.message);
       }
     });
   };
@@ -861,7 +1020,91 @@
       });
       picker.append(create);
     });
-    heading.append(title,add);
+    heading.append(title,add,picker);
+    const refreshReferences=node("button","secondary players-sidebar-refresh","Обновить признаки");
+    refreshReferences.type="button";
+    refreshReferences.title="Сопоставить подтверждённые Track ID с фотографиями игроков и сохранить новые непохожие эталоны";
+    const refreshStatus=node("small","players-sidebar-refresh-status");
+    refreshStatus.setAttribute("role","status");
+    refreshStatus.setAttribute("aria-live","polite");
+    refreshStatus.hidden=true;
+    refreshReferences.addEventListener("click",async()=>{
+      if(state.busy||state.rosterBusy||refreshReferences.disabled)return;
+      const scope={project_id:state.project,video:state.video,replay_id:state.replay,
+        rally_run_id:state.rallyRun||null,expected_source_sha256:state.sourceSha};
+      if(!scope.project_id||!scope.video||!scope.replay_id||!scope.expected_source_sha256){
+        refreshStatus.textContent="Сначала выберите видео и готовую CPU-версию с Track ID.";
+        refreshStatus.hidden=false;
+        return;
+      }
+      refreshReferences.disabled=true;
+      refreshStatus.hidden=true;
+      const updateRefreshTask=(stage,progress=null)=>window.VolleyballTasks?.set("player-references-refresh",{
+        label:"Обновление признаков",stage,progress
+      });
+      const withRefreshProgress=async operation=>{
+        const id=Array.from(window.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+        const labels={prepare:"Подготовка",track_features:"Признаки подтверждённых ID",
+          album_features:"Признаки альбомов",select_references:"Выбор непохожих эталонов",
+          save_references:"Сохранение эталонов",filter_references:"Фильтрация альбомов",
+          track_crops:"Кадры партии Track ID",compare_tracks:"Признаки непривязанных ID",compare_photos:"Признаки фотографий",
+          sample_crops:"Дополнительные кадры ID",sample_features:"Признаки дополнительных кадров",
+          prepare_samples:"Подготовка дополнительных кадров",cache_features:"Сохранение признаков",
+          verify_matches:"Проверка совпадений",save_matches:"Сохранение привязок"};
+        let stopped=false,timer;
+        const poll=async()=>{
+          try{
+            const value=await read("/api/players/native/references/progress?id="+id);
+            if(!stopped&&value.active&&labels[value.stage]){
+              const {completed,total}=value;
+              const measured=Number.isSafeInteger(completed)&&Number.isSafeInteger(total)&&
+                completed>=0&&total>0&&completed<=total;
+              updateRefreshTask(labels[value.stage]+(measured?" · "+completed+" / "+total:""),
+                measured?100*completed/total:null);
+            }
+          }catch{}
+          if(!stopped)timer=window.setTimeout(poll,750);
+        };
+        timer=window.setTimeout(poll,750);
+        try{return await operation(id);}
+        finally{stopped=true;window.clearTimeout(timer);}
+      };
+      updateRefreshTask("Проверка фотографий и признаков подтверждённых ID");
+      try{
+        if(photoEnrollmentQueues.size){
+          updateRefreshTask("Ожидание сохранения фотографий после привязки");
+          await Promise.allSettled([...photoEnrollmentQueues.values()]);
+          if(scope.project_id!==state.project||scope.replay_id!==state.replay||
+            scope.expected_source_sha256!==state.sourceSha)return;
+        }
+        updateRefreshTask("Обновление признаков и выбор непохожих эталонов");
+        const result=await withRefreshProgress(id=>post("/api/players/native/references/refresh",scope,id));
+        if(scope.project_id!==state.project||scope.replay_id!==state.replay)return;
+        const photoScope={project_id:scope.project_id,video:scope.video,
+          replay_id:scope.replay_id,rally_run_id:scope.rally_run_id,
+          expected_source_sha256:scope.expected_source_sha256,reid_device:"gpu"};
+        updateRefreshTask("Загрузка обновлённых фотографий игроков");
+        await loadLibraryRoster();
+        updateRefreshTask("Пересчёт сходства непривязанных Track ID");
+        const comparison=await withRefreshProgress(id=>refreshPhotoMatches(photoScope,state.token,id));
+        if(scope.project_id!==state.project||scope.replay_id!==state.replay)return;
+        window.dispatchEvent(new Event("volley:player-photo-saved"));
+        refreshStatus.hidden=false;
+        refreshStatus.textContent="Сопоставлено ID: "+(comparison?.trackCount||0)+
+          " · добавлено фото: "+(result.added||0)+
+          " · исключено похожих: "+(result.deactivated||0)+
+          (result.skipped_ambiguous?" · неоднозначных: "+result.skipped_ambiguous:"")+
+          (!result.confirmed_tracks?" · Новые фото сохраняются только из подтверждённых ID.":"");
+      }catch(error){
+        if(scope.project_id===state.project){
+          refreshStatus.hidden=false;
+          refreshStatus.textContent="Ошибка обновления признаков: "+error.message;
+        }
+      }finally{
+        window.VolleyballTasks?.clear("player-references-refresh");
+        refreshReferences.disabled=false;
+      }
+    });
     const resetLinks=node("button","secondary players-reset-track-links","Сброс привязки ИД");
     resetLinks.type="button";
     resetLinks.addEventListener("click",async()=>{
@@ -885,7 +1128,7 @@
         resetLinks.disabled=false;state.busy=false;unlock();
       }
     });
-    sidebar.append(heading,sidebarNote,picker,sidebarCards,resetLinks);
+    sidebar.append(heading,sidebarNote,refreshReferences,refreshStatus,sidebarCards,resetLinks);
     add.setAttribute("aria-expanded","false");
     const closePicker=()=>{picker.hidden=true;add.setAttribute("aria-expanded","false");};
     document.addEventListener("pointerdown",event=>{
@@ -916,14 +1159,14 @@
   const galleryRepeat=node("button","secondary","Повторить анализ");
   galleryRepeat.type="button";galleryRepeat.disabled=true;
   galleryRepeat.addEventListener("click",()=>repeatPhotoAnalysis());
-  const galleryAuto=node("button","primary track-auto-assign","Автопривязать");
+  const galleryAuto=node("button","primary track-auto-assign","Привязать по сходству");
   galleryAuto.type="button";galleryAuto.disabled=true;
   galleryAuto.addEventListener("click",()=>autoAssignSimilar());
   const galleryAutoThreshold=node("input");
   galleryAutoThreshold.type="range";galleryAutoThreshold.min="1";galleryAutoThreshold.max="99";
-  galleryAutoThreshold.step="1";galleryAutoThreshold.value="80";
+  galleryAutoThreshold.step="1";galleryAutoThreshold.value="65";
   galleryAutoThreshold.setAttribute("aria-label","Минимальное сходство для автопривязки, %");
-  const galleryAutoValue=node("output","","80%");
+  const galleryAutoValue=node("output","","65%");
   const galleryAutoLabel=node("label","track-auto-threshold","Сходство от");
   galleryAutoLabel.append(galleryAutoThreshold,galleryAutoValue);
   galleryAutoThreshold.addEventListener("input",()=>{
@@ -989,19 +1232,26 @@
     }catch(error){if(project===state.project&&player===state.viewPlayer)playerStatus.textContent="Не удалось загрузить фото: "+error.message;}
   };
   const setMode=mode=>{
+    const viewingPlayer=Boolean(state.viewPlayer);
+    singlesMode.textContent=viewingPlayer?"Привязанные ID":"ID";
+    playerMode.textContent="Сохранённые фото";
+    modeTabs.setAttribute("aria-label",viewingPlayer?"Разделы игрока":"Вид Track ID");
+    if(viewingPlayer)modeSwitch.prepend(modeInfo);
+    else autoAssignControls.prepend(modeInfo);
     tracksPanel.dataset.trackMode=mode;
     singlesMode.setAttribute("aria-pressed",String(mode==="singles"));
     groupsMode.setAttribute("aria-pressed",String(mode==="groups"));
     playerMode.setAttribute("aria-pressed",String(mode==="player"));
     playerGallery.hidden=mode!=="player";
     groupingControls.hidden=mode!=="groups";
-    autoAssignControls.hidden=mode==="player";
+    autoAssignControls.hidden=viewingPlayer;
+    modeSwitch.hidden=!viewingPlayer&&mode!=="groups";
+    modeInfo.append(viewLabel);
   };
   singlesMode.addEventListener("click",()=>setMode("singles"));
   groupsMode.addEventListener("click",()=>setMode("groups"));
   playerMode.addEventListener("click",()=>{setMode("player");void loadAlbum();});
   modeTabs.append(singlesMode,groupsMode,playerMode);
-  modeSwitch.append(modeTabs);
   const groupingControls=node("div","track-grouping-controls");
   const thresholdLabel=node("label","","Сходство ID: ");
   const thresholdValue=node("output","","30%");
@@ -1012,40 +1262,29 @@
   groupingControls.append(thresholdLabel,groupButton);
   const viewBar=node("div","track-view-bar");
   const viewLabel=node("strong","track-view-label","Непривязанные Track ID");
+  const modeInfo=node("div","track-mode-info");
+  modeInfo.append(modeTabs,viewLabel);
+  autoAssignControls.prepend(modeInfo);
   const updateUnassignedLabel=()=>{
-    if(!state.viewPlayer)viewLabel.textContent=state.viewConflicts?
-      "Конфликты одновременной видимости · "+state.identityConflictIds.size:
-      "Непривязанные Track ID · "+state.unassignedIds.size;
-    if(typeof conflictToggle!=="undefined"){
-      conflictToggle.hidden=Boolean(state.viewPlayer);
-      conflictToggle.textContent=state.viewConflicts?
-        "Показать непривязанные · "+state.unassignedIds.size:
-        "Конфликты · "+state.identityConflictIds.size;
-    }
-  };  const viewBack=node("button","secondary","Все непривязанные ID");
+    if(!state.viewPlayer)viewLabel.textContent="Непривязанные Track ID · "+visibleUnassignedCount();
+  };
+  const viewBack=node("button","secondary","Все непривязанные ID");
   viewBack.type="button";viewBack.hidden=true;
   viewBack.addEventListener("click",()=>{
-    state.viewPlayer="";state.viewConflicts=false;state.offset=0;updateUnassignedLabel();
+    state.viewPlayer="";state.viewConflicts=false;state.viewExcluded=false;state.offset=0;updateUnassignedLabel();
     viewBack.hidden=true;groupsMode.hidden=false;playerMode.hidden=true;setMode("singles");void loadPage();
   });
   window.addEventListener("volley:player-gallery-select",event=>{
     const detail=event.detail||{};
     if(detail.project_id!==state.project||!state.projectPlayerIds.has(detail.player_id))return;
-    state.viewPlayer=detail.player_id;state.offset=0;
+    state.viewPlayer=detail.player_id;state.viewConflicts=false;state.viewExcluded=false;state.offset=0;
     viewLabel.textContent=String(detail.name||"");
-    viewBack.hidden=false;groupsMode.hidden=true;playerMode.hidden=false;setMode("player");void loadAlbum();void loadPage();
+    viewBack.hidden=false;groupsMode.hidden=true;playerMode.hidden=false;setMode("singles");void loadPage();
   });
-  const conflictToggle=node("button","secondary","Конфликты");
-  conflictToggle.type="button";
-  conflictToggle.addEventListener("click",()=>{
-    state.viewConflicts=!state.viewConflicts;state.offset=0;
-    state.selected.clear();updateUnassignedLabel();void loadPage();
-  });  viewBar.append(viewBack);
-  viewBar.append(conflictToggle);
-  // Keep the ID modes and conflict/unassigned filter on one toolbar row.
-  modeSwitch.append(viewBar,groupingControls,viewLabel);
-  ui.list.before(modeSwitch);
-  ui.list.before(autoAssignControls);
+  viewBar.append(viewBack);
+  modeSwitch.append(viewBar,groupingControls);
+  ui.status.before(modeSwitch);
+  ui.status.before(autoAssignControls);
   ui.list.before(playerGallery);
   setMode("singles");
   ui.list.before(groupGallery);
@@ -1069,8 +1308,9 @@
     if(!state.groups.length&&state.groupLoaded){
       galleryItems.append(node("div","empty-state","Сгруппированных ID пока нет."));
     }
-    const visibleGroups=state.groups.map(group=>({...group,originalCount:group.ids.length,
-      ids:group.ids.filter(id=>state.unassignedIds.has(id))})).filter(group=>group.ids.length>=2);
+    const visibleGroups=state.groups.length?window.VolleyStudioChain.call(7,{kind:"groups",groups:state.groups,
+      unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]}):[];
+    sortBySimilarity(visibleGroups,group=>group.ids);
     if(state.groups.length&&!visibleGroups.length&&state.groupLoaded)
       galleryItems.append(node("div","empty-state","Нет групп с непривязанными Track ID."));
     for(const group of visibleGroups.slice(0,state.groupShown)){
@@ -1110,7 +1350,7 @@
       };
       const changePhoto=delta=>{
         const id=currentId();
-        state.photoIndices.set(id,((state.photoIndices.get(id)||0)+delta+13)%13);
+        state.photoIndices.set(id,((state.photoIndices.get(id)||0)+delta+5)%5);
         showPhoto();
       };
       const arrow=(kind,sign,label,handler)=>{
@@ -1200,8 +1440,8 @@
   };
   let autoAssignInFlight=false;
   const reidUnlock=()=>{
-    const ready=reviewReady()&&!state.busy;
-    reviewThreshold.disabled=state.busy;
+    const ready=reviewReady()&&!state.busy&&!state.assignmentPending.size;
+    reviewThreshold.disabled=state.busy||state.assignmentPending.size>0;
     groupButton.disabled=!ready||!state.writable||!state.unassignedIds.size||Boolean(state.viewPlayer);
     reviewRead.disabled=!ready;
     reviewExtract.disabled=!ready||state.selected.size<1||state.selected.size>8;
@@ -1213,16 +1453,16 @@
       !state.writable?"Привязки недоступны для записи.":
       !state.total?"В выбранной обработке нет Track ID.":
       !state.roster.length?"Добавьте игроков в состав проекта.":
-      state.busy?"Другая операция ещё выполняется.":"";
+      state.busy||state.assignmentPending.size?"Другая операция ещё выполняется.":"";
     galleryAuto.disabled=Boolean(autoBlocked||autoAssignInFlight||state.autoAssignPending);
     galleryAuto.title=autoBlocked||(
       autoAssignInFlight?"Автопривязка выполняется в фоне.":
       "Привязать Track ID к лучшему игроку при сходстве от выбранного порога.");
-    galleryAutoThreshold.disabled=state.busy||autoAssignInFlight||Boolean(state.autoAssignPending);
-    if(autoBlocked&&!autoAssignInFlight&&!state.busy)
+    galleryAutoThreshold.disabled=state.busy||state.assignmentPending.size>0||autoAssignInFlight||Boolean(state.autoAssignPending);
+    if(autoBlocked&&!autoAssignInFlight&&!state.busy&&!state.assignmentPending.size)
       autoAssignMessage(autoBlocked,"blocked");
     else if(autoAssignStatus.dataset.kind==="blocked")autoAssignMessage("");
-    if(state.autoAssignPending&&!state.photoScoreLoading&&!state.busy&&!autoAssignInFlight){
+    if(state.autoAssignPending&&!state.photoScoreLoading&&!state.busy&&!state.assignmentPending.size&&!autoAssignInFlight){
       const queued=state.autoAssignPending;
       state.autoAssignPending=null;
       if(queued.scope===autoAssignScope())queueMicrotask(()=>void autoAssignSimilar(queued.threshold));
@@ -1234,7 +1474,7 @@
   const autoAssignSimilar=async(forcedThreshold)=>{
     if(!reviewReady()||state.busy||autoAssignInFlight||
        !state.writable||!state.total||!state.roster.length)return;
-    const scope=reviewScope(),token=state.token;
+    const scope=reviewScope(),epoch=state.bindingEpoch,scopeKey=autoAssignScope();
     const threshold=forcedThreshold===undefined?Number(galleryAutoThreshold.value):forcedThreshold;
     if(!Number.isInteger(threshold)||threshold<1||threshold>99)return;
     if(state.photoScoreLoading){
@@ -1248,34 +1488,54 @@
     galleryAuto.classList.add("is-working");
     galleryAuto.setAttribute("aria-busy","true");
     reidUnlock();
-    galleryStatus.textContent="Автопривязка с порогом "+threshold+"% запущена в фоне. Можно продолжать работу.";
-    autoAssignMessage("Обрабатываем совпадения · порог "+threshold+"%");
+    galleryStatus.textContent="Применяем сохранённые оценки сходства от "+threshold+"%. Можно продолжать работу.";
+    autoAssignMessage("Применяем сохранённые совпадения · порог "+threshold+"%");
     window.VolleyballTasks?.set("auto-reid",{
-      label:"Автопривязка ID",stage:"Проверка сохранённых совпадений",progress:null
+      label:"Автопривязка ID",stage:"Применение сохранённых оценок",progress:null
     });
     try{
       const result=await post("/api/players/native/reid-review",{
         ...scope,action:"auto_assign",auto_threshold_percent:threshold
       });
-      if(token!==state.token||scope.replay_id!==state.replay)return;
-      if(!Number.isSafeInteger(result.automatic_count)||result.automatic_count<0 ||
-         result.threshold_percent!==threshold ||
-         !result.automatic_assignments||typeof result.automatic_assignments!=="object")
-        throw Error("Сервер вернул некорректные автоматические привязки");
+      if(epoch!==state.bindingEpoch||scopeKey!==autoAssignScope())return;
+      const projection=window.VolleyStudioChain.call(7,{kind:"auto_result",threshold,
+        result,rows:state.rows?.map(row=>({track_id:row.track_id})),viewPlayer:state.viewPlayer,
+        viewExcluded:state.viewExcluded,viewConflicts:state.viewConflicts,offset:state.offset,limit:state.limit});
+      if(!projection)throw Error("Сервер вернул некорректные автоматические привязки");
       window.VolleyballTasks?.set("auto-reid",{
         label:"Автопривязка ID",stage:"Сохранено · обновляем список игроков",progress:null
       });
+      state.token++;
+      if(projection.revision!==undefined)state.revision=projection.revision;
+      if(projection.unassigned){
+        state.unassignedIds=new Set(projection.unassigned);
+        if(projection.indices){
+          const visible=new Set(projection.indices);
+          state.rows=state.rows.filter((_,index)=>visible.has(index));
+          state.filteredTotal=projection.filteredTotal;
+          state.offset=projection.offset;
+          animateTrackCards(()=>{renderRows();renderGroupCards();updateUnassignedLabel();unlock();});
+        }
+      }
       window.dispatchEvent(new CustomEvent("volley:track-assignments-updated",{detail:{
         project_id:scope.project_id,video:scope.video,replay_id:scope.replay_id
       }}));
       await loadPage({preserveCards:true});
-      galleryStatus.textContent="Автопривязано ID: "+result.automatic_count+
-        " · порог: "+threshold+"% · остальные остались непривязанными.";
-      reviewNote("Автопривязка выполнена: "+result.automatic_count+
+      if(epoch!==state.bindingEpoch||scopeKey!==autoAssignScope())return;
+      const count=key=>projection.reasons[key];
+      const remaining=projection.remaining;
+      galleryStatus.textContent="Автопривязано ID: "+projection.count+
+        " · без привязки: "+remaining+" · порог: "+threshold+"%"+
+        (remaining?" · нет совпадений: "+count("no_photo_match")+
+          " · мало наблюдений: "+count("insufficient_observations")+
+          " · ниже порога: "+count("below_similarity_threshold")+
+          " · конфликт: "+count("identity_conflict_or_ambiguity")+
+          " · вручную отключено: "+count("manually_suppressed"):"");
+      reviewNote("Автопривязка выполнена: "+projection.count+
         ". Ручные назначения сохранены; одновременные ID одного игрока не объединяются.");
-      autoAssignMessage("Привязано ID: "+result.automatic_count+" · порог "+threshold+"%");
+      autoAssignMessage("Привязано ID: "+projection.count+" · порог "+threshold+"%");
     }catch(error){
-      if(token===state.token){
+      if(epoch===state.bindingEpoch&&scopeKey===autoAssignScope()){
         galleryStatus.textContent="Ошибка автопривязки: "+String(error.message||error);
         autoAssignMessage("Ошибка автопривязки: "+String(error.message||error));
         reviewNote(String(error.message||error),true);
@@ -1288,45 +1548,25 @@
       unlock();reidUnlock();
     }
   };
-  const refreshPhotoMatches=async(scope,token)=>{
+  const refreshPhotoMatches=async(scope,token,progressId)=>{
     const ids=[...state.comparisonIds];
-    if(ids.length>1024)throw Error("Для сравнения доступно не более 1024 Track ID одной обработки.");
     // Keep the last valid scores visible until the replacement is verified.
     const result=await post("/api/players/native/reid-review",{
       ...scope,action:state.writable?"refresh_matches":"compare_photos"
-    });
+    },progressId);
     if(token!==state.token||scope.replay_id!==state.replay)return null;
-    if(result.schema!=="volley-native-player-photo-comparison/1"||
-      result.source_replay_sha256!==state.sourceSha||result.auto_assign_enabled!==false||
-      result.confirmed!==false||(state.writable&&result.saved!==true)||!result.player_matches||
-      typeof result.player_matches!=="object"||Array.isArray(result.player_matches))
-      throw Error("Некорректный результат сравнения фотографий");
+    const validation=window.VolleyStudioChain.call(7,{kind:"photo_result",sourceSha:state.sourceSha,
+      writable:!!state.writable,result:{schema:result.schema,source_replay_sha256:result.source_replay_sha256,
+        auto_assign_enabled:result.auto_assign_enabled,confirmed:result.confirmed,saved:result.saved,
+        identity_revision:result.identity_revision,photo_count:Number(result.photo_count),
+        matchesIsObject:!!result.player_matches&&typeof result.player_matches==="object"&&!Array.isArray(result.player_matches)}});
+    if(validation.error==="invalid")throw Error("Некорректный результат сравнения фотографий");
+    if(validation.error==="revision")throw Error("Сервер не вернул ревизию сохранённых совпадений");
+    if(validation.revision!==undefined)state.revision=validation.revision;
     state.playerMatches=result.player_matches;
+    state.similarityStatus=validation.status;
     renderRows();renderGroupCards();
     return {trackCount:ids.length,photoCount:result.photo_count};
-  };
-  const loadPhotoScoresOnFirstView=async(scope,scoreKey,token)=>{
-    if(state.photoScoreLoading)return;
-    state.photoScoreLoading=true;reidUnlock();
-    galleryStatus.textContent="Сравниваем непривязанные ID с сохранёнными фотографиями…";
-    try{
-      const summary=await refreshPhotoMatches(scope,token);
-      const same=scope.project_id===state.project&&scope.video===state.video&&
-        scope.replay_id===state.replay&&scope.expected_source_sha256===state.sourceSha;
-      if(!same)return;
-      // The user may have changed pages while extraction was running;
-      // refresh from persisted evidence rather than applying stale scores.
-      if(!summary)await loadPage({preserveCards:true});
-      galleryStatus.textContent=summary?
-        "Сходство рассчитано · ID: "+summary.trackCount+" · фото: "+summary.photoCount:
-        "Сохранённые совпадения обновлены";
-    }catch(error){
-      if(scope.project_id===state.project&&scope.replay_id===state.replay)
-        galleryStatus.textContent="Не удалось рассчитать совпадения: "+String(error.message||error);
-    }finally{
-      state.photoScoreLoading=false;
-      reidUnlock();
-    }
   };
   const repeatPhotoAnalysis=async()=>{
     if(!reviewReady()||state.busy)return;
@@ -1345,43 +1585,23 @@
     finally{state.busy=false;unlock();reidUnlock();}
   };
   const reviewRender=(record,{deferRender=false}={})=>{
-    if(record.schema!=="volley-native-reid-group-review/1"||
-      record.confirmed!==false||record.auto_assign_enabled!==false||
-      record.source_replay_sha256!==state.sourceSha||
-      !Array.isArray(record.groups)||!Array.isArray(record.unmatched_ids))
-      throw Error("Неподдерживаемый источник ReID");
-    const used=new Set();
-    const groups=[];
-    for(const group of record.groups){
-      const ids=Array.isArray(group.track_ids)?
-        group.track_ids.map(Number):[];
-      if(ids.some(id=>!Number.isSafeInteger(id)||id<=0))
-        throw Error("Некорректные ReID-группы");
-      const scoped=ids.filter(id=>state.rallyIds.has(id));
-      if(scoped.some(id=>used.has(id)))
-        throw Error("Пересекающиеся ReID-группы");
-      if(scoped.length<2)continue;
-      scoped.forEach(id=>used.add(id));
-      groups.push({ids:scoped,source:group.source,similarity:group.similarity,
-        averageSimilarity:scoped.length===ids.length?group.average_similarity:null});
-    }
-    state.groups=groups;state.grouped=used;state.groupLoaded=true;
-    // The initial track page has persisted photo matches only. When no
-    // photo score exists for an ID, reuse the already verified OpenVINO
-    // comparison against manually linked tracks from this replay. Do not
-    // replace any photo score, or persist track-to-track scores as photos.
+    // Keep the large match arrays in the transport adapter; Rust chooses eligible IDs.
     const reviewed=record.player_matches;
-    if(reviewed&&typeof reviewed==="object"&&!Array.isArray(reviewed)){
-      for(const [id,candidates] of Object.entries(reviewed)){
-        if(!state.comparisonIds.has(Number(id))||
-           (Array.isArray(state.playerMatches[id])&&state.playerMatches[id].length)||
-           !Array.isArray(candidates)||!candidates.length)continue;
-        state.playerMatches[id]=candidates.map(candidate=>({
-          ...candidate,reference_kind:"reviewed_track"
-        }));
-      }
-    }
-    state.singleCount=state.rallyIds.size-used.size;
+    const reviewedIds=reviewed&&typeof reviewed==="object"&&!Array.isArray(reviewed)?
+      Object.keys(reviewed).filter(id=>Array.isArray(reviewed[id])&&reviewed[id].length):[];
+    const projection=window.VolleyStudioChain.call(7,{kind:"review_groups",sourceSha:state.sourceSha,
+      record:{schema:record.schema,confirmed:record.confirmed,auto_assign_enabled:record.auto_assign_enabled,
+        source_replay_sha256:record.source_replay_sha256,groups:record.groups,unmatched_ids:record.unmatched_ids},
+      rallyIds:[...state.rallyIds],comparisonIds:[...state.comparisonIds],reviewedIds,
+      existingMatches:Object.keys(state.playerMatches).filter(id=>Array.isArray(state.playerMatches[id])&&state.playerMatches[id].length)});
+    if(projection.error==="source")throw Error("Неподдерживаемый источник ReID");
+    if(projection.error==="invalid")throw Error("Некорректные ReID-группы");
+    if(projection.error==="overlap")throw Error("Пересекающиеся ReID-группы");
+    const groups=projection.groups;
+    state.groups=groups;state.grouped=new Set(projection.grouped);state.groupLoaded=true;
+    for(const id of projection.reviewedIds)
+      state.playerMatches[id]=reviewed[id].map(candidate=>({...candidate,reference_kind:"reviewed_track"}));
+    state.singleCount=projection.singleCount;
     galleryStatus.textContent="";
     if(!deferRender){renderGroupCards();renderRows();}
     reviewNote("Групп: "+groups.length+" · признаков: "+record.embedded_count+
@@ -1397,7 +1617,7 @@
     try{
       const record=await post("/api/players/native/reid-review",{...scope,action:"read"});
       if(token!==state.token||scope.replay_id!==state.replay)return;
-      state.groupRevision=String(record.revision);reviewRender(record,{deferRender});
+      state.groupRevision=String(record.revision);reviewRender(record,{deferRender:deferRender||state.bindingHold});
       return true;
     }catch(e){
       if(token!==state.token||scope.replay_id!==state.replay)return;
@@ -1405,7 +1625,7 @@
       state.groups=[];state.grouped.clear();state.singleCount=state.total;
       // Preserve persisted photo scores when group loading fails.
       galleryStatus.textContent="Не удалось загрузить группы: "+e.message;
-      if(!deferRender){renderGroupCards();renderRows();}reviewNote(e.message,true);
+      if(!deferRender&&!state.bindingHold){renderGroupCards();renderRows();}reviewNote(e.message,true);
     }finally{reidUnlock();}
   };
   groupButton.addEventListener("click",async()=>{
@@ -1417,17 +1637,17 @@
       label:"Обновление признаков и совпадений",stage:"Подготовка признаков: 0 / "+ids.length,progress:0
     });
     try{
-      for(let offset=0;offset<ids.length;offset+=8){
+      for(let offset=0;offset<ids.length;offset+=48){
         if(token!==state.token)return;
-        note("Подготовка признаков: "+Math.min(offset+8,ids.length)+" / "+ids.length);
+        note("Подготовка признаков: "+Math.min(offset+48,ids.length)+" / "+ids.length);
         const result=await post("/api/players/native/embeddings",{
           project_id:scope.project_id,video:scope.video,replay_id:scope.replay_id,
           rally_run_id:state.rallyRun,expected_source_sha256:scope.expected_source_sha256,
-          track_ids:ids.slice(offset,offset+8)
+          track_ids:ids.slice(offset,offset+48)
         });
         if(token!==state.token)return;
         if(result.computed_count>0&&!result.cache_persisted)throw Error("Не удалось сохранить признаки для группировки");
-        const done=Math.min(offset+8,ids.length);
+        const done=Math.min(offset+48,ids.length);
         window.VolleyballTasks?.set("track-grouping",{
           label:"Обновление признаков и совпадений",stage:"Подготовка признаков: "+done+" / "+ids.length,
           progress:ids.length?done/ids.length*100:0
@@ -1524,6 +1744,7 @@
       const result=await post("/api/cpu/native/ball-extrema",{
         project_id:scope.project_id,video:scope.video,
         replay_id:scope.replay_id,
+        ...(scope.rally_run_id?{rally_run_id:scope.rally_run_id}:{}),
         expected_source_sha256:scope.expected_source_sha256,
         start_frame:start,count
       });
@@ -1587,18 +1808,17 @@
     if(event.detail?.tab==="players")loadVideos();
   });
   window.addEventListener("volley:project-ready",()=>{
-    if(active())loadVideos();
+    if(active()&&window.VolleyballUi.isReady())loadVideos();
   });
   window.addEventListener("volley:postprocessing-change",()=>{
-    if(active())loadVideos();
+    if(active()&&window.VolleyballUi.isReady())loadVideos();
   });
   window.addEventListener("volley:player-library-updated",()=>{
     if(active())void loadLibraryRoster();
   });
   window.addEventListener("volley:player-photo-saved",()=>{
-    // Added views must invalidate a previously completed photo comparison.
-    state.photoScoreAttempts.clear();state.forcePhotoScores=true;
-    if(active()&&state.tracksLoaded)void loadPage({preserveCards:true});
+    if(active()&&state.tracksLoaded&&!state.bindingHold&&!state.assignmentPending.size)
+      void loadPage({preserveCards:true});
   });
-  if(active())loadVideos();
+  window.VolleyballUi.ready.then(()=>{if(active())loadVideos();}).catch(error=>note(error.message,true));
 })();

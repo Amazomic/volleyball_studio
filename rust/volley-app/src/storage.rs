@@ -13,6 +13,10 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) fn project_root(state: &crate::AppState) -> PathBuf {
+    state.data_root.join("projects")
+}
+
 pub(crate) const MAX_BROWSER_VIDEO_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
 pub(crate) struct PartialUpload(Option<PathBuf>);

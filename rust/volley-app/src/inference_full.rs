@@ -1,8 +1,10 @@
 //! Experimental full prepared-video ONNX processing with bounded memory.
 //! One model/video per job, immutable raw-detections JSONL, durable status.
 //! This is *not* a complete Studio GPU/CPU analysis or player Track ID result.
-#[cfg(unix)]
+mod checkpoint;
+#[cfg(any(unix, windows))]
 mod joint;
+pub(crate) mod stage_queue;
 use crate::{
     inference_stream, preparation, project_guard, projects,
     storage::{self, ApiError, ApiResult},
@@ -13,8 +15,11 @@ use axum::{
     http::HeaderMap,
     Json,
 };
-#[cfg(unix)]
-pub(crate) use joint::run_joint_pair;
+#[cfg(any(unix, windows))]
+pub(crate) use joint::{
+    quick_rally_analysis, run_joint_pair, JointProgressData, PrimaryRallySettings,
+    GAMEPLAY_CONTACT_FILTER_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -37,7 +42,7 @@ use volley_inference::{
 };
 use volley_media::{
     frame_windows::normalized_model_window,
-    raw_decoder::{decode_full_video, DecodeSummary, ModelPixels},
+    raw_decoder::{decode_full_video_in_range, AnalysisRange, DecodeSummary, ModelPixels},
 };
 
 const STATUS_FILE: &str = "status.json";
@@ -96,6 +101,8 @@ pub struct StartRequest {
     project_id: String,
     video: String,
     model: ModelKind,
+    #[serde(default)]
+    person_detector: Option<volley_inference::person::DetectorVariant>,
     #[serde(default = "default_stride")]
     stride: usize,
     /// One shared detector/RTMPose sampling period over the prepared 30 FPS timeline.
@@ -109,6 +116,8 @@ pub struct StartRequest {
     gpu_memory_limit_mb: u64,
     #[serde(default = "default_threads")]
     cpu_threads: usize,
+    #[serde(default)]
+    analysis_range: Option<AnalysisRange>,
 }
 fn default_stride() -> usize {
     9
@@ -222,6 +231,12 @@ struct EvidenceWriter {
     writer: BufWriter<File>,
     digest: Sha256,
     count: usize,
+    checkpoint: Option<checkpoint::DetectionJournal>,
+    ball_samples: Option<Vec<RawDetection>>,
+    rally_handoff: Option<(
+        crate::rally_handoff::RallyHandoff<RawDetection>,
+        crate::cpu_retrack::RallyWorkerSender,
+    )>,
 }
 impl EvidenceWriter {
     fn create(folder: &Path) -> Result<Self, String> {
@@ -234,9 +249,30 @@ impl EvidenceWriter {
             writer: BufWriter::new(file),
             digest: Sha256::new(),
             count: 0,
+            checkpoint: None,
+            ball_samples: None,
+            rally_handoff: None,
         })
     }
+    fn cached(&mut self, frame: u64) -> Result<Option<Vec<RawDetection>>, String> {
+        self.checkpoint
+            .as_mut()
+            .map(|journal| journal.cached(frame))
+            .transpose()
+            .map(Option::flatten)
+    }
     fn push(&mut self, frame: u64, records: &[RawDetection]) -> Result<(), String> {
+        if let Some(journal) = self.checkpoint.as_mut() {
+            journal.commit(frame, records)?;
+        }
+        if let Some(samples) = self.ball_samples.as_mut() {
+            samples.extend(
+                records
+                    .iter()
+                    .filter(|item| item.class_name == "ball")
+                    .cloned(),
+            );
+        }
         let mut line = serde_json::to_vec(&json!({
             "first_frame":frame,
             "raw_detections":records,
@@ -250,9 +286,21 @@ impl EvidenceWriter {
             .map_err(|e| format!("Write model evidence: {e}"))?;
         self.digest.update(&line);
         self.count += 1;
+        if let Some((mut handoff, sender)) = self.rally_handoff.take() {
+            for rally in handoff.push(frame, records, |row| row.frame_index)? {
+                sender.send(rally)?;
+            }
+            self.rally_handoff = Some((handoff, sender));
+        }
         Ok(())
     }
     fn finish(mut self) -> Result<(String, usize), String> {
+        if let Some(journal) = self.checkpoint.as_mut() {
+            journal.finish()?;
+        }
+        if let Some((handoff, _)) = self.rally_handoff.take() {
+            handoff.finish()?;
+        }
         self.writer
             .flush()
             .map_err(|e| format!("Flush model evidence: {e}"))?;
@@ -273,7 +321,11 @@ struct JobContext {
     original: PathBuf,
     original_source: Value,
     duration_sec: f64,
+    analysis_range: Option<AnalysisRange>,
     config: Config,
+    person_detector: volley_inference::person::DetectorVariant,
+    person_batch_size: usize,
+    person_tf32: bool,
     stride: usize,
     person_stride: usize,
     folder: PathBuf,
@@ -305,8 +357,19 @@ fn detect_player_window(
     stride: u64,
     cancelled: &AtomicBool,
 ) -> Result<Vec<RawDetection>, String> {
+    detect_selected_player_window(engine, data, first_frame, stride, cancelled, |_| true)
+}
+
+fn detect_selected_player_window(
+    engine: &mut PersonEngine,
+    data: &[u8],
+    first_frame: u64,
+    stride: u64,
+    cancelled: &AtomicBool,
+    selected: impl Fn(u64) -> bool,
+) -> Result<Vec<RawDetection>, String> {
     let mut detections = Vec::new();
-    engine.detect_frames_sampled(data, first_frame, stride, |offset, poses| {
+    engine.detect_frames_selected(data, first_frame, stride, selected, |offset, poses| {
         if cancelled.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
@@ -373,21 +436,38 @@ fn finalize_model_output(
     let mut manifest = json!({
         "schema":"volley-native-gpu-model-detections/1",
         "original_source":context.original_source,
-        "working_stream":"original_rgb_fps30_v1",
+        "working_stream":if backend == Some("nvdec_zero_copy") {
+            "original_nv12_cuda_fps30_v1"
+        } else {
+            "original_rgb_fps30_v1"
+        },
         "status":"model_raw_detections_complete",
         "job_id":context.id,
         "project_id":context.project_id,
         "video":context.video,
         "model":context.config.model,
         "person_pipeline":if context.config.model == ModelKind::Players {
-            let _ = volley_inference::person::DetectorVariant::from_env()?;
-            Some("rfdetr_medium_18250b5a_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v4")
+            Some(match context.person_detector {
+                volley_inference::person::DetectorVariant::RfDetrMedium if context.person_batch_size == 8 =>
+                    "rfdetr_medium_f6b2a35e_batch8_fp16_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v6",
+                volley_inference::person::DetectorVariant::RfDetrMedium if context.person_batch_size == 4 =>
+                    "rfdetr_medium_9055ef9b_batch4_fp32_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v5",
+                volley_inference::person::DetectorVariant::RfDetrMedium if !context.person_tf32 =>
+                    "rfdetr_medium_18250b5a_batch1_fp32_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v5",
+                volley_inference::person::DetectorVariant::RfDetrMedium =>
+                    "rfdetr_medium_18250b5a_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v4",
+                volley_inference::person::DetectorVariant::RfDetrLarge =>
+                    "rfdetr_large_da7f1bc1_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v4",
+            })
         } else { None },
+        "person_batch_size":if context.config.model == ModelKind::Players {Some(context.person_batch_size)} else {None},
+        "person_tf32":if context.config.model == ModelKind::Players && context.config.device == Device::Cuda {Some(context.person_tf32)} else {None},
         "person_sampling_period_frames":if context.config.model == ModelKind::Players {
             context.person_stride
         } else { 1 },
         "provider":context.config.device,
         "source_identity":{"bytes":before.0,"mtime_ns":before.1},
+        "analysis_range":context.analysis_range,
         "fps":30,
         "stride":context.stride,
         "decoded_frames":summary.decoded_frames,
@@ -402,7 +482,14 @@ fn finalize_model_output(
     });
     if let Some(backend) = backend {
         manifest["decode_backend"] = json!(backend);
-        manifest["decode_pipeline"] = json!("shared_primary_v1");
+        if backend == "nvdec_zero_copy" {
+            manifest["timeline_origin"] = json!("container_start_time_v2");
+        }
+        manifest["decode_pipeline"] = json!(if backend == "nvdec_zero_copy" {
+            "gpu_resident_nvdec_primary_v1"
+        } else {
+            "shared_primary_v1"
+        });
     }
     storage::write_json_atomic(&context.folder.join(MANIFEST_FILE), &manifest)
         .map_err(|e| format!("Write immutable model manifest: {e:?}"))?;
@@ -418,18 +505,18 @@ fn run_model(context: &JobContext) -> Result<DecodeSummary, String> {
         &context.original_source,
     )?;
     let before = inference_stream::source_stamp(&context.source)?;
-    // The player path never constructs or runs a RAVEL session.
     let mut ball_engine = if context.config.model == ModelKind::Ball {
         Some(Engine::load(&context.repo, &context.config)?)
     } else {
         None
     };
     let mut person_engine = if context.config.model == ModelKind::Players {
-        Some(PersonEngine::load_for_gpu_evidence(
+        Some(PersonEngine::load_for_gpu_evidence_with_detector(
             &context.repo,
             context.config.device,
             context.config.cpu_threads,
             context.config.gpu_memory_limit_mb,
+            context.person_detector,
         )?)
     } else {
         None
@@ -440,10 +527,11 @@ fn run_model(context: &JobContext) -> Result<DecodeSummary, String> {
     };
     let mut sink = EvidenceWriter::create(&context.folder)?;
     let estimated_frames = (context.duration_sec * 30.0).max(9.0);
-    let summary = decode_full_video(
+    let summary = decode_full_video_in_range(
         &context.original,
         pixels,
         context.stride,
+        context.analysis_range,
         &context.cancelled,
         |window| {
             if context.cancelled.load(Ordering::Acquire) {
@@ -545,7 +633,32 @@ pub async fn start(
     headers: HeaderMap,
     Json(request): Json<StartRequest>,
 ) -> ApiResult<Value> {
+    let _admission = crate::studio_pipeline::admission_guard().await;
+    start_internal(state, headers, request, false).await
+}
+
+pub(crate) async fn start_integrated(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<StartRequest>,
+) -> ApiResult<Value> {
+    start_internal(state, headers, request, true).await
+}
+
+async fn start_internal(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    request: StartRequest,
+    integrated: bool,
+) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
+    if !integrated
+        && (crate::studio_pipeline::has_active().await || state.quick_reel.has_active().await)
+    {
+        return Err(storage::conflict(
+            "GPU занят анализом Studio или быстрым рилсом",
+        ));
+    }
     if !state.writes_enabled {
         return Err(storage::conflict(
             "GPU-запуск возможен только в рабочем хранилище",
@@ -561,6 +674,12 @@ pub async fn start(
             "Шаг обнаружения игроков и поз должен быть от 1 до 30 кадров",
         ));
     }
+    let person_detector = match request.person_detector {
+        Some(variant) => variant,
+        None => {
+            volley_inference::person::DetectorVariant::from_env().map_err(storage::bad_request)?
+        }
+    };
     let config = Config {
         model: request.model,
         device: request.device,
@@ -580,6 +699,9 @@ pub async fn start(
     let project_id = request.project_id.clone();
     let _guard = project_guard::write_guard(&state, &project_id)?;
     projects::existing_project(&state, &project_id)?;
+    if !integrated {
+        crate::video_edits::require_court_revision(&state, &project_id, &request.video)?;
+    }
     let plan =
         preparation::plan_for_analysis_async(state.clone(), &project_id, &request.video, None)
             .await?;
@@ -587,6 +709,14 @@ pub async fn start(
         .await
         .map_err(storage::bad_request)?
         .ok_or_else(|| storage::bad_request("Сначала подготовьте видео для анализа"))?;
+    if request.analysis_range.is_some() {
+        let actual_range = crate::video_edits::analysis_range(&state, &project_id, &request.video)?;
+        if request.analysis_range != actual_range {
+            return Err(storage::conflict(
+                "Video analysis interval changed before GPU start",
+            ));
+        }
+    }
     if !(0.3..=48.0 * 3600.0).contains(&plan.duration_sec) {
         return Err(storage::bad_request(
             "Длительность видео для инференса некорректна",
@@ -619,8 +749,14 @@ pub async fn start(
         original_source: volley_media::preparation::source_provenance(&plan.source)
             .map_err(storage::bad_request)?,
         original: plan.source.clone(),
-        duration_sec: plan.duration_sec,
+        duration_sec: request
+            .analysis_range
+            .map_or(plan.duration_sec, |r| r.end_sec - r.start_sec),
+        analysis_range: request.analysis_range,
         config,
+        person_detector,
+        person_batch_size: 1,
+        person_tf32: true,
         stride: request.stride,
         person_stride: request.person_stride,
         folder,
@@ -639,7 +775,7 @@ pub async fn start(
     tokio::spawn(worker(state, context));
     Ok(Json(json!({"job_id":job_id,"state":"queued",
         "studio_gpu_run_complete":false,
-        "note":"Raw single-model scan. Full RAVEL/VballNet+CPU Studio pipeline remains pending."})))
+        "note":"Raw single-model scan. Full VBallNet/RF-DETR/RTMPose+CPU Studio pipeline remains pending."})))
 }
 
 pub async fn status(
@@ -910,7 +1046,9 @@ mod tests {
             inference_limit: tokio::sync::Semaphore::new(1),
             full_inference: FullInferenceManager::new(),
         });
-        let request = StartRequest {
+        let request = || StartRequest {
+            person_detector: None,
+            analysis_range: None,
             project_id: project_id.into(),
             video: video.into(),
             model: ModelKind::Players,
@@ -921,7 +1059,25 @@ mod tests {
             gpu_memory_limit_mb: 0,
             cpu_threads: 2,
         };
-        let Json(receipt) = start(State(state.clone()), HeaderMap::new(), Json(request))
+        let error = start(State(state.clone()), HeaderMap::new(), Json(request()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, axum::http::StatusCode::BAD_REQUEST);
+        assert!(!data
+            .join("projects")
+            .join(project_id)
+            .join("native_gpu_runs")
+            .exists());
+        let edits = data.join("projects").join(project_id).join("video_edits");
+        fs::create_dir_all(&edits).unwrap();
+        storage::write_json_atomic(
+            &edits.join(format!("{:x}.json", Sha256::digest(video.as_bytes()))),
+            &json!({"schema":"volley-video-edit/1","project_id":project_id,"video":video,
+                "trim_start_sec":0.0,"trim_end_sec":null,
+                "court":[[0.1,0.2],[0.9,0.2],[0.9,0.8],[0.1,0.8]],"net":null}),
+        )
+        .unwrap();
+        let Json(receipt) = start(State(state.clone()), HeaderMap::new(), Json(request()))
             .await
             .unwrap();
         let job_id = receipt["job_id"].as_str().unwrap().to_string();
@@ -1043,6 +1199,8 @@ mod tests {
         };
         for model in [ModelKind::Ball, ModelKind::Players] {
             let request = StartRequest {
+                person_detector: None,
+                analysis_range: None,
                 project_id: id.into(),
                 video: video.into(),
                 model,
@@ -1139,7 +1297,7 @@ mod tests {
         assert_eq!(merged["sha256"].as_str(), Some(digest.as_str()));
         assert_eq!(fused.iter().filter(|&&byte| byte == 10u8).count(), 18);
         println!(
-            "Real {device:?} RAVEL/VballNet fusion: 18 verified frame rows, {} bytes",
+            "Real {device:?} RF-DETR/VBallNet fusion: 18 verified frame rows, {} bytes",
             fused.len()
         );
         let cpu_replay = crate::cpu_retrack::process(

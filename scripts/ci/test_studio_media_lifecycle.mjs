@@ -31,9 +31,12 @@ const makeMedia=(parent,tagName="VIDEO")=>({
 const previewVideo=makeMedia(ui.preview);
 const editorVideo=makeMedia(ui.analysis);
 const reportAudio=makeMedia(ui.report,"AUDIO");
-const media=[previewVideo,editorVideo,reportAudio];
+const libraryDialog={open:false,contains:media=>media.parent===libraryDialog};
+const libraryVideo=makeMedia(libraryDialog);
+const media=[previewVideo,editorVideo,reportAudio,libraryVideo];
 const document={
   hidden:false,
+  getElementById:id=>id==="studio-video-library-player"?libraryDialog:null,
   querySelectorAll:selector=>selector==="video, audio"?media:[],
   addEventListener:(name,handler)=>handlers.document.set(name,handler)
 };
@@ -42,7 +45,7 @@ const window={
   dispatchEvent(){}
 };
 const state={tab:"preview",formProject:"project-1",playersLoaded:true};
-const runtime={navigate:tab=>tab,beginLoad(){}};
+const runtime={navigate:tab=>["preview","analysis","players","report","montage","quick"].includes(tab)?tab:"preview",beginLoad(){}};
 const context={
   document,window,ui,state,runtime,projectId:()=>"project-1",
   loadVideos:()=>Promise.resolve(),loadPlayers:()=>Promise.resolve(),
@@ -66,10 +69,9 @@ assert.equal(previewVideo.paused,true,"Reopening preview must not auto-resume");
 
 previewVideo.paused=false;
 context.switchTab("training");
-assert.equal(ui.preview.hidden.value,false,"Training reuses the existing viewer");
-assert.equal(previewVideo.paused,false,"Entering training preserves the preview player");
-context.switchTab("preview");
-assert.equal(previewVideo.paused,false,"Returning from training preserves playback position");
+assert.equal(ui.preview.hidden.value,false,"Removed Debug route falls back to preview");
+assert.equal(state.tab,"preview","Debug cannot become the active tab");
+assert.equal(previewVideo.paused,false,"A stale Debug link must not interrupt preview playback");
 
 editorVideo.paused=false;
 fire("play",editorVideo);
@@ -87,9 +89,31 @@ context.switchTab("report");
 reportAudio.paused=false;
 handlers.window.get("pagehide")();
 assert.equal(reportAudio.paused,true,"Leaving the page must pause active audio/video");
+libraryDialog.open=true;
+libraryVideo.paused=false;
+fire("play",libraryVideo);
+assert.equal(libraryVideo.paused,false,"Open library player is allowed outside active workspace");
+context.switchTab("preview");
+assert.equal(libraryVideo.paused,false,"Navigation must not pause open library player");
+document.hidden=true;
+handlers.document.get("visibilitychange")();
+assert.equal(libraryVideo.paused,true,"Background must pause open library player");
+document.hidden=false;
+libraryVideo.paused=false;
+handlers.window.get("pagehide")();
+assert.equal(libraryVideo.paused,true,"Page exit must pause open library player");
+libraryDialog.open=false;
+libraryVideo.paused=false;
+fire("play",libraryVideo);
+assert.equal(libraryVideo.paused,true,"Closed library player must not play");
 assert.match(preview,/const previewIsVisible=\(\)=>!document\.hidden&&/);
 assert.match(preview,/if\(!s\.videoKey\|\|!previewIsVisible\(\)\)return;/);
 assert.match(preview,/if\(previewIsVisible\(\)(?:&&!deferredPlay)?\)ui\.video\.play\(\)/);
-assert.match(preview,/event\.target\?\.isContentEditable\|\|!s\.videoKey\|\|!previewIsVisible\(\)\)return;/);
+assert.match(preview,/!s\.videoKey\|\|!previewIsVisible\(\)\|\|/,
+  "Hidden or unloaded preview must not intercept Space");
+assert.match(preview,/isTypingSpaceTarget\(event\.target\)/,
+  "Text editing must retain Space for native input");
+assert.match(preview,/if\(!event\.repeat\)toggleVideoPlayback\(\);/,
+  "Space key-repeat must not toggle playback again");
 
 console.log("Studio media lifecycle: hidden tabs, browser background and page exit: OK");

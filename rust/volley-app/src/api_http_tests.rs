@@ -87,8 +87,90 @@ impl TestServer {
     async fn close(self) {
         self.task.abort();
         let _ = self.task.await;
-        fs::remove_dir_all(self.root).unwrap();
+        drop(self.state);
+        for attempt in 0..=20 {
+            match fs::remove_dir_all(&self.root) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied && attempt < 20 =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(error) => panic!("Remove disposable HTTP test directory: {error}"),
+            }
+        }
     }
+}
+
+#[tokio::test]
+async fn per_video_saved_intervals_do_not_cross_between_project_videos() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let server = TestServer::spawn(true).await;
+    let project = "123456abcdef";
+    let root = server.root.join("original/project");
+    fs::create_dir_all(&root).unwrap();
+    for name in ["first.mp4", "second.mp4"] {
+        let output = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=30:duration=10",
+                "-c:v",
+                "mpeg4",
+                "-y",
+            ])
+            .arg(root.join(name))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    }
+    fs::create_dir_all(server.root.join("sandbox/projects").join(project)).unwrap();
+    storage::write_json_atomic(
+        &server.root.join("sandbox/projects/projects.json"),
+        &serde_json::json!({"schema":1,"projects":[{
+            "id":project,"name":"Two-video project","videos":["first.mp4","second.mp4"]
+        }]}),
+    )
+    .unwrap();
+    assert_eq!(
+        video_edits::analysis_range(&server.state, project, "first.mp4").unwrap(),
+        None
+    );
+    assert_eq!(
+        video_edits::analysis_range(&server.state, project, "second.mp4").unwrap(),
+        None
+    );
+    for (name, start, end) in [("first.mp4", 1.0, 3.0), ("second.mp4", 5.0, 8.0)] {
+        let body = serde_json::json!({
+            "project_id":project,"video":name,"trim_start_sec":start,
+            "trim_end_sec":end,"court":[],"net":null
+        })
+        .to_string();
+        let (code, result) = server.request("POST", "/api/video-edit", Some(&body)).await;
+        assert_eq!(code, 200, "{result}");
+    }
+    let first = video_edits::analysis_range(&server.state, project, "first.mp4")
+        .unwrap()
+        .unwrap();
+    let second = video_edits::analysis_range(&server.state, project, "second.mp4")
+        .unwrap()
+        .unwrap();
+    assert_eq!((first.start_sec, first.end_sec), (1.0, 3.0));
+    assert_eq!((second.start_sec, second.end_sec), (5.0, 8.0));
+    assert_ne!(first, second);
+    server.close().await;
 }
 
 #[tokio::test]
@@ -642,6 +724,10 @@ async fn primary_preview_http_keeps_two_videos_separate_and_checks_version() {
         assert_eq!(value["video"], name);
         assert_eq!(value["state"], "ready");
         let url = value["media_url"].as_str().unwrap().to_owned();
+        let (_, hash) = plan.ready_media().unwrap();
+        assert!(url.ends_with(&format!("&media_sha={hash}")));
+        let forged_hash = url.replace(&format!("media_sha={hash}"), "media_sha=wrong");
+        assert_eq!(server.request("GET", &forged_hash, None).await.0, 409);
         let (code, body) = server.request("GET", &url, None).await;
         assert_eq!(code, 200);
         assert_eq!(
@@ -655,6 +741,74 @@ async fn primary_preview_http_keeps_two_videos_separate_and_checks_version() {
     assert_ne!(urls[0], urls[1]);
     let forged = urls[0].replace("match%2Emp4", "second%2Emp4");
     assert_eq!(server.request("GET", &forged, None).await.0, 409);
+    server.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_primary_preview_publishes_without_holding_gpu_or_http() {
+    let server = TestServer::spawn(true).await;
+    let project = "123456abcdef";
+    server.seed_project(project);
+    let folder = server.root.join("original/project");
+    fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("match.mp4");
+    assert!(std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=60:duration=1.5",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-y",
+        ])
+        .arg(&source)
+        .status()
+        .unwrap()
+        .success());
+    let proof = volley_media::preparation::source_provenance(&source).unwrap();
+    preparation::primary_preview::enqueue(
+        server.state.clone(),
+        project.to_owned(),
+        "match.mp4".to_owned(),
+        proof,
+    );
+    assert!(preparation::primary_preview::has_active());
+    let (code, body) = server
+        .request("GET", "/internal/rewrite-status", None)
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let busy: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(busy["shutdown_safe"], false);
+    assert!(busy["active_jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item == "primary_preview_encoding"));
+    let mut ready = false;
+    for _ in 0..100 {
+        let (code, body) = server
+            .request(
+                "GET",
+                "/api/video-primary-preview?project_id=123456abcdef&video=match.mp4",
+                None,
+            )
+            .await;
+        assert_eq!(code, 200, "{body}");
+        let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+        if response["state"] == "ready" {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ready, "Independent preview must publish a playable cache");
+    assert!(!preparation::primary_preview::has_active());
     server.close().await;
 }
 
@@ -700,12 +854,44 @@ async fn montage_library_lists_all_projects_and_deletes_only_selected_output() {
         )
         .unwrap();
     }
+    let reel_id = "d".repeat(32);
+    let reel = server
+        .root
+        .join("sandbox/quick_reel_results")
+        .join(&reel_id);
+    fs::create_dir_all(&reel).unwrap();
+    fs::write(reel.join("quick_reel.mp4"), vec![7_u8; 2048]).unwrap();
+    let output = serde_json::json!({"file":"quick_reel.mp4","size_bytes":2048,
+        "native_original_clips_verified":true,"mp4_quality":{"has_audio":true}});
+    storage::write_json_atomic(
+        &reel.join("status.json"),
+        &serde_json::json!({
+            "id":reel_id,"status":"complete","fresh_gpu_cpu":true,
+            "inference_cache_reuse":false,"output":output
+        }),
+    )
+    .unwrap();
+    storage::write_json_atomic(
+        &reel.join("result.json"),
+        &serde_json::json!({
+            "schema":"volley-native-quick-reel/2","id":reel_id,"project_created":false,
+            "source_type":"fresh_native_gpu_cpu","output":output
+        }),
+    )
+    .unwrap();
     let (code, body) = server
         .request("GET", "/api/montage/native/library", None)
         .await;
     assert_eq!(code, 200, "{body}");
     let found: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(found["videos"].as_array().unwrap().len(), 2);
+    assert_eq!(found["videos"].as_array().unwrap().len(), 3);
+    assert!(found["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == reel_id
+            && row["kind"] == "quick_reel"
+            && row["project_id"].is_null()));
     assert!(found["videos"]
         .as_array()
         .unwrap()
@@ -749,6 +935,17 @@ async fn montage_library_lists_all_projects_and_deletes_only_selected_output() {
         .join(&montage_b)
         .join("montage.mp4")
         .exists());
+    let deletion = serde_json::json!({"id":project_b}).to_string();
+    let (code, body) = server
+        .request("POST", "/api/project-delete", Some(&deletion))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(!server
+        .root
+        .join("sandbox/projects")
+        .join(project_b)
+        .exists());
+    assert!(reel.join("quick_reel.mp4").exists());
     let (code, body) = server
         .request("GET", "/api/montage/native/library", None)
         .await;
@@ -764,10 +961,51 @@ async fn montage_library_lists_all_projects_and_deletes_only_selected_output() {
         .request("POST", "/api/montage/native/delete", Some(&request))
         .await;
     assert_eq!(code, 404);
-    let invalid = serde_json::json!({"project_id":project_b,"job_id":"../../evil"}).to_string();
+    let reel_delete = serde_json::json!({"job_id":reel_id}).to_string();
+    let (code, body) = server
+        .request("POST", "/api/montage/native/delete", Some(&reel_delete))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(!reel.exists());
+    let (code, _) = server
+        .request(
+            "GET",
+            &format!("/api/quick-reel/native/media?id={reel_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(code, 404);
+    let invalid = serde_json::json!({"job_id":"../../evil"}).to_string();
     let (code, _) = server
         .request("POST", "/api/montage/native/delete", Some(&invalid))
         .await;
     assert!(code == 400 || code == 404);
+    server.close().await;
+}
+
+#[tokio::test]
+async fn agent_capabilities_discovery_is_read_only_and_versioned() {
+    let server = TestServer::spawn(false).await;
+    let (status, body) = server
+        .request("GET", "/api/agent/v1/capabilities", None)
+        .await;
+    assert_eq!(status, 200);
+    let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(doc["schema"], "volley-agent-api/1");
+    assert_eq!(doc["writes_enabled"], false);
+    assert_eq!(
+        doc["operations"]["timeline"]["path"],
+        "/api/cpu/native/rallies/timeline"
+    );
+    assert_eq!(
+        doc["operations"]["render"]["path"],
+        "/api/montage/native/start"
+    );
+    assert_eq!(doc["operations"]["render"]["method"], "POST");
+    assert_eq!(doc["limits"]["analysis_fps"], 30);
+    let (status, _) = server
+        .request("POST", "/api/agent/v1/capabilities", Some("{}"))
+        .await;
+    assert_eq!(status, 405);
     server.close().await;
 }

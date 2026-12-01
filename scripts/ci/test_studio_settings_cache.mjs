@@ -53,6 +53,19 @@ stride.value="9";touch.value="0.5";ui.video.value="";
 assert.equal(context.restoreAnalysisSettings(project),"match.mp4");
 assert.equal(stride.value,"7");
 assert.equal(touch.value,"0.75");
+// Switching videos must not inherit another camera's analysis settings.
+ui.video.value="other.mp4";
+context.restoreAnalysisSettings(project,"other.mp4");
+assert.equal(stride.value,"9");
+assert.equal(touch.value,"0.5");
+stride.value="3";touch.value="0.65";
+context.saveAnalysisSettings();
+ui.video.value="match.mp4";
+context.restoreAnalysisSettings(project,"match.mp4");
+assert.equal(stride.value,"7");
+assert.equal(touch.value,"0.75");
+context.saveAnalysisSettings();
+assert.equal(refreshed.analysisFormCache.read(project,"other.mp4").fields["studio-gpu-stride"][1],"3");
 stride.dataset.default="10";stride.value="0";
 context.restoreAnalysisSettings(project);
 assert.equal(stride.value,"10","A new gold default must override an old snapshot");
@@ -60,7 +73,7 @@ assert.equal(touch.value,"0.75","Unchanged defaults must restore user overrides"
 assert.equal(refreshed.analysisFormCache.read("b".repeat(12)),null,
   "Settings are isolated by project");
 assert.match(studio,/VolleyballStudioProjectCatalog=\(\)=>request\("\/api\/projects"\)/);
-assert.match(studio,/rallies\/runs",\{project_id:project\}\),300000,true\)/);
+assert.match(studio,/rallies\/runs",\{project_id:project\}\),300000,true,true\)/,"Source catalog refresh must bypass expired or stale metadata");
 assert.match(tabs,/await window\.VolleyballStudioProjectCatalog\(\)/);
 assert.match(tabs,/window\.VolleyballEditor\?\.load\(project,ui\.video\.value,true\)/);
 console.log("PASS: Studio refresh restores source chain and per-project settings using bounded metadata caches");
