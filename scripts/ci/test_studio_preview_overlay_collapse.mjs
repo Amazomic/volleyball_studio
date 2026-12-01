@@ -4,6 +4,12 @@ import {runInNewContext} from "node:vm";
 
 const read=name=>readFileSync(new URL("../../rust/volley-app/static/"+name,import.meta.url),"utf8");
 const html=read("studio.html"),css=read("studio.css"),js=read("studio.js");
+const arrowRule=css.match(/\.video-overlay-collapse\{([^}]+)\}/)?.[1]??"";
+assert.match(arrowRule,/align-self:center;flex:0 0 20px;/,"Both arrows have one fixed width and do not stretch");
+assert.match(arrowRule,/width:20px;height:20px;min-height:20px;/,"Both arrows have identical compact height");
+const collapsedRule=css.match(/\.video-overlay-filters:has\(>\.video-overlay-collapse\[aria-expanded="false"\]\),\s*#studio-preview-view \.video-overlay-actions:has\(>\.video-overlay-collapse\[aria-expanded="false"\]\)\{([^}]+)\}/)?.[1]??"";
+assert.match(collapsedRule,/width:28px;height:28px;min-width:0;/,"Collapsed panel shells have the same square dimensions");
+assert.match(collapsedRule,/padding:3px;border:1px solid/,"Collapsed panel padding and border are shared");
 const ids=["studio-overlay-filters-collapse","studio-overlay-actions-collapse"];
 for(const [i,panel] of ["video-overlay-filters","video-overlay-actions"].entries()){
   const markup=html.match(new RegExp('<(?:div|fieldset)[^>]*class="'+panel+'(?: [^"]*)?"[^>]*>\\s*<button[^>]*id="'+ids[i]+'"[^>]*aria-expanded="true"'))?.[0];
