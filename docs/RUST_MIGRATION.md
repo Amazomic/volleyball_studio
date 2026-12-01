@@ -5510,3 +5510,9 @@ Studio показывает кнопку перехода между debug и re
 
 - База: d0c4b39bce2d7f249687e7f742d7fb020ef6a839; задача: 0bcf717e7a8a9ffb2ef5ef75c2775a33aa6f32b8. DOM-адаптеры rust/volley-app/static/studio.html, studio.css, studio_tabs.js: удалён отдельный блок прогресса проекта и отдельных видео. Сохранены очередь, опрос статуса, общий ETA, история и граф стадий; API и WASM-контракт не изменены.
 - RED: тест отсутствия панели обнаружил старый DOM. GREEN: тот же тест, тест истории и статуса, DOM IDs, viewport, WASM и полный Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 125 Node gates). Реальная визуальная проверка браузерных размеров и повторный анализ матча NOT TESTED; GPU/медиа вне полного gate отдельно не запускались. Live HTTP/SHA проверяются после публикации.
+
+
+## 2026-12-01 — Маркеры касаний на карточках розыгрышей
+
+- База: 1159331d5f63d117a87d576abef447cc5940aec6; задача: a43488bfb321908d89ba10dec9c43499c70634fe. Владелец: rust/volley-app/static/studio.js, refreshRallyCardTouchTicks. Удалена отрисовка surface_contact_candidates только на шкале карточки; касания игроков, подачи, CPU-данные, диагностика видео и начисление очков сохранены.
+- RED: test_studio_rally_card_progress.mjs получил 7 вместо 4 маркеров. GREEN: тот же тест, карточки, DOM, viewport, WASM, preview_serve_label и полный Windows scripts/check-all.ps1 PASS (1217 Rust, 30 ignored; 125 Node gates, fmt, clippy). Визуальный браузерный сценарий и отдельный повторный анализ матча NOT TESTED. Live HTTP/SHA проверяются после публикации.
