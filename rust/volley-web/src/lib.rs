@@ -192,6 +192,8 @@ const TEXT: &[(&str, &str)] = &[
     ("Только золотые", "Gold-marked only"),
     ("Без золотой отметки", "Unmarked only"),
     ("Просмотр видео", "Video preview"),
+    ("Время всех розыгрышей", "Total rally time"),
+    ("Общее время избранных", "Total favorite time"),
     ("Выберите карточку розыгрыша", "Choose a rally card"),
     ("Розыгрыш не выбран", "No rally selected"),
     ("Выбранные розыгрыши", "Selected rallies"),

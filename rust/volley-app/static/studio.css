@@ -2284,8 +2284,14 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
 #studio-preview-view:not(.training-workspace) .video-timeline-playhead{top:-8px;z-index:4;background:#ff7900;box-shadow:0 0 0 1px #17202e,0 0 6px #ff7900}
 #studio-preview-view:not(.training-workspace) .video-timeline-playhead::before{width:14px;height:14px;border:0;background:#ff7900;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%)}
 #studio-preview-view:not(.training-workspace) .viewer-head{align-items:center;gap:12px}
-#studio-preview-view:not(.training-workspace) .viewer-head>strong{flex:0 0 auto;white-space:nowrap}
-#studio-rally-total::before{content:" · "}
+#studio-preview-view:not(.training-workspace) .viewer-head>strong{flex:0 1 auto;min-width:0;white-space:nowrap}
+#studio-preview-view:not(.training-workspace) .studio-preview-totals{display:inline-flex;gap:12px;margin-left:10px;font-size:11px;font-weight:400;color:#9ca3af}
+#studio-preview-view:not(.training-workspace) .studio-preview-totals span{color:inherit}
+#studio-preview-view:not(.training-workspace) .studio-preview-total{white-space:nowrap}
+@media(max-width:1100px){
+  #studio-preview-view:not(.training-workspace) .viewer-head>strong{white-space:normal}
+  #studio-preview-view:not(.training-workspace) .studio-preview-totals{display:flex;flex-wrap:wrap;gap:3px 12px;margin-left:0}
+}
 #studio-preview-view:not(.training-workspace) #studio-video-time{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #studio-preview-view:not(.training-workspace) .viewer-layout{overflow-anchor:none}
 @media(min-width:781px){

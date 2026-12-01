@@ -19,7 +19,7 @@
     list:$("studio-rallies"),filter:$("studio-filter"),
     selectedCount:$("studio-selected-count"),banner:$("studio-banner"),
     video:$("studio-video"),
-    emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),
+    emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),rallyFavoriteTotal:$("studio-rally-favorite-total"),
     viewTitle:$("studio-view-title"),viewDescription:$("studio-view-description"),
     events:$("studio-event-summary"),selectionText:$("studio-selection-text"),
     picked:$("studio-picked"),encoder:$("studio-encoder"),music:$("studio-music"),
@@ -3729,6 +3729,7 @@
   });
   const reset=()=>{
     if(ui.rallyTotal)ui.rallyTotal.textContent="—";
+    if(ui.rallyFavoriteTotal)ui.rallyFavoriteTotal.textContent="0";
     s.generation++;s.run="";s.video="";s.items=[];s.total=0;s.filtered=0;s.offset=0;s.analysisOffset=0;
     s.loadingMore=false;s.canLoadMore=true;s.pageLoading=false;s.pageError="";s.fps=0;
     s.gold=new Set();s.revision="absent";s.writable=false;s.marksLoaded=false;s.selected.clear();
@@ -4687,17 +4688,21 @@
       }
     }
   };
-  const projectRallyTotalLabel=sources=>{
+  const projectRallyTotalLabel=(sources,favoritesOnly=false)=>{
     let seconds=0,count=0;
     for(const source of sources){
       if(!Array.isArray(source.rows)||!Number.isFinite(source.fps)||source.fps<=0)return "—";
       count++;
-      for(const row of source.rows)seconds+=(row.end_frame-row.start_frame+1)/source.fps;
+      if(favoritesOnly&&!source.marked)return "—";
+      for(const row of source.rows){
+        if(!favoritesOnly||source.marked.has(row.candidate_id))seconds+=(row.end_frame-row.start_frame+1)/source.fps;
+      }
     }
-    return count?timeLabel(Math.round(seconds)):"—";
+    return count?(favoritesOnly&&seconds===0?"0":timeLabel(Math.round(seconds))):"—";
   };
   const cards=()=>{
     if(ui.rallyTotal)ui.rallyTotal.textContent=projectRallyTotalLabel(s.projectRallies?.values()||[]);
+    if(ui.rallyFavoriteTotal)ui.rallyFavoriteTotal.textContent=projectRallyTotalLabel(s.projectRallies?.values()||[],true);
     const previousScroll=ui.list.scrollTop;
     rallyCardProgresses.clear();
     wipe(ui.list);
