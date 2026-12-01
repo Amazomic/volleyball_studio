@@ -121,10 +121,10 @@ timeline.data.surface_contact_candidates=[
   {frame_index:145,surface:"floor",outcome:"out"}
 ];
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,7);
-assert.ok(markers.children.some(x=>x.title.includes("Касание сетки")));
-assert.ok(markers.children.some(x=>x.title.includes("Граница площадки")));
-assert.ok(markers.children.some(x=>x.title.includes("За пределами площадки")));
+assert.equal(markers.children.length,4,"Surface contacts are excluded from rally card timelines");
+assert.ok(!markers.children.some(x=>x.title.includes("Касание сетки")));
+assert.ok(!markers.children.some(x=>x.title.includes("Граница площадки")));
+assert.ok(!markers.children.some(x=>x.title.includes("За пределами площадки")));
 delete timeline.data.surface_contact_candidates;
 refreshRallyCardTouchTicks();
 updateRallyCardProgress();

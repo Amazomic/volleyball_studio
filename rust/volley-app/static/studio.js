@@ -4220,7 +4220,6 @@
       const touches=validTimeline&&(typeof training==="undefined"||!training.active)&&
         !overlay.raw&&overlay.flags.touches?data.touch_annotations.filter(event=>
         overlay.actionFlags[cpuTouchKind(event.kind)]):[];
-      const ground=validTimeline&&!overlay.raw&&overlay.flags.touches?surfaceContacts(data):[];
       wipe(markers);
       if(!validTimeline){
         progress.setAttribute("aria-label","Шкала розыгрыша. Ожидание касаний CPU");
@@ -4239,16 +4238,6 @@
         tick.setAttribute("aria-hidden","true");
         markers.append(tick);
         count++;
-      }
-      for(const event of ground){
-        if(event.frame_index<start||event.frame_index>end)continue;
-        const tick=make("span","rally-card-touch-tick");
-        tick.style.left=(100*(event.frame_index-start)/duration)+"%";
-        tick.style.backgroundColor=surfaceContactColor(event);
-        tick.style.color=surfaceContactColor(event);
-        tick.title=formatTime(event.frame_index)+" с · "+surfaceContactLabel(event);
-        tick.setAttribute("aria-hidden","true");
-        markers.append(tick);
       }
       for(const serve of serves){
         const frame=Number(serve.trajectory_start_frame??serve.rally_start_frame);
