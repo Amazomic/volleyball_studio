@@ -248,23 +248,28 @@ fn identical_native_fps_and_size_uses_lossless_stream_copy_for_concat_stage() {
 
 #[test]
 fn blurred_portrait_preserves_full_width_and_uses_video_instead_of_black_borders() {
+    for layout in [VideoLayout::Vertical, VideoLayout::VerticalBlur] {
+        assert_portrait_background(layout);
+    }
+}
+
+fn assert_portrait_background(layout: VideoLayout) {
     assert!(ffmpeg_ready(), "FFmpeg fixture requires codec tools");
     let root = temp_root();
-    let wide = source(&root, "wide.mp4", 640, 360, 30);
+    let wide = root.join("wide.mp4");
+    command(
+        "ffmpeg",
+        &[
+            "-v", "error", "-y", "-f", "lavfi", "-i",
+            "color=c=red:s=640x360:r=30:d=1[r];color=c=blue:s=640x360:r=30:d=1[b];[r][b]concat=n=2:v=1:a=0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            wide.to_str().unwrap(),
+        ].map(str::to_owned),
+    );
     let format = native_clip_format(&wide).unwrap();
-    let profile =
-        output_profile_for_layout(std::slice::from_ref(&format), VideoLayout::VerticalBlur)
-            .unwrap();
+    let profile = output_profile_for_layout(std::slice::from_ref(&format), layout).unwrap();
     let output = root.join("blur.mp4");
-    let args = compose_args_for_layout(
-        &[wide],
-        &[format],
-        &output,
-        None,
-        false,
-        VideoLayout::VerticalBlur,
-    )
-    .unwrap();
+    let args = compose_args_for_layout(&[wide], &[format], &output, None, false, layout).unwrap();
     command("ffmpeg", &args);
     let quality = verify_mp4_quality(&output, profile, 2.0, false).unwrap();
     assert_eq!((quality.width, quality.height), (202, 360));
@@ -275,8 +280,10 @@ fn blurred_portrait_preserves_full_width_and_uses_video_instead_of_black_borders
             "error",
             "-i",
             output.to_str().unwrap(),
+            "-vf",
+            "fps=1",
             "-frames:v",
-            "1",
+            "2",
             "-pix_fmt",
             "rgb24",
             "-f",
@@ -289,11 +296,15 @@ fn blurred_portrait_preserves_full_width_and_uses_video_instead_of_black_borders
     )
     .stdout;
     let stride = 202 * 3;
-    assert_eq!(frame.len(), stride * 360);
-    let top = &frame[..stride * 80];
-    let bottom = &frame[stride * 280..];
-    assert!(top.iter().map(|&v| u64::from(v)).sum::<u64>() > top.len() as u64 * 20);
-    assert!(bottom.iter().map(|&v| u64::from(v)).sum::<u64>() > bottom.len() as u64 * 20);
+    assert_eq!(frame.len(), stride * 360 * 2);
+    for (index, image) in frame.chunks_exact(stride * 360).enumerate() {
+        for y in [20, 180, 340] {
+            let pixel = &image[y * stride + 100 * 3..][..3];
+            let channel = if index == 0 { 0 } else { 2 };
+            assert!(pixel[channel] > 170, "{layout:?}: {pixel:?}");
+            assert!(pixel[2 - channel] < 60, "{layout:?}: {pixel:?}");
+        }
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -334,10 +345,10 @@ fn vertical_rally_export_and_looped_music_preserve_original_full_frame_and_audio
         .unwrap();
     assert!(filter.contains("force_original_aspect_ratio=decrease"));
     assert!(
-        !filter.contains("crop="),
+        filter.contains("[fg0]scale=360:640:force_original_aspect_ratio=decrease"),
         "Never crop the source volley-ball court"
     );
-    assert!(filter.contains("pad=360:640"));
+    assert!(filter.contains("[b0][f0]overlay="));
     assert!(!args.windows(2).any(|w| w == ["-c:v", "copy"]));
     command("ffmpeg", &args);
     let visual = verify_mp4_quality(&joined, profile, 2.0, false).unwrap();

@@ -198,16 +198,12 @@ try {
     "-select_streams","v:0","-show_entries","stream=nb_read_frames",
     "-of","default=noprint_wrappers=1:nokey=1",output],20000).trim();
   assert.equal(Number(count),180,"Lost or duplicated rendered source frames");
-  // Direct visual fidelity against the SAME 12-18s original frames, fit
-  // into the SAME letterboxed 9:16 canvas, without reusing Rust's output
-  // as its own reference. PSNR/SSIM are frame-quality measurements, not
-  // learned volleyball Touch/Track/Rally accuracy.
+  const fgWidth=video.width;
+  const fgHeight=Math.round(fgWidth*720/1280/2)*2;
   const filter="[0:v]trim=duration=6,setpts=PTS-STARTPTS,fps=30,"+
-    "scale="+video.width+":"+video.height+
-    ":force_original_aspect_ratio=decrease:flags=lanczos,"+
-    "pad="+video.width+":"+video.height+
-    ":(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[ref];"+
-    "[ref][1:v]ssim";
+    "scale="+fgWidth+":"+fgHeight+":flags=lanczos,setsar=1,format=yuv420p[ref];"+
+    "[1:v]crop="+fgWidth+":"+fgHeight+":0:(ih-oh)/2[foreground];"+
+    "[ref][foreground]ssim";
   const compare=spawnSync("ffmpeg",["-nostdin","-hide_banner",
     "-loglevel","info","-ss","12","-i",source,"-i",output,
     "-filter_complex",filter,"-an","-frames:v","180",
@@ -237,7 +233,7 @@ try {
     provenance_checked:true,full_file_decode_verified:true,
     frame_ssim_against_source:Number(ssim.toFixed(5)),
     decoded_video_frames:180,
-    frame_ssim_provenance:"12-18s original, FFmpeg letterbox reference, 180 frames",
+    frame_ssim_provenance:"12-18s original, FFmpeg aspect-fit foreground reference, 180 frames",
     limitations:"Render alone: not an end-to-end GPU/CPU inference or Python Studio throughput comparison"
   };
   console.log("Rust montage real saved footage: "+JSON.stringify(record.montage));

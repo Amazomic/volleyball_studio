@@ -434,7 +434,7 @@ pub fn compose_args_for_layout(
         let mut filters = Vec::new();
         let mut refs = String::new();
         for (index, _) in clips.iter().enumerate() {
-            if layout == VideoLayout::VerticalBlur {
+            if matches!(layout, VideoLayout::Vertical | VideoLayout::VerticalBlur) {
                 let (w, h, _, _) = formats[index];
                 let base = format!("[{index}:v:0]setpts=PTS-STARTPTS,fps={target_fps:.8},setsar=1");
                 if u64::from(w) * u64::from(max_height) == u64::from(h) * u64::from(max_width) {
@@ -453,14 +453,9 @@ pub fn compose_args_for_layout(
                 refs.push_str(&format!("[v{index}]"));
                 continue;
             }
-            let fit = if layout == VideoLayout::Vertical {
-                format!("scale={max_width}:{max_height}:force_original_aspect_ratio=decrease:flags=lanczos,")
-            } else {
-                String::new()
-            };
             filters.push(format!(
                 "[{index}:v:0]setpts=PTS-STARTPTS,fps={target_fps:.8},\
-                 {fit}pad={max_width}:{max_height}:(ow-iw)/2:(oh-ih)/2,\
+                 pad={max_width}:{max_height}:(ow-iw)/2:(oh-ih)/2,\
                  setsar=1,format=yuv420p[v{index}]"
             ));
             refs.push_str(&format!("[v{index}]"));
