@@ -685,7 +685,7 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Записать ручные касания и типы в эталон	Save manual touches and types as reference
 
 ≈ Подачи	≈ Serves
-≈ Подачи взяты из начала траектории каждого розыгрыша в предпросмотре. Это кандидаты, а не подтверждённые касания; без привязанного Track ID подача учитывается только в общем числе.	≈ Serves come from the beginning of each rally's ball trajectory in Preview. These are candidates, not confirmed touches; without an assigned Track ID, a serve appears only in the total.
+≈ Подачи взяты из начала траектории розыгрыша. Учитываются только подачи, привязанные к игрокам. Это кандидаты, а не подтверждённые касания.	≈ Serves come from the start of a rally's ball trajectory. Only serves assigned to players are included. These are candidates, not confirmed touches.
 1 фаза · Первичный анализ	Phase 1 · Primary analysis
 2 фаза · Постобработка	Phase 2 · Post-processing
 Нейросеть · GPU	Neural network · GPU

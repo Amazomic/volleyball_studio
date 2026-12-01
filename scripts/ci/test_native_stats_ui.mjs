@@ -10,6 +10,7 @@ const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_stats.js"),"utf8");
 const markup=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8");
 assert.match(markup,/id="studio-stats-recalculate"[^>]*>Пересчитать статистику<\/button>/);
+assert.doesNotMatch(markup,/studio-stats-unassigned|Без привязки|без привязанного Track ID/);
 class Element {
   constructor(tag="div"){
     this.tagName=tag;this.children=[];this.listeners=new Map();
@@ -29,7 +30,7 @@ class Element {
   dispatch(name){return this.listeners.get(name)?.();}
 }
 const ids=["studio-project","studio-stats-recalculate","studio-stats-status",
-  "studio-stats-summary","studio-stats-total","studio-stats-rallies","studio-stats-unassigned","studio-stats-unassigned-serves",
+  "studio-stats-summary","studio-stats-total","studio-stats-rallies",
   "studio-stats-attacks","studio-stats-blocks","studio-stats-serves","studio-stats-players","studio-stats-player-detail","studio-activity-legend"];
 const nodes=new Map(ids.map(id=>[id,new Element()]));
 nodes.get("studio-project").value="1234abcdef01";
@@ -131,16 +132,15 @@ await flush();
 assert.equal(loaded,1,"first report visit calculates and saves");
 assert.equal($("recalculate").disabled,false);
 assert.equal($("total").textContent,"6","only named players appear in summary");
-assert.equal($("unassigned").textContent,"2");
-assert.equal($("unassigned-serves").textContent,"1");
 assert.equal($("rallies").textContent,"2");
-assert.equal($("serves").textContent,"2","serve proposals from preview must appear in report summary");
+assert.equal($("serves").textContent,"1","only serves attributed to roster players appear in the report summary");
 assert.equal($("players").children.length,2);
 const first=$("players").children[0], second=$("players").children[1];
 const find=(node,klass)=>node.className.split(/\s+/).includes(klass)?node:
   node.children.map(child=>find(child,klass)).find(Boolean);
 const content=node=>[node.textContent,...node.children.map(content)].join(" ");
 assert.match(content(first),/Player One/);
+assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(second),/Player Two/);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
 assert.equal(find(second,"report-player-avatar").textContent,"P");
@@ -190,8 +190,8 @@ await $("recalculate").dispatch("click");
 await flush();
 assert.equal(recalculations,1);
 assert.equal($("total").textContent,"8");
-assert.equal($("unassigned").textContent,"0");
-assert.equal($("unassigned-serves").textContent,"0");
+assert.equal($("serves").textContent,"2");
+assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
 assert.match(content(find($("players").children[1],"report-action-serve")),/≈ Подачи\s+1/);
@@ -203,8 +203,6 @@ await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.equal(loaded,3);
 assert.equal($("total").textContent,"8");
-assert.equal($("unassigned").textContent,"0");
-assert.equal($("unassigned-serves").textContent,"0");
 classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
