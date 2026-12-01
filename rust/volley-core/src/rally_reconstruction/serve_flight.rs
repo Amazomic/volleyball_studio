@@ -4,9 +4,9 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v5";
+pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v6";
 const NET_HEIGHT_M: f64 = 2.43;
-const MIN_ARC_NET_SPAN_RATIO: f64 = 0.4;
+const MIN_ARC_NET_SPAN_RATIO: f64 = 0.6;
 
 pub struct ServeFlightDetector {
     projection: [[f64; 4]; 3],
@@ -338,6 +338,14 @@ mod tests {
         let mut sustained = trajectory([-9.0, 0.0, 2.2], [15.0, 1.0, 5.5]);
         sustained.points[25..].fill(None);
         assert!(detector.supports_opening(&sustained, (0, 39), 0));
+    }
+
+    #[test]
+    fn intermediate_arc_does_not_confirm_a_serve() {
+        let detector = detector();
+        let mut motion = trajectory([3.0, 0.0, 2.2], [-8.0, 0.0, 5.5]);
+        motion.points[25..].fill(None);
+        assert!(!detector.supports_opening(&motion, (0, 39), 0));
     }
 
     #[test]
