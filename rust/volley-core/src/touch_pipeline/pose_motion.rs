@@ -506,6 +506,26 @@ pub fn refine_observed_pose_motion(
     {
         return Some(prediction);
     }
+    if let Some(current) = poses
+        .get(poses.partition_point(|p| p.frame_index < frame))
+        .filter(|p| p.frame_index == frame)
+        .and_then(|p| {
+            p.players
+                .iter()
+                .find(|p| p.track_id == track_id && !p.interpolated)
+        })
+    {
+        let impact = PoseEvidence {
+            keypoints: current.keypoints,
+            ..*evidence
+        };
+        if let Some(prediction) = [4, 2, 6].into_iter().find_map(|offset| {
+            let (before, after) = observed_pose_motion_offset(poses, frame, track_id, offset)?;
+            pose_classification::refine_platform_receive(&impact, geometry, &before, &after)
+        }) {
+            return Some(prediction);
+        }
+    }
     let (before, after) = observed_pose_motion(poses, frame, track_id)?;
     pose_classification::refine_with_motion(evidence, geometry, &before, &after)
 }
