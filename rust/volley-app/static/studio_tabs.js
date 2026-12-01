@@ -1231,49 +1231,7 @@
       return true;
     }catch(error){output.textContent="Не удалось загрузить журнал: "+String(error.message||error);return false;}
   };
-  const renderProjectQueue=queue=>{
-    const target=$("studio-analysis-project-queue");
-    if(!target)return;
-    clear(target);
-    target.classList.toggle("hidden",!Array.isArray(queue?.videos)||!queue.videos.length);
-    if(!Array.isArray(queue?.videos)||!queue.videos.length)return;
-    const percent=Number(queue.progress_percent);
-    const summary=make("div","analysis-project-queue-summary");
-    summary.append(make("strong","","Проект · "+queue.completed_videos+"/"+queue.total_videos+" видео"),
-      make("span","",[
-        Number.isSafeInteger(queue.frames_processed)?queue.frames_processed.toLocaleString("ru-RU")+" кадров":"",
-        Number.isSafeInteger(queue.rallies_total)?queue.rallies_total.toLocaleString("ru-RU")+" розыгр.":"",
-        Number.isFinite(percent)?percent.toFixed(1)+"%":"—"
-      ].filter(Boolean).join(" · ")));
-    const aggregate=make("progress","analysis-project-queue-total");
-    aggregate.max=100;aggregate.value=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
-    aggregate.setAttribute("aria-label","Оценка общего прогресса по длительности отрезков");
-    target.append(summary,aggregate);
-    const labels={queued:"В очереди",running:"Анализируется",cancelling:"Останавливается",
-      complete:"Завершено",failed:"Ошибка",cancelled:"Отменено",interrupted:"Прервано"};
-    for(const video of queue.videos){
-      const name=Array.from(ui.video.options||[]).find(option=>option.value===video.video)?.textContent||video.video;
-      const row=make("div","analysis-project-queue-row");
-      const info=make("div","analysis-project-queue-summary");
-      const pct=Number(video.progress_percent);
-      const range=video.analysis_range;
-      const segment=range?historyDuration(range.start_sec*1000)+" – "+historyDuration(range.end_sec*1000):"Весь файл";
-      const rallies=Number.isSafeInteger(video.rallies_total)?" · "+
-        (Number.isSafeInteger(video.rallies_completed)?video.rallies_completed+"/":"")+video.rallies_total+" розыгр.":"";
-      const stage=queue.live_stale?"":video.status==="running"&&video.stage?" · "+pipelineStageLabel(video):"";
-      info.append(make("span","",name+" · "+segment),
-        make("span","",(queue.live_stale&&["running","queued","cancelling"].includes(video.status)?
-          "Ожидание данных":labels[video.status]||video.status)+stage+rallies+" · "+(Number.isFinite(pct)?pct.toFixed(1)+"%":"—")));
-      const progress=make("progress");progress.max=100;
-      progress.value=Number.isFinite(pct)?Math.max(0,Math.min(100,pct)):0;
-      progress.setAttribute("aria-label",name+" · прогресс");
-      row.append(info,progress);
-      if(video.error)row.append(make("span","analysis-error",String(video.error)));
-      target.append(row);
-    }
-  };
   const showGraphResult=(source,queue)=>{
-    renderProjectQueue(source?.live_stale&&queue?{...queue,live_stale:true}:queue);
     const target=$("analysis-flow-result");
     if(!target)return;
     clear(target);
