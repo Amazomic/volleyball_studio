@@ -4,17 +4,24 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v4";
+pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v5";
 const NET_HEIGHT_M: f64 = 2.43;
+const MIN_ARC_NET_SPAN_RATIO: f64 = 0.4;
 
 pub struct ServeFlightDetector {
     projection: [[f64; 4]; 3],
+    min_arc_length: f64,
 }
 
 impl ServeFlightDetector {
     pub fn new(court: &CourtTransform) -> Option<Self> {
         let projection = court.flight_projection(NET_HEIGHT_M)?;
-        Some(Self { projection })
+        let [a, b, _, _] = court.zones()?.net_surface?;
+        let min_arc_length = (a[0] - b[0]).hypot(a[1] - b[1]) * MIN_ARC_NET_SPAN_RATIO;
+        Some(Self {
+            projection,
+            min_arc_length,
+        })
     }
 
     pub fn first_ball_hold(
@@ -207,6 +214,8 @@ impl ServeFlightDetector {
         let mut count = 0;
         let mut hidden_high = 0;
         let mut hidden_top = false;
+        let mut arc_length = 0.0;
+        let mut previous: Option<[f64; 2]> = None;
         for (frame, point) in points.iter().enumerate() {
             let t = frame as f64 / 30.0;
             let position = [x + vx * t, y + vy * t, height(t), 1.0];
@@ -216,8 +225,13 @@ impl ServeFlightDetector {
             if projected[2] <= 0.0 {
                 return None;
             }
+            let image_point = [projected[0] / projected[2], projected[1] / projected[2]];
+            if let Some(last) = previous {
+                arc_length += (image_point[0] - last[0]).hypot(image_point[1] - last[1]);
+            }
+            previous = Some(image_point);
             if hidden(frame) {
-                let py = projected[1] / projected[2];
+                let py = image_point[1];
                 hidden_high += usize::from(py < 0.08);
                 hidden_top |= py < 0.025;
                 continue;
@@ -232,6 +246,7 @@ impl ServeFlightDetector {
             count += 1;
         }
         (count > 0
+            && arc_length >= self.min_arc_length
             && (error / f64::from(count)).sqrt() <= 0.018
             && gap.is_none_or(|(left, right)| hidden_top && hidden_high * 3 >= right - left))
         .then_some((
@@ -311,6 +326,18 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn short_spatial_arc_is_not_a_confirmed_opening() {
+        let detector = detector();
+        let mut motion = trajectory([1.5, 0.0, 2.6], [-3.2, 0.4, 4.9]);
+        motion.points[25..].fill(None);
+        assert!(!detector.supports_opening(&motion, (0, 39), 0));
+
+        let mut sustained = trajectory([-9.0, 0.0, 2.2], [15.0, 1.0, 5.5]);
+        sustained.points[25..].fill(None);
+        assert!(detector.supports_opening(&sustained, (0, 39), 0));
     }
 
     #[test]
