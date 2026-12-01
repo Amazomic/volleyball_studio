@@ -616,14 +616,14 @@ fn validate_rendered(path: &Path, expected_duration: f64) -> Result<(), String> 
     Ok(())
 }
 
-fn externalize_follow_filter(args: &mut [String], path: &Path) -> Result<(), String> {
+fn externalize_montage_filter(args: &mut [String], path: &Path) -> Result<(), String> {
     let index = args
         .iter()
         .position(|arg| arg == "-filter_complex")
         .filter(|index| index + 1 < args.len())
-        .ok_or("Missing follow camera filter graph")?;
+        .ok_or("Missing montage filter graph")?;
     fs::write(path, &args[index + 1])
-        .map_err(|error| format!("Cannot save follow camera filter graph: {error}"))?;
+        .map_err(|error| format!("Cannot save montage filter graph: {error}"))?;
     args[index] = "-/filter_complex".into();
     args[index + 1] = path.to_string_lossy().into_owned();
     Ok(())
@@ -779,9 +779,9 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             } else {
                 compose_args_for_layout(&paths, &formats, &joined, None, false, plan.layout)?
             };
-            if plan.layout == VideoLayout::VerticalFollow {
-                externalize_follow_filter(&mut gpu_args, &segments.join("follow-gpu.filtergraph"))?;
-                externalize_follow_filter(&mut cpu_args, &segments.join("follow-cpu.filtergraph"))?;
+            if plan.layout != VideoLayout::Original {
+                externalize_montage_filter(&mut gpu_args, &segments.join("montage-gpu.filtergraph"))?;
+                externalize_montage_filter(&mut cpu_args, &segments.join("montage-cpu.filtergraph"))?;
             }
             encode_with_fallback(
                 |gpu| {
@@ -888,10 +888,8 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             "output_fps":final_profile.2,
             "quality_policy":if plan.layout==VideoLayout::VerticalFollow {
                 "portrait_follow_sha_verified_ball_crop_lanczos_h264"
-            }else if plan.layout==VideoLayout::VerticalBlur {
+            }else if matches!(plan.layout, VideoLayout::Vertical | VideoLayout::VerticalBlur) {
                 "portrait_9x16_fit_blurred_source_background_lanczos_h264"
-            }else if plan.layout==VideoLayout::Vertical {
-                "portrait_9x16_fit_letterbox_lanczos_h264_crf15_nvenc_cq17"
             }else{
                 "native_resolution_no_downsampling_h264_crf15_nvenc_cq17"
             },
