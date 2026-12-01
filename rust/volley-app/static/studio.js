@@ -528,7 +528,8 @@
       if(row.ball===null)
         return row.ball_origin===null&&row.ball_interpolated===false;
       if(!Array.isArray(row.ball)||row.ball.length!==2||
-         row.ball.some(coordinate=>!Number.isFinite(coordinate)||coordinate<0||coordinate>1))
+         row.ball.some(coordinate=>!Number.isFinite(coordinate)||coordinate>1)||
+         row.ball[0]<0||(row.ball[1]<0&&row.ball_interpolated!==true))
         return false;
       return (row.ball_origin==="vballnet"&&row.ball_interpolated===false)||
         (row.ball_origin==="vballnet_interpolated"&&row.ball_interpolated===true);
@@ -607,7 +608,7 @@
       while(overlay.cache.size>16)overlay.cache.delete(overlay.cache.keys().next().value);
       if(isRaw&&overlay.stabilizerView){
         const stats=value.ball_stabilizer;
-        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23"].includes(stats?.version)||
+        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24"].includes(stats?.version)||
            value.frames.some(row=>!Object.hasOwn(row,"stabilized_ball")||
              typeof row.ball_interpolated!=="boolean"||typeof row.ball_rejected!=="boolean"))
           throw Error("Нет результата Ball Stabilizer");
