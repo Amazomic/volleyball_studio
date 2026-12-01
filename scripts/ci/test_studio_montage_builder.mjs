@@ -6,6 +6,7 @@ const text=path=>readFileSync(new URL("../../"+path,import.meta.url),"utf8");
 const html=text("rust/volley-app/static/studio.html");
 const source=text("rust/volley-app/static/studio_montage_builder.js");
 assert.ok(html.includes('src="/studio/montage-builder.js"'));
+assert.ok(html.includes('id="studio-montage-sdvg-report"'),"SDVG report checkbox is missing");
 assert.ok(text("rust/volley-app/src/studio_web.rs").includes('include_str!("../static/studio_montage_builder.js")'));
 class Element {
   constructor(tag="div") {
@@ -70,6 +71,7 @@ const fetch=async(url,options={})=>{
     assert.deepEqual(body.rally_run_ids,[run,otherRun]);
     assert.equal(body.game_date,"2026-12-21");
     assert.ok(["attack","block"].includes(body.action_kind));
+    assert.equal(body.include_report,body.action_kind==="block");
     assert.equal(body.clip_file,"clip_"+"9".repeat(32)+".mp4");
     if(body.operation==="start"){
       assert.equal(body.expected_source_fingerprint,"8".repeat(64));
@@ -81,7 +83,8 @@ const fetch=async(url,options={})=>{
     const attacks=body.action_kind==="attack";
     return reply({project_id:"1234abcdef01",source_fingerprint:(attacks?"9":"8").repeat(64),
       selected_rallies:4,attack_cards:attacks?6:0,contact_cards:attacks?6:4,action_kind:body.action_kind,
-      player_groups:3,selected_content_sec:31,requested_duration_sec:31});
+      player_groups:3,selected_content_sec:31,requested_duration_sec:31,
+      report:body.include_report?{slides:4,start_sec:15,end_sec:27}:null});
   }
   if(url==="/api/montage/native/player-highlights"||url==="/api/montage/native/game-report") {
     assert.deepEqual(body.rally_run_ids,[expectedRun]);
@@ -332,6 +335,7 @@ get("studio-run").value=run;
 await get("studio-project").fire("change");
 await choose("sdvg");
 assert.equal(montage("sdvg-action-field").classList.contains("hidden"),false);
+assert.equal(montage("sdvg-report").checked,false);
 assert.equal(montage("sdvg-clip-field").classList.contains("hidden"),false);
 assert.equal(montage("sdvg-date-field").classList.contains("hidden"),false);
 assert.equal(montage("duration-field").classList.contains("hidden"),true);
@@ -343,7 +347,10 @@ assert.equal(montage("preview-list").children.length,2,montage("preview-list").t
 assert.match(montage("preview-list").children[1].textContent,/Карточек: 6/);
 montage("sdvg-action").value="block";
 await montage("sdvg-action").fire("change");
+montage("sdvg-report").checked=true;
+await montage("sdvg-report").fire("change");
 await montage("start").fire("click");
+assert.match(montage("preview-list").children[2].textContent,/4 слайда|слайдов: 4/);
 assert.match(montage("preview-list").children[1].textContent,/Карточек: 4/);
 assert.equal(requests.filter(r=>r.url==="/api/montage/native/sdvg/clip").length,1);
 assert.deepEqual(requests.filter(r=>r.url==="/api/montage/native/sdvg").map(r=>[r.body.operation,r.body.audio_file,r.body.audio_volume,r.body.action_kind]),

@@ -1,4 +1,5 @@
 use crate::montage::encode_flags;
+use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -37,6 +38,52 @@ pub struct Edit {
     pub date: String,
     pub duration_sec: f64,
     pub cards: Vec<AttackCard>,
+    pub report: Option<Report>,
+}
+
+#[derive(Debug, Serialize)]
+pub enum ReportSlide {
+    Total {
+        title: &'static str,
+        value: String,
+    },
+    Player {
+        name: String,
+        touches: u64,
+        attacks: u64,
+        blocks: u64,
+        overhead_passes: u64,
+        digs: u64,
+        automatic_links: bool,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub start_frame: u64,
+    pub slides: Vec<ReportSlide>,
+}
+
+impl Report {
+    const SLIDE_FRAMES: u64 = 90;
+
+    pub fn new(duration_frames: u64, slides: Vec<ReportSlide>) -> Option<Self> {
+        let span = slides.len() as u64 * Self::SLIDE_FRAMES;
+        let latest_start = duration_frames.checked_sub(span + Self::SLIDE_FRAMES)?;
+        let start_frame = latest_start.min(duration_frames / 2);
+        (start_frame >= Self::SLIDE_FRAMES && !slides.is_empty()).then_some(Self {
+            start_frame,
+            slides,
+        })
+    }
+
+    pub fn end_frame(&self) -> u64 {
+        self.start_frame + self.slides.len() as u64 * Self::SLIDE_FRAMES
+    }
+
+    pub fn minimum_seconds(slides: usize) -> usize {
+        slides * 3 + 6
+    }
 }
 
 pub const PROFILE: (u32, u32, f64) = (1080, 1920, 30.0);
@@ -75,7 +122,10 @@ pub fn card_frames(edit: &Edit, index: usize) -> u64 {
 }
 
 fn subtitle_time(sec: f64) -> String {
-    let cs = (sec.max(0.0) * 100.0).round() as u64;
+    subtitle_clock((sec.max(0.0) * 100.0).round() as u64)
+}
+
+fn subtitle_clock(cs: u64) -> String {
     format!(
         "{}:{:02}:{:02}.{:02}",
         cs / 360000,
@@ -83,6 +133,75 @@ fn subtitle_time(sec: f64) -> String {
         cs / 100 % 60,
         cs % 100
     )
+}
+
+fn plain_subtitle(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| !matches!(ch, '\\' | '{' | '}') && !ch.is_control())
+        .take(32)
+        .collect()
+}
+
+fn report_subtitles(report: &Report) -> String {
+    let mut output = String::new();
+    for (index, slide) in report.slides.iter().enumerate() {
+        let start_frame = report.start_frame + index as u64 * Report::SLIDE_FRAMES;
+        let start = subtitle_clock(start_frame * 100 / 30);
+        let end = subtitle_clock((start_frame + Report::SLIDE_FRAMES) * 100 / 30);
+        let mut line = |x, y, size, colour, text: &str| {
+            use std::fmt::Write;
+            let _ = writeln!(
+                output,
+                "Dialogue: 0,{start},{end},OutroHead,,0,0,0,,{{\\pos({x},{y})\\fs{size}\\1c&H{colour}&\\fad(150,0)}}{text}"
+            );
+        };
+        let gold = "9BD7FF";
+        let white = "F3F4FA";
+        line(192, 1681, 24, gold, "ОТЧЁТ ОБ ИГРЕ");
+        match slide {
+            ReportSlide::Total { title, value } => {
+                line(192, 1774, 35, white, title);
+                line(192, 1898, 92, gold, value);
+            }
+            ReportSlide::Player {
+                name,
+                touches,
+                attacks,
+                blocks,
+                overhead_passes,
+                digs,
+                automatic_links,
+            } => {
+                let name = plain_subtitle(name);
+                let name_size = if name.chars().count() > 19 { 34 } else { 51 };
+                line(192, 1745, name_size, white, &name);
+                line(
+                    192,
+                    1815,
+                    37,
+                    gold,
+                    &format!("Касаний в розыгрышах: {touches}"),
+                );
+                line(192, 1878, 28, white, &format!("Атак: {attacks}"));
+                line(487, 1878, 28, white, &format!("Блоков: {blocks}"));
+                line(
+                    192,
+                    1932,
+                    28,
+                    white,
+                    &format!("Верхних передач: {overhead_passes}"),
+                );
+                line(487, 1932, 28, white, &format!("Нижних приёмов: {digs}"));
+                let source = if *automatic_links {
+                    "Типы по анализу · есть автопривязки"
+                } else {
+                    "Типы касаний по анализу"
+                };
+                line(192, 1982, 21, gold, source);
+            }
+        }
+    }
+    output
 }
 
 pub fn write_assets(dir: &Path, edit: &Edit) -> Result<(), String> {
@@ -130,7 +249,16 @@ pub fn write_assets(dir: &Path, edit: &Edit) -> Result<(), String> {
     ] {
         outro = outro.replace(placeholder, &subtitle_time(start + offset));
     }
-    fs::write(dir.join("sdvg.ass"), format!("{header}{intro}\n{outro}")).map_err(|e| e.to_string())
+    let report = edit
+        .report
+        .as_ref()
+        .map(report_subtitles)
+        .unwrap_or_default();
+    fs::write(
+        dir.join("sdvg.ass"),
+        format!("{header}{intro}\n{outro}\n{report}"),
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn args() -> Vec<String> {
@@ -249,6 +377,18 @@ pub fn finish_args(
     let fade_frame = (end * 30.0).round() as u64;
     let audio_index = if edit.song.is_some() { 7 } else { 1 };
     let subtitles = filter_path(&dir.join("sdvg.ass"));
+    let (clip_visibility, inset_output, report_layer) = if let Some(report) = &edit.report {
+        let start = report.start_frame;
+        let end = report.end_frame();
+        let image_index = if edit.song.is_some() { 8 } else { 7 };
+        (
+            format!(":enable='lt(n,{start})+gte(n,{end})'"),
+            "withclip",
+            format!("[{image_index}:v]scale=888:394,format=rgba[report];[withclip][report]overlay=x=96:y=1414:enable='gte(n,{start})*lt(n,{end})'[lower];"),
+        )
+    } else {
+        (String::new(), "lower", String::new())
+    };
     let filter = format!(
         "[0:v]fps=30,setsar=1,split=2[wide][play];\
          [wide]scale=136:242:force_original_aspect_ratio=increase,crop=136:242,gblur=sigma=14:steps=2,scale=1080:1920,setsar=1[blur];\
@@ -258,9 +398,9 @@ pub fn finish_args(
          [1:v]fps=30,scale=884:498:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=884:498:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[clip];\
          [clip][mask]alphamerge,scale=784:442,pad=888:578:52:68:color=black@0,rotate=angle='(-3.2+0.38*sin(2*PI*t/11)-2.5*pow(max(0,1-t/0.75),2))*PI/180':fillcolor=none:ow=iw:oh=ih,fade=t=in:st=0:d=0.58:alpha=1[inset];\
          [3:v]scale=888:578,format=rgba,fade=t=in:st=0:d=0.58:alpha=1[shadow];\
-         [base][shadow]overlay=x=96:y='1307+36*pow(max(0,1-t/0.72),2)'[shaded];\
-         [shaded][inset]overlay=x=96:y='1307+36*pow(max(0,1-t/0.72),2)'[lower];\
-         [6:v]format=yuva420p,setpts=N/(30*TB)+{card_start}/(30*TB)[cards];\
+         [base][shadow]overlay=x=96:y='1307+36*pow(max(0,1-t/0.72),2)'{clip_visibility}[shaded];\
+         [shaded][inset]overlay=x=96:y='1307+36*pow(max(0,1-t/0.72),2)'{clip_visibility}[{inset_output}];\
+         {report_layer}[6:v]format=yuva420p,setpts=N/(30*TB)+{card_start}/(30*TB)[cards];\
          [lower][cards]overlay=x=0:y=0:eof_action=pass:enable='between(t,{:.6},{end:.6})'[highlights];\
          [4:v]scale=888:394,format=rgba,fade=t=in:st=0:d=0.46:alpha=1,fade=t=out:st={intro_fade:.6}:d=0.62:alpha=1[welcome];\
          [highlights][welcome]overlay=x=96:y='138+25*pow(max(0,1-t/0.55),2)':enable='lt(t,{intro_end:.6})'[intro];\
@@ -303,6 +443,16 @@ pub fn finish_args(
     ]);
     if let Some(song) = &edit.song {
         args.extend(["-i".into(), path(song)]);
+    }
+    if edit.report.is_some() {
+        args.extend([
+            "-loop".into(),
+            "1".into(),
+            "-framerate".into(),
+            "30".into(),
+            "-i".into(),
+            path(&dir.join("dusk.png")),
+        ]);
     }
     args.extend([
         "-filter_complex".into(),
@@ -376,6 +526,25 @@ mod tests {
     }
 
     #[test]
+    fn report_uses_three_seconds_per_slide_and_keeps_clip_time_around_it() {
+        let slide = || ReportSlide::Total {
+            title: "Розыгрыши",
+            value: "30".into(),
+        };
+        let report = Report::new(900, vec![slide(), slide(), slide()]).unwrap();
+        assert_eq!(report.start_frame, 450);
+        assert_eq!(report.end_frame(), 720);
+        let report = Report::new(450, vec![slide(), slide(), slide()]).unwrap();
+        assert_eq!((report.start_frame, report.end_frame()), (90, 360));
+        assert!(Report::new(449, vec![slide(), slide(), slide()]).is_none());
+        let boundary = Report {
+            start_frame: 452,
+            slides: vec![slide()],
+        };
+        assert!(report_subtitles(&boundary).contains("0:00:15.06,0:00:18.06"));
+    }
+
+    #[test]
     fn composes_portrait_cards_and_fades_without_inference() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -402,18 +571,27 @@ mod tests {
                 "aac".into(),
                 path(&file),
             ]);
+            if color == "blue" {
+                let output = arguments.pop().unwrap();
+                arguments.extend([
+                    "-vf".into(),
+                    "drawbox=x=0:y=0:w=iw:h=ih:color=yellow:t=fill:enable='gte(t,6)'".into(),
+                    output,
+                ]);
+            }
             run(&arguments);
             file
         };
         let game = generate("red");
         let clip = generate("blue");
         let attack = generate("lime");
-        let edit = Edit {
+        let mut edit = Edit {
             clip,
             clip_offset_sec: 0.0,
             song: None,
             volume: 100.0,
             date: "21.12.26".into(),
+            report: None,
             duration_sec: 12.0,
             cards: vec![AttackCard {
                 source: attack,
@@ -442,9 +620,41 @@ mod tests {
         );
         let center = pixel(&output, 7.3, 540, 960);
         assert!(center[0] > 200 && center[1] < 20, "center {center:?}");
-        let lower = pixel(&output, 7.3, 540, 1580);
+        let lower = pixel(&output, 3.5, 540, 1580);
         assert!(lower[2] > 200 && lower[0] < 20, "lower {lower:?}");
         assert!(pixel(&output, 11.966, 540, 960).into_iter().all(|v| v < 3));
+        edit.report = Some(Report {
+            start_frame: 120,
+            slides: vec![ReportSlide::Total {
+                title: "Общее количество касаний",
+                value: "9".into(),
+            }],
+        });
+        write_assets(&dir, &edit).unwrap();
+        let report_output = dir.join("with-report.mp4");
+        run(&finish_args(
+            &edit,
+            &game,
+            &list,
+            &dir,
+            &report_output,
+            false,
+        ));
+        verify_mp4_quality(&report_output, PROFILE, 12.0, true).unwrap();
+        let during = pixel(&report_output, 5.3, 730, 1690);
+        assert!(
+            during[0] < 60 && during[1] < 80 && during[2] < 110,
+            "report panel {during:?}"
+        );
+        let after = pixel(&report_output, 7.3, 540, 1580);
+        assert!(
+            after[0] > 180 && after[1] > 180 && after[2] < 40,
+            "resumed clip {after:?}"
+        );
+        assert_eq!(after, pixel(&output, 7.3, 540, 1580));
+        assert!(pixel(&report_output, 11.966, 540, 960)
+            .into_iter()
+            .all(|v| v < 3));
         fs::remove_dir_all(dir).unwrap();
     }
 }

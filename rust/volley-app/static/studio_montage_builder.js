@@ -10,6 +10,7 @@
     statisticsField:$("studio-montage-statistics-field"),
     sdvgClip:$("studio-montage-sdvg-clip"),sdvgDate:$("studio-montage-sdvg-date"),
     sdvgAction:$("studio-montage-sdvg-action"),sdvgActionField:$("studio-montage-sdvg-action-field"),
+    sdvgReport:$("studio-montage-sdvg-report"),sdvgReportField:$("studio-montage-sdvg-report-field"),
     sdvgOffset:$("studio-montage-sdvg-offset"),sdvgOffsetField:$("studio-montage-sdvg-offset-field"),
     sdvgClipField:$("studio-montage-sdvg-clip-field"),sdvgDateField:$("studio-montage-sdvg-date-field"),
     layoutField:$("studio-montage-layout-field"),musicLabel:$("studio-montage-music-label"),
@@ -75,6 +76,7 @@
     context:ui.context.value,duration:lengthSec(),runs:selectedRuns(),layout:ui.layout.value,
     camera:ui.camera.value,zoom:ui.zoom.value,encoder:ui.encoder.value,
     include_statistics:mode()==="report"&&ui.statistics.checked,
+    include_report:mode()==="sdvg"&&ui.sdvgReport.checked,
     include_recognition_data:ui.recognition.checked,
     music:ui.music.files?.[0]?.name||"",volume:ui.volume.value,
     clip:ui.sdvgClip.files?.[0]?.name||"",date:ui.sdvgDate.value,offset:ui.sdvgOffset.value,sdvgAction:ui.sdvgAction.value
@@ -115,6 +117,7 @@
     ui.sdvgClipField.classList.toggle("hidden",!sdvg);
     ui.sdvgDateField.classList.toggle("hidden",!sdvg);
     ui.sdvgActionField.classList.toggle("hidden",!sdvg);
+    ui.sdvgReportField.classList.toggle("hidden",!sdvg);
     ui.sdvgOffsetField.classList.toggle("hidden",!sdvg||!ui.music.files?.[0]);
     ui.audioFitField.classList.toggle("hidden",sdvg);
     ui.volume.classList.toggle("hidden",sdvg&&!ui.music.files?.[0]);
@@ -641,6 +644,7 @@
       project_id:st.project,operation,rally_run_ids:selectedRuns(),
       expected_source_fingerprint:operation==="start"?st.fingerprint:null,
       clip_file:st.sdvgUpload?.id,game_date:ui.sdvgDate.value,action_kind:ui.sdvgAction.value||"attack",
+      include_report:ui.sdvgReport.checked,
       audio_file:st.sdvgAudio?.id||null,clip_offset_sec:ui.music.files?.[0]?Number(ui.sdvgOffset.value):0,
       audio_volume:ui.music.files?.[0]?Number(ui.volume.value):100,encoder:ui.encoder.value
     };
@@ -679,6 +683,12 @@
         (result.requested_duration_sec-result.selected_content_sec>0.1?
           " Музыка: "+Number(result.requested_duration_sec).toFixed(1)+" сек.": "");
       ui.previewList.append(row);
+      if(result.report){
+        const report=document.createElement("p");
+        report.textContent="Отчёт · слайдов: "+result.report.slides+" · "+
+          result.report.start_sec.toFixed(1)+"–"+result.report.end_sec.toFixed(1)+" сек.";
+        ui.previewList.append(report);
+      }
     }else if(person){
       const row=document.createElement("p");
       row.textContent="Подходящих событий: "+
@@ -907,7 +917,7 @@
   });
   ui.profile.addEventListener("change",()=>chooseProfile(ui.profile.value));
   for(const input of [ui.player,ui.action,ui.context,ui.duration,ui.layout,ui.encoder,
-    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction])input.addEventListener("change",()=>{invalidate();sync();});
+    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction,ui.sdvgReport])input.addEventListener("change",()=>{invalidate();sync();});
   ui.music.addEventListener("change",audioChanged);
   ui.audioFit.addEventListener("change",()=>{
     if(ui.audioFit.checked&&st.audioSeconds){

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,7 +22,7 @@ use volley_core::statistics::ACTION_TYPES;
 use volley_media::{
     montage::{SelectedClip, VideoLayout},
     preparation::source_provenance,
-    sdvg::{AttackCard, Edit},
+    sdvg::{AttackCard, Edit, Report, ReportSlide},
 };
 
 const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
@@ -38,6 +38,8 @@ pub struct Request {
     game_date: String,
     #[serde(default = "default_action_kind")]
     action_kind: String,
+    #[serde(default)]
+    include_report: bool,
     audio_file: Option<String>,
     audio_volume: f64,
     encoder: Option<String>,
@@ -74,6 +76,138 @@ fn matching_contact_kind<'a>(contact: &'a Value, selected: &str) -> Option<&'a s
 
 fn allowed_extension(extension: &str) -> bool {
     matches!(extension, "mp4" | "mov" | "m4v" | "mkv" | "webm")
+}
+
+#[derive(Default)]
+struct PlayerReport {
+    name: String,
+    touches: u64,
+    attacks: u64,
+    blocks: u64,
+    overhead_passes: u64,
+    digs: u64,
+    automatic_links: bool,
+}
+
+#[derive(Default)]
+struct ReportTotals {
+    long_rallies: u64,
+    rally_frames: u64,
+    touches: u64,
+    players: BTreeMap<String, PlayerReport>,
+}
+
+impl ReportTotals {
+    fn add_source(
+        &mut self,
+        material: &Value,
+        rallies: &[native_rally_evidence::QuickRallyCandidate],
+    ) {
+        for (id, name) in material["dependencies"]["roster"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = name.as_str() {
+                self.players
+                    .entry(id.clone())
+                    .or_insert_with(|| PlayerReport {
+                        name: name.to_owned(),
+                        ..Default::default()
+                    });
+            }
+        }
+        let mut intervals: Vec<_> = rallies
+            .iter()
+            .map(|(_, start, end, _, _)| (*start, *end))
+            .collect();
+        intervals.sort_unstable_by_key(|&(_, end)| end);
+        let mut counts = vec![0_u64; intervals.len()];
+        self.rally_frames += intervals
+            .iter()
+            .map(|&(start, end)| end - start + 1)
+            .sum::<u64>();
+        for touch in material["touch_annotations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(frame) = touch["frame_index"].as_u64() else {
+                continue;
+            };
+            if touch["touch_attributed"] != true {
+                continue;
+            }
+            let index = intervals.partition_point(|&(_, end)| end < frame);
+            if !intervals
+                .get(index)
+                .is_some_and(|&(start, _)| start <= frame)
+            {
+                continue;
+            }
+            counts[index] += 1;
+            self.touches += 1;
+            let Some(player) = touch["player_id"]
+                .as_str()
+                .and_then(|id| self.players.get_mut(id))
+            else {
+                continue;
+            };
+            player.touches += 1;
+            player.automatic_links |= touch["automatic_identity"] == true;
+            let kind = touch["reviewed_action"]["action_kind"]
+                .as_str()
+                .or(touch["kind"].as_str());
+            match kind {
+                Some("attack") => player.attacks += 1,
+                Some("block") => player.blocks += 1,
+                Some("overhead_pass") => player.overhead_passes += 1,
+                Some("dig") => player.digs += 1,
+                _ => {}
+            }
+        }
+        self.long_rallies += counts.into_iter().filter(|&count| count > 3).count() as u64;
+    }
+
+    fn slides(self) -> Vec<ReportSlide> {
+        let seconds = (self.rally_frames + 15) / 30;
+        let time = if seconds < 3600 {
+            format!("{}:{:02}", seconds / 60, seconds % 60)
+        } else {
+            format!(
+                "{}:{:02}:{:02}",
+                seconds / 3600,
+                seconds / 60 % 60,
+                seconds % 60
+            )
+        };
+        let mut slides = vec![
+            ReportSlide::Total {
+                title: "Розыгрыши с более чем 3 касаниями",
+                value: self.long_rallies.to_string(),
+            },
+            ReportSlide::Total {
+                title: "Общее время всех розыгрышей",
+                value: time,
+            },
+            ReportSlide::Total {
+                title: "Общее количество касаний",
+                value: self.touches.to_string(),
+            },
+        ];
+        let mut players: Vec<_> = self.players.into_values().collect();
+        players.sort_by(|first, second| first.name.cmp(&second.name));
+        slides.extend(players.into_iter().map(|player| ReportSlide::Player {
+            name: player.name,
+            touches: player.touches,
+            attacks: player.attacks,
+            blocks: player.blocks,
+            overhead_passes: player.overhead_passes,
+            digs: player.digs,
+            automatic_links: player.automatic_links,
+        }));
+        slides
+    }
 }
 
 fn upload_root(state: &AppState) -> PathBuf {
@@ -323,6 +457,7 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
     } else {
         Value::Null
     };
+    let mut report_totals = req.include_report.then(ReportTotals::default);
     let mut versions = Vec::new();
     let mut rallies = Vec::new();
     let mut players = Vec::new();
@@ -340,6 +475,9 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         let offset = run.analysis_range.map_or(0.0, |range| range.start_sec);
         let candidates = native_rally_evidence::verified_quick_rally_candidates(&run)
             .map_err(storage::bad_request)?;
+        if let Some(totals) = &mut report_totals {
+            totals.add_source(&material, &candidates);
+        }
         for (_, start, end, _, _) in &candidates {
             if end >= start && end - start + 1 >= 90 {
                 rallies.push(SelectedClip {
@@ -434,6 +572,18 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         ));
     }
     let seconds = (budget - remaining) as f64 / 30.0;
+    let report = report_totals
+        .map(|totals| {
+            let slides = totals.slides();
+            let count = slides.len();
+            Report::new(budget - remaining, slides).ok_or_else(|| {
+                storage::bad_request(format!(
+                    "Для отчёта из {count} слайдов нужен монтаж длительностью от {} сек.",
+                    Report::minimum_seconds(count),
+                ))
+            })
+        })
+        .transpose()?;
     let count = volley_media::sdvg::card_count(seconds).min(cards.len());
     let source_keys: Vec<_> = cards
         .iter()
@@ -463,6 +613,7 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         "versions":versions, "clip":sources[0].1, "music":music_stamp,
         "duration":seconds,"indices":chosen,"cards":card_indices,"offset":req.clip_offset_sec,
         "volume":req.audio_volume,"encoder":req.encoder,"action_kind":req.action_kind,
+        "report":report,
     })).map_err(|e| storage::internal(e.to_string()))?));
     if req.operation == "start" && req.expected_source_fingerprint.as_deref() != Some(&fingerprint)
     {
@@ -482,11 +633,15 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         "requested_duration_sec":target,"attack_cards":attacks.len(),"contact_cards":count,
         "action_kind":req.action_kind,"player_groups":distinct,
         "sources":versions,"game_date":date.to_string(),
+        "report":report.as_ref().map(|report|json!({
+            "slides":report.slides.len(),"start_sec":report.start_frame as f64/30.0,
+            "end_sec":report.end_frame() as f64/30.0,
+        })),
     });
     let receipt = json!({
         "schema":"volley-sdvg-montage/1","selection":preview,"clip_original":sources[0].1,
         "clip_offset_sec":req.clip_offset_sec,"soundtrack":if song.is_some() {"separate"} else {"clip"},
-        "contacts":contacts,"attacks":attacks,
+        "contacts":contacts,"attacks":attacks,"report":report,
     });
     let edit = Edit {
         clip,
@@ -496,6 +651,7 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         date: date.format("%d.%m.%y").to_string(),
         duration_sec: seconds,
         cards: card_indices.into_iter().map(|i| cards[i].clone()).collect(),
+        report,
     };
     Ok(Selection {
         clips,
@@ -603,6 +759,52 @@ mod tests {
         );
         let proposal = json!({"contact_verified":false,"kind":"block"});
         assert_eq!(matching_contact_kind(&proposal, "all"), None);
+    }
+
+    #[test]
+    fn report_counts_every_interval_and_only_contacts_inside_rallies() {
+        let intervals = vec![
+            ("one".into(), 30, 59, 9, 0.9),
+            ("two".into(), 75, 134, 9, 0.9),
+        ];
+        let report_material = json!({
+            "dependencies":{"roster":{"id1":"Ирек","id2":"Раиля"}},
+            "touch_annotations":[
+                {"frame_index":30,"touch_attributed":true,"player_id":"id1","kind":"attack","reviewed_action":{"action_kind":"block"}},
+                {"frame_index":35,"touch_attributed":true,"player_id":"id1","kind":"overhead_pass"},
+                {"frame_index":58,"touch_attributed":true,"player_id":"id1","kind":"dig","automatic_identity":true},
+                {"frame_index":75,"touch_attributed":true,"player_id":"id1","kind":"attack"},
+                {"frame_index":76,"touch_attributed":true,"kind":"dig"},
+                {"frame_index":77,"touch_attributed":true,"kind":"dig"},
+                {"frame_index":134,"touch_attributed":true,"kind":"unknown_touch"},
+                {"frame_index":135,"touch_attributed":true,"player_id":"id1","kind":"attack"},
+                {"frame_index":40,"touch_attributed":false,"player_id":"id1","kind":"block"}
+            ]
+        });
+        let mut totals = ReportTotals::default();
+        totals.add_source(&report_material, &intervals);
+        assert_eq!(
+            (totals.long_rallies, totals.rally_frames, totals.touches),
+            (1, 90, 7)
+        );
+        let player = &totals.players["id1"];
+        assert_eq!(
+            (
+                player.touches,
+                player.attacks,
+                player.blocks,
+                player.overhead_passes,
+                player.digs
+            ),
+            (4, 1, 1, 1, 1)
+        );
+        assert!(player.automatic_links);
+        let slides = totals.slides();
+        assert_eq!(slides.len(), 5);
+        assert!(matches!(&slides[1], ReportSlide::Total { value, .. } if value == "0:03"));
+        assert!(
+            matches!(&slides[4], ReportSlide::Player { name, touches: 0, .. } if name == "Раиля")
+        );
     }
 
     #[test]
