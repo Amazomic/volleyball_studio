@@ -918,6 +918,20 @@ body[data-ui-theme="light"] #studio-preview-view .rallies-panel-head span{color:
   padding:5px;background:rgba(7,13,25,.78);border:1px solid rgba(134,163,201,.4);
   border-radius:11px;backdrop-filter:blur(8px);
 }
+#studio-preview-view .video-overlay-collapse{
+  display:inline-grid;place-items:center;align-self:stretch;flex:0 0 25px;min-height:24px;
+  padding:0;border:1px solid #668ebc;border-radius:6px;color:#e8f3ff;background:rgba(17,28,42,.8);
+  cursor:pointer;
+}
+#studio-preview-view .video-overlay-collapse::before{
+  content:"";width:7px;height:7px;border-left:2px solid currentColor;border-bottom:2px solid currentColor;
+  transform:rotate(45deg);
+}
+#studio-preview-view .video-overlay-collapse[aria-expanded="false"]::before{transform:rotate(225deg)}
+#studio-preview-view .video-overlay-collapse:hover{border-color:#b8ddff}
+#studio-preview-view .video-overlay-collapse:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#studio-preview-view .video-overlay-filters:has(>.video-overlay-collapse[aria-expanded="false"])>.video-overlay-toggle,
+#studio-preview-view .video-overlay-actions:has(>.video-overlay-collapse[aria-expanded="false"])>label{display:none}
 #studio-preview-view .video-overlay-toggle{
   padding:6px 9px;border:1px solid #668ebc;border-radius:7px;
   color:#e8f3ff;background:rgba(43,94,148,.7);font-size:11px;font-weight:650;

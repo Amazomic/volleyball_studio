@@ -331,6 +331,7 @@
                 <div class="video-overlay-controls">
                 <div class="video-overlay-toggles" role="group" aria-label="Фильтры и режимы плеера">
                   <div class="video-overlay-filters" role="group" aria-label="Фильтры отображения">
+                  <button type="button" id="studio-overlay-filters-collapse" class="video-overlay-collapse" aria-expanded="true" aria-label="Свернуть или развернуть фильтры отображения" title="Свернуть или развернуть фильтры отображения"></button>
                   <button type="button" id="studio-overlay-rallies" class="video-overlay-toggle" aria-pressed="true" title="Показывать или скрывать блоки розыгрышей на шкале">▰ Розыгрыши</button>
                   <button type="button" id="studio-overlay-touches" class="video-overlay-toggle" aria-pressed="true" title="Касания только из выбранной CPU-постобработки">● Касания</button>
                   <button type="button" id="studio-overlay-trajectory" class="video-overlay-toggle" aria-pressed="true" title="Показывать или скрывать траекторию мяча">⌁ Траектория</button>
@@ -355,6 +356,7 @@
                   </span>
                 </div>
                 <fieldset id="studio-overlay-actions" class="video-overlay-actions hidden" aria-label="Типы касаний — оценка CPU">
+                  <button type="button" id="studio-overlay-actions-collapse" class="video-overlay-collapse" aria-expanded="true" aria-label="Свернуть или развернуть типы касаний" title="Свернуть или развернуть типы касаний"></button>
                   <label><input type="checkbox" data-overlay-action="unknown_touch" checked><span class="action-unknown-touch">●</span> Касание</label>
                   <label><input type="checkbox" data-overlay-action="attack" checked><span class="action-attack">●</span> Атака</label>
                   <label><input type="checkbox" data-overlay-action="block" checked><span class="action-block">●</span> Блок</label>

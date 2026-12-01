@@ -2758,6 +2758,12 @@
     ui.video.addEventListener(key,()=>{training.track=null;training.frame=null;
       if(training.active)trainingMessage("Пауза → щёлкните по игроку, коснувшемуся мяча.");});
   }
+  for(const id of ["studio-overlay-filters-collapse","studio-overlay-actions-collapse"]){
+    const button=$(id);
+    button.addEventListener("click",()=>{
+      button.setAttribute("aria-expanded",String(button.getAttribute("aria-expanded")!=="true"));
+    });
+  }
   if(overlay.mode){
     const selectMode=raw=>{
       if(overlay.raw===raw&&!overlay.stabilizerView&&!training.active)return;

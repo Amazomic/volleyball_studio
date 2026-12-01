@@ -5516,3 +5516,8 @@ Studio показывает кнопку перехода между debug и re
 
 - База: 1159331d5f63d117a87d576abef447cc5940aec6; задача: a43488bfb321908d89ba10dec9c43499c70634fe. Владелец: rust/volley-app/static/studio.js, refreshRallyCardTouchTicks. Удалена отрисовка surface_contact_candidates только на шкале карточки; касания игроков, подачи, CPU-данные, диагностика видео и начисление очков сохранены.
 - RED: test_studio_rally_card_progress.mjs получил 7 вместо 4 маркеров. GREEN: тот же тест, карточки, DOM, viewport, WASM, preview_serve_label и полный Windows scripts/check-all.ps1 PASS (1217 Rust, 30 ignored; 125 Node gates, fmt, clippy). Визуальный браузерный сценарий и отдельный повторный анализ матча NOT TESTED. Live HTTP/SHA проверяются после публикации.
+
+## 2026-12-01 — Сворачивание панелей предпросмотра
+
+- База: 1159331d5f63d117a87d576abef447cc5940aec6; интеграция поверх f7e638262290dcec2ae88cc244b70b90f973ad31. DOM-адаптеры rust/volley-app/static/studio.html, studio.css, studio.js: независимые кнопки-стрелки слева скрывают только содержимое групп слоёв и типов касаний; выбранные параметры не изменяются. Подписи RU/EN в rust/volley-web/src/studio_i18n.tsv.
+- RED: новый регрессионный тест выявил отсутствие кнопок. GREEN: полный Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 126 Node gates). Edge headless на изолированной разметке: 1440×900, 1920×1080, 800×900, 480×812, независимое сворачивание, возврат ширины и сохранение checkbox PASS. После rebase повторены проверки сворачивания, касаний, карточек, DOM, viewport и WASM — PASS. Проверка полного интерфейса с пользовательским видео и GPU/медиа вне scope. Live HTTP/SHA проверяются после публикации.
