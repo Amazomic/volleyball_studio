@@ -5443,3 +5443,9 @@ Studio показывает кнопку перехода между debug и re
 
 - База: 47c33f524cb3a5b4f1a14332bec11faf9686f79f. Владелец: rust/volley-app/src/runtime.rs, потребитель main.rs. Для извлечённого пакета вне Git разрешён явный корень рядом с исполняемым файлом и BUILD-INFO.json; проверки чистого опубликованного develop для Git-репозитория сохранены. Отдельный каталог данных версии, release notes в docs/releases/v0.1.0-beta.2.md.
 - RED: копия ранее опубликованной release-сборки из develop на Windows с отдельным корнем и VOLLEY_REPOSITORY_ROOT отклоняла запуск (PermissionDenied: repository Git metadata is missing). GREEN: новый unit-тест проверяет отсутствие манифеста, наличие, несоответствие каталога и Git-корень. Windows scripts/check-all.ps1 PASS: 1204 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy; git diff --check PASS. Финальные HTTP/SHA, распакованный ZIP и контрольная сумма проверяются до публикации беты; Linux, независимая оценка GPU/реальных матчей и MP4 NOT TESTED.
+
+## 2026-12-01 — исключение Touch за пределами кадра
+
+- База: 6d7d6ed5c6963371c8ade9009c05d80077691a2b. Владелец: rust/volley-core/src/touch_pipeline.rs. Аппроксимация двух участков могла создать отрицательную координату излома; проверка границ и конечности отбрасывает только недопустимый Touch, не меняет Ball Stabilizer или Ground Detector. Версия piecewise_ballistic_motion_v19 исключает повторное использование устаревшего Touch evidence.
+- Диагностика только чтение: frame 8215, y=-12.618 px, разрешение 3840x2160. RED: новый синтетический тест воспроизвёл прежнее принятие отрицательного Y. GREEN: тот же тест проверяет четыре границы, NaN, infinity, валидные точки и сами границы. Windows scripts/check-all.ps1 PASS: 1205 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy; git diff --check PASS.
+- Пользовательские данные не изменялись. Полный повторный анализ реального матча, независимая GPU-оценка и экспорт NOT TESTED. Live HTTP/SHA проверяется после публикации.

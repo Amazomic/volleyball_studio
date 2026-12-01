@@ -1,8 +1,10 @@
-# Действующий контракт Touch Detector (30.11.2026)
+# Действующий контракт Touch Detector (01.12.2026)
 
-Текущая версия в `rust/volley-core/src/touch_pipeline.rs` — `piecewise_ballistic_motion_v17`; метод BallTrajectory в `rust/volley-app/src/cpu_touches.rs` — `vballnet_touch_detector_v10`. Источник — каноническая траектория Ball Stabilizer v23 (см. [контракт](BALL_STABILIZER.md)), а не отдельная интерполяция или сырые координаты.
+Текущая версия в `rust/volley-core/src/touch_pipeline.rs` — `piecewise_ballistic_motion_v19`; метод BallTrajectory в `rust/volley-app/src/cpu_touches.rs` — `vballnet_touch_detector_v10`. Источник — каноническая траектория Ball Stabilizer v23 (см. [контракт](BALL_STABILIZER.md)), а не отдельная интерполяция или сырые координаты.
 
 Первичные кандидаты определяются по движению мяча до RF-DETR/RTMPose. Первичные интервалы розыгрышей ограничивают дальнейшую обработку. Touch Attribution использует те же стабилизированные координаты, кандидаты изломов, контекст пола/площадки, треки и позы для уточнения игрока и типа касания; неопределённые события не объявляются подтверждёнными. Публикация связывает окончательные касания с первичными розыгрышами. Источник, версия, SHA и настройки сохраняются; изменение версии требует пересчёта соответствующего CPU-артефакта, но не подмены GPU-свидетельств.
+
+Кандидат Touch не публикуется, если аппроксимированная координата излома вне изображения или не конечна. Границы кадра включены; каноническая траектория и проверка Ground Detector не изменяются.
 
 Владельцы: [touch_pipeline.rs](../rust/volley-core/src/touch_pipeline.rs), [cpu_touches.rs](../rust/volley-app/src/cpu_touches.rs), [studio_pipeline.rs](../rust/volley-app/src/studio_pipeline.rs). Ниже — датированные заметки о прежних версиях и проверках; их пороги, инструкции запуска и результаты не являются текущим контрактом.
 

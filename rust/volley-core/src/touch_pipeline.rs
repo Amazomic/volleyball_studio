@@ -24,7 +24,7 @@ pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 /// impact inside the bounded (at most ten-frame) missing-ball island.
 /// Occluded impacts retain observed flight anchors and a same-frame tracked player.
 pub const MAX_OBSERVED_TOUCH_OFFSET_FRAMES: u64 = 9;
-pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v18";
+pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v19";
 pub const INTERPOLATED_BALL_SOURCE: &str = "ball_stabilizer_interpolated";
 pub const STABILIZED_BALL_SOURCE: &str = "ball_stabilizer";
 
@@ -334,6 +334,11 @@ pub fn detect_ball_trajectory_touches(
             )
         }) {
             ground_contacts.push(contact);
+        }
+        if !(0.0..=f64::from(width)).contains(&impact.position[0])
+            || !(0.0..=f64::from(height)).contains(&impact.position[1])
+        {
+            continue;
         }
         let strength = (impact.motion.angle / 170.0).clamp(0.0, 1.0);
         let fit_confidence = 1.0 / (1.0 + impact.fit_error / 6.0);
@@ -770,6 +775,57 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].frame_index, 10);
         assert!(events[0].provisional_track_id.is_none());
+    }
+
+    #[test]
+    fn trajectory_touch_rejects_impacts_outside_image() {
+        let frames = (0..20)
+            .map(|frame_index| TouchFrame {
+                frame_index,
+                players: Vec::new(),
+                selected_ball: None,
+            })
+            .collect::<Vec<_>>();
+        let mut impact = crate::motion::TrajectoryBreak {
+            frame: 10,
+            position: [1777.13, -12.62],
+            motion: crate::motion::MotionEvidence {
+                angle: 132.67,
+                motion_frame: 10,
+                residual: 53.12,
+                ..Default::default()
+            },
+            fit_error: 1.0,
+            before_frames: vec![],
+            after_frames: vec![],
+            contact_observed: true,
+        };
+        for (position, expected) in [
+            ([1777.13, -12.62], 0),
+            ([-0.01, 100.0], 0),
+            ([3840.01, 100.0], 0),
+            ([100.0, 2160.01], 0),
+            ([f64::NAN, 100.0], 0),
+            ([100.0, f64::INFINITY], 0),
+            ([0.0, 0.0], 1),
+            ([3840.0, 2160.0], 1),
+            ([1777.13, 12.62], 1),
+        ] {
+            impact.position = position;
+            let events = detect_ball_trajectory_touches(
+                &frames,
+                3840,
+                2160,
+                0,
+                20,
+                TouchSettings::default(),
+                None,
+                Some(std::slice::from_ref(&impact)),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(events.len(), expected, "{position:?}");
+        }
     }
 
     #[test]
