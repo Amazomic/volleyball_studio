@@ -510,6 +510,13 @@
                 <div class="montage-builder-fields">
                   <div id="studio-montage-sdvg-clip-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-clip">Клип для нижней части</label><input id="studio-montage-sdvg-clip" type="file" accept=".mp4,.mov,.m4v,.mkv,.webm,video/*"></div>
                   <div id="studio-montage-sdvg-date-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-date">Дата игры</label><input id="studio-montage-sdvg-date" type="date"></div>
+                  <div id="studio-montage-sdvg-action-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-action">Тип касаний для верхних карточек</label>
+                    <select id="studio-montage-sdvg-action">
+                      <option value="attack" selected>Атаки</option><option value="block">Блоки</option>
+                      <option value="overhead_pass">Верхние передачи</option><option value="low_touch">Касания снизу</option>
+                      <option value="serve">Подачи</option><option value="dig">Приёмы</option>
+                      <option value="unknown_touch">Касания без типа</option><option value="all">Все подтверждённые касания</option>
+                    </select></div>
                   <div id="studio-montage-sdvg-offset-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-offset">Начало клипа, сек.</label><input id="studio-montage-sdvg-offset" type="number" min="0" step="0.001" value="0"></div>
                   <div id="studio-montage-statistics-field" class="montage-builder-statistics hidden"><label class="montage-builder-check"><input id="studio-montage-statistics" type="checkbox"> Включить статистику</label></div>
                   <div id="studio-montage-player-field"><label class="field-label" for="studio-montage-player">Игрок</label><select id="studio-montage-player"><option value="">Выберите игрока</option></select></div>

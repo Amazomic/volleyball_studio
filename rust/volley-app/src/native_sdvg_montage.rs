@@ -18,6 +18,7 @@ use std::{
     sync::Arc,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use volley_core::statistics::ACTION_TYPES;
 use volley_media::{
     montage::{SelectedClip, VideoLayout},
     preparation::source_provenance,
@@ -35,6 +36,8 @@ pub struct Request {
     expected_source_fingerprint: Option<String>,
     clip_file: String,
     game_date: String,
+    #[serde(default = "default_action_kind")]
+    action_kind: String,
     audio_file: Option<String>,
     audio_volume: f64,
     encoder: Option<String>,
@@ -52,6 +55,21 @@ struct Selection {
     clips: Vec<SelectedClip>,
     preview: Value,
     layers: Layers,
+}
+
+fn default_action_kind() -> String {
+    "attack".into()
+}
+
+fn matching_contact_kind<'a>(contact: &'a Value, selected: &str) -> Option<&'a str> {
+    let kind = contact["reviewed_action"]["action_kind"]
+        .as_str()
+        .or(contact["kind"].as_str())
+        .unwrap_or("unknown_touch");
+    (contact["contact_verified"] == true
+        && ACTION_TYPES.contains(&kind)
+        && (selected == "all" || selected == kind))
+        .then_some(kind)
 }
 
 fn allowed_extension(extension: &str) -> bool {
@@ -247,6 +265,11 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
     {
         return Err(storage::bad_request("Проверьте параметры монтажа СДВГ"));
     }
+    if req.action_kind != "all" && !ACTION_TYPES.contains(&req.action_kind.as_str()) {
+        return Err(storage::bad_request(
+            "Неподдерживаемый тип касания для карточек",
+        ));
+    }
     let clip = uploaded_clip(state, &req.clip_file)?;
     let song = montage::validate_audio_file(state, req.audio_file.as_deref())?;
     if song.is_none() && req.clip_offset_sec != 0.0 {
@@ -303,7 +326,8 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
     let mut versions = Vec::new();
     let mut rallies = Vec::new();
     let mut players = Vec::new();
-    let mut attacks = Vec::new();
+    let mut cards = Vec::new();
+    let mut kinds = Vec::new();
     let mut videos = HashSet::new();
     let mut ids = req.rally_run_ids.clone();
     ids.sort();
@@ -349,12 +373,9 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
             .into_iter()
             .flatten()
         {
-            let action = contact["reviewed_action"]["action_kind"]
-                .as_str()
-                .or(contact["kind"].as_str());
-            if action != Some("attack") || contact["contact_verified"] != true {
+            let Some(kind) = matching_contact_kind(contact, &req.action_kind) else {
                 continue;
-            }
+            };
             let (Some(player), Some(frame)) = (
                 contact["player_id"].as_str(),
                 contact["frame_index"].as_u64(),
@@ -374,7 +395,8 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
             }
             let ball = &contact["ball_position_px"];
             players.push(player.to_owned());
-            attacks.push(AttackCard {
+            kinds.push(kind.to_owned());
+            cards.push(AttackCard {
                 source: run.project_source.clone(),
                 start_sec: offset + start as f64 / 30.0,
                 duration_sec: seconds,
@@ -412,12 +434,12 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         ));
     }
     let seconds = (budget - remaining) as f64 / 30.0;
-    let count = volley_media::sdvg::card_count(seconds).min(attacks.len());
-    let source_keys: Vec<_> = attacks
+    let count = volley_media::sdvg::card_count(seconds).min(cards.len());
+    let source_keys: Vec<_> = cards
         .iter()
         .map(|card| card.source.to_str().unwrap_or_default())
         .collect();
-    let by_source = alternate_players(&source_keys, attacks.len());
+    let by_source = alternate_players(&source_keys, cards.len());
     let groups: Vec<_> = by_source
         .iter()
         .map(|&index| players[index].as_str())
@@ -428,7 +450,7 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         .collect();
     if card_indices.is_empty() {
         return Err(storage::bad_request(
-            "В выбранных анализах нет подтверждённых контактов, размеченных как атаки",
+            "В выбранных анализах нет подтверждённых касаний, подходящих под этот фильтр",
         ));
     }
     let distinct = card_indices
@@ -440,24 +462,31 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         "schema":"volley-sdvg-plan/1","project":req.project_id,"date":date.to_string(),
         "versions":versions, "clip":sources[0].1, "music":music_stamp,
         "duration":seconds,"indices":chosen,"cards":card_indices,"offset":req.clip_offset_sec,
-        "volume":req.audio_volume,"encoder":req.encoder,
+        "volume":req.audio_volume,"encoder":req.encoder,"action_kind":req.action_kind,
     })).map_err(|e| storage::internal(e.to_string()))?));
     if req.operation == "start" && req.expected_source_fingerprint.as_deref() != Some(&fingerprint)
     {
         return Err(storage::conflict("Подборка изменилась. Проверьте её снова"));
     }
+    let contacts: Vec<_> = card_indices.iter().map(|&i|json!({
+        "video":cards[i].source,"start_sec":cards[i].start_sec,"duration_sec":cards[i].duration_sec,
+        "action_kind":kinds[i],
+    })).collect();
+    let attacks: Vec<_> = contacts
+        .iter()
+        .filter(|contact| contact["action_kind"] == "attack")
+        .collect();
     let preview = json!({
         "project_id":req.project_id,"source_fingerprint":fingerprint,
         "selected_rallies":clips.len(),"selected_content_sec":seconds,
-        "requested_duration_sec":target,"attack_cards":count,"player_groups":distinct,
+        "requested_duration_sec":target,"attack_cards":attacks.len(),"contact_cards":count,
+        "action_kind":req.action_kind,"player_groups":distinct,
         "sources":versions,"game_date":date.to_string(),
     });
     let receipt = json!({
         "schema":"volley-sdvg-montage/1","selection":preview,"clip_original":sources[0].1,
         "clip_offset_sec":req.clip_offset_sec,"soundtrack":if song.is_some() {"separate"} else {"clip"},
-        "attacks":card_indices.iter().map(|&i|json!({
-            "video":attacks[i].source,"start_sec":attacks[i].start_sec,"duration_sec":attacks[i].duration_sec
-        })).collect::<Vec<_>>(),
+        "contacts":contacts,"attacks":attacks,
     });
     let edit = Edit {
         clip,
@@ -466,10 +495,7 @@ fn plan(state: &AppState, req: &Request) -> Result<Selection, ApiError> {
         volume: req.audio_volume,
         date: date.format("%d.%m.%y").to_string(),
         duration_sec: seconds,
-        cards: card_indices
-            .into_iter()
-            .map(|i| attacks[i].clone())
-            .collect(),
+        cards: card_indices.into_iter().map(|i| cards[i].clone()).collect(),
     };
     Ok(Selection {
         clips,
@@ -557,6 +583,26 @@ mod tests {
         let options = [720, 600, 435, 390];
         assert_eq!(select_rallies(&options, 1120), vec![0, 3]);
         assert_eq!(select_rallies(&[720, 600, 420], 685), vec![0]);
+    }
+
+    #[test]
+    fn card_filter_uses_reviewed_label_and_requires_verified_contact() {
+        let reviewed = json!({"contact_verified":true,"kind":"attack","reviewed_action":{"action_kind":"block"}});
+        assert_eq!(matching_contact_kind(&reviewed, "attack"), None);
+        assert_eq!(matching_contact_kind(&reviewed, "block"), Some("block"));
+        assert_eq!(matching_contact_kind(&reviewed, "all"), Some("block"));
+        let pass = json!({"contact_verified":true,"kind":"overhead_pass"});
+        assert_eq!(
+            matching_contact_kind(&pass, "overhead_pass"),
+            Some("overhead_pass")
+        );
+        let unknown = json!({"contact_verified":true});
+        assert_eq!(
+            matching_contact_kind(&unknown, "unknown_touch"),
+            Some("unknown_touch")
+        );
+        let proposal = json!({"contact_verified":false,"kind":"block"});
+        assert_eq!(matching_contact_kind(&proposal, "all"), None);
     }
 
     #[test]

@@ -770,5 +770,8 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Дата игры	Game date
 Начало клипа, сек.	Clip start, seconds
 Отдельная музыка (по умолчанию звук клипа)	Separate soundtrack (defaults to clip audio)
-Вертикальный ролик с атаками сверху, длинными розыгрышами в центре и клипом снизу.	Vertical reel with attack cards at the top, long rallies in the middle and a clip below.
+Вертикальный ролик с карточками касаний сверху, длинными розыгрышами в центре и клипом снизу.	Vertical reel with contact cards at the top, long rallies in the middle and a clip below.
 Длительность задаёт музыка. Используются сохранённые версии анализа всех видео проекта.	The soundtrack sets the duration. Saved analysis from all project videos is used.
+Тип касаний для верхних карточек	Contact type for top cards
+Касания без типа	Unclassified contacts
+Касания снизу	Low contacts

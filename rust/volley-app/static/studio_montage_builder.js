@@ -9,6 +9,7 @@
     run:$("studio-run"),statistics:$("studio-montage-statistics"),
     statisticsField:$("studio-montage-statistics-field"),
     sdvgClip:$("studio-montage-sdvg-clip"),sdvgDate:$("studio-montage-sdvg-date"),
+    sdvgAction:$("studio-montage-sdvg-action"),sdvgActionField:$("studio-montage-sdvg-action-field"),
     sdvgOffset:$("studio-montage-sdvg-offset"),sdvgOffsetField:$("studio-montage-sdvg-offset-field"),
     sdvgClipField:$("studio-montage-sdvg-clip-field"),sdvgDateField:$("studio-montage-sdvg-date-field"),
     layoutField:$("studio-montage-layout-field"),musicLabel:$("studio-montage-music-label"),
@@ -76,7 +77,7 @@
     include_statistics:mode()==="report"&&ui.statistics.checked,
     include_recognition_data:ui.recognition.checked,
     music:ui.music.files?.[0]?.name||"",volume:ui.volume.value,
-    clip:ui.sdvgClip.files?.[0]?.name||"",date:ui.sdvgDate.value,offset:ui.sdvgOffset.value
+    clip:ui.sdvgClip.files?.[0]?.name||"",date:ui.sdvgDate.value,offset:ui.sdvgOffset.value,sdvgAction:ui.sdvgAction.value
   });
   const profiles={
     favorites:{mode:"favorites",label:"Избранные розыгрыши",
@@ -92,7 +93,7 @@
       hint:"Выберите произвольные фрагменты исходных видео.",
       duration:30,layout:"original",action:"all",context:"1"},
     sdvg:{mode:"sdvg",label:"СДВГ",
-      hint:"Вертикальный ролик с атаками сверху, длинными розыгрышами в центре и клипом снизу.",
+      hint:"Вертикальный ролик с карточками касаний сверху, длинными розыгрышами в центре и клипом снизу.",
       duration:30,layout:"vertical",action:"attack",context:"1"},
     report:{mode:"report",label:"Лучшие и длинные розыгрыши",
       hint:"Автоматическая подборка из подтверждённых розыгрышей.",
@@ -113,6 +114,7 @@
     ui.layoutField.classList.toggle("hidden",sdvg);
     ui.sdvgClipField.classList.toggle("hidden",!sdvg);
     ui.sdvgDateField.classList.toggle("hidden",!sdvg);
+    ui.sdvgActionField.classList.toggle("hidden",!sdvg);
     ui.sdvgOffsetField.classList.toggle("hidden",!sdvg||!ui.music.files?.[0]);
     ui.audioFitField.classList.toggle("hidden",sdvg);
     ui.volume.classList.toggle("hidden",sdvg&&!ui.music.files?.[0]);
@@ -638,7 +640,7 @@
     if(mode()==="sdvg")return {
       project_id:st.project,operation,rally_run_ids:selectedRuns(),
       expected_source_fingerprint:operation==="start"?st.fingerprint:null,
-      clip_file:st.sdvgUpload?.id,game_date:ui.sdvgDate.value,
+      clip_file:st.sdvgUpload?.id,game_date:ui.sdvgDate.value,action_kind:ui.sdvgAction.value||"attack",
       audio_file:st.sdvgAudio?.id||null,clip_offset_sec:ui.music.files?.[0]?Number(ui.sdvgOffset.value):0,
       audio_volume:ui.music.files?.[0]?Number(ui.volume.value):100,encoder:ui.encoder.value
     };
@@ -672,7 +674,7 @@
     ui.previewList.append(head);
     if(mode()==="sdvg"){
       const row=document.createElement("p");
-      row.textContent=result.attack_cards+" карточек атак · "+result.player_groups+" групп игроков · "+
+      row.textContent="Карточек: "+result.contact_cards+" · игроков: "+result.player_groups+" · "+
         Number(result.selected_content_sec).toFixed(1)+" сек."+
         (result.requested_duration_sec-result.selected_content_sec>0.1?
           " Музыка: "+Number(result.requested_duration_sec).toFixed(1)+" сек.": "");
@@ -905,7 +907,7 @@
   });
   ui.profile.addEventListener("change",()=>chooseProfile(ui.profile.value));
   for(const input of [ui.player,ui.action,ui.context,ui.duration,ui.layout,ui.encoder,
-    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset])input.addEventListener("change",()=>{invalidate();sync();});
+    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction])input.addEventListener("change",()=>{invalidate();sync();});
   ui.music.addEventListener("change",audioChanged);
   ui.audioFit.addEventListener("change",()=>{
     if(ui.audioFit.checked&&st.audioSeconds){

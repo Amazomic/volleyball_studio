@@ -833,7 +833,7 @@ async fn render(
                 run_ffmpeg(
                     volley_media::sdvg::card_args(edit, index, &segments, &target),
                     volley_media::sdvg::card_frames(edit, index) as f64 / 30.0,
-                    &status, join_index + 1 + index, &format!("Карточка атаки {}", index + 1),
+                    &status, join_index + 1 + index, &format!("Карточка касания {}", index + 1),
                     &mut cancel,
                 ).await?;
                 cards.push(target);
