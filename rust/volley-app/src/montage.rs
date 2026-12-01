@@ -168,8 +168,11 @@ struct Planned {
     recognition_sources: Vec<crate::montage_recognition::ClipSource>,
 }
 
-fn validate_audio(state: &AppState, request: &MontageRequest) -> Result<Option<PathBuf>, ApiError> {
-    let Some(filename) = request.audio_file.as_deref() else {
+pub(crate) fn validate_audio_file(
+    state: &AppState,
+    filename: Option<&str>,
+) -> Result<Option<PathBuf>, ApiError> {
+    let Some(filename) = filename else {
         return Ok(None);
     };
     // Music must first be added by a trusted upload/import implementation to
@@ -358,7 +361,7 @@ fn prepare_request(state: &AppState, mut request: MontageRequest) -> Result<Plan
             "Слишком короткий монтаж (менее одной секунды)",
         ));
     }
-    let audio = validate_audio(state, &request)?;
+    let audio = validate_audio_file(state, request.audio_file.as_deref())?;
     let job_id = format!("montage_{}", Uuid::new_v4().simple());
     let output_dir = state
         .data_root
@@ -629,7 +632,12 @@ fn externalize_montage_filter(args: &mut [String], path: &Path) -> Result<(), St
     Ok(())
 }
 
-async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch::Receiver<bool>) {
+async fn render(
+    plan: Planned,
+    status: Arc<Mutex<JobStatus>>,
+    mut cancel: watch::Receiver<bool>,
+    sdvg: Option<crate::native_sdvg_montage::Layers>,
+) {
     let receipt_path = plan.output_dir.join("selection.json");
     let output = plan.output_dir.join("montage.mp4");
     let segments = plan.output_dir.join("_render_temp");
@@ -672,7 +680,7 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             paths.push(target);
         }
 
-        let final_profile = output_profile_for_layout(&formats, plan.layout)?;
+        let mut final_profile = output_profile_for_layout(&formats, plan.layout)?;
         if let Some(outro) = &plan.report_outro {
             let text = outro["lines"].as_array()
                 .ok_or("Missing validated report statistics lines")?
@@ -809,7 +817,43 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
         .await
         .map_err(|e| format!("Montage join verify task: {e}"))??;
         let mut has_audio = plan.audio.is_some();
-        let final_path = if let Some(audio) = &plan.audio {
+        let final_path = if let Some(layers) = &sdvg {
+            let edit = &layers.edit;
+            let source_checks = layers.sources.clone();
+            tokio::task::spawn_blocking(move || {
+                for (path, proof) in source_checks {
+                    volley_media::preparation::verify_source_provenance(&path, &proof)?;
+                }
+                Ok::<_, String>(())
+            }).await.map_err(|e| e.to_string())??;
+            volley_media::sdvg::write_assets(&segments, edit)?;
+            let mut cards = Vec::new();
+            for index in 0..edit.cards.len() {
+                let target = segments.join(format!("attack_{index:03}.mkv"));
+                run_ffmpeg(
+                    volley_media::sdvg::card_args(edit, index, &segments, &target),
+                    volley_media::sdvg::card_frames(edit, index) as f64 / 30.0,
+                    &status, join_index + 1 + index, &format!("Карточка атаки {}", index + 1),
+                    &mut cancel,
+                ).await?;
+                cards.push(target);
+            }
+            let playlist = segments.join("attacks.ffconcat");
+            fs::write(&playlist, concat_playlist(&cards)?).map_err(|e| e.to_string())?;
+            let finished = segments.join("sdvg.mp4");
+            let mut gpu = volley_media::sdvg::finish_args(edit, &joined, &playlist, &segments, &finished, true);
+            let mut cpu = volley_media::sdvg::finish_args(edit, &joined, &playlist, &segments, &finished, false);
+            externalize_montage_filter(&mut gpu, &segments.join("sdvg-gpu.filtergraph"))?;
+            externalize_montage_filter(&mut cpu, &segments.join("sdvg-cpu.filtergraph"))?;
+            encode_with_fallback(
+                |hardware| if hardware {gpu.clone()} else {cpu.clone()},
+                edit.duration_sec, &plan.encoder, &status, join_index + 1 + cards.len(),
+                "Сборка СДВГ", &mut cancel,
+            ).await?;
+            final_profile = volley_media::sdvg::PROFILE;
+            has_audio = true;
+            finished
+        } else if let Some(audio) = &plan.audio {
             let with_music = segments.join("with_music.mp4");
             let args = soundtrack_args(
                 &joined,
@@ -875,18 +919,19 @@ async fn render(plan: Planned, status: Arc<Mutex<JobStatus>>, mut cancel: watch:
             "id":plan.job_id,
             "project_id":plan.project_id,
             "render_source":"original_recording",
-            "audio_source":if plan.audio.is_some() { "music" } else if has_audio { "original_recording" } else { "none" },
+            "audio_source":if sdvg.is_some() { "sdvg_soundtrack" } else if plan.audio.is_some() { "music" } else if has_audio { "original_recording" } else { "none" },
             "montage_materials":plan.materials,
             "preferred_rally_run_id":plan.preferred_rally_run_id,
             "original_sources":plan.original_sources.iter().map(|(path,proof)| json!({"source":path,"proof":proof})).collect::<Vec<_>>(),
-            "original_resolution_verified":plan.layout==VideoLayout::Original,
+            "original_resolution_verified":sdvg.is_none() && plan.layout==VideoLayout::Original,
             "source_clips_native_resolution_verified":true,
-            "layout":plan.layout,
+            "layout":if sdvg.is_some() { VideoLayout::Vertical } else { plan.layout },
+            "sdvg":sdvg.as_ref().map(|layers| &layers.receipt),
             "entire_frame_visible_without_cropping":plan.layout!=VideoLayout::VerticalFollow,
             "mp4_quality":quality,
             "output_dimensions":{"width":final_profile.0,"height":final_profile.1},
             "output_fps":final_profile.2,
-            "quality_policy":if plan.layout==VideoLayout::VerticalFollow {
+            "quality_policy":if sdvg.is_some() { "portrait_sdvg_layers_h264" } else if plan.layout==VideoLayout::VerticalFollow {
                 "portrait_follow_sha_verified_ball_crop_lanczos_h264"
             }else if matches!(plan.layout, VideoLayout::Vertical | VideoLayout::VerticalBlur) {
                 "portrait_9x16_fit_blurred_source_background_lanczos_h264"
@@ -959,6 +1004,15 @@ pub async fn start_native_montage(
     headers: HeaderMap,
     Json(request): Json<MontageRequest>,
 ) -> ApiResult<Value> {
+    start_montage(state, headers, request, None).await
+}
+
+pub(crate) async fn start_montage(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    request: MontageRequest,
+    sdvg: Option<crate::native_sdvg_montage::Layers>,
+) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
     let _guard = project_guard::write_guard(&state, &request.project_id)?;
     // Check active jobs first; do not block status/cancel while FFprobe
@@ -989,7 +1043,10 @@ pub async fn start_native_montage(
     let total = selected.clips.len()
         + 1
         + usize::from(selected.audio.is_some())
-        + usize::from(!selected.recognition_sources.is_empty());
+        + usize::from(!selected.recognition_sources.is_empty())
+        + sdvg
+            .as_ref()
+            .map_or(0, |layers| layers.edit.cards.len() + 1);
     let job_id = selected.job_id.clone();
     let status = Arc::new(Mutex::new(JobStatus {
         id: job_id.clone(),
@@ -1010,7 +1067,7 @@ pub async fn start_native_montage(
     });
     tokio::spawn(async move {
         status.lock().await.state = "running";
-        render(selected, status, rx).await;
+        render(selected, status, rx, sdvg).await;
     });
     Ok(Json(json!({"job_id":job_id, "status":"queued"})))
 }
@@ -1652,7 +1709,7 @@ mod highlight_cancellation_tests {
         let plan = plan_for(clips, output.clone(), None);
         let status = fixture_status();
         let (_tx, rx) = watch::channel(false);
-        render(plan, status.clone(), rx).await;
+        render(plan, status.clone(), rx, None).await;
         let snapshot = status.lock().await;
         assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
         verify_mp4_quality(&output.join("montage.mp4"), (320, 180, 30.0), 1.0, true).unwrap();
@@ -1693,7 +1750,7 @@ mod highlight_cancellation_tests {
             );
             let status = fixture_status();
             let (_tx, rx) = watch::channel(false);
-            render(plan, status.clone(), rx).await;
+            render(plan, status.clone(), rx, None).await;
             let snapshot = status.lock().await;
             assert_eq!(snapshot.state, "complete", "{name}: {}", snapshot.error);
             verify_mp4_quality(
@@ -1733,7 +1790,7 @@ mod highlight_cancellation_tests {
             );
             let status = fixture_status();
             let (_tx, rx) = watch::channel(false);
-            render(plan, status.clone(), rx).await;
+            render(plan, status.clone(), rx, None).await;
             let snapshot = status.lock().await;
             assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
             let decoded = std::process::Command::new("ffmpeg")
@@ -1893,7 +1950,7 @@ mod highlight_cancellation_tests {
         let output = plan.output_dir.clone();
         let status = fixture_status();
         let (_tx, rx) = watch::channel(false);
-        render(plan, status.clone(), rx).await;
+        render(plan, status.clone(), rx, None).await;
         let snapshot = status.lock().await;
         assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
         verify_mp4_quality(&output.join("montage.mp4"), (102, 180, 30.0), 1.5, true).unwrap();
@@ -1944,7 +2001,7 @@ mod highlight_cancellation_tests {
         let long_output = long_plan.output_dir.clone();
         let long_status = fixture_status();
         let (_tx, rx) = watch::channel(false);
-        render(long_plan, long_status.clone(), rx).await;
+        render(long_plan, long_status.clone(), rx, None).await;
         let snapshot = long_status.lock().await;
         assert_eq!(snapshot.state, "complete", "{}", snapshot.error);
         verify_mp4_quality(
@@ -1997,7 +2054,7 @@ mod highlight_cancellation_tests {
         let status = fixture_status();
         let (tx, rx) = watch::channel(false);
         tx.send(true).unwrap();
-        render(plan, status.clone(), rx).await;
+        render(plan, status.clone(), rx, None).await;
         let snapshot = status.lock().await;
         assert_eq!(snapshot.state, "cancelled");
         assert!(snapshot.output.is_none());

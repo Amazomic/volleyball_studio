@@ -1,0 +1,21 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1216
+PlayResY: 2160
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Date,Arial,27,&H00232120,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,0,0,5,0,0,0,1
+Style: Head,Georgia,79,&H00F3F4FA,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,-1,0,1,0,0,4,0,0,0,1
+Style: Place,Georgia,72,&H009BD7FF,&H00FFFFFF,&H00000000,&H00000000,0,-1,0,0,100,100,-1,0,1,0,0,4,0,0,0,1
+Style: Accent,Arial,24,&H009BD7FF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,T04.07,T07.04,Head,,0,0,0,,{\fs82\move(177,339,194,327,0,350)\fad(320,0)}До встречи
+Dialogue: 0,T04.19,T07.04,Place,,0,0,0,,{\fs92\move(180,447,194,429,0,360)\fad(350,0)}на песке
+Dialogue: 0,T04.13,T07.04,Accent,,0,0,0,,{\pos(196,501)\fscx1\t(0,480,0.65,\fscx100)\fad(230,0)\p1}m 0 0 l 144 0 144 3 0 3
+Dialogue: 0,T04.08,T07.04,Accent,,0,0,0,,{\move(821,463,969,282,0,1050)\fad(330,0)\p1}m 0 12 b 0 5 5 0 12 0 b 19 0 24 5 24 12 b 24 19 19 24 12 24 b 5 24 0 19 0 12

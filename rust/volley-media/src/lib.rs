@@ -6,6 +6,7 @@ pub mod nvdec;
 pub mod preparation;
 pub mod preview;
 pub mod raw_decoder;
+pub mod sdvg;
 
 use serde::Serialize;
 use serde_json::Value;

@@ -575,6 +575,8 @@ pub(crate) async fn rewrite_status(
             "POST /api/montage/native/cancel (isolated root)",
             "GET /api/montage/native/library",
             "GET /api/montage/native/media (Range bytes)",
+            "POST /api/montage/native/sdvg (saved rally and attack montage preview/start)",
+            "POST /api/montage/native/sdvg/clip (multipart lower video)",
             "POST /api/montage/native/audio (multipart, isolated root)",
         ],
         pid: std::process::id(),

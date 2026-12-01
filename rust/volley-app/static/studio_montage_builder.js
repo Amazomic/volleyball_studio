@@ -8,12 +8,18 @@
     player:$("studio-montage-player"),action:$("studio-montage-action"),
     run:$("studio-run"),statistics:$("studio-montage-statistics"),
     statisticsField:$("studio-montage-statistics-field"),
+    sdvgClip:$("studio-montage-sdvg-clip"),sdvgDate:$("studio-montage-sdvg-date"),
+    sdvgOffset:$("studio-montage-sdvg-offset"),sdvgOffsetField:$("studio-montage-sdvg-offset-field"),
+    sdvgClipField:$("studio-montage-sdvg-clip-field"),sdvgDateField:$("studio-montage-sdvg-date-field"),
+    layoutField:$("studio-montage-layout-field"),musicLabel:$("studio-montage-music-label"),
+    audioFitField:$("studio-montage-audio-fit-field"),recognitionField:$("studio-montage-recognition-field"),
+    recognitionNote:$("studio-montage-recognition-note"),
     context:$("studio-montage-context"),duration:$("studio-montage-duration"),
     playerField:$("studio-montage-player-field"),actionField:$("studio-montage-action-field"),
     contextField:$("studio-montage-context-field"),sources:$("studio-montage-sources"),
     sourceList:$("studio-montage-source-list"),favorites:$("studio-montage-favorites"),
     layout:$("studio-layout"),encoder:$("studio-encoder"),music:$("studio-music"),
-    volume:$("studio-volume"),audioFit:$("studio-montage-audio-fit"),
+    volume:$("studio-volume"),volumeLabel:$("studio-montage-volume-label"),audioFit:$("studio-montage-audio-fit"),
     recognition:$("studio-montage-recognition"),archiveDownload:$("studio-download-archive"),
     audioLength:$("studio-montage-audio-length"),camera:$("studio-montage-camera"),
     cameraField:$("studio-montage-camera-field"),zoom:$("studio-montage-zoom"),
@@ -39,14 +45,16 @@
   };
   if(!ui.profile)return;
   const st={project:"",token:0,busy:false,runs:new Map(),available:new Map(),fingerprint:"",key:"",
-    jobId:"",timer:null,audioSeconds:null,audioURL:"",
+    jobId:"",timer:null,audioSeconds:null,audioURL:"",sdvgUpload:null,sdvgAudio:null,
     sourceKey:"",favoriteItems:[],order:[],previewIndex:-1,playEpoch:0,
     mediaVideo:"",advancing:false,finished:false,creativeClips:[],creativeVideos:[],creativeProject:"",creativeRows:[],creativeLoadEpoch:0,creativeDrag:null,
     creativePlayEpoch:0,creativePlayback:null,creativeMedia:"",creativeMediaPending:null};
   const option=(label,value)=>{const node=document.createElement("option");
     node.textContent=String(label);node.value=String(value);return node;};
   const validRun=value=>typeof value==="string"&&/^[a-f0-9]{32}$/.test(value);
-  const selectedRuns=()=>[...st.runs.values()].filter(validRun).sort();
+  const selectedRuns=()=>mode()==="sdvg"?
+    [...st.available].map(([video,ids])=>st.runs.get(video)||ids.values().next().value).filter(validRun).sort():
+    [...st.runs.values()].filter(validRun).sort();
   const lengthSec=()=>Math.max(8,Math.min(600,Math.round(Number(ui.duration.value)||30)));
   const show=(message,error=false)=>{ui.previewList.textContent=String(message||"");
     ui.previewList.classList.toggle("track-error",error);};
@@ -67,7 +75,8 @@
     camera:ui.camera.value,zoom:ui.zoom.value,encoder:ui.encoder.value,
     include_statistics:mode()==="report"&&ui.statistics.checked,
     include_recognition_data:ui.recognition.checked,
-    music:ui.music.files?.[0]?.name||"",volume:ui.volume.value
+    music:ui.music.files?.[0]?.name||"",volume:ui.volume.value,
+    clip:ui.sdvgClip.files?.[0]?.name||"",date:ui.sdvgDate.value,offset:ui.sdvgOffset.value
   });
   const profiles={
     favorites:{mode:"favorites",label:"Избранные розыгрыши",
@@ -82,6 +91,9 @@
     creative:{mode:"creative",label:"Творчество",
       hint:"Выберите произвольные фрагменты исходных видео.",
       duration:30,layout:"original",action:"all",context:"1"},
+    sdvg:{mode:"sdvg",label:"СДВГ",
+      hint:"Вертикальный ролик с атаками сверху, длинными розыгрышами в центре и клипом снизу.",
+      duration:30,layout:"vertical",action:"attack",context:"1"},
     report:{mode:"report",label:"Лучшие и длинные розыгрыши",
       hint:"Автоматическая подборка из подтверждённых розыгрышей.",
       duration:30,layout:"original",action:"all",context:"1"}
@@ -89,7 +101,7 @@
   const mode=()=>profiles[ui.profile.value]?.mode||"favorites";
   const sync=()=>{
     const person=mode()==="player",favorite=mode()==="favorites",creative=mode()==="creative";
-    const selected=profiles[ui.profile.value]||profiles.favorites;
+    const selected=profiles[ui.profile.value]||profiles.favorites,sdvg=mode()==="sdvg";
     ui.settingsLabel.textContent=selected.label;
     ui.settingsHint.textContent=selected.hint;
     ui.playerField.classList.toggle("hidden",!person);
@@ -97,7 +109,17 @@
     ui.contextField.classList.toggle("hidden",!person);
     ui.sources.classList.toggle("hidden",favorite||creative);
     ui.creative.classList.toggle("hidden",!creative);
-    ui.durationField.classList.toggle("hidden",creative);
+    ui.durationField.classList.toggle("hidden",creative||sdvg);
+    ui.layoutField.classList.toggle("hidden",sdvg);
+    ui.sdvgClipField.classList.toggle("hidden",!sdvg);
+    ui.sdvgDateField.classList.toggle("hidden",!sdvg);
+    ui.sdvgOffsetField.classList.toggle("hidden",!sdvg||!ui.music.files?.[0]);
+    ui.audioFitField.classList.toggle("hidden",sdvg);
+    ui.volume.classList.toggle("hidden",sdvg&&!ui.music.files?.[0]);
+    ui.volumeLabel.classList.toggle("hidden",sdvg&&!ui.music.files?.[0]);
+    ui.recognitionField.classList.toggle("hidden",sdvg);
+    ui.recognitionNote.classList.toggle("hidden",sdvg);
+    ui.musicLabel.textContent=sdvg?"Отдельная музыка (по умолчанию звук клипа)":"Аудиодорожка (необязательно)";
     if(!creative)cancelCreativePlayback();
     syncCreative();
     ui.statisticsField.classList.toggle("hidden",mode()!=="report");
@@ -105,10 +127,10 @@
     ui.assembly.classList.toggle("hidden",!favorite);
     ui.play.disabled=st.busy||!favorite||!st.order.length;
     ui.restart.disabled=st.busy||!favorite||!st.order.length;
-    ui.cameraField.classList.toggle("hidden",creative||ui.layout.value==="original");
-    ui.zoomField.classList.toggle("hidden",creative||ui.layout.value==="original"||ui.camera.value!=="on");
+    ui.cameraField.classList.toggle("hidden",creative||sdvg||ui.layout.value==="original");
+    ui.zoomField.classList.toggle("hidden",creative||sdvg||ui.layout.value==="original"||ui.camera.value!=="on");
     ui.start.disabled=st.busy;ui.preview.disabled=st.busy;ui.refresh.disabled=st.busy;
-    ui.help.textContent=creative?"Монтаж сохраняет порядок добавленных фрагментов.":favorite?
+    ui.help.textContent=sdvg?"Длительность задаёт музыка. Используются сохранённые версии анализа всех видео проекта.":creative?"Монтаж сохраняет порядок добавленных фрагментов.":favorite?
       "Избранные розыгрыши собираются из оригинального видео.":
       person?"В рилс входят только фрагменты вокруг проверенных касаний выбранного игрока.":
       "Лучшие и длинные розыгрыши."+
@@ -613,6 +635,13 @@
     finally{if(token===st.token){st.busy=false;sync();if(mode()==="creative")void loadCreativeCatalog();}}
   };
   const payload=(operation)=>{
+    if(mode()==="sdvg")return {
+      project_id:st.project,operation,rally_run_ids:selectedRuns(),
+      expected_source_fingerprint:operation==="start"?st.fingerprint:null,
+      clip_file:st.sdvgUpload?.id,game_date:ui.sdvgDate.value,
+      audio_file:st.sdvgAudio?.id||null,clip_offset_sec:ui.music.files?.[0]?Number(ui.sdvgOffset.value):0,
+      audio_volume:ui.music.files?.[0]?Number(ui.volume.value):100,encoder:ui.encoder.value
+    };
     const value={
       project_id:st.project,operation,rally_run_ids:selectedRuns(),
       preferred_rally_run_id:selectedRuns().includes(ui.run.value)?ui.run.value:null,
@@ -631,7 +660,7 @@
     if(operation==="start")value.expected_source_fingerprint=st.fingerprint;
     return value;
   };
-  const endpoint=()=>mode()==="player"?
+  const endpoint=()=>mode()==="sdvg"?"/api/montage/native/sdvg":mode()==="player"?
     "/api/montage/native/player-highlights":"/api/montage/native/game-report";
   const drawPlan=result=>{
     ui.previewList.replaceChildren();
@@ -641,7 +670,14 @@
     const head=document.createElement("strong");
     head.textContent=person?"Коротких фрагментов: "+clips:"Розыгрышей: "+clips;
     ui.previewList.append(head);
-    if(person){
+    if(mode()==="sdvg"){
+      const row=document.createElement("p");
+      row.textContent=result.attack_cards+" карточек атак · "+result.player_groups+" групп игроков · "+
+        Number(result.selected_content_sec).toFixed(1)+" сек."+
+        (result.requested_duration_sec-result.selected_content_sec>0.1?
+          " Музыка: "+Number(result.requested_duration_sec).toFixed(1)+" сек.": "");
+      ui.previewList.append(row);
+    }else if(person){
       const row=document.createElement("p");
       row.textContent="Подходящих событий: "+
         Number(result.selected_matching_player_events||0)+
@@ -665,6 +701,20 @@
     }
     return clips>0;
   };
+  const uploadSdvg=async()=>{
+    const file=ui.sdvgClip.files?.[0],music=ui.music.files?.[0];
+    if(!file||!ui.sdvgDate.value)throw Error("Выберите нижний клип и укажите дату игры");
+    if(file.size>512*1024*1024)throw Error("Клип превышает 512 МиБ");
+    if(st.sdvgUpload?.file!==file){
+      const form=new FormData();form.append("file",file,file.name);
+      const result=await api("/api/montage/native/sdvg/clip",{method:"POST",body:form});
+      if(!/^clip_[a-f0-9]{32}\.(mp4|mov|m4v|mkv|webm)$/.test(result.clip_file||""))
+        throw Error("Сервер не подтвердил клип");
+      st.sdvgUpload={file,id:result.clip_file};
+    }
+    if(!music)st.sdvgAudio=null;
+    else if(st.sdvgAudio?.file!==music)st.sdvgAudio={file:music,id:await uploadAudio(music)};
+  };
   const preview=async()=>{
     if(mode()==="creative"){
       if(!creativeSummary().canExport){show("Добавьте не менее одной секунды видео.",true);return false;}
@@ -680,6 +730,8 @@
     const token=st.token,key=snapshot();
     st.busy=true;sync();show("Проверяем SHA, касания и привязки...");
     try{
+      if(mode()==="sdvg")await uploadSdvg();
+      if(token!==st.token||key!==snapshot())return false;
       const result=await post(endpoint(),payload("preview"));
       if(token!==st.token||key!==snapshot())return false;
       if(!/^[a-f0-9]{64}$/.test(result.source_fingerprint||"")||
@@ -689,15 +741,15 @@
       return hasClips;
     }finally{st.busy=false;sync();}
   };
-  const uploadAudio=async()=>{
-    const file=ui.music.files?.[0];if(!file)return null;
+  const uploadAudio=async(file=ui.music.files?.[0])=>{
+    if(!file)return null;
     if(file.size>90*1024*1024)throw Error("Файл музыки превышает 90 МиБ");
     const form=new FormData();form.append("file",file,file.name);
     const result=await api("/api/montage/native/audio",{method:"POST",body:form});
     if(!/^track_[a-f0-9]{32}\.(mp3|m4a|wav|flac|aac|ogg|opus)$/.test(result.audio_file||""))
       throw Error("Аудиодорожка не подтверждена сервером");
     const seconds=Number(result.duration_sec);
-    if(ui.audioFit.checked&&Number.isFinite(seconds)&&seconds>0){
+    if(mode()!=="sdvg"&&ui.audioFit.checked&&Number.isFinite(seconds)&&seconds>0){
       st.audioSeconds=seconds;
       ui.duration.value=String(Math.min(600,Math.max(8,Math.round(seconds))));
     }
@@ -777,7 +829,7 @@
     ui.job.textContent="Загрузка музыки...";
     try{
       const before=lengthSec();
-      const audioFile=await uploadAudio();
+      const audioFile=mode()==="sdvg"?st.sdvgAudio?.id||null:await uploadAudio();
       if(lengthSec()!==before){
         // FFprobe is authoritative when browser audio metadata was imprecise.
         const refreshed=await post(endpoint(),payload("preview"));
@@ -801,7 +853,7 @@
   };
   const audioChanged=()=>{
     if(st.audioURL)URL.revokeObjectURL(st.audioURL);
-    st.audioSeconds=null;st.audioURL="";invalidate();
+    st.audioSeconds=null;st.audioURL="";invalidate();sync();
     const file=ui.music.files?.[0];
     if(!file){ui.audioLength.textContent="Аудиодорожка не добавлена.";return;}
     const audio=document.createElement("audio");
@@ -812,7 +864,7 @@
       if(!Number.isFinite(audio.duration)||audio.duration<=0)return;
       st.audioSeconds=audio.duration;
       ui.audioLength.textContent="Аудиодорожка: "+audio.duration.toFixed(1)+" сек.";
-      if(ui.audioFit.checked){
+      if(mode()!=="sdvg"&&ui.audioFit.checked){
         ui.duration.value=String(Math.min(600,Math.max(8,Math.round(audio.duration))));
         invalidate();
       }
@@ -853,7 +905,7 @@
   });
   ui.profile.addEventListener("change",()=>chooseProfile(ui.profile.value));
   for(const input of [ui.player,ui.action,ui.context,ui.duration,ui.layout,ui.encoder,
-    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition])input.addEventListener("change",()=>{invalidate();sync();});
+    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset])input.addEventListener("change",()=>{invalidate();sync();});
   ui.music.addEventListener("change",audioChanged);
   ui.audioFit.addEventListener("change",()=>{
     if(ui.audioFit.checked&&st.audioSeconds){

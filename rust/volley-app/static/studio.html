@@ -497,6 +497,7 @@
                   <option value="attacks">Лучшие атаки</option>
                   <option value="report">Лучшие и длинные розыгрыши</option>
                   <option value="creative">Творчество</option>
+                  <option value="sdvg">СДВГ</option>
                 </select>
               </div>
             </header>
@@ -507,6 +508,9 @@
                   <p id="studio-montage-settings-hint" class="panel-note">Добавьте розыгрыши в избранное во вкладке предпросмотра.</p>
                 </div>
                 <div class="montage-builder-fields">
+                  <div id="studio-montage-sdvg-clip-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-clip">Клип для нижней части</label><input id="studio-montage-sdvg-clip" type="file" accept=".mp4,.mov,.m4v,.mkv,.webm,video/*"></div>
+                  <div id="studio-montage-sdvg-date-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-date">Дата игры</label><input id="studio-montage-sdvg-date" type="date"></div>
+                  <div id="studio-montage-sdvg-offset-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-offset">Начало клипа, сек.</label><input id="studio-montage-sdvg-offset" type="number" min="0" step="0.001" value="0"></div>
                   <div id="studio-montage-statistics-field" class="montage-builder-statistics hidden"><label class="montage-builder-check"><input id="studio-montage-statistics" type="checkbox"> Включить статистику</label></div>
                   <div id="studio-montage-player-field"><label class="field-label" for="studio-montage-player">Игрок</label><select id="studio-montage-player"><option value="">Выберите игрока</option></select></div>
                   <div id="studio-montage-action-field"><label class="field-label" for="studio-montage-action">Тип касаний</label>
@@ -521,7 +525,7 @@
                     <select id="studio-montage-context"><option value="0.5">0,5 · быстрый</option><option value="1" selected>1 · стандартный</option><option value="1.5">1,5 · подробный</option><option value="2">2 · плавный</option></select></div>
                   <div id="studio-montage-duration-field"><label class="field-label" for="studio-montage-duration">Желаемая длительность, сек.</label>
                     <input id="studio-montage-duration" type="number" min="8" max="600" step="1" value="30"></div>
-                  <div><label class="field-label" for="studio-layout">Формат</label><select id="studio-layout">
+                  <div id="studio-montage-layout-field"><label class="field-label" for="studio-layout">Формат</label><select id="studio-layout">
                     <option value="vertical">Вертикальное 9:16 · вся площадка</option>
                     <option value="original">Оригинал · горизонтальное</option>
                   </select></div>
@@ -573,14 +577,14 @@
                 <div id="studio-montage-preview-list" class="montage-builder-preview" aria-live="polite"></div>
               </div>
               <div class="montage-builder-side">
-                <label class="field-label" for="studio-music">Аудиодорожка (необязательно)</label>
+                <label class="field-label" id="studio-montage-music-label" for="studio-music">Аудиодорожка (необязательно)</label>
                 <input id="studio-music" type="file" accept=".mp3,.m4a,.wav,.flac,.aac,.ogg,.opus,audio/*">
-                <label class="montage-builder-check"><input id="studio-montage-audio-fit" type="checkbox" checked> Подогнать длительность под музыку</label>
+                <label id="studio-montage-audio-fit-field" class="montage-builder-check"><input id="studio-montage-audio-fit" type="checkbox" checked> Подогнать длительность под музыку</label>
                 <p id="studio-montage-audio-length" class="panel-note">После выбора трека длительность установится автоматически.</p>
-                <label class="field-label" for="studio-volume">Громкость трека</label>
+                <label class="field-label" id="studio-montage-volume-label" for="studio-volume">Громкость трека</label>
                 <input id="studio-volume" type="range" min="0" max="100" step="5" value="40">
-                <label class="montage-builder-check"><input id="studio-montage-recognition" type="checkbox"> Извлекать данные распознавания</label>
-                <p class="panel-note">ZIP с видео, траекторией мяча, Track ID и точками тела для каждого кадра монтажа.</p>
+                <label id="studio-montage-recognition-field" class="montage-builder-check"><input id="studio-montage-recognition" type="checkbox"> Извлекать данные распознавания</label>
+                <p id="studio-montage-recognition-note" class="panel-note">ZIP с видео, траекторией мяча, Track ID и точками тела для каждого кадра монтажа.</p>
                 <button id="studio-montage-preview" class="secondary full" type="button">Проверить подборку</button>
                 <button id="studio-montage-start" class="primary full" type="button">Создать видео <span>↗</span></button>
                 <button id="studio-render" class="hidden" type="button" disabled>Внутренний запуск избранного</button>

@@ -1,0 +1,24 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1216
+PlayResY: 2160
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Date,Arial,27,&H00EDFAFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,0,0,5,0,0,0,1
+Style: Head,Georgia,79,&H00332C2A,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,-1,0,1,0,0,4,0,0,0,1
+Style: Place,Georgia,72,&H00465B86,&H00FFFFFF,&H00000000,&H00000000,0,-1,0,0,100,100,-1,0,1,0,0,4,0,0,0,1
+Style: Accent,Arial,24,&H00465B86,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.15,0:00:06.15,Date,,0,0,0,,{\pos(258,267)\fad(320,600)}GAME_DATE
+Dialogue: 0,0:00:00.23,0:00:06.15,Head,,0,0,0,,{\move(165,396,187,372,0,475)\fad(400,600)}Отчётная игра
+Dialogue: 0,0:00:00.43,0:00:06.15,Place,,0,0,0,,{\move(167,473,189,451,0,480)\fad(430,600)}в Точке
+Dialogue: 0,0:00:00.22,0:00:06.15,Accent,,0,0,0,,{\pos(191,511)\fscx1\t(0,630,0.65,\fscx100)\fad(240,600)\p1}m 0 0 l 154 0 154 3 0 3
+Dialogue: 0,0:00:00.28,0:00:02.30,Accent,,0,0,0,,{\move(820,447,971,278,145,1450)\fad(330,370)\p1}m 0 12 b 0 5 5 0 12 0 b 19 0 24 5 24 12 b 24 19 19 24 12 24 b 5 24 0 19 0 12
+Dialogue: 0,0:00:02.30,0:00:06.15,Accent,,0,0,0,,{\pos(971,278)\fad(650,600)\p1}m 0 12 b 0 5 5 0 12 0 b 19 0 24 5 24 12 b 24 19 19 24 12 24 b 5 24 0 19 0 12
+Dialogue: 0,0:00:00.27,0:00:06.15,Date,,0,0,0,,{\an4\pos(347,267)\fs21\fsp2\1c&H465B71&\fad(450,600)}ДОБРО ПОЖАЛОВАТЬ
