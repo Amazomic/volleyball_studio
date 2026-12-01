@@ -491,7 +491,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
     };
     let root = root.canonicalize()?;
-    runtime::require_develop_checkout(&root, env::var_os("VOLLEY_REPOSITORY_ROOT").is_none())?;
+    let packaged = env::var_os("VOLLEY_REPOSITORY_ROOT").is_none()
+        || env::current_exe()
+            .is_ok_and(|executable| runtime::is_portable_bundle(&root, &executable));
+    runtime::require_develop_checkout(&root, packaged)?;
     let _instance_guard = runtime::exclusive_instance(&root)?;
     let isolated = storage::writable_data_root(&root).map_err(|(_, message)| {
         io::Error::other(format!("Invalid project data root: {}", message.0))

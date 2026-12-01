@@ -28,6 +28,15 @@ pub(crate) fn lock_path(repository: &Path) -> io::Result<PathBuf> {
     let hash = Sha256::digest(root.to_string_lossy().as_bytes());
     Ok(std::env::temp_dir().join(format!("volley-rust-instance-{hash:x}.lock")))
 }
+pub(crate) fn is_portable_bundle(repository: &Path, executable: &Path) -> bool {
+    !repository.join(".git").exists()
+        && repository.join("BUILD-INFO.json").is_file()
+        && executable
+            .parent()
+            .and_then(|path| path.canonicalize().ok())
+            == repository.canonicalize().ok()
+}
+
 pub(crate) fn require_develop_checkout(repository: &Path, packaged: bool) -> io::Result<()> {
     if !repository.join(".git").exists() {
         if packaged {
@@ -578,6 +587,23 @@ pub(crate) async fn rewrite_status(
 mod tests {
     use super::*;
     use uuid::Uuid;
+    #[test]
+    fn portable_bundle_root_requires_adjacent_executable_and_manifest() {
+        let root = std::env::temp_dir().join(format!("volley-bundle-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("other")).unwrap();
+        let exe = root.join("volley-app.exe");
+        fs::write(&exe, "test").unwrap();
+        let other = root.join("other/volley-app.exe");
+        fs::write(&other, "test").unwrap();
+        assert!(!is_portable_bundle(&root, &exe));
+        fs::write(root.join("BUILD-INFO.json"), "{}").unwrap();
+        assert!(is_portable_bundle(&root, &exe));
+        assert!(!is_portable_bundle(&root, &other));
+        fs::create_dir(root.join(".git")).unwrap();
+        assert!(!is_portable_bundle(&root, &exe));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn develop_only_native_entrypoint_rejects_unpublished_or_wrong_branch() {
         let repo = std::env::temp_dir().join(format!("volley-branch-check-{}", Uuid::new_v4()));
