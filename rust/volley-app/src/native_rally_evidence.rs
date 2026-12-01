@@ -217,9 +217,7 @@ impl NativeMotion {
     pub(crate) fn probability(&self) -> f64 {
         self.probability
     }
-    pub(crate) fn ball_occluded_at_contact(&self) -> bool {
-        self.ball_occluded_at_contact
-    }
+
     fn supports_action_estimate(&self) -> bool {
         (self.body_contact_supported && self.contact_landmark.is_some())
             || (self.physical_motion_supported

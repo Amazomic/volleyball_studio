@@ -29,7 +29,7 @@ class Element {
   dispatch(name){return this.listeners.get(name)?.();}
 }
 const ids=["studio-project","studio-stats-recalculate","studio-stats-status",
-  "studio-stats-summary","studio-stats-total","studio-stats-rallies",
+  "studio-stats-summary","studio-stats-total","studio-stats-rallies","studio-stats-unassigned","studio-stats-unassigned-serves",
   "studio-stats-attacks","studio-stats-blocks","studio-stats-serves","studio-stats-players","studio-stats-player-detail","studio-activity-legend"];
 const nodes=new Map(ids.map(id=>[id,new Element()]));
 nodes.get("studio-project").value="1234abcdef01";
@@ -131,6 +131,8 @@ await flush();
 assert.equal(loaded,1,"first report visit calculates and saves");
 assert.equal($("recalculate").disabled,false);
 assert.equal($("total").textContent,"6","only named players appear in summary");
+assert.equal($("unassigned").textContent,"2");
+assert.equal($("unassigned-serves").textContent,"1");
 assert.equal($("rallies").textContent,"2");
 assert.equal($("serves").textContent,"2","serve proposals from preview must appear in report summary");
 assert.equal($("players").children.length,2);
@@ -188,6 +190,8 @@ await $("recalculate").dispatch("click");
 await flush();
 assert.equal(recalculations,1);
 assert.equal($("total").textContent,"8");
+assert.equal($("unassigned").textContent,"0");
+assert.equal($("unassigned-serves").textContent,"0");
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
 assert.match(content(find($("players").children[1],"report-action-serve")),/≈ Подачи\s+1/);
@@ -199,6 +203,8 @@ await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.equal(loaded,3);
 assert.equal($("total").textContent,"8");
+assert.equal($("unassigned").textContent,"0");
+assert.equal($("unassigned-serves").textContent,"0");
 classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();

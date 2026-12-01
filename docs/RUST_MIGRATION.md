@@ -5449,3 +5449,10 @@ Studio показывает кнопку перехода между debug и re
 - База: 6d7d6ed5c6963371c8ade9009c05d80077691a2b. Владелец: rust/volley-core/src/touch_pipeline.rs. Аппроксимация двух участков могла создать отрицательную координату излома; проверка границ и конечности отбрасывает только недопустимый Touch, не меняет Ball Stabilizer или Ground Detector. Версия piecewise_ballistic_motion_v19 исключает повторное использование устаревшего Touch evidence.
 - Диагностика только чтение: frame 8215, y=-12.618 px, разрешение 3840x2160. RED: новый синтетический тест воспроизвёл прежнее принятие отрицательного Y. GREEN: тот же тест проверяет четыре границы, NaN, infinity, валидные точки и сами границы. Windows scripts/check-all.ps1 PASS: 1205 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy; git diff --check PASS.
 - Пользовательские данные не изменялись. Полный повторный анализ реального матча, независимая GPU-оценка и экспорт NOT TESTED. Live HTTP/SHA проверяется после публикации.
+
+
+### 2026-12-01 — Отчёт по сохранённым касаниям и текущим привязкам
+
+- Base cb484fb21bb0469d94f67eef8fdd64cf61f2c1e5; owner: native_player_statistics, shared native_rally_evidence, studio_stats UI. Report v6 removes the redundant raw selected-ball gate; validated Touch results including stabilized contacts feed both report and montage. Source SHA, Track ID membership, physical-event and rally-context checks remain.
+- First open persists the current assignment snapshot; explicit recalculation uses current manual and automatic bindings (manual wins), without rerunning inference. Summary shows unassigned touches and initial serve candidates separately; old v5 snapshots are invalidated.
+- RED: targeted Rust regression reproduced Source Touch frame has no observed selected ball; Node report regression reproduced missing unassigned counts. GREEN: scripts/check-all.ps1 PASS (WASM, fmt, clippy, workspace Rust tests and 125 Node gates, including stabilized touch and manual assignment refresh); git diff --check PASS. GPU, real-match and manual browser visual tests NOT TESTED. Deployment queued after integration.
