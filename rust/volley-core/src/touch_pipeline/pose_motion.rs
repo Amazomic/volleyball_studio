@@ -261,6 +261,219 @@ pub fn overlapping_overhead_release(
     candidates.next().is_none().then_some(candidate)
 }
 
+pub type ActiveContact = (
+    u64,
+    pose_contact::BodyContact,
+    u64,
+    Option<action_prediction::ActionPrediction>,
+);
+
+#[must_use]
+pub fn overlapping_active_contact(
+    event: &PhysicalTouchCandidate,
+    frames: &[TouchFrame],
+    poses: &[PoseFrame],
+    passive_track: u64,
+    dimensions: (u32, u32),
+    settings: TouchSettings,
+    eligible: Option<&[u64]>,
+) -> Option<ActiveContact> {
+    if !event.physical_motion_supported
+        || event.ball_occluded_at_contact
+        || event.direction_change_deg < 75.0
+        || event.velocity_residual_px_frame < 18.0
+        || event.motion_frame_index.abs_diff(event.frame_index) > 3
+    {
+        return None;
+    }
+    let at = event.frame_index;
+    let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+    let frame_at = |index: u64| {
+        frames
+            .get(frames.partition_point(|f| f.frame_index < index))
+            .filter(|f| f.frame_index == index)
+    };
+    let current = frame_at(at)?;
+    let ball = current
+        .selected_ball
+        .as_ref()
+        .filter(|b| b.is_trajectory_point())?;
+    let b = center(ball.bbox_xyxy_norm);
+    let ball_px = [b[0] * w, b[1] * h];
+    let radius = ((ball.bbox_xyxy_norm[2] - ball.bbox_xyxy_norm[0]) * w
+        + (ball.bbox_xyxy_norm[3] - ball.bbox_xyxy_norm[1]) * h)
+        * 0.25;
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let first = poses.partition_point(|p| p.frame_index < at.saturating_sub(9));
+    let last = poses.partition_point(|p| p.frame_index <= at.saturating_add(9));
+    let rows = &poses[first..last];
+    let measured = |id: u64| {
+        rows.iter()
+            .filter_map(|row| {
+                let pose = row
+                    .players
+                    .iter()
+                    .find(|p| p.track_id == id && !p.interpolated)?;
+                let player = frame_at(row.frame_index)?
+                    .players
+                    .iter()
+                    .find(|p| p.track_id == id)?;
+                Some((row.frame_index, pose, player.bbox_xyxy_norm))
+            })
+            .collect::<Vec<_>>()
+    };
+    let joint = |p: &PosePlayer, j: usize| {
+        let [x, y, c] = p.keypoints[j];
+        (x.is_finite()
+            && y.is_finite()
+            && c.is_finite()
+            && (0.0..=1.0).contains(&x)
+            && (0.0..=1.0).contains(&y)
+            && (settings.pose_min_confidence.max(0.28)..=1.0).contains(&c))
+        .then_some([x * w, y * h])
+    };
+    let relative = |p: &PosePlayer, j: usize| {
+        let s = joint(p, j - 4)?;
+        let r = joint(p, j)?;
+        Some([r[0] - s[0], r[1] - s[1]])
+    };
+    let body_center = |bb: [f64; 4]| {
+        let p = center(bb);
+        [p[0] * w, p[1] * h]
+    };
+    let passive = current
+        .players
+        .iter()
+        .find(|p| p.track_id == passive_track)?;
+    let pb = passive.bbox_xyxy_norm;
+    let ph = (pb[3] - pb[1]) * h;
+    if ph < 26.0 || radius > ph * 0.2 {
+        return None;
+    }
+    let passive_rows = measured(passive_track);
+    let prior = passive_rows.iter().find(|r| r.0 <= at.saturating_sub(3))?;
+    let later = passive_rows
+        .iter()
+        .rev()
+        .find(|r| r.0 >= at.saturating_add(3))?;
+    if !passive_rows.iter().any(|r| r.0.abs_diff(at) <= 2) {
+        return None;
+    }
+    for row in passive_rows
+        .iter()
+        .filter(|r| r.0 >= prior.0 && r.0 <= later.0)
+    {
+        if distance(body_center(prior.2), body_center(row.2)) > 0.08 * ph
+            || (prior.2[3] - row.2[3]).abs() * h > 0.08 * ph
+        {
+            return None;
+        }
+        for wrist in [9usize, 10] {
+            let a = relative(prior.1, wrist)?;
+            let b = relative(row.1, wrist)?;
+            if distance(a, b) > 0.08 * ph || b[1] < -0.02 * ph {
+                return None;
+            }
+        }
+    }
+    let mut candidates = current.players.iter().filter_map(|player| {
+        let id = player.track_id;
+        let bb = player.bbox_xyxy_norm;
+        let height = (bb[3] - bb[1]) * h;
+        if id == passive_track
+            || eligible.is_some_and(|ids| !ids.contains(&id))
+            || height < 26.0
+            || radius > height * 0.2
+            || (pb[0].max(bb[0]) - pb[2].min(bb[2])).max(0.0) * w > 0.12 * height.max(ph)
+        {
+            return None;
+        }
+        let samples = measured(id);
+        let before = samples
+            .iter()
+            .filter(|r| r.0 <= at.saturating_sub(4))
+            .collect::<Vec<_>>();
+        let mut best: Option<(pose_contact::BodyContact, u64, PoseEvidence)> = None;
+        for &(sample_frame, pose, sample_bb) in samples.iter().filter(|r| r.0.abs_diff(at) <= 3) {
+            let sample_height = (sample_bb[3] - sample_bb[1]) * h;
+            if sample_height < 26.0 || !(0.65..=1.5).contains(&(sample_height / height)) {
+                continue;
+            }
+            for wrist in [9usize, 10] {
+                let (Some(hand), Some(rel)) = (joint(pose, wrist), relative(pose, wrist)) else {
+                    continue;
+                };
+                if !before.iter().any(|r| {
+                    let (Some(old_hand), Some(old_rel)) = (joint(r.1, wrist), relative(r.1, wrist))
+                    else {
+                        return false;
+                    };
+                    let approach = distance(old_hand, ball_px) - distance(hand, ball_px);
+                    let body_approach = distance(body_center(r.2), ball_px)
+                        - distance(body_center(sample_bb), ball_px);
+                    let rise = (r.2[3] - sample_bb[3]) * h;
+                    approach >= 0.06 * height
+                        && (distance(old_rel, rel) >= 0.055 * height
+                            || body_approach >= 0.06 * height
+                            || rise >= 0.06 * height)
+                }) {
+                    continue;
+                }
+                let mut arm = [[0.0; 3]; 17];
+                arm[wrist] = pose.keypoints[wrist];
+                arm[wrist - 2] = pose.keypoints[wrist - 2];
+                let Some(contact) = pose_contact::sampled_body_contact(
+                    arm,
+                    ball_px,
+                    (w, h),
+                    sample_height,
+                    radius,
+                    settings.pose_min_confidence.max(0.28),
+                    settings.pose_max_distance,
+                ) else {
+                    continue;
+                };
+                let evidence = PoseEvidence {
+                    keypoints: pose.keypoints,
+                    ball_x_norm: b[0],
+                    ball_y_norm: b[1],
+                    video_width: w,
+                    video_height: h,
+                    player_bbox_norm: sample_bb,
+                };
+                if best.as_ref().is_none_or(|old| {
+                    let rank =
+                        contact.priority_distance() + 0.004 * sample_frame.abs_diff(at) as f64;
+                    rank < old.0.priority_distance() + 0.004 * old.1.abs_diff(at) as f64
+                }) {
+                    best = Some((contact, sample_frame, evidence));
+                }
+            }
+        }
+        let (contact, sample, evidence) = best?;
+        let prediction = action_prediction::predict(PositionEvidence {
+            ball_y_px: ball_px[1],
+            ball_radius_px: radius,
+            player_bbox_px: pixel_bbox(evidence.player_bbox_norm, w, h),
+            standing_height_px: height,
+            touch_score: event.probability,
+            track_score: player.score,
+            context: CourtContext::Unavailable,
+        })
+        .and_then(|geometry| {
+            pose_classification::refine(&evidence, &geometry).map(|mut p| {
+                p.method = action_prediction::PredictionMethod::PoseKeypointsMotionV1;
+                p
+            })
+        });
+        Some((id, contact, sample, prediction))
+    });
+    let best = candidates.next()?;
+    candidates.next().is_none().then_some(best)
+}
 pub fn refine_observed_overhead_motion(
     poses: &[PoseFrame],
     frame: u64,
