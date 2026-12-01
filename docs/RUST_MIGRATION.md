@@ -5531,3 +5531,8 @@ Studio показывает кнопку перехода между debug и re
 
 - База: a909df628c47f4800fb159c5caa8c21bae2bfebe; интеграция: a909df628c47f4800fb159c5caa8c21bae2bfebe. В rust/volley-app/static/studio.css фиксированы размеры обеих кнопок 20×20 px и свёрнутых оболочек 28×28 px, одинаковый фон и отступы; тонкий шеврон без внутренней рамки. Состояние фильтров и поведение сворачивания не менялись.
 - RED: test_studio_preview_overlay_collapse выявил растяжение стрелок; GREEN: полный Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 126 Node gates). Edge headless, изолированная разметка, 1440×900, 1920×1080, 800×900, 480×812: точная геометрия, общий левый край, одинаковые стили, независимость и сохранение checkbox PASS. Интеграционные UI/WASM проверки PASS. Реальный матч и GPU/медиа вне scope. Live HTTP/SHA проверяются после публикации.
+
+## 2026-12-02 — Упрощение списка розыгрышей предпросмотра
+
+- База: a909df628c47f4800fb159c5caa8c21bae2bfebe; задача: dcc4db5c3ed064935f6498bf071b8c8e62344830; интеграция поверх 31eaedca797b5f8d6fc27f983e3e936b5d9613c9. Владельцы: rust/volley-app/static/studio.html, studio.css, studio.js. Удалён пункт «Обычные» из фильтра списка и градиентные отметки видео с нативного скроллбара вместе с наблюдателями; сохранены остальные фильтры, прокрутка, темы и контракт API.
+- RED/GREEN: scripts/ci/test_studio_rally_scroll_markers.mjs выявил лишнюю опцию до исправления и прошёл после. Полный Windows scripts/check-all.ps1 PASS (WASM, fmt, clippy, Rust tests, 126 Node gates). Edge headless, изолированная разметка: 1440×900, 1920×1080, 800×900, 480×812, светлая/тёмная тема и прокрутка PASS. GPU, реальные видео и полный пользовательский сценарий NOT TESTED. Live HTTP/SHA проверяются после публикации.
