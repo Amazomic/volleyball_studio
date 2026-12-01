@@ -8,7 +8,7 @@ use crate::pose_inference::{GpuPoseStage, PendingPose, PoseStream};
 use crate::rally_handoff::{
     rally_windows, update_progress as update_rally_progress, RallyHandoff, RallyStageProgress,
 };
-pub(crate) use rally_mask::PrimaryRallySettings;
+pub(crate) use rally_mask::{PrimaryRallySettings, GAMEPLAY_CONTACT_FILTER_VERSION};
 use rally_mask::{RallyDetection, RallyMask};
 pub(crate) struct QuickRallyAnalysis {
     pub intervals: Vec<(u64, u64)>,

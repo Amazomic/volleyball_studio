@@ -29,6 +29,8 @@ pub(super) struct RallyDetection {
 
 const CONTEXT_FRAMES: u64 = 30;
 const MIN_DETECTIONS: usize = 45;
+const MIN_GAMEPLAY_CONTACTS: usize = 3;
+pub(crate) const GAMEPLAY_CONTACT_FILTER_VERSION: &str = "serve_plus_two_non_surface_breaks_v1";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -176,6 +178,13 @@ pub(super) struct RallyMask {
     serve_flight_version: &'static str,
     serve_flight_geometry_available: bool,
     rejected_no_serve: Vec<(u64, u64)>,
+    gameplay_contact_filter_version: &'static str,
+    minimum_gameplay_contacts: usize,
+    gameplay_contact_filter_applied: bool,
+    gameplay_contact_counts: Vec<(u64, u64, usize)>,
+    rejected_insufficient_touches: Vec<(u64, u64)>,
+    #[serde(skip)]
+    serve_crossings: Vec<((u64, u64), u64)>,
     terminal_loss_intervals: Vec<(u64, u64)>,
     touch_timeout_intervals: Vec<(u64, u64)>,
     under_net_version: &'static str,
@@ -213,6 +222,107 @@ impl RallyMask {
         }
         self.selected = selected;
     }
+    fn filter_minimum_gameplay_contacts(
+        &mut self,
+        touch_frames: &[u64],
+        surface_frames: &[u64],
+        trajectory: &StabilizedBallMotion,
+        stabilizer_settings: BallStabilizerSettings,
+    ) -> Result<(), String> {
+        if !self.serve_flight_geometry_available {
+            return Ok(());
+        }
+        self.gameplay_contact_filter_applied = true;
+        let mut touches = touch_frames.to_vec();
+        touches.sort_unstable();
+        touches.dedup();
+        let mut surfaces = surface_frames.to_vec();
+        surfaces.sort_unstable();
+        surfaces.dedup();
+        let mut retained = Vec::new();
+        let mut padded = Vec::new();
+        for (&interval, &padding) in self.merged.iter().zip(&self.rally_intervals) {
+            let (start, end) = interval;
+            let crossing = self
+                .serve_crossings
+                .iter()
+                .find_map(|&(bounds, crossing)| (bounds == interval).then_some(crossing))
+                .ok_or("Missing opening serve for confirmed rally")?;
+            let first = touches.partition_point(|&frame| frame <= crossing);
+            let last = touches.partition_point(|&frame| frame <= end);
+            let hold_or_under_net = self.ball_hold_intervals.contains(&interval)
+                || self.under_net_intervals.contains(&interval);
+            let count = usize::from(crossing <= end)
+                + touches[first.min(last)..last]
+                    .iter()
+                    .filter(|&&frame| {
+                        let i =
+                            surfaces.partition_point(|&surface| surface < frame.saturating_sub(3));
+                        !surfaces
+                            .get(i)
+                            .is_some_and(|&surface| surface <= frame.saturating_add(3))
+                            && !(hold_or_under_net && frame == end)
+                    })
+                    .count();
+            self.gameplay_contact_counts.push((start, end, count));
+            if count >= MIN_GAMEPLAY_CONTACTS {
+                retained.push(interval);
+                padded.push(padding);
+            } else {
+                self.rejected_insufficient_touches.push(interval);
+            }
+        }
+        if self.rejected_insufficient_touches.is_empty() {
+            return Ok(());
+        }
+        self.merged = retained;
+        self.rally_intervals = padded;
+        self.terminal_loss_intervals
+            .retain(|i| self.merged.binary_search(i).is_ok());
+        self.touch_timeout_intervals
+            .retain(|i| self.merged.binary_search(i).is_ok());
+        self.under_net_intervals
+            .retain(|i| self.merged.binary_search(i).is_ok());
+        self.ball_hold_intervals
+            .retain(|i| self.merged.binary_search(i).is_ok());
+        self.uncertain.retain(|&(start, end)| {
+            !self
+                .rejected_insufficient_touches
+                .iter()
+                .any(|&(left, right)| left <= end && right >= start)
+        });
+        self.ball_stabilizer.continuity =
+            trajectory.rally_continuity(&self.merged, stabilizer_settings)?;
+        if self.merged.is_empty() {
+            self.fallback_reason = Some("insufficient_gameplay_contacts");
+        }
+        if self.fallback_reason.is_some() {
+            self.selected.clear();
+            return Ok(());
+        }
+        self.restrict_to_confirmed();
+        for &(start, end) in &self.uncertain {
+            self.selected.push((
+                start.saturating_sub(CONTEXT_FRAMES),
+                end.saturating_add(CONTEXT_FRAMES)
+                    .min(self.source_frame_count - 1),
+            ));
+        }
+        self.selected.sort_unstable();
+        let mut normalized = Vec::<(u64, u64)>::new();
+        for (start, end) in self.selected.drain(..) {
+            if let Some(last) = normalized.last_mut() {
+                if start <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            normalized.push((start, end));
+        }
+        self.selected = normalized;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn from_ball_samples(
         samples: &[RawDetection],
@@ -351,6 +461,40 @@ impl RallyMask {
                 break;
             }
             detection = detect(trajectory, &mut report_touch_count)?;
+        }
+        if let (Some(court), Some(impacts)) = (court, detection.impacts.as_ref()) {
+            let mut surfaces = detection
+                .contacts
+                .iter()
+                .map(|contact| contact.frame)
+                .collect::<Vec<_>>();
+            let mut touches = Vec::new();
+            for impact in impacts {
+                if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("cancelled".into());
+                }
+                let Ok(frame) = u64::try_from(impact.frame) else {
+                    continue;
+                };
+                touches.push(frame);
+                if crate::cpu_touches::ground_stage::net_contact(
+                    trajectory,
+                    impact,
+                    court,
+                    dimensions.0,
+                    dimensions.1,
+                )
+                .is_some()
+                {
+                    surfaces.push(frame);
+                }
+            }
+            detection.mask.filter_minimum_gameplay_contacts(
+                &touches,
+                &surfaces,
+                trajectory,
+                stabilizer_settings,
+            )?;
         }
         Ok(detection)
     }
@@ -550,6 +694,7 @@ impl RallyMask {
         merged.sort_unstable();
         merged.dedup();
         let mut rejected_no_serve = Vec::new();
+        let mut serve_crossings = Vec::new();
         let mut touch_timeout_intervals = Vec::new();
         let mut under_net_intervals = Vec::new();
         let mut ball_hold_intervals = Vec::new();
@@ -625,6 +770,7 @@ impl RallyMask {
                     return false;
                 }
                 *interval = (opening, end);
+                serve_crossings.push((*interval, serve_crossing));
                 for candidates in [&mut short_lost, &mut terminal_loss_intervals] {
                     if let Some(previous) = candidates
                         .iter_mut()
@@ -782,6 +928,12 @@ impl RallyMask {
             serve_flight_version: SERVE_FLIGHT_VERSION,
             serve_flight_geometry_available: serve_detector.is_some(),
             rejected_no_serve,
+            gameplay_contact_filter_version: GAMEPLAY_CONTACT_FILTER_VERSION,
+            minimum_gameplay_contacts: MIN_GAMEPLAY_CONTACTS,
+            gameplay_contact_filter_applied: false,
+            gameplay_contact_counts: Vec::new(),
+            rejected_insufficient_touches: Vec::new(),
+            serve_crossings,
             terminal_loss_intervals,
             touch_timeout_intervals,
             under_net_version: UNDER_NET_VERSION,
@@ -927,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn short_confirmed_serve_and_ground_keep_rally() {
+    fn short_serve_and_ground_boundaries_require_three_gameplay_contacts() {
         let project = |[x, y, z]: [f64; 3]| {
             [
                 (0.5 + 0.03 * x + 0.04 * y) / (1.0 + 0.05 * x),
@@ -988,6 +1140,49 @@ mod tests {
             RallyMask::from_stabilized(&motion, settings, stabilizer, None, |_, _| Ok(vec![100]))
                 .unwrap();
         assert!(no_serve.merged.is_empty());
+        let mut final_motion = motion;
+        let result = RallyMask::detect_continuous_with_touch_progress(
+            &mut final_motion,
+            settings,
+            stabilizer,
+            Some(&court),
+            (1920, 1080),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(result.mask.merged.is_empty());
+        assert_eq!(
+            result.mask.fallback_reason,
+            Some("insufficient_gameplay_contacts")
+        );
+        assert!(!result.mask.rejected_insufficient_touches.is_empty());
+        assert!(result.mask.selected.is_empty());
+
+        for (touches, surfaces, expected_count) in [
+            (vec![35, 75, 100], vec![100], 2),
+            (vec![35, 75, 85, 100], vec![85, 100], 2),
+            (vec![35, 75, 75, 100], vec![100], 2),
+            (vec![35, 75, 85, 100, 120], vec![100], 3),
+            (vec![35, 75, 85, 95, 100], vec![100], 4),
+        ] {
+            let mut mask = RallyMask::from_stabilized(
+                &final_motion,
+                settings,
+                stabilizer,
+                Some(&detector),
+                |_, _| Ok(vec![100]),
+            )
+            .unwrap();
+            mask.filter_minimum_gameplay_contacts(&touches, &surfaces, &final_motion, stabilizer)
+                .unwrap();
+            assert_eq!(
+                mask.gameplay_contact_counts,
+                vec![(30, 100, expected_count)]
+            );
+            assert_eq!(mask.merged.is_empty(), expected_count < 3);
+            assert_eq!(mask.rally_intervals.is_empty(), expected_count < 3);
+        }
     }
 
     #[test]

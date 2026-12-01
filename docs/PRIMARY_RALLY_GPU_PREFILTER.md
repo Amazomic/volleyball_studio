@@ -289,3 +289,26 @@ Read-only CPU replay (PowerShell, from rust; uses the existing production algori
 Set VOLLEY_RALLY_EVIDENCE to a saved native_gpu_runs/<ball-job-id> directory and VOLLEY_RALLY_COURT to the corresponding video_edits JSON file, then run:
 cargo test -p volley-app --offline --locked readonly_saved_primary_rally_replay -- --ignored --nocapture
 The test verifies the raw detection SHA and project/video identity and prints the new mask and ground candidate frames without publishing artifacts. Check that the selected court revision matches the original analysis. Use original_source analysis offset when comparing video timestamps. Newly admitted intervals may require downstream player inference; this replay does not regenerate player or pose data.
+
+## Minimum gameplay contact count (2026-12-01)
+
+After the final trajectory gap-completion pass, the calibrated primary Rally
+Detector retains only intervals with at least three gameplay contact candidates:
+the supported opening serve counts once, plus at least two distinct trajectory
+breaks after its net crossing and within the unpadded rally boundaries. Classified
+ground and net contacts (including matching breaks within three frames) do not
+count; the terminal under-net crossing or ball hold is not a player hit.
+This is a product selection rule, not a volleyball scoring rule: aces and
+one-contact receptions followed by a fault can be valid points but are filtered.
+Player identity and contact type remain downstream; the count is provisional
+motion evidence, not confirmed player attribution.
+
+The mask records gameplay_contact_filter_version, minimum_gameplay_contacts,
+gameplay_contact_filter_applied, gameplay_contact_counts (start, end, count)
+and rejected_insufficient_touches. Rejected intervals are removed from merged,
+rally_intervals and associated terminal diagnostics, and continuity/selected
+scope is recalculated. Padding and post-rally movements do not contribute.
+New GPU analysis invalidates reuse of the previous rule version; immutable
+existing evidence and CPU-only replay are not rewritten. Without calibrated
+serve geometry (including standalone Quick Reel), the existing motion-only
+fallback remains unchanged and is explicitly marked as not applying the rule.
