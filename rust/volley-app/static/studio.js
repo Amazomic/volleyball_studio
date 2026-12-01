@@ -3082,31 +3082,6 @@
     invalidateTrainingTouchPrediction();
     updateTrainingRallyLayers();
   });
-  const renderRallyVideoMarkers=list=>{
-    const firstCards=new Map();
-    for(const card of list.querySelectorAll("[data-rally-video]")){
-      const video=card.getAttribute("data-rally-video");
-      if(video&&!firstCards.has(video))firstCards.set(video,card);
-    }
-    const height=list.scrollHeight;
-    if(firstCards.size<2||!list.clientHeight||height<=list.clientHeight){
-      list.style.removeProperty("--rally-video-track");return;
-    }
-    const top=list.getBoundingClientRect().top;
-    const positions=[...firstCards.values()].map(card=>
-      Math.max(0,Math.min(1,(card.getBoundingClientRect().top-top+list.scrollTop-list.clientTop)/height))*100);
-    const layers=positions.map(percent=>{
-      const start="calc("+percent+"% - 1px)",end="calc("+percent+"% + 1px)";
-      const color="var(--rally-scroll-marker-color)";
-      return "linear-gradient(to bottom, transparent "+start+", "+color+" "+start+", "+color+" "+end+", transparent "+end+")";
-    });
-    list.style.setProperty("--rally-video-track",layers.join(","));
-  };
-  const refreshRallyVideoMarkers=()=>renderRallyVideoMarkers(ui.list);
-  if(ui.list){
-    if(typeof MutationObserver==="function")new MutationObserver(refreshRallyVideoMarkers).observe(ui.list,{childList:true});
-    if(typeof ResizeObserver==="function")new ResizeObserver(refreshRallyVideoMarkers).observe(ui.list);
-  }
   const rallyCardProgresses=new Map();
   const placeTrainingTimeline=()=>{
     const element=$("studio-timeline");
