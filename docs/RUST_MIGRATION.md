@@ -5542,3 +5542,10 @@ Studio показывает кнопку перехода между debug и re
 - Regression: cargo test -p volley-app --offline --locked terminal_tape_stall_preserves_independent_floor_without_rebound — RED (0 net), GREEN (PASS); проверены отсутствие пола, перелёт и промежуточное касание. scripts/check-all.ps1 — PASS (WASM, fmt, clippy, workspace tests, 126 Node gates). git diff --check — PASS.
 - Диагностика реального эпизода только чтением исходной сохранённой траектории: net 224.727 с / frame 5594, floor 225.393 с / frame 5614, failed_net_return=true, last touch Near, ожидаемый победитель Far. Новый GPU-анализ и полный CPU-replay не запускались, старые версии не изменялись. Независимые GPU/медиа-гейты NOT TESTED.
 - Проверенный инкремент подготовлен к штатному развёртыванию через deploy-volley-queue.ps1. Live SHA подтверждается после публикации.
+
+## 2026-12-03 — Ложное касание на вершине короткой дуги после атаки
+
+- Владелец: Touch Detector, rust/volley-core/src/motion/touch_detector.rs. Base: d1bc9dc44c2bbb56fb0fe9f9d6433b82369f84f3. Версия piecewise_ballistic_motion_v20. Перед прежним широким поиском вершины проверяется локальная вершина в пределах 3 кадров с той же аппроксимацией, без изменения порогов физического контакта и без обязательного наличия позы.
+- Regression short_post_attack_arc_is_not_another_contact: RED (лишнее событие frame 23), GREEN (атака сохранена, вершина исключена). cargo test -p volley-core --offline --locked и scripts/check-all.ps1 — PASS (WASM, fmt, clippy, workspace tests, 126 Node gates). git diff --check — PASS.
+- Диагностика только чтением сохранённых данных: frame 6307 (248.493 с) и 6338 (249.527 с) сохранены, frame 6316 (248.793 с) исключён. Из 146 старых Touch-кандидатов в этом видео 144 имеют соответствующий новый излом в пределах 3 кадров, отсутствуют два неподтверждённых позой кандидата, ни один подтверждённый позой не исчез. Это сравнение изломов, не полный CPU replay и не независимая оценка качества всех касаний. GPU/медиа-гейты NOT TESTED; старые версии не изменялись.
+- Подготовлено к штатному развёртыванию через deploy-volley-queue.ps1; live SHA проверяется после публикации.
