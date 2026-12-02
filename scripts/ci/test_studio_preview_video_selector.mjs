@@ -74,6 +74,15 @@ assert.deepEqual(Array.from(api.projectRallyRuns(chain,s.projectVideos,"run-a-ne
   ["run-a-new","run-b-new"],"A different analysis exposes only its own rallies");
 assert.deepEqual(Array.from(api.projectRallyRuns(chain,s.projectVideos,"run-a-new","launch-a"),row=>row.run),
   ["run-a","run-b"],"A stale active source cannot mix analyses");
+const batchChain={byAnalysis:new Map([["launch",[
+  {...run("a.mp4","old-a",10),post_launch_id:"old"},
+  {...run("b.mp4","old-b",10),post_launch_id:"old"},
+  {...run("a.mp4","new-a",20),post_launch_id:"new",post_launch_created_at:20},
+  {...run("b.mp4","new-b",20),post_launch_id:"new",post_launch_created_at:20}
+]]])};
+assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"old-a","launch"),row=>row.run),["old-a","old-b"]);
+assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"new-b","launch"),row=>row.run),["new-a","new-b"]);
+assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"","launch"),row=>row.run),["new-a","new-b"]);
 s.run="run-a";s.video="a.mp4";s.current=itemA.candidate_id;s.analysisOffset=17;s.stopAt=20;
 const boundaryFrom=js.indexOf("  const nextRally=()=>{");
 const boundaryTo=js.indexOf('  ui.video.addEventListener("timeupdate"',boundaryFrom);

@@ -1650,6 +1650,13 @@
     const project=projectId(),video=ui.video.value;
     if(!project||!video){saveMessage("Выберите проект и исходное видео.",true);return;}
     const source=mode==="post"?selectedGpuSource():"";
+    let sourceLaunch="";
+    if(mode==="post"){
+      try{
+        const tuple=JSON.parse($("studio-inference")?.value||"");
+        if(Array.isArray(tuple)&&tuple[1]==="launch"&&/^[a-f0-9]{32}$/.test(tuple[2]))sourceLaunch=tuple[2];
+      }catch{}
+    }
     if(mode!=="post"&&window.VolleyballEditor?.hasUnsavedChanges?.(project,video)){
       saveMessage("Сохраните начало и конец отрезка перед запуском анализа.",true);
       return;
@@ -1668,7 +1675,8 @@
       if(mode!=="post")payload.gpu=gpuProfile();
       payload.post=postProfile();
       if(mode==="post")payload.source_analysis_id=source;
-      const allVideos=mode==="full"&&Array.from(ui.video.options||[]).filter(option=>option.value).length>1;
+      const allVideos=(mode==="full"||mode==="post"&&sourceLaunch)&&Array.from(ui.video.options||[]).filter(option=>option.value).length>1;
+      if(allVideos&&sourceLaunch)payload.source_launch_id=sourceLaunch;
       const selectedOptions=Array.from(ui.video.options||[]).filter(option=>option.value&&(allVideos||option.value===video));
       await requireAnalysisCourts(project,selectedOptions);
       if(project!==projectId()||video!==ui.video.value)return;
@@ -1678,7 +1686,7 @@
         try{
           for(const option of Array.from(ui.video.options||[]).filter(item=>item.value)){
             restoreAnalysisSettings(project,option.value);
-            profiles[option.value]={gpu:gpuProfile(),post:postProfile()};
+            profiles[option.value]={...(mode==="post"?{}:{gpu:gpuProfile()}),post:postProfile()};
           }
         }finally{restoreAnalysisSettings(project,video);}
         payload.video_profiles=profiles;

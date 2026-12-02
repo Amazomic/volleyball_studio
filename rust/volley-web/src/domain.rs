@@ -184,7 +184,11 @@ fn chain(input: &Value) -> Value {
         .filter(|launch| id(&launch["id"]))
         .collect();
     launches.sort_by_key(|launch| launch["created_at"].as_u64().unwrap_or_default());
-    for launch in launches {
+    for launch in launches
+        .iter()
+        .copied()
+        .filter(|launch| !id(&launch["source_launch_id"]))
+    {
         let mut members = Vec::new();
         let mut rally_runs = Vec::new();
         let mut seen_videos = BTreeSet::new();
@@ -225,7 +229,9 @@ fn chain(input: &Value) -> Value {
                     && run["rally_run_id"] == member["postprocessing_id"]
             }) {
                 claimed_runs.insert(run["rally_run_id"].as_str().unwrap_or_default().to_owned());
-                rally_runs.push(run.clone());
+                let mut run = run.clone();
+                run["post_launch_id"] = launch["id"].clone();
+                rally_runs.push(run);
             }
         }
         if members.is_empty() || launch["hidden"] == true {
@@ -254,6 +260,60 @@ fn chain(input: &Value) -> Value {
             }
         }
         by.insert(key, rally_runs);
+    }
+    for launch in launches
+        .iter()
+        .copied()
+        .filter(|launch| id(&launch["source_launch_id"]))
+    {
+        let parent = launches
+            .iter()
+            .copied()
+            .find(|row| row["id"] == launch["source_launch_id"] && !id(&row["source_launch_id"]));
+        let Some(parent) = parent else { continue };
+        let key = json!(["", "launch", parent["id"]]).to_string();
+        let mut runs = Vec::new();
+        for member in launch["members"].as_array().into_iter().flatten() {
+            if !parent["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| {
+                    row["video"] == member["video"] && row["analysis_id"] == member["analysis_id"]
+                })
+            {
+                continue;
+            }
+            let physical = json!([member["video"], "fusion", member["analysis_id"]]).to_string();
+            if let Some(run) = by.get(&physical).into_iter().flatten().find(|run| {
+                id(&member["postprocessing_id"])
+                    && run["rally_run_id"] == member["postprocessing_id"]
+            }) {
+                let mut run = run.clone();
+                claimed_runs.insert(run["rally_run_id"].as_str().unwrap_or_default().to_owned());
+                claimed_sources.insert(physical);
+                run["post_launch_id"] = launch["id"].clone();
+                run["post_launch_created_at"] = launch["created_at"].clone();
+                runs.push(run);
+            }
+        }
+        if launch["hidden"] == true || parent["hidden"] == true {
+            continue;
+        }
+        if let Some(rows) = by.get_mut(&key) {
+            for run in runs {
+                let run_id = run["rally_run_id"].as_str().unwrap_or_default().to_owned();
+                if let Some(existing) = rows
+                    .iter_mut()
+                    .find(|row| row["rally_run_id"] == run["rally_run_id"])
+                {
+                    *existing = run;
+                } else {
+                    rows.push(run);
+                }
+                run_to.insert(run_id, key.clone());
+            }
+        }
     }
     for source in &claimed_sources {
         let Some(rows) = by.get_mut(source) else {
@@ -547,6 +607,52 @@ mod tests {
         assert_eq!(result["byAnalysis"][&second_key][1]["rally_run_id"], bt);
     }
 
+    #[test]
+    fn post_queue_does_not_split_gpu_launch_and_keeps_cpu_versions() {
+        let gpu = "11111111111111111111111111111111";
+        let post = "22222222222222222222222222222222";
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let ar = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+        let br = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1";
+        let at = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2";
+        let bt = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+        let at2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3";
+        let bt2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb3";
+        let input = json!({
+            "videos":["a.mp4","b.mp4"],
+            "overviews":{
+                "a.mp4":{"stages":[{"key":"fusion","items":[{"id":a}]},
+                    {"key":"tracking","items":[{"id":ar,"source_fusion_id":a}]}]},
+                "b.mp4":{"stages":[{"key":"fusion","items":[{"id":b}]},
+                    {"key":"tracking","items":[{"id":br,"source_fusion_id":b}]}]}
+            },
+            "runs":[{"video":"a.mp4","rally_run_id":at,"source_replay_id":ar},
+                    {"video":"b.mp4","rally_run_id":bt,"source_replay_id":br},
+                    {"video":"a.mp4","rally_run_id":at2,"source_replay_id":ar},
+                    {"video":"b.mp4","rally_run_id":bt2,"source_replay_id":br}],
+            "launches":[
+                {"id":gpu,"created_at":100,"members":[
+                    {"video":"a.mp4","analysis_id":a,"postprocessing_id":at},
+                    {"video":"b.mp4","analysis_id":b,"postprocessing_id":bt}]},
+                {"id":post,"source_launch_id":gpu,"created_at":200,"members":[
+                    {"video":"a.mp4","analysis_id":a,"postprocessing_id":at2},
+                    {"video":"b.mp4","analysis_id":b,"postprocessing_id":bt2}]}
+            ]
+        });
+        let result = chain(&input);
+        let key = json!(["", "launch", gpu]).to_string();
+        assert_eq!(result["choices"].as_array().unwrap().len(), 1);
+        let rows = result["byAnalysis"][&key].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!(rows
+            .iter()
+            .any(|row| row["rally_run_id"] == at2 && row["post_launch_id"] == post));
+        assert!(rows
+            .iter()
+            .any(|row| row["rally_run_id"] == bt2 && row["post_launch_id"] == post));
+        assert_eq!(result["runToAnalysis"][at2], key);
+    }
     #[test]
     fn fused_person_and_ball_jobs_do_not_appear_as_separate_analyses() {
         let ball = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

@@ -691,6 +691,8 @@ pub struct StartRequest {
     #[serde(default)]
     source_analysis_id: Option<String>,
     #[serde(default)]
+    source_launch_id: Option<String>,
+    #[serde(default)]
     client_request_id: Option<String>,
     #[serde(default)]
     analysis_range: Option<volley_media::raw_decoder::AnalysisRange>,
@@ -710,6 +712,8 @@ struct StartRequestWire {
     mode: PipelineMode,
     #[serde(default)]
     source_analysis_id: Option<String>,
+    #[serde(default)]
+    source_launch_id: Option<String>,
     #[serde(default)]
     client_request_id: Option<String>,
     #[serde(default)]
@@ -849,6 +853,7 @@ impl TryFrom<StartRequestWire> for StartRequest {
             post,
             mode: wire.mode,
             source_analysis_id: wire.source_analysis_id,
+            source_launch_id: wire.source_launch_id,
             client_request_id: wire.client_request_id,
             analysis_range: None,
             video_profiles,
@@ -3658,9 +3663,18 @@ async fn start_batch(
     all_videos: bool,
 ) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
-    if all_videos && request.mode != PipelineMode::Full {
+    if all_videos && request.mode != PipelineMode::Full && request.mode != PipelineMode::Post {
         return Err(storage::bad_request(
-            "Очередь проекта требует полного анализа",
+            "Очередь проекта требует полного анализа или второй фазы",
+        ));
+    }
+    if (all_videos && request.mode == PipelineMode::Post)
+        != request.source_launch_id.as_deref().is_some_and(valid_id)
+        || (request.source_launch_id.is_some()
+            && !(all_videos && request.mode == PipelineMode::Post))
+    {
+        return Err(storage::bad_request(
+            "Выберите сохранённую первую фазу проекта",
         ));
     }
     if !state.writes_enabled {
@@ -3740,6 +3754,7 @@ async fn start_batch(
                         || previous["queue_profiles_sha256"] != json!(queue_profiles_sha256)
                         || previous["mode"] != json!(request.mode)
                         || previous["source_analysis_id"] != json!(request.source_analysis_id)
+                        || previous["source_launch_id"] != json!(request.source_launch_id)
                         || !decode_profiles(
                             previous["profile"]["gpu"].clone(),
                             previous["profile"]["post"].clone(),
@@ -3790,9 +3805,16 @@ async fn start_batch(
         .collect();
     let id = ids[0].clone();
     let queue_id = all_videos.then_some(id.clone());
+    let sources = match request.source_launch_id.as_deref() {
+        Some(launch) => post_queue_sources(&root, &project_id, launch, &videos, &request)?,
+        None => BTreeMap::new(),
+    };
     let mut jobs = Vec::with_capacity(videos.len());
     for (index, (video, run_id)) in videos.into_iter().zip(ids.iter()).enumerate() {
         let mut scoped = request.scoped_to_video(&video);
+        if let Some(source) = sources.get(&video) {
+            scoped.source_analysis_id = Some(source.clone());
+        }
         let mut queue_snapshot = json!({"court":court_revisions[index]});
         if all_videos {
             storage::video_name(&scoped.video)?;
@@ -3840,6 +3862,7 @@ async fn start_batch(
             "queued_court_revision":queue_snapshot["court"]
         });
         status["queue_profiles_sha256"] = json!(queue_profiles_sha256);
+        status["source_launch_id"] = json!(scoped.source_launch_id);
         jobs.push(QueuedRun {
             id: run_id.clone(),
             request: scoped,
@@ -3876,6 +3899,52 @@ async fn start_batch(
     Ok(Json(
         json!({"schema":SCHEMA,"id":id,"status":"queued","queue_id":queue_id}),
     ))
+}
+
+fn post_queue_sources(
+    root: &Path,
+    project: &str,
+    launch: &str,
+    videos: &[String],
+    request: &StartRequest,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    let names = storage::read_json(
+        &root
+            .parent()
+            .ok_or_else(|| storage::bad_request("Invalid project root"))?
+            .join("native_analysis_names.json"),
+    )?
+    .unwrap_or_else(|| json!({}));
+    if names[format!("hidden_launch:{launch}")] == true {
+        return Err(storage::bad_request("Первая фаза проекта удалена"));
+    }
+    let rows = read_queue_rows(root, project, launch)?;
+    let mut sources = BTreeMap::new();
+    for row in rows {
+        let video = row["video"]
+            .as_str()
+            .ok_or_else(|| storage::bad_request("Нет видео первой фазы"))?;
+        let source = row["analysis_id"]
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or_else(|| storage::bad_request(format!("Нет результата первой фазы: {video}")))?;
+        if row["mode"] != "full"
+            || sources
+                .insert(video.to_owned(), source.to_owned())
+                .is_some()
+        {
+            return Err(storage::bad_request("Некорректная первая фаза проекта"));
+        }
+    }
+    if sources.len() != videos.len()
+        || videos.iter().any(|video| !sources.contains_key(video))
+        || sources.get(&request.video) != request.source_analysis_id.as_ref()
+    {
+        return Err(storage::bad_request(
+            "Первая фаза не содержит GPU-результаты всех видео проекта",
+        ));
+    }
+    Ok(sources)
 }
 
 fn queue_video_order(project: &Value, first: &str) -> Result<Vec<String>, ApiError> {
@@ -4204,7 +4273,9 @@ pub(crate) fn project_launches(project_root: &Path, project: &str) -> Result<Vec
         if head["schema"] != SCHEMA
             || head["project_id"] != project
             || head["id"] != id
-            || head["mode"] != "full"
+            || !(head["mode"] == "full"
+                || (head["mode"] == "post"
+                    && head["source_launch_id"].as_str().is_some_and(valid_id)))
             || head["queue_id"] != id
         {
             continue;
@@ -4214,7 +4285,8 @@ pub(crate) fn project_launches(project_root: &Path, project: &str) -> Result<Vec
         };
         let mut videos = BTreeSet::new();
         if rows.iter().any(|row| {
-            row["mode"] != "full"
+            row["mode"] != head["mode"]
+                || row["source_launch_id"] != head["source_launch_id"]
                 || !row["video"]
                     .as_str()
                     .is_some_and(|video| storage::video_name(video).is_ok() && videos.insert(video))
@@ -4261,6 +4333,7 @@ pub(crate) fn project_launches(project_root: &Path, project: &str) -> Result<Vec
             .unwrap_or_default();
         launches.push(json!({
             "id":id,"created_at":created_at,"members":members,
+            "source_launch_id":head["source_launch_id"],
             "display_name":names[format!("launch:{id}")],
             "hidden":names[format!("hidden_launch:{id}")] == true
         }));
@@ -4782,6 +4855,47 @@ mod tests {
         bad["queue_id"] = json!("f".repeat(32));
         save(&bad_path, &bad).unwrap();
         assert!(project_launches(&directory, project).unwrap().is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn post_queue_uses_exact_gpu_source_per_video() {
+        let project = "abc123def456";
+        let directory = std::env::temp_dir().join(format!("volley-post-queue-{}", Uuid::new_v4()));
+        let root = directory.join("native_studio_pipelines");
+        fs::create_dir_all(&root).unwrap();
+        let launch = "1".repeat(32);
+        let second = "2".repeat(32);
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let ids = [&launch, &second];
+        for (index, (id, video, analysis)) in [(&launch, "a.mp4", &a), (&second, "b.mp4", &b)]
+            .into_iter()
+            .enumerate()
+        {
+            let path = root.join(id);
+            fs::create_dir(&path).unwrap();
+            save(
+                &path.join("status.json"),
+                &json!({
+                    "schema":SCHEMA,"project_id":project,"id":id,"queue_id":launch,"queue_runs":ids,
+                    "mode":"full","video":video,"analysis_id":analysis,"started_ms":index as u64
+                }),
+            )
+            .unwrap();
+        }
+        let videos = vec!["b.mp4".to_owned(), "a.mp4".to_owned()];
+        let mut request: StartRequest = serde_json::from_value(json!({
+            "project_id":project,"video":"b.mp4","mode":"post",
+            "source_analysis_id":b,"source_launch_id":launch
+        }))
+        .unwrap();
+        let sources = post_queue_sources(&root, project, &launch, &videos, &request).unwrap();
+        assert_eq!(sources["a.mp4"], a);
+        assert_eq!(sources["b.mp4"], b);
+        request.source_analysis_id = Some(a);
+        assert!(post_queue_sources(&root, project, &launch, &videos, &request).is_err());
+        assert!(post_queue_sources(&root, project, &launch, &videos[..1], &request).is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 

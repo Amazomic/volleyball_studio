@@ -1054,7 +1054,7 @@ fn delete_launch(
             .as_str()
             .ok_or_else(|| storage::conflict("Invalid launch ID"))?;
         let members = crate::studio_pipeline::read_queue_rows(&pipeline_root, &req.project_id, id)?;
-        if id == req.id || launch["hidden"] == true {
+        if id == req.id || launch["source_launch_id"] == req.id || launch["hidden"] == true {
             rows.extend(members);
         } else {
             other_rows.extend(members);

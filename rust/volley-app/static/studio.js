@@ -228,9 +228,30 @@
       const group=!primary&&s.chain?.choices.find(item=>item.value===s.analysis&&item.kind==="launch");
       if(group){
         const rows=s.chain.byAnalysis.get(group.value)||[];
-        trigger.disabled=true;
-        trigger.textContent=rows.length?rows.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей":"Нет розыгрышей";
-        close();
+        const batches=new Map();
+        for(const row of rows){
+          const key=row.post_launch_id||group.id;
+          if(!batches.has(key))batches.set(key,[]);
+          batches.get(key).push(row);
+        }
+        const selected=rows.find(row=>row.rally_run_id===select.value);
+        const selectedBatch=selected?.post_launch_id||group.id;
+        const count=items=>items.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей";
+        trigger.disabled=batches.size<=1;
+        trigger.textContent=rows.length?count(batches.get(selectedBatch)||[]):"Нет розыгрышей";
+        for(const [key,items] of [...batches].reverse()){
+          const representative=items.find(row=>row.video===s.video)||items[0];
+          const row=make("div","analysis-picker-row");
+          const date=window.VolleyStudioChain.stamp(representative.post_launch_created_at||representative.created_at);
+          const choose=make("button","analysis-picker-choice",(date?date+" · ":"")+count(items));
+          choose.type="button";choose.setAttribute("aria-pressed",String(key===selectedBatch));
+          choose.addEventListener("click",()=>{
+            select.value=representative.rally_run_id;
+            select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();
+          });
+          row.append(choose);list.append(row);
+        }
+        if(trigger.disabled)close();
         return;
       }
       for(const option of select.options){
@@ -3748,9 +3769,11 @@
       !s.analysis?"Сначала выберите анализ":
         rows.length?"Выберите постобработку":"Нет CPU-версий для анализа");
     ui.run.disabled=!s.analysis||!rows.length;
+    const newestBatch=rows.reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
+    const defaultRows=newestBatch?rows.filter(row=>row.post_launch_id===newestBatch.post_launch_id):rows;
     const defaultRun=source?.kind==="launch"&&!preferred?
-      rows.find(row=>row.video===previewVideo)?.rally_run_id||
-      s.projectVideos.map(video=>rows.find(row=>row.video===video)?.rally_run_id).find(Boolean)||"":preferred;
+      defaultRows.find(row=>row.video===previewVideo)?.rally_run_id||
+      s.projectVideos.map(video=>defaultRows.find(row=>row.video===video)?.rally_run_id).find(Boolean)||"":preferred;
     ui.run.value=exact?(rows.some(row=>row.rally_run_id===preferred)?preferred:""):
       window.VolleyStudioChain.latestRun(rows,defaultRun);
     refreshPicker(ui.run);
@@ -4481,7 +4504,11 @@
     const groups=chain?.byAnalysis;
     const analysis=selectedAnalysis||[...(groups||[])].find(([,rows])=>rows.some(row=>row.rally_run_id===activeRun))?.[0];
     const runs=groups?.get(analysis)||[];
+    const active=runs.find(row=>row.rally_run_id===activeRun);
+    const newestBatch=runs.reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
+    const batch=active?.post_launch_id||newestBatch?.post_launch_id;
     for(const row of runs){
+      if(batch&&row.post_launch_id!==batch)continue;
       const current=choices.get(row.video);
       const newest=Number(row.created_at||0)-Number(current?.created_at||0)||
         row.rally_run_id.localeCompare(current?.run||"");
@@ -5316,7 +5343,7 @@
     const update={signature,queue};
     s.queueRallyUpdates.set(project,update);
     const first=previous?.queue!==queue||!previous.signature;
-    const launch=JSON.stringify(["","launch",queue]);
+    const launch=JSON.stringify(["","launch",status.source_launch_id||queue]);
     const chooseNew=first&&(status.project_queue.active||previous?.live===true||!s.analysis);
     invalidateCatalog();
     void loadChain(chooseNew?launch:s.analysis,chooseNew?published[0]:s.run,
