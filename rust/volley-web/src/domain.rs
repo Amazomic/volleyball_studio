@@ -316,6 +316,45 @@ fn chain(input: &Value) -> Value {
         }
     }
     for source in &claimed_sources {
+        let owners: Vec<String> = choices
+            .iter()
+            .filter(|choice| {
+                choice["kind"] == "launch"
+                    && choice["members"].as_array().is_some_and(|members| {
+                        members
+                            .iter()
+                            .any(|member| member["value"].as_str() == Some(source))
+                    })
+            })
+            .filter_map(|choice| choice["value"].as_str().map(str::to_owned))
+            .collect();
+        if owners.is_empty() {
+            continue;
+        }
+        let legacy: Vec<Value> = by
+            .get(source)
+            .into_iter()
+            .flatten()
+            .filter(|row| !claimed_runs.contains(row["rally_run_id"].as_str().unwrap_or_default()))
+            .cloned()
+            .collect();
+        for mut run in legacy {
+            let Some(run_id) = run["rally_run_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            run["post_launch_id"] = json!(run_id);
+            run["post_launch_created_at"] = run["created_at"].clone();
+            run["post_launch_partial"] = json!(true);
+            for owner in &owners {
+                if let Some(rows) = by.get_mut(owner) {
+                    rows.push(run.clone());
+                    run_to.insert(run_id.clone(), owner.clone());
+                }
+            }
+            claimed_runs.insert(run_id);
+        }
+    }
+    for source in &claimed_sources {
         let Some(rows) = by.get_mut(source) else {
             continue;
         };
@@ -619,6 +658,8 @@ mod tests {
         let bt = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
         let at2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3";
         let bt2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb3";
+        let legacy1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4";
+        let legacy2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5";
         let input = json!({
             "videos":["a.mp4","b.mp4"],
             "overviews":{
@@ -630,7 +671,9 @@ mod tests {
             "runs":[{"video":"a.mp4","rally_run_id":at,"source_replay_id":ar},
                     {"video":"b.mp4","rally_run_id":bt,"source_replay_id":br},
                     {"video":"a.mp4","rally_run_id":at2,"source_replay_id":ar},
-                    {"video":"b.mp4","rally_run_id":bt2,"source_replay_id":br}],
+                    {"video":"b.mp4","rally_run_id":bt2,"source_replay_id":br},
+                    {"video":"a.mp4","rally_run_id":legacy1,"source_replay_id":ar,"created_at":150},
+                    {"video":"a.mp4","rally_run_id":legacy2,"source_replay_id":ar,"created_at":160}],
             "launches":[
                 {"id":gpu,"created_at":100,"members":[
                     {"video":"a.mp4","analysis_id":a,"postprocessing_id":at},
@@ -644,7 +687,7 @@ mod tests {
         let key = json!(["", "launch", gpu]).to_string();
         assert_eq!(result["choices"].as_array().unwrap().len(), 1);
         let rows = result["byAnalysis"][&key].as_array().unwrap();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 6);
         assert!(rows
             .iter()
             .any(|row| row["rally_run_id"] == at2 && row["post_launch_id"] == post));
@@ -652,6 +695,15 @@ mod tests {
             .iter()
             .any(|row| row["rally_run_id"] == bt2 && row["post_launch_id"] == post));
         assert_eq!(result["runToAnalysis"][at2], key);
+        for legacy in [legacy1, legacy2] {
+            let row = rows
+                .iter()
+                .find(|row| row["rally_run_id"] == legacy)
+                .unwrap();
+            assert_eq!(row["post_launch_id"], legacy);
+            assert_eq!(row["post_launch_partial"], true);
+            assert_eq!(result["runToAnalysis"][legacy], key);
+        }
     }
     #[test]
     fn fused_person_and_ball_jobs_do_not_appear_as_separate_analyses() {

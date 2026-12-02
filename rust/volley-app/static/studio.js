@@ -236,7 +236,8 @@
         }
         const selected=rows.find(row=>row.rally_run_id===select.value);
         const selectedBatch=selected?.post_launch_id||group.id;
-        const count=items=>items.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей";
+        const count=items=>items.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей"+
+          (items.some(row=>row.post_launch_partial)?" · "+items.length+"/"+(group.members?.length||items.length)+" видео":"");
         trigger.disabled=batches.size<=1;
         trigger.textContent=rows.length?count(batches.get(selectedBatch)||[]):"Нет розыгрышей";
         for(const [key,items] of [...batches].reverse()){
@@ -3769,8 +3770,9 @@
       !s.analysis?"Сначала выберите анализ":
         rows.length?"Выберите постобработку":"Нет CPU-версий для анализа");
     ui.run.disabled=!s.analysis||!rows.length;
-    const newestBatch=rows.reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
-    const defaultRows=newestBatch?rows.filter(row=>row.post_launch_id===newestBatch.post_launch_id):rows;
+    const fullRows=rows.filter(row=>!row.post_launch_partial);
+    const newestBatch=(fullRows.length?fullRows:rows).reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
+    const defaultRows=newestBatch?rows.filter(row=>row.post_launch_id===newestBatch.post_launch_id):fullRows.length?fullRows:rows;
     const defaultRun=source?.kind==="launch"&&!preferred?
       defaultRows.find(row=>row.video===previewVideo)?.rally_run_id||
       s.projectVideos.map(video=>defaultRows.find(row=>row.video===video)?.rally_run_id).find(Boolean)||"":preferred;
@@ -4505,8 +4507,9 @@
     const analysis=selectedAnalysis||[...(groups||[])].find(([,rows])=>rows.some(row=>row.rally_run_id===activeRun))?.[0];
     const runs=groups?.get(analysis)||[];
     const active=runs.find(row=>row.rally_run_id===activeRun);
-    const newestBatch=runs.reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
-    const batch=active?.post_launch_id||newestBatch?.post_launch_id;
+    const fullRuns=runs.filter(row=>!row.post_launch_partial);
+    const newestBatch=(fullRuns.length?fullRuns:runs).reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
+    const batch=active?.post_launch_id||newestBatch?.post_launch_id||fullRuns[0]?.post_launch_id;
     for(const row of runs){
       if(batch&&row.post_launch_id!==batch)continue;
       const current=choices.get(row.video);

@@ -78,11 +78,13 @@ const batchChain={byAnalysis:new Map([["launch",[
   {...run("a.mp4","old-a",10),post_launch_id:"old"},
   {...run("b.mp4","old-b",10),post_launch_id:"old"},
   {...run("a.mp4","new-a",20),post_launch_id:"new",post_launch_created_at:20},
-  {...run("b.mp4","new-b",20),post_launch_id:"new",post_launch_created_at:20}
+  {...run("b.mp4","new-b",20),post_launch_id:"new",post_launch_created_at:20},
+  {...run("a.mp4","legacy-a",30),post_launch_id:"legacy-a",post_launch_created_at:30,post_launch_partial:true}
 ]]])};
 assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"old-a","launch"),row=>row.run),["old-a","old-b"]);
 assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"new-b","launch"),row=>row.run),["new-a","new-b"]);
 assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"","launch"),row=>row.run),["new-a","new-b"]);
+assert.deepEqual(Array.from(api.projectRallyRuns(batchChain,s.projectVideos,"legacy-a","launch"),row=>row.run),["legacy-a"]);
 s.run="run-a";s.video="a.mp4";s.current=itemA.candidate_id;s.analysisOffset=17;s.stopAt=20;
 const boundaryFrom=js.indexOf("  const nextRally=()=>{");
 const boundaryTo=js.indexOf('  ui.video.addEventListener("timeupdate"',boundaryFrom);
