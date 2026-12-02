@@ -2,7 +2,7 @@ use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
 pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v17";
-pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_floor_rebound_v2";
+pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v3";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -195,6 +195,76 @@ pub fn terminal_net_return_contacts(
                 },
             ));
         }
+    }
+    None
+}
+
+pub fn terminal_net_contact_with_floor(
+    points: &[Option<[f64; 2]>],
+    court: &CourtTransform,
+    touch_frame: u64,
+    floor: &GroundContact,
+) -> Option<NetContact> {
+    let [a, b, c, d] = court.zones()?.net_surface?;
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length = dx.hypot(dy);
+    if length <= 0.01 {
+        return None;
+    }
+    let distance = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+    let ground = distance([(c[0] + d[0]) / 2.0, (c[1] + d[1]) / 2.0]);
+    if ground.abs() <= 0.02 {
+        return None;
+    }
+    let depth = |p| distance(p) * ground.signum();
+    let along = |p: [f64; 2]| ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
+    let measured = |i: usize| {
+        points
+            .get(i)
+            .copied()
+            .flatten()
+            .filter(|p| p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)))
+    };
+    let touch = usize::try_from(touch_frame).ok()?;
+    let end = usize::try_from(floor.frame).ok()?;
+    let terminal = measured(end)?;
+    if (terminal[0] - floor.position[0]).hypot(terminal[1] - floor.position[1]) > 0.03 {
+        return None;
+    }
+    for net in touch.saturating_add(12)..=touch.saturating_add(30).min(end.saturating_sub(12)) {
+        let Some(p) = measured(net) else { continue };
+        let Some(before) = measured(net - 12) else {
+            continue;
+        };
+        let Some(recent) = measured(net - 6) else {
+            continue;
+        };
+        let Some(pre_floor) = measured(end - 6) else {
+            continue;
+        };
+        let h = depth(p);
+        if !(0.0..=length).contains(&along(p))
+            || !(0.005..=0.045).contains(&h)
+            || depth(before) - h < 0.035
+            || depth(recent) - h < 0.02
+            || (along(before) - along(p)).abs() < 0.018
+            || (net..=net + 6)
+                .any(|i| measured(i).is_none_or(|v| (v[0] - p[0]).hypot(v[1] - p[1]) > 0.008))
+            || end - net > 30
+            || depth(terminal) - h < 0.06
+            || depth(terminal) - depth(pre_floor) < 0.025
+            || points[net..=end]
+                .iter()
+                .any(|v| v.is_none_or(|q| (along(q) - along(p)).abs() > 0.02))
+            || !crate::rally_score::failed_net_return(court, &points[net..=end])
+        {
+            continue;
+        }
+        return Some(NetContact {
+            frame: net as u64,
+            position: p,
+        });
     }
     None
 }
