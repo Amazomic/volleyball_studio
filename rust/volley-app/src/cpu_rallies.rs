@@ -889,6 +889,7 @@ fn publish_primary_from_touches(
     surface_events: &std::collections::VecDeque<SurfaceEventProposal>,
     initial_serves: &std::collections::BTreeMap<u64, (u64, u64)>,
     motion: Option<&volley_core::ball_interpolation::StabilizedBallMotion>,
+    terminal_losses: &[(u64, u64)],
     cancel: Option<&AtomicBool>,
 ) -> Result<(String, RallyTotals, OutputCounters), String> {
     if rosters.len() != intervals.len()
@@ -1047,6 +1048,37 @@ fn publish_primary_from_touches(
                     event.evidence = "trajectory_ground_contact_after_net_v1";
                 }
                 last_net = None;
+            }
+        }
+        if !rally_surfaces.iter().any(|event| event.surface == "floor") {
+            if let Some((frame, position, outcome)) = terminal_losses
+                .iter()
+                .find(|&&(from, to)| start <= from && from <= to && to <= end)
+                .and_then(|&(_, frame)| {
+                    if last.is_some_and(|touch| touch >= frame)
+                        || rally_surfaces
+                            .iter()
+                            .any(|event| event.frame_index >= frame)
+                    {
+                        return None;
+                    }
+                    let court = side_source?.2.transform.as_ref()?;
+                    let (position, outcome) = volley_core::rally_score::terminal_loss_landing(
+                        court,
+                        &motion?.points,
+                        usize::try_from(frame).ok()?,
+                    )?;
+                    Some((frame, position, outcome))
+                })
+            {
+                rally_surfaces.push_back(SurfaceEventProposal {
+                    frame_index: frame,
+                    surface: "floor",
+                    outcome,
+                    evidence: "terminal_loss_inside_court_v1",
+                    position: Some(position),
+                    provisional: true,
+                });
             }
         }
         let first_floor = rally_surfaces.iter().find(|event| event.surface == "floor");
@@ -1344,6 +1376,7 @@ fn process_inner(
     {
         return Err(storage::bad_request("Invalid saved rally intervals"));
     }
+    let mut terminal_losses = Vec::new();
     if primary {
         let ball_id = contacts["primary_ball_job_id"]
             .as_str()
@@ -1379,6 +1412,17 @@ fn process_inner(
                 .clone(),
         )
         .map_err(|_| storage::bad_request("Invalid primary GPU rally bounds"))?;
+        if let Some(losses) = evidence["mask"].get("terminal_loss_intervals") {
+            terminal_losses = serde_json::from_value::<Vec<(u64, u64)>>(losses.clone())
+                .map_err(|_| storage::bad_request("Invalid terminal loss intervals"))?;
+            if terminal_losses.iter().any(|&(from, to)| {
+                from > to || !raw.iter().any(|&(start, end)| start <= from && to <= end)
+            }) {
+                return Err(storage::bad_request(
+                    "Terminal loss is outside primary rally bounds",
+                ));
+            }
+        }
         let source_frames = evidence["mask"]["source_frame_count"]
             .as_u64()
             .ok_or_else(|| storage::bad_request("Primary GPU frame count missing"))?;
@@ -1500,6 +1544,7 @@ fn process_inner(
                 &ground_events,
                 &initial_serves,
                 stabilized.map(|source| &source.motion),
+                &terminal_losses,
                 cancel,
             )?
         } else {
@@ -1763,6 +1808,7 @@ mod tests {
             &surface,
             &std::collections::BTreeMap::from([(12, (15, 1)), (50, (52, 10))]),
             None,
+            &[],
             None,
         )
         .unwrap();
@@ -1846,6 +1892,7 @@ mod tests {
             &std::collections::VecDeque::new(),
             &std::collections::BTreeMap::new(),
             None,
+            &[],
             None,
         )
         .is_err());

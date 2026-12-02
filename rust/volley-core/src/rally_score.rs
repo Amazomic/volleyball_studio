@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "attributed_terminal_last_touch_v10";
+pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v11";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -164,6 +164,25 @@ pub fn failed_net_return(court: &CourtTransform, points: &[Option<[f64; 2]>]) ->
         .is_some_and(|(end, start)| end - start >= 0.015)
 }
 
+pub fn terminal_loss_landing(
+    court: &CourtTransform,
+    points: &[Option<[f64; 2]>],
+    frame: usize,
+) -> Option<([f64; 2], &'static str)> {
+    let point = points.get(frame).copied().flatten()?;
+    let previous = points.get(frame.checked_sub(6)?)?.as_ref()?;
+    if point[1] - previous[1] < 0.015
+        || !points
+            .get(frame + 1..=frame + 45)?
+            .iter()
+            .all(Option::is_none)
+    {
+        return None;
+    }
+    let landing = court.tentative_landing(point)?;
+    matches!(landing, "near_half" | "far_half").then_some((point, landing))
+}
+
 pub fn opponent(side: CourtSide) -> CourtSide {
     match side {
         CourtSide::Near => CourtSide::Far,
@@ -209,6 +228,33 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn terminal_loss_inside_court_scores_as_floor_only_on_descent() {
+        let court =
+            CourtTransform::new([[0.1, 0.9], [0.35, 0.3], [0.65, 0.3], [0.9, 0.9]]).unwrap();
+        for (x, expected) in [(-4.0, "near_half"), (4.0, "far_half")] {
+            let at = court.floor_to_image([x, 0.0]).unwrap();
+            let mut points = vec![None; 70];
+            for i in 0..=6 {
+                points[10 + i] = Some([at[0], at[1] - (6 - i) as f64 * 0.008]);
+            }
+            assert_eq!(
+                terminal_loss_landing(&court, &points, 16),
+                Some((at, expected))
+            );
+            points[20] = Some(at);
+            assert_eq!(terminal_loss_landing(&court, &points, 16), None);
+            points[20] = None;
+            points[10] = Some([at[0], at[1] + 0.02]);
+            assert_eq!(terminal_loss_landing(&court, &points, 16), None);
+        }
+        let mut points = vec![None; 70];
+        for i in 0..=6 {
+            points[10 + i] = Some([0.98, 0.7 - (6 - i) as f64 * 0.008]);
+        }
+        assert_eq!(terminal_loss_landing(&court, &points, 16), None);
+    }
 
     #[test]
     fn boundary_ball_awards_point_to_opposite_half_not_last_hitter() {
