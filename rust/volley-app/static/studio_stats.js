@@ -5,8 +5,8 @@
   const get=id=>document.getElementById(id);
   const ui={project:get("studio-project"),status:get("studio-stats-status"),
     summary:get("studio-stats-summary"),total:get("studio-stats-total"),
-    rallies:get("studio-stats-rallies"),attacks:get("studio-stats-attacks"),
-    blocks:get("studio-stats-blocks"),serves:get("studio-stats-serves"),players:get("studio-stats-players"),
+    rallies:get("studio-stats-rallies"),maxDuration:get("studio-stats-max-duration"),
+    meanDuration:get("studio-stats-mean-duration"),players:get("studio-stats-players"),
     legend:get("studio-activity-legend"),recalculate:get("studio-stats-recalculate")};
   const state={token:0,project:"",selections:new Map(),savedRevision:"absent",photos:new Map()};
   const el=(tag,klass,value)=>{
@@ -212,9 +212,14 @@
     // unmatched source Track IDs remain internal diagnostics, never cards.
     ui.total.textContent=String(assigned);
     ui.rallies.textContent=String(data.rally_candidates);
-    ui.serves.textContent=String(data.initial_serve_candidates-data.unassigned_initial_serve_candidates);
-    ui.attacks.textContent=data.automatic_action_classification?String(data.estimated_actions.attack ?? 0):"—";
-    ui.blocks.textContent=data.automatic_action_classification?String(data.estimated_actions.block ?? 0):"—";
+    const maxDuration=data.max_rally_duration_sec,meanDuration=data.mean_rally_duration_sec;
+    if(data.rally_candidates===0
+      ? maxDuration!==null||meanDuration!==null
+      : !Number.isFinite(maxDuration)||!Number.isFinite(meanDuration)||meanDuration<=0||meanDuration>maxDuration)
+      throw Error("Некорректная длительность розыгрышей");
+    const duration=value=>value===null?"—":value.toFixed(1)+" с";
+    ui.maxDuration.textContent=duration(maxDuration);
+    ui.meanDuration.textContent=duration(meanDuration);
     ui.summary.classList.remove("hidden");
     clear(ui.players);
     for(const player of data.players){

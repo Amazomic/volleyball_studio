@@ -11,6 +11,9 @@ const source=readFileSync(join(root,"rust/volley-app/static/studio_stats.js"),"u
 const markup=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8");
 assert.match(markup,/id="studio-stats-recalculate"[^>]*>Пересчитать статистику<\/button>/);
 assert.doesNotMatch(markup,/studio-stats-unassigned|Без привязки|без привязанного Track ID/);
+assert.match(markup,/Самый длинный розыгрыш/);
+assert.match(markup,/Среднее время розыгрыша/);
+assert.doesNotMatch(markup,/id="studio-stats-(serves|attacks|blocks)"/);
 class Element {
   constructor(tag="div"){
     this.tagName=tag;this.children=[];this.listeners=new Map();
@@ -31,7 +34,7 @@ class Element {
 }
 const ids=["studio-project","studio-stats-recalculate","studio-stats-status",
   "studio-stats-summary","studio-stats-total","studio-stats-rallies",
-  "studio-stats-attacks","studio-stats-blocks","studio-stats-serves","studio-stats-players","studio-stats-player-detail","studio-activity-legend"];
+  "studio-stats-max-duration","studio-stats-mean-duration","studio-stats-players","studio-stats-player-detail","studio-activity-legend"];
 const nodes=new Map(ids.map(id=>[id,new Element()]));
 nodes.get("studio-project").value="1234abcdef01";
 const sha=c=>c.repeat(64);
@@ -49,7 +52,7 @@ const snapshot=(refreshed=false)=>({
     unassigned_touch_candidates:refreshed?0:2
   }],
   total_touch_candidates:8,assigned_touch_candidates:refreshed?8:6,
-  rally_candidates:2,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,mean_player_touches:refreshed?4:3,
+  rally_candidates:2,max_rally_duration_sec:12.5,mean_rally_duration_sec:8.25,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,mean_player_touches:refreshed?4:3,
   estimated_hits:refreshed?2:1,
   unassigned_touch_candidates:refreshed?0:2,
   players:[{
@@ -133,7 +136,8 @@ assert.equal(loaded,1,"first report visit calculates and saves");
 assert.equal($("recalculate").disabled,false);
 assert.equal($("total").textContent,"6","only named players appear in summary");
 assert.equal($("rallies").textContent,"2");
-assert.equal($("serves").textContent,"1","only serves attributed to roster players appear in the report summary");
+assert.equal($("max-duration").textContent,"12.5 с");
+assert.equal($("mean-duration").textContent,"8.3 с");
 assert.equal($("players").children.length,2);
 const first=$("players").children[0], second=$("players").children[1];
 const find=(node,klass)=>node.className.split(/\s+/).includes(klass)?node:
@@ -190,7 +194,8 @@ await $("recalculate").dispatch("click");
 await flush();
 assert.equal(recalculations,1);
 assert.equal($("total").textContent,"8");
-assert.equal($("serves").textContent,"2");
+assert.equal($("max-duration").textContent,"12.5 с");
+assert.equal($("mean-duration").textContent,"8.3 с");
 assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);

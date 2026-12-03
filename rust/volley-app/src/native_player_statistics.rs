@@ -20,7 +20,7 @@ use std::{
 };
 const MAX_SOURCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_STATS: u64 = 8 * 1024 * 1024;
-const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v6";
+const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v7";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatsSource {
@@ -306,6 +306,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
     let mut automatic_identity_ids = BTreeSet::<String>::new();
     let mut automatically_linked_tracks = 0u64;
     let mut rallies = 0u64;
+    let mut rally_durations = volley_core::statistics::RallyDurations::default();
     let mut sources = Vec::new();
     let mut track_breakdown = Vec::new();
     for input in &request.sources {
@@ -368,6 +369,9 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             *player_initial_serves.entry(id).or_default() += count;
         }
         rallies += run.expected_rallies;
+        for &(start, end) in &windows.intervals {
+            rally_durations.record(start, end);
+        }
         let subtotal = count_native_contacts(&run, &replay, &owners, &windows)
             .map_err(storage::bad_request)?;
         let report_candidates = subtotal.report_candidates();
@@ -485,6 +489,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         ));
     }
     let has_predictions = !predicted_counts.is_empty();
+    let (max_rally_duration_sec, mean_rally_duration_sec) = rally_durations.seconds();
     Ok(json!({
         "schema":"volley-native-player-statistics/1",
         "algorithm":REPORT_ALGORITHM,
@@ -493,6 +498,8 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         "sources":sources,"video_count":selected.len(),
         "roster_player_ids":names.keys().collect::<Vec<_>>(),
         "rally_candidates":rallies,
+        "max_rally_duration_sec":max_rally_duration_sec,
+        "mean_rally_duration_sec":mean_rally_duration_sec,
         "initial_serve_candidates":initial_serve_candidates,
         "unassigned_initial_serve_candidates":unassigned_initial_serve_candidates,
         "mean_player_touches":mean_touches,
@@ -1166,6 +1173,9 @@ mod tests {
             "players":[{"player_id":"player1"},{"player_id":"player2"}]
         });
         assert!(matches_saved_report(&snapshot, &request, &project));
+        let mut old_snapshot = snapshot.clone();
+        old_snapshot["algorithm"] = json!("rally-roster-attributed-touches-v6");
+        assert!(!matches_saved_report(&old_snapshot, &request, &project));
         let mut reassigned = snapshot.clone();
         reassigned["sources"][0]["identity_revision"] = json!("new");
         assert!(matches_saved_report(&reassigned, &request, &project));

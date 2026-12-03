@@ -18,6 +18,33 @@ pub const ACTION_TYPES: [&str; 7] = [
 ];
 pub const RECOGNIZED: [&str; 5] = ["attack", "block", "serve", "dig", "overhead_pass"];
 
+#[derive(Default)]
+pub struct RallyDurations {
+    count: u64,
+    total_frames: u64,
+    max_frames: u64,
+}
+
+impl RallyDurations {
+    pub fn record(&mut self, start: u64, end: u64) {
+        let frames = end - start + 1;
+        self.count += 1;
+        self.total_frames += frames;
+        self.max_frames = self.max_frames.max(frames);
+    }
+
+    pub fn seconds(&self) -> (Option<f64>, Option<f64>) {
+        if self.count == 0 {
+            return (None, None);
+        }
+        let fps = crate::rallies::FPS;
+        (
+            Some(self.max_frames as f64 / fps),
+            Some(self.total_frames as f64 / self.count as f64 / fps),
+        )
+    }
+}
+
 pub fn activity_against_mean(touches: &[u64]) -> (f64, Vec<Option<f64>>) {
     let mean = if touches.is_empty() {
         0.0
@@ -29,6 +56,17 @@ pub fn activity_against_mean(touches: &[u64]) -> (f64, Vec<Option<f64>>) {
         .map(|&n| (mean > 0.0).then_some(n as f64 / mean))
         .collect();
     (mean, ratios)
+}
+
+#[cfg(test)]
+#[test]
+fn rally_duration_uses_all_inclusive_intervals_and_empty_is_unavailable() {
+    let mut durations = RallyDurations::default();
+    assert_eq!(durations.seconds(), (None, None));
+    durations.record(10, 69);
+    durations.record(100, 399);
+    durations.record(500, 559);
+    assert_eq!(durations.seconds(), (Some(10.0), Some(14.0 / 3.0)));
 }
 
 #[derive(Clone, Debug)]
