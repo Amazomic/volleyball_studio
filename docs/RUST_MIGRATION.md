@@ -5591,3 +5591,9 @@ Studio показывает кнопку перехода между debug и re
 - RED: test_primary_preview_playback.mjs (12 вместо 75 при повторном выборе до metadata). GREEN: проверки последнего seek/autoplay, MSE-independent MP4, alternate-source warm, cancellation, handoff и cross-video selector. Windows scripts/check-all.ps1 PASS: fmt, clippy, WASM, Rust tests, 126 Node gates. git diff --check PASS.
 - Read-only Edge CDP на рабочем проекте с двумя видео, кандидатные JS/CSS из task worktree: искусственная задержка metadata lookup 700 мс, сохранённый кадр видим, два быстрых клика приводят к последнему интервалу (1166.4 с), воспроизведение и возврат в первое видео успешны, исключений JS нет. Постоянный чёрный экран исходной версии не воспроизвёлся; подтверждён промежуток без кадра и потеря последнего seek. GPU/повторный анализ не запускали.
 - Чужие build caches не удалялись: активность и владельцы не подтверждены; live deployment cache исключён. Штатное развёртывание через scripts/deploy-volley-queue.ps1 и проверка live SHA после публикации.
+
+## 2026-12-03 — Разделение фокуса карточки и активного розыгрыша
+
+- Base: 035c7f9d48efd0c45b488946d8311fa256af7cae. Owner: rust/volley-app/static/studio.css. Синяя внешняя рамка только у .active, клавиатурный фокус — тонкий внутренний пунктир currentColor. Логика воспроизведения и данные анализа не изменены.
+- RED: test_studio_rally_cards.mjs (внешний outline на неактивной карточке). GREEN: тот же тест, DOM/viewport/WASM, Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 126 Node gates). Edge headless, две синтетические карточки: один .active; при оставшемся фокусе старая карточка меняет solid 2px/3px на dashed 1px/-4px, новая сохраняет blue box-shadow. git diff --check PASS.
+- Реальный матч, ручной F5 и GPU NOT TESTED. Старые чужие caches не удалялись: владельцы и активность не подтверждены; live cache исключён. Применение через штатную очередь, live SHA проверяется после публикации.
