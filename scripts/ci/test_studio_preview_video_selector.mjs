@@ -149,7 +149,7 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
     followSequenceRally:()=>followed.push(state.current)
   };
   const entry=runInNewContext(
-    block("  const reset=()=>{","  const options=")+
+    block("  const reset=(keepFrame=false)=>{","  const options=")+
     block("  const setRuns=async(","  const selectReferenceEntry=")+
     block("  const view=(item,requestedTime=null)=>{","  const renderReferenceCards=")+
     block("  const previewTouchTimeline=raw=>{","  const floorContactColor=")+

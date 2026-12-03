@@ -38,7 +38,7 @@
     playbackMode:"sequence",generation:0,busy:false,jobId:"",timer:null,
     loadingMore:false,canLoadMore:true,pageLoading:false,pageError:""
   };
-  const previewLoad={key:"",epoch:0,pending:false,retries:0,timer:null,sourceFps:0};
+  const previewLoad={key:"",epoch:0,pending:false,retries:0,timer:null,sourceFps:0,autoplay:false};
   // Persist selected source IDs only; restored IDs are validated against each catalog.
   const sourceSelection=(()=>{
     const key="volley:studio-source-selection:v1";
@@ -3388,7 +3388,7 @@
     previewLoad.timer=setTimeout(()=>{
       previewLoad.timer=null;
       if(s.videoKey===key&&previewLoad.key===key&&!previewLoad.pending)
-        loadPreviewVideo();
+        loadPreviewVideo(previewLoad.autoplay);
     },delay);
   };
   const loadPreviewVideo=(autoplay=false)=>{
@@ -3397,7 +3397,7 @@
     if(previewLoad.timer)clearTimeout(previewLoad.timer);
     previewLoad.timer=null;
     if(previewLoad.key!==key){previewLoad.key=key;previewLoad.retries=0;}
-    previewLoad.pending=true;
+    previewLoad.pending=true;previewLoad.autoplay=autoplay;
     const epoch=++previewLoad.epoch;
     previewLoad.sourceFps=0;
     const sourceInfo=window.VolleyballBrowserVideo?.sourceInfo?.(project,video)||
@@ -3420,7 +3420,8 @@
     if(window.VolleyballBrowserVideo?.load){
       try{
         Promise.resolve(window.VolleyballBrowserVideo.load(ui.video,project,video,{
-          autoplay,seek:s.seekAt
+          autoplay,seek:s.seekAt,getSeek:()=>s.seekAt,
+          getAutoplay:()=>previewLoad.autoplay&&previewIsVisible()
         })).then(onLoaded,onFailed);
       }catch(error){onFailed(error);}
     }else{
@@ -3666,8 +3667,9 @@
     s.selected=new RustSelection(window.VolleyballUi.engine);
     wasmReady=true;syncFavoritesSelection();cards();
   };
-  const clearVideo=()=>{
-    previewLoad.epoch++;previewLoad.key="";previewLoad.pending=false;previewLoad.retries=0;previewLoad.sourceFps=0;
+  const clearVideo=(keepFrame=false)=>{
+    if(!keepFrame)window.VolleyballPlayback?.releaseHold?.(ui.video);
+    previewLoad.epoch++;previewLoad.key="";previewLoad.pending=false;previewLoad.retries=0;previewLoad.sourceFps=0;previewLoad.autoplay=false;
     if(previewLoad.timer)clearTimeout(previewLoad.timer);
     previewLoad.timer=null;
     if(window.VolleyballBrowserVideo?.cancel)window.VolleyballBrowserVideo.cancel(ui.video);
@@ -3749,13 +3751,13 @@
   window.addEventListener("volley:montage-draft-change",()=>{
     if(wasmReady)renderSelection();
   });
-  const reset=()=>{
+  const reset=(keepFrame=false)=>{
     if(ui.rallyTotal)ui.rallyTotal.textContent="—";
     if(ui.rallyFavoriteTotal)ui.rallyFavoriteTotal.textContent="0";
     s.generation++;s.run="";s.video="";s.items=[];s.total=0;s.filtered=0;s.offset=0;s.analysisOffset=0;
     s.loadingMore=false;s.canLoadMore=true;s.pageLoading=false;s.pageError="";s.fps=0;
     s.gold=new Set();s.revision="absent";s.writable=false;s.marksLoaded=false;s.selected.clear();
-    s.jobId="";stopPoll();clearVideo();clearTimeline();wipe(ui.list);
+    s.jobId="";stopPoll();clearVideo(keepFrame);clearTimeline();wipe(ui.list);
     ui.job.textContent="";ui.cancel.classList.add("hidden");
     ui.download.classList.add("hidden");renderSelection();
   };
@@ -3775,7 +3777,15 @@
   // source changes. Stale async responses must never reselect a different project.
   const setRuns=async(preferred="",exact=false,previewVideo="",rally=null)=>{
     if(s.pipelineBlocks?.has(s.project))return;
-    reset();
+    let keepFrame=false;
+    if(rally&&s.video&&rally.video!==s.video&&window.VolleyballPlayback?.holdFrame){
+      const {start,end}=rallyClipFrames(rally.item);
+      const seek=Number.isFinite(rally.requestedTime)?
+        Math.max(rally.offset+start/rally.fps,Math.min(rally.offset+end/rally.fps,rally.requestedTime)):
+        rally.offset+start/rally.fps;
+      keepFrame=window.VolleyballPlayback.holdFrame(ui.video,s.project,rally.video,seek);
+    }
+    reset(keepFrame);
     const source=s.chain?.choices.find(row=>row.value===s.analysis);
     if(source?.video){
       s.video=source.video;
@@ -4416,6 +4426,9 @@
       deferredPlay=true;
     }else if(ui.video.readyState>=1){
       try{ui.video.currentTime=s.seekAt;}catch{}
+    }else{
+      previewLoad.autoplay=previewIsVisible();
+      deferredPlay=true;
     }
     if(previous!==s.current){
       const old=rallyCardProgresses.get(previous),next=rallyCardProgresses.get(s.current);
@@ -4610,6 +4623,13 @@
       cards();
       if(loaded.some(result=>result.status==="rejected"))
         message("Часть розыгрышей проекта недоступна. Обновите данные проекта.","error");
+    }
+    if(window.VolleyballPlayback?.warmSource&&previewIsVisible()){
+      const target=[...next.values()].find(source=>source.video!==s.video&&source.rows?.length);
+      if(target){
+        const {start}=rallyClipFrames(target.rows[0]);
+        window.VolleyballPlayback.warmSource(ui.video,project,target.video,target.offset+start/target.fps);
+      }
     }
   };
   const projectRallyEntries=(sources,activeRun,items,activeMarks,filter)=>{
@@ -4822,6 +4842,11 @@
       card.setAttribute("data-rally-id",id);
       if(!trainingList&&(source?.video||s.video))card.setAttribute("data-rally-video",source?.video||s.video);
       card.setAttribute("aria-label","Просмотр розыгрыша "+range);
+      if(!sameSource){
+        const warm=()=>window.VolleyballPlayback?.warmSource?.(ui.video,s.project,source.video,offset+start/rate);
+        card.addEventListener("pointerenter",warm);
+        card.addEventListener("focus",warm);
+      }
       card.addEventListener("click",e=>{
         if(!e.target.closest(".rally-card-progress,button,label,input"))open();
       });

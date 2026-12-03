@@ -17,8 +17,9 @@
        !result.media_url.startsWith("/api/video-primary-preview?"))throw Error("Некорректный предпросмотр видео");
     return result.media_url;
   };
-  const warmLoads=new WeakMap();
+  const warmLoads=new WeakMap(),warmLookups=new WeakMap();
   const releaseWarm=video=>{
+    warmLookups.delete(video);
     const current=warmLoads.get(video);
     if(!current)return;
     warmLoads.delete(video);
@@ -26,15 +27,14 @@
     current.media.removeAttribute("src");
     current.media.load();
   };
-  const warm=(video,seek)=>{
-    const source=video.getAttribute("src");
+  const warm=(video,seek,source=video.getAttribute("src"))=>{
     if(!source||!Number.isFinite(seek)||seek<0){releaseWarm(video);return;}
     const url=new URL(source,location.href);
     if(url.origin!==location.origin||url.pathname!=="/api/video-primary-preview"||
        !/^[a-f0-9]{64}$/.test(url.searchParams.get("media_sha")||"")){
       releaseWarm(video);return;
     }
-    for(let i=0;i<video.buffered.length;i++)
+    for(let i=0;video.getAttribute("src")===source&&i<video.buffered.length;i++)
       if(video.buffered.start(i)<=seek&&video.buffered.end(i)>seek+0.5){
         releaseWarm(video);return;
       }
@@ -55,16 +55,86 @@
     },{once:true});
     media.src=source;media.load();
   };
+  const warmSource=(owner,project,name,seek)=>{
+    if(!Number.isFinite(seek)||seek<0)return;
+    const key=JSON.stringify([project,name,seek]);
+    if(warmLookups.get(owner)?.key===key)return;
+    const lookup={key};
+    warmLookups.set(owner,lookup);
+    primary(project,name).then(source=>{
+      if(warmLookups.get(owner)!==lookup)return;
+      if(source){warm(owner,seek,source);warmLookups.set(owner,lookup);}
+      else warmLookups.delete(owner);
+    }).catch(()=>{if(warmLookups.get(owner)===lookup)warmLookups.delete(owner);});
+  };
+  const handoffs=new WeakMap();
+  const releaseHold=video=>{
+    const entry=handoffs.get(video);
+    if(!entry)return;
+    handoffs.delete(video);
+    clearTimeout(entry.timer);
+    for(const type of ["loadeddata","seeked","playing"])video.removeEventListener(type,entry.ready);
+    video.removeEventListener("error",entry.failed);
+    entry.layer.remove();
+  };
+  const holdFrame=(video,project,name,seek)=>{
+    if(!video.parentElement)return false;
+    const previous=handoffs.get(video),warmed=warmLoads.get(video);
+    const decoded=media=>media&&media.readyState>=2&&!media.seeking&&media.videoWidth>0;
+    const target=warmed&&new URL(warmed.source,location.href);
+    const exact=target&&target.searchParams.get("project_id")===project&&
+      target.searchParams.get("video")===name&&Math.abs(warmed.seek-seek)<0.1&&
+      decoded(warmed.media)&&Math.abs(warmed.media.currentTime-seek)<0.15;
+    const frame=exact?warmed.media:decoded(video)?video:previous?.canvas;
+    const width=frame?.videoWidth||frame?.width||0,height=frame?.videoHeight||frame?.height||0;
+    const layer=document.createElement("div"),canvas=document.createElement("canvas");
+    layer.className="studio-preview-handoff";
+    let captured=false;
+    if(width>0&&height>0){
+      const scale=Math.min(1,1280/width);
+      canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+      try{canvas.getContext("2d").drawImage(frame,0,0,canvas.width,canvas.height);captured=true;}catch{}
+      if(captured){canvas.setAttribute("aria-hidden","true");layer.append(canvas);}
+    }
+    const label=document.createElement("span");
+    label.textContent="Загрузка розыгрыша…";label.setAttribute("role","status");
+    layer.append(label);
+    releaseHold(video);
+    const oldSource=video.getAttribute("src");
+    const isNew=()=>{
+      const src=video.getAttribute("src");
+      return src&&src!==oldSource&&(!video.currentSrc||
+        new URL(src,location.href).href===new URL(video.currentSrc,location.href).href);
+    };
+    const entry={layer,canvas:captured?canvas:null,ready:()=>{
+      if(handoffs.get(video)===entry&&isNew()&&decoded(video))releaseHold(video);
+    },failed:()=>{
+      if(handoffs.get(video)===entry&&isNew())releaseHold(video);
+    }};
+    handoffs.set(video,entry);
+    video.parentElement.append(layer);
+    for(const type of ["loadeddata","seeked","playing"])video.addEventListener(type,entry.ready);
+    video.addEventListener("error",entry.failed);
+    entry.timer=setTimeout(()=>{
+      if(handoffs.get(video)!==entry)return;
+      if(entry.canvas){entry.canvas.remove();entry.canvas=null;}
+      label.textContent="Ожидание кадра видео…";
+    },8000);
+    return true;
+  };
   const directLoads=new WeakMap();
-  const direct=(video,source,{seek=0,autoplay=false}={})=>{
+  const direct=(video,source,{seek=0,autoplay=false,getSeek,getAutoplay}={})=>{
     releaseWarm(video);
     const token=Symbol("primary-load");
     directLoads.set(video,token);
     video.pause();
     video.addEventListener("loadedmetadata",()=>{
       if(directLoads.get(video)!==token||video.getAttribute("src")!==source)return;
-      if(seek>0)video.currentTime=seek;
-      if(autoplay)video.play().catch(()=>{});
+      const position=getSeek?.()??seek;
+      if(Number.isFinite(position)&&position>=0)
+        video.currentTime=Number.isFinite(video.duration)&&video.duration>0?
+          Math.min(position,Math.max(0,video.duration-0.05)):position;
+      if(getAutoplay?.()??autoplay)video.play().catch(()=>{});
     },{once:true});
     video.src=source;video.load();
   };
@@ -175,5 +245,5 @@
       video.src=media;video.load();
     }).catch(failed).finally(()=>{if(busy.get(video)===src)busy.delete(video);});
   },true);
-  window.VolleyballPlayback={resolve,primary,direct,warm,releaseWarm};
+  window.VolleyballPlayback={resolve,primary,direct,warm,warmSource,releaseWarm,holdFrame,releaseHold};
 })();

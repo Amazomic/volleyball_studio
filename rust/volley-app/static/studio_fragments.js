@@ -3,7 +3,7 @@
   // The original HEVC file stays immutable; only short browser-compatible MP4 fragments are fetched.
   const SEGMENT_SECONDS=18;
   const MIME='video/mp4; codecs="avc1.42C01F, mp4a.40.2"';
-  if(!window.MediaSource||!MediaSource.isTypeSupported(MIME))return;
+  const supportsFragments=Boolean(window.MediaSource&&MediaSource.isTypeSupported(MIME));
 
   const sessions=new WeakMap();
   const sourceInfo=new Map(),pendingLoads=new WeakMap();
@@ -32,9 +32,10 @@
     const previous=sessions.get(video);
     if(previous?.source===source)return;
     previous?.close();
-    const initial=Number.isFinite(options.seek)?options.seek:
+    const initialSeek=Number.isFinite(options.seek)?options.seek:
       (Number.isFinite(video.currentTime)?video.currentTime:0);
-    const wasPlaying=!!options.autoplay||!video.paused;
+    const initial=()=>options.getSeek?.()??initialSeek;
+    const wasPlaying=!video.paused;
     const media=new MediaSource(),objectUrl=URL.createObjectURL(media);
     let buffer=null,closed=false,queue=Promise.resolve(),busy=new Set();
     const loaded=new Set();
@@ -129,10 +130,11 @@
       try{
         media.duration=duration;
         buffer=media.addSourceBuffer(MIME);
-        await ensure(Math.min(last,Math.floor(initial/SEGMENT_SECONDS)));
+        await ensure(Math.min(last,Math.floor(initial()/SEGMENT_SECONDS)));
         if(!isCurrent())return;
-        if(initial>0)video.currentTime=Math.min(duration-0.01,initial);
-        if(wasPlaying)video.play().catch(()=>{});
+        const position=initial();
+        if(position>0)video.currentTime=Math.min(duration-0.01,position);
+        if(options.getAutoplay?.()??(!!options.autoplay||wasPlaying))video.play().catch(()=>{});
         bufferAhead();
       }catch(error){
         if(isCurrent())announce(video,{state:"failed",error:String(error)});
@@ -164,11 +166,13 @@
     if(ready){window.VolleyballPlayback.direct(video,ready,options);return;}
     const info=await readInfo(project,name);
     if(pendingLoads.get(video)!==token)return;
-    if(info?.codec==="hevc"||info?.codec==="h265"){
+    if(supportsFragments&&(info?.codec==="hevc"||info?.codec==="h265")){
       start(video,source,info,options);
+    }else if(window.VolleyballPlayback?.direct){
+      window.VolleyballPlayback.direct(video,source,options);
     }else{
       video.src=source;video.load();
-      if(options.autoplay)video.play().catch(()=>{});
+      if(options.getAutoplay?.()??options.autoplay)video.play().catch(()=>{});
     }
   }
   function readInfo(project,name){
@@ -205,7 +209,7 @@
     if(!project)return Promise.resolve(false);
     const readOriginal=()=>readInfo(project,name).then(info=>{
       if(video.getAttribute("src")!==source)return true;
-      if(info?.codec==="hevc"||info?.codec==="h265"){
+      if(supportsFragments&&(info?.codec==="hevc"||info?.codec==="h265")){
         start(video,source,info);return true;
       }
       return false;

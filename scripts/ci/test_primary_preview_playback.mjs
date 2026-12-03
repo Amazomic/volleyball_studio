@@ -46,3 +46,26 @@ await new Promise(resolve=>setImmediate(resolve));
 assert.equal(actualVideo.src,readyUrl,"analysis completion must adopt the prepared MP4");
 assert.equal(queries,2);
 console.log("analysis completion adopts prepared playback without a page refresh");
+
+const delayedMetadata=[];
+let latestSeek=12, latestAutoplay=false, delayedPlays=0;
+const delayedVideo={currentTime:0,src:"",pause(){},load(){},getAttribute(){return this.src;},
+  addEventListener(name,fn){if(name==="loadedmetadata")delayedMetadata.push(fn);},
+  play(){delayedPlays++;return Promise.resolve();}};
+actualWindow.VolleyballPlayback.direct(delayedVideo,readyUrl,{seek:12,autoplay:false,
+  getSeek:()=>latestSeek,getAutoplay:()=>latestAutoplay});
+latestSeek=75;latestAutoplay=true;
+delayedMetadata[0]();
+assert.equal(delayedVideo.currentTime,75,"A second card clicked before metadata must win");
+assert.equal(delayedPlays,1,"A selection made while metadata is pending must start playback");
+
+const noMse={VolleyballPlayback:{primary:async()=>readyUrl,direct:(target,source)=>{target.src=source;}},dispatchEvent(){}};
+vm.runInNewContext(fs.readFileSync(new URL("../../rust/volley-app/static/studio_fragments.js",import.meta.url),"utf8"),{
+  window:noMse,document:{documentElement:{},querySelectorAll:()=>[],addEventListener(){}},
+  URL,URLSearchParams,location:{href:"http://localhost/studio",origin:"http://localhost"},MutationObserver:class{observe(){}},
+  fetch(){throw Error("Prepared MP4 must not require MediaSource");},console,CustomEvent:class{},Event:class{}
+});
+assert.equal(typeof noMse.VolleyballBrowserVideo?.load,"function","Prepared playback must work without MSE");
+await noMse.VolleyballBrowserVideo.load(video,"p","a.mp4");
+assert.equal(video.src,readyUrl);
+console.log("Prepared playback preserves latest pending selection and does not require MSE");
