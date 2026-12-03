@@ -27,3 +27,6 @@ GPU-детекция использует VBallNet V4c, RF-DETR Medium и RTMPos
 Студия работает локально на Rust с интерфейсом в браузере. Скриншоты и видео — из реального анализа в работающей студии, а не макеты. Результаты ИИ могут требовать проверки человеком.
 
 **[Подробная документация →](docs/README.md)**
+
+
+[Code signing policy](docs/CODE_SIGNING_POLICY.md) (SignPath application not yet submitted).
