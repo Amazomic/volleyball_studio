@@ -91,6 +91,30 @@ assert.deepEqual(Array.from(calls.pop()),["","",false],
 assert.equal(src.includes('make("details","analysis-picker-actions")'),false,
   "Nested menu must not be reintroduced");
 
+const groupId="c".repeat(32),batchId="d".repeat(32),legacyId="e".repeat(32);
+const groupKey=JSON.stringify(["","launch",groupId]);
+state.analysis=groupKey;state.run=runA;
+state.chain={choices:[{value:groupKey,id:groupId,kind:"launch",video:"match.mp4",members:[{video:"match.mp4"},{video:"other.mp4"}]}],
+  byAnalysis:new Map([[groupKey,[{...run(runA),post_launch_id:groupId,candidate_count:12},
+    {...run(runB),video:"other.mp4",post_launch_id:groupId,candidate_count:10},
+    {...run(legacyId),post_launch_id:legacyId,post_launch_partial:true,candidate_count:5},
+    {...run(batchId),post_launch_id:batchId,candidate_count:22}]]])};
+pickerCtx.window.VolleyStudioChain={stamp:()=>""};
+ui.run.value=runA;
+pickerCtx.makeAnalysisPicker(ui.run,false);
+const groupHost=hosts.at(-1),groupRows=groupHost.children[1].children;
+assert.equal(groupRows.length,3,"One row per CPU batch");
+assert.ok(groupRows.every(row=>actionButton(row,"delete")),"Every grouped CPU version must have a delete button");
+await actionButton(groupRows[0],"delete").click();
+assert.equal(posts.at(-1).body.kind,"post_batch");
+assert.equal(posts.at(-1).body.id,batchId);
+assert.deepEqual(Array.from(calls.pop()),[groupKey,runA,true,true]);
+await actionButton(groupRows[2],"delete").click();
+assert.equal(posts.at(-1).body.id,groupId);
+assert.deepEqual(Array.from(calls.pop()),[groupKey,"",false,true]);
+state.chain.byAnalysis.set(groupKey,[{...run(runA),post_launch_id:groupId,candidate_count:12}]);
+pickerCtx.makeAnalysisPicker(ui.run,false);
+assert.equal(hosts.at(-1).children[0].disabled,false,"The final CPU version must remain deletable");
 // Test metadata refresh without destroying the running preview.
 const counters={reset:0,page:0,timeline:0,events:0};
 const s={project:"abc",projectVideos:["match.mp4"],analysis:primaryA,run:runA,

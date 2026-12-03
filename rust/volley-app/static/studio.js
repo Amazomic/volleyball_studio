@@ -238,7 +238,7 @@
         const selectedBatch=selected?.post_launch_id||group.id;
         const count=items=>items.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей"+
           (items.some(row=>row.post_launch_partial)?" · "+items.length+"/"+(group.members?.length||items.length)+" видео":"");
-        trigger.disabled=batches.size<=1;
+        trigger.disabled=batches.size===0;
         trigger.textContent=rows.length?count(batches.get(selectedBatch)||[]):"Нет розыгрышей";
         for(const [key,items] of [...batches].reverse()){
           const representative=items.find(row=>row.video===s.video)||items[0];
@@ -250,7 +250,26 @@
             select.value=representative.rally_run_id;
             select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();
           });
-          row.append(choose);list.append(row);
+          const button=make("button","analysis-picker-action analysis-picker-delete","×");
+          button.type="button";button.title="Удалить: "+choose.textContent;
+          button.setAttribute("aria-label",button.title);
+          button.addEventListener("click",async()=>{
+            if(editing)return;
+            editing=true;button.disabled=true;
+            const project=s.project,analysis=group.value;
+            try{
+              await post("/api/studio/analysis-edit",{project_id:project,video:representative.video,
+                kind:"post_batch",id:key,action:"delete",name:null});
+              invalidateCatalog();
+              if(project!==s.project)return;
+              await animateRemoval(row);
+              const active=s.analysis===analysis&&items.some(item=>item.rally_run_id===s.run);
+              await loadChain(s.analysis,active?"":s.run,!active,true);
+              message("Версия второй фазы удалена. Первая фаза сохранена.","ok");
+            }catch(error){failed(error);}
+            finally{editing=false;button.disabled=false;}
+          });
+          row.append(choose,button);list.append(row);
         }
         if(trigger.disabled)close();
         return;

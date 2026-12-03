@@ -254,6 +254,9 @@ fn chain(input: &Value) -> Value {
                 choice["display_name"] = json!(name);
             }
         }
+        if launch["post_hidden"] == true {
+            rally_runs.clear();
+        }
         for run in &rally_runs {
             if let Some(run_id) = run["rally_run_id"].as_str() {
                 run_to.insert(run_id.to_owned(), key.clone());
@@ -297,7 +300,7 @@ fn chain(input: &Value) -> Value {
                 runs.push(run);
             }
         }
-        if launch["hidden"] == true || parent["hidden"] == true {
+        if launch["hidden"] == true || launch["post_hidden"] == true || parent["hidden"] == true {
             continue;
         }
         if let Some(rows) = by.get_mut(&key) {
@@ -695,6 +698,17 @@ mod tests {
             .iter()
             .any(|row| row["rally_run_id"] == bt2 && row["post_launch_id"] == post));
         assert_eq!(result["runToAnalysis"][at2], key);
+        let mut hidden = input.clone();
+        hidden["launches"][0]["post_hidden"] = json!(true);
+        let result = chain(&hidden);
+        assert_eq!(result["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(result["byAnalysis"][&key].as_array().unwrap().len(), 4);
+        assert!(result["runToAnalysis"][at].is_null());
+        hidden["launches"][1]["post_hidden"] = json!(true);
+        let result = chain(&hidden);
+        assert_eq!(result["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(result["byAnalysis"][&key].as_array().unwrap().len(), 2);
+        assert!(result["runToAnalysis"][at2].is_null());
         for legacy in [legacy1, legacy2] {
             let row = rows
                 .iter()
