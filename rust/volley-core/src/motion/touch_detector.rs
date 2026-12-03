@@ -261,17 +261,22 @@ pub fn trajectory_breaks_configured(
 }
 
 fn smooth_gravity_apex_near(points: &[BallObservation], frame: i64, max_fit_error_px: f64) -> bool {
-    let start = points.partition_point(|point| point.frame < frame - 12);
-    let end = points.partition_point(|point| point.frame <= frame + 12);
-    let Some((offset, _)) = points[start..end]
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
-    else {
-        return false;
-    };
-    let apex = start + offset;
-    if apex < 5 || apex + 5 >= points.len() || points[apex].frame.abs_diff(frame) > 10 {
+    [3, 12].into_iter().any(|radius| {
+        let start = points.partition_point(|point| point.frame < frame - radius);
+        let end = points.partition_point(|point| point.frame <= frame + radius);
+        points[start..end]
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
+            .is_some_and(|(offset, point)| {
+                point.frame.abs_diff(frame) <= 10
+                    && smooth_gravity_apex_at(points, start + offset, max_fit_error_px)
+            })
+    })
+}
+
+fn smooth_gravity_apex_at(points: &[BallObservation], apex: usize, max_fit_error_px: f64) -> bool {
+    if apex < 5 || apex + 5 >= points.len() {
         return false;
     }
     let window = &points[apex - 5..=apex + 5];
@@ -1789,6 +1794,33 @@ mod tests {
             }
         }
         assert!(trajectory_direction_breaks(&switched, DirectionBreakConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn short_post_attack_arc_is_not_another_contact() {
+        let points: Vec<_> = (0..=45)
+            .map(|frame| {
+                let t = (frame - 15) as f64;
+                let quantize = |v: f64| (v / 7.5).round() * 7.5;
+                let (x, y) = if t < 0.0 {
+                    (
+                        1900.0 - 2.0 * t,
+                        400.0 + 0.65 * 81.0 + 29.0 * t + 0.7 * t * t,
+                    )
+                } else {
+                    let curvature = if t < 9.0 { 0.65 } else { 1.2 };
+                    (1900.0 - 10.0 * t, 400.0 + curvature * (t - 9.0).powi(2))
+                };
+                BallObservation {
+                    frame,
+                    x: quantize(x - if frame == 24 { 7.5 } else { 0.0 }),
+                    y: quantize(y - if frame == 24 { 7.5 } else { 0.0 }),
+                }
+            })
+            .collect();
+        let hits = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(hits.iter().any(|e| e.frame.abs_diff(15) <= 2), "{hits:?}");
+        assert!(!hits.iter().any(|e| e.frame.abs_diff(24) <= 3), "{hits:?}");
     }
 
     #[test]

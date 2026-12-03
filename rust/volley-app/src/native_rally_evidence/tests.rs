@@ -138,6 +138,17 @@ fn physical_surface_events_are_never_validated_as_athlete_touches() {
     let mut fake = floor;
     fake.surface = "player".into();
     assert!(!fake.valid(10, 30));
+    let mut inferred: NativeSurfaceEvent = serde_json::from_value(json!({
+        "frame_index":20,"surface":"floor","outcome":"near_half",
+        "evidence":"terminal_loss_inside_court_v1","position":[0.5,0.6],"provisional":true
+    }))
+    .unwrap();
+    assert!(inferred.valid(10, 30));
+    inferred.outcome = "out".into();
+    assert!(!inferred.valid(10, 30));
+    inferred.outcome = "far_half".into();
+    inferred.position = None;
+    assert!(!inferred.valid(10, 30));
 }
 #[test]
 fn rally_windows_include_only_detected_play_not_inter_rally_frames() {

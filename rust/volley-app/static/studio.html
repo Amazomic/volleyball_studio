@@ -191,7 +191,7 @@
           <div class="viewer-layout">
             <section class="viewer-panel" aria-label="Плеер розыгрышей">
               <div class="viewer-head">
-                <strong><span class="studio-preview-caption">Просмотр видео</span> <span id="studio-rally-total" class="studio-preview-caption" title="Общая длительность всех розыгрышей">—</span></strong>
+                <strong><span class="studio-preview-caption">Просмотр видео</span> <span class="studio-preview-caption studio-preview-totals"><span class="studio-preview-total"><span>Время всех розыгрышей</span> <span id="studio-rally-total">—</span></span> <span class="studio-preview-total"><span>Общее время избранных</span> <span id="studio-rally-favorite-total">0</span></span></span></strong>
                 <div class="studio-training-video-actions" role="group" aria-label="Инструменты отладки">
                   <div class="studio-debug-action-group" role="group" aria-label="Расчёт по видео">
                     <button type="button" class="primary" id="studio-comparison-recalculate">Рассчитать розыгрыши</button>
@@ -331,6 +331,7 @@
                 <div class="video-overlay-controls">
                 <div class="video-overlay-toggles" role="group" aria-label="Фильтры и режимы плеера">
                   <div class="video-overlay-filters" role="group" aria-label="Фильтры отображения">
+                  <button type="button" id="studio-overlay-filters-collapse" class="video-overlay-collapse" aria-expanded="true" aria-label="Свернуть или развернуть фильтры отображения" title="Свернуть или развернуть фильтры отображения"></button>
                   <button type="button" id="studio-overlay-rallies" class="video-overlay-toggle" aria-pressed="true" title="Показывать или скрывать блоки розыгрышей на шкале">▰ Розыгрыши</button>
                   <button type="button" id="studio-overlay-touches" class="video-overlay-toggle" aria-pressed="true" title="Касания только из выбранной CPU-постобработки">● Касания</button>
                   <button type="button" id="studio-overlay-trajectory" class="video-overlay-toggle" aria-pressed="true" title="Показывать или скрывать траекторию мяча">⌁ Траектория</button>
@@ -355,6 +356,7 @@
                   </span>
                 </div>
                 <fieldset id="studio-overlay-actions" class="video-overlay-actions hidden" aria-label="Типы касаний — оценка CPU">
+                  <button type="button" id="studio-overlay-actions-collapse" class="video-overlay-collapse" aria-expanded="true" aria-label="Свернуть или развернуть типы касаний" title="Свернуть или развернуть типы касаний"></button>
                   <label><input type="checkbox" data-overlay-action="unknown_touch" checked><span class="action-unknown-touch">●</span> Касание</label>
                   <label><input type="checkbox" data-overlay-action="attack" checked><span class="action-attack">●</span> Атака</label>
                   <label><input type="checkbox" data-overlay-action="block" checked><span class="action-block">●</span> Блок</label>
@@ -419,7 +421,6 @@
                     <option value="duration_desc">Длительность ↓</option>
                     <option value="touches_desc">Касания ↓</option>
                     <option value="marked">Избранное</option>
-                    <option value="unmarked">Обычные</option>
                   </select>
                 </div>
                 <div class="studio-training-rally-visibility" role="group" aria-label="Отображение тестовых розыгрышей">
@@ -497,6 +498,7 @@
                   <option value="attacks">Лучшие атаки</option>
                   <option value="report">Лучшие и длинные розыгрыши</option>
                   <option value="creative">Творчество</option>
+                  <option value="sdvg">СДВГ</option>
                 </select>
               </div>
             </header>
@@ -507,6 +509,17 @@
                   <p id="studio-montage-settings-hint" class="panel-note">Добавьте розыгрыши в избранное во вкладке предпросмотра.</p>
                 </div>
                 <div class="montage-builder-fields">
+                  <div id="studio-montage-sdvg-clip-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-clip">Клип для нижней части</label><input id="studio-montage-sdvg-clip" type="file" accept=".mp4,.mov,.m4v,.mkv,.webm,video/*"></div>
+                  <div id="studio-montage-sdvg-date-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-date">Дата игры</label><input id="studio-montage-sdvg-date" type="date"></div>
+                  <div id="studio-montage-sdvg-action-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-action">Тип касаний для верхних карточек</label>
+                    <select id="studio-montage-sdvg-action">
+                      <option value="attack" selected>Атаки</option><option value="block">Блоки</option>
+                      <option value="overhead_pass">Верхние передачи</option><option value="low_touch">Касания снизу</option>
+                      <option value="serve">Подачи</option><option value="dig">Приёмы</option>
+                      <option value="unknown_touch">Касания без типа</option><option value="all">Все подтверждённые касания</option>
+                    </select></div>
+                  <div id="studio-montage-sdvg-offset-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-offset">Начало клипа, сек.</label><input id="studio-montage-sdvg-offset" type="number" min="0" step="0.001" value="0"></div>
+                  <div id="studio-montage-sdvg-report-field" class="montage-builder-statistics hidden"><label class="montage-builder-check"><input id="studio-montage-sdvg-report" type="checkbox"> Включать отчёт</label></div>
                   <div id="studio-montage-statistics-field" class="montage-builder-statistics hidden"><label class="montage-builder-check"><input id="studio-montage-statistics" type="checkbox"> Включить статистику</label></div>
                   <div id="studio-montage-player-field"><label class="field-label" for="studio-montage-player">Игрок</label><select id="studio-montage-player"><option value="">Выберите игрока</option></select></div>
                   <div id="studio-montage-action-field"><label class="field-label" for="studio-montage-action">Тип касаний</label>
@@ -521,7 +534,7 @@
                     <select id="studio-montage-context"><option value="0.5">0,5 · быстрый</option><option value="1" selected>1 · стандартный</option><option value="1.5">1,5 · подробный</option><option value="2">2 · плавный</option></select></div>
                   <div id="studio-montage-duration-field"><label class="field-label" for="studio-montage-duration">Желаемая длительность, сек.</label>
                     <input id="studio-montage-duration" type="number" min="8" max="600" step="1" value="30"></div>
-                  <div><label class="field-label" for="studio-layout">Формат</label><select id="studio-layout">
+                  <div id="studio-montage-layout-field"><label class="field-label" for="studio-layout">Формат</label><select id="studio-layout">
                     <option value="vertical">Вертикальное 9:16 · вся площадка</option>
                     <option value="original">Оригинал · горизонтальное</option>
                   </select></div>
@@ -573,14 +586,14 @@
                 <div id="studio-montage-preview-list" class="montage-builder-preview" aria-live="polite"></div>
               </div>
               <div class="montage-builder-side">
-                <label class="field-label" for="studio-music">Аудиодорожка (необязательно)</label>
+                <label class="field-label" id="studio-montage-music-label" for="studio-music">Аудиодорожка (необязательно)</label>
                 <input id="studio-music" type="file" accept=".mp3,.m4a,.wav,.flac,.aac,.ogg,.opus,audio/*">
-                <label class="montage-builder-check"><input id="studio-montage-audio-fit" type="checkbox" checked> Подогнать длительность под музыку</label>
+                <label id="studio-montage-audio-fit-field" class="montage-builder-check"><input id="studio-montage-audio-fit" type="checkbox" checked> Подогнать длительность под музыку</label>
                 <p id="studio-montage-audio-length" class="panel-note">После выбора трека длительность установится автоматически.</p>
-                <label class="field-label" for="studio-volume">Громкость трека</label>
+                <label class="field-label" id="studio-montage-volume-label" for="studio-volume">Громкость трека</label>
                 <input id="studio-volume" type="range" min="0" max="100" step="5" value="40">
-                <label class="montage-builder-check"><input id="studio-montage-recognition" type="checkbox"> Извлекать данные распознавания</label>
-                <p class="panel-note">ZIP с видео, траекторией мяча, Track ID и точками тела для каждого кадра монтажа.</p>
+                <label id="studio-montage-recognition-field" class="montage-builder-check"><input id="studio-montage-recognition" type="checkbox"> Извлекать данные распознавания</label>
+                <p id="studio-montage-recognition-note" class="panel-note">ZIP с видео, траекторией мяча, Track ID и точками тела для каждого кадра монтажа.</p>
                 <button id="studio-montage-preview" class="secondary full" type="button">Проверить подборку</button>
                 <button id="studio-montage-start" class="primary full" type="button">Создать видео <span>↗</span></button>
                 <button id="studio-render" class="hidden" type="button" disabled>Внутренний запуск избранного</button>
@@ -631,7 +644,6 @@
               </div>
             </div>
             <div id="analysis-flow-result" class="analysis-flow-result" aria-live="polite">После анализа здесь будет виден последний результат.</div>
-            <div id="studio-analysis-project-queue" class="analysis-project-queue hidden" aria-label="Прогресс видео проекта"></div>
             <div id="analysis-flow-diagram" class="analysis-flow-diagram" aria-live="polite"></div>
             <div id="analysis-flow-feedback" class="analysis-flow-feedback"></div>
           </section>
@@ -918,12 +930,11 @@
           <p id="studio-stats-status" class="panel-note" role="status" aria-live="polite">Выберите проект для просмотра статистики.</p>
           <div id="studio-native-stats-panel"><div id="studio-stats-summary" class="report-summary hidden" aria-live="polite">
             <div><span>Розыгрыши</span><strong id="studio-stats-rallies">—</strong></div>
-            <div><span>Касания</span><strong id="studio-stats-total">—</strong></div>
-            <div><span>≈ Подачи</span><strong id="studio-stats-serves">—</strong></div>
-            <div><span>Атаки</span><strong id="studio-stats-attacks">—</strong></div>
-            <div><span>Блоки</span><strong id="studio-stats-blocks">—</strong></div>
+            <div><span>Касания игроков</span><strong id="studio-stats-total">—</strong></div>
+            <div><span>Самый длинный розыгрыш</span><strong id="studio-stats-max-duration">—</strong></div>
+            <div><span>Среднее время розыгрыша</span><strong id="studio-stats-mean-duration">—</strong></div>
           </div>
-          <p class="panel-note">≈ Подачи взяты из начала траектории каждого розыгрыша в предпросмотре. Это кандидаты, а не подтверждённые касания; без привязанного Track ID подача учитывается только в общем числе.</p>
+          <p class="panel-note">≈ Подачи взяты из начала траектории розыгрыша. Учитываются только подачи, привязанные к игрокам. Это кандидаты, а не подтверждённые касания.</p>
           </div>
           <section class="report-roster" aria-labelledby="studio-report-players-heading">
             <div class="report-roster-heading"><h3 id="studio-report-players-heading">Игроки</h3><div id="studio-activity-legend" class="report-activity-legend" aria-label="Активность относительно среднего"></div></div>

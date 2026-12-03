@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
-import {previewWasmWindow} from "./helpers/preview_wasm.mjs";
 
 const source=readFileSync(new URL("../../rust/volley-app/static/studio_tabs.js",import.meta.url),"utf8");
 const section=(from,to)=>{
@@ -52,35 +51,11 @@ fail=false;
 await api.pollPipeline();
 assert.equal(state.pollErrors,0);
 
-class Node{
-  constructor(tag,css,text){this.tag=tag;this.css=css;this.textContent=text||"";this.children=[];
-    this.classList={toggle:(_klass,hidden)=>this.hidden=hidden};}
-  append(...children){this.children.push(...children);}
-  setAttribute(name,value){this[name]=value;}
-}
-const target=new Node("div");
-const renderer=runInNewContext(section("  const pipelineStages=","  const pipelineEdges=")+
-  section("  const graphLabel=","  const graphText=")+
-  section("  const pipelineStageActivity=","  const updatePipelineGraph=")+
-  section("  const renderProjectQueue=queue=>{","  const showGraphResult=")+
-  "\nrenderProjectQueue",{
-    $:()=>target,clear:node=>node.children=[],make:(...args)=>new Node(...args),
-    ui:{video:{options:[{value:"first.mp4",textContent:"Match A"},{value:"second.mp4",textContent:"Match B"}]}},
-    window:{...previewWasmWindow(),VolleyballUi:{translate:text=>text}},historyDuration:ms=>String(ms/1000)
-  });
-renderer(queue);
-assert.equal(target.hidden,false);
-assert.equal(target.children[0].children[0].textContent,"Проект · 0/2 видео");
-assert.equal(target.children[1].value,10);
-assert.match(target.children[0].children[1].textContent,/300 кадров.*50 розыгр/);
-assert.equal(target.children[2].children[0].children[0].textContent,"Match A · 38 – 1000");
-assert.match(target.children[2].children[0].children[1].textContent,/12\/33 розыгр/);
-assert.match(target.children[2].children[0].children[1].textContent,/RF-DETR/);
-assert.match(target.children[3].children[0].children[1].textContent,/В очереди/);
-assert.equal(target.children[3].children[1].value,0);
-renderer(null);
-assert.equal(target.hidden,true);
-assert.equal(target.children.length,0);
+const html=readFileSync(new URL("../../rust/volley-app/static/studio.html",import.meta.url),"utf8");
+const css=readFileSync(new URL("../../rust/volley-app/static/studio.css",import.meta.url),"utf8");
+assert.doesNotMatch(html,/studio-analysis-project-queue/);
+assert.doesNotMatch(source,/renderProjectQueue|studio-analysis-project-queue/);
+assert.doesNotMatch(css,/\.analysis-project-queue/);
 
 const courtChecks=[];
 const requireCourt=runInNewContext(section("  const requireAnalysisCourts=async","  const launchPipeline=async")+"\nrequireAnalysisCourts",{
@@ -99,4 +74,4 @@ await start({project_id:project,video:"first.mp4"},true);
 await start({project_id:project,video:"first.mp4"});
 assert.equal(posts[0].path,"/api/studio/pipeline/start-project");
 assert.equal(posts[1].path,"/api/studio/pipeline/start");
-console.log("PASS: project queue restoration, transition, reconnect, per-video progress and launch endpoint.");
+console.log("PASS: project queue restoration, transition, reconnect, no redundant progress panel and launch endpoint.");

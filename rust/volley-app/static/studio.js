@@ -19,7 +19,7 @@
     list:$("studio-rallies"),filter:$("studio-filter"),
     selectedCount:$("studio-selected-count"),banner:$("studio-banner"),
     video:$("studio-video"),
-    emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),
+    emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),rallyFavoriteTotal:$("studio-rally-favorite-total"),
     viewTitle:$("studio-view-title"),viewDescription:$("studio-view-description"),
     events:$("studio-event-summary"),selectionText:$("studio-selection-text"),
     picked:$("studio-picked"),encoder:$("studio-encoder"),music:$("studio-music"),
@@ -38,7 +38,7 @@
     playbackMode:"sequence",generation:0,busy:false,jobId:"",timer:null,
     loadingMore:false,canLoadMore:true,pageLoading:false,pageError:""
   };
-  const previewLoad={key:"",epoch:0,pending:false,retries:0,timer:null,sourceFps:0};
+  const previewLoad={key:"",epoch:0,pending:false,retries:0,timer:null,sourceFps:0,autoplay:false};
   // Persist selected source IDs only; restored IDs are validated against each catalog.
   const sourceSelection=(()=>{
     const key="volley:studio-source-selection:v1";
@@ -228,9 +228,50 @@
       const group=!primary&&s.chain?.choices.find(item=>item.value===s.analysis&&item.kind==="launch");
       if(group){
         const rows=s.chain.byAnalysis.get(group.value)||[];
-        trigger.disabled=true;
-        trigger.textContent=rows.length?rows.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей":"Нет розыгрышей";
-        close();
+        const batches=new Map();
+        for(const row of rows){
+          const key=row.post_launch_id||group.id;
+          if(!batches.has(key))batches.set(key,[]);
+          batches.get(key).push(row);
+        }
+        const selected=rows.find(row=>row.rally_run_id===select.value);
+        const selectedBatch=selected?.post_launch_id||group.id;
+        const count=items=>items.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей"+
+          (items.some(row=>row.post_launch_partial)?" · "+items.length+"/"+(group.members?.length||items.length)+" видео":"");
+        trigger.disabled=batches.size===0;
+        trigger.textContent=rows.length?count(batches.get(selectedBatch)||[]):"Нет розыгрышей";
+        for(const [key,items] of [...batches].reverse()){
+          const representative=items.find(row=>row.video===s.video)||items[0];
+          const row=make("div","analysis-picker-row");
+          const date=window.VolleyStudioChain.stamp(representative.post_launch_created_at||representative.created_at);
+          const choose=make("button","analysis-picker-choice",(date?date+" · ":"")+count(items));
+          choose.type="button";choose.setAttribute("aria-pressed",String(key===selectedBatch));
+          choose.addEventListener("click",()=>{
+            select.value=representative.rally_run_id;
+            select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();
+          });
+          const button=make("button","analysis-picker-action analysis-picker-delete","×");
+          button.type="button";button.title="Удалить: "+choose.textContent;
+          button.setAttribute("aria-label",button.title);
+          button.addEventListener("click",async()=>{
+            if(editing)return;
+            editing=true;button.disabled=true;
+            const project=s.project,analysis=group.value;
+            try{
+              await post("/api/studio/analysis-edit",{project_id:project,video:representative.video,
+                kind:"post_batch",id:key,action:"delete",name:null});
+              invalidateCatalog();
+              if(project!==s.project)return;
+              await animateRemoval(row);
+              const active=s.analysis===analysis&&items.some(item=>item.rally_run_id===s.run);
+              await loadChain(s.analysis,active?"":s.run,!active,true);
+              message("Версия второй фазы удалена. Первая фаза сохранена.","ok");
+            }catch(error){failed(error);}
+            finally{editing=false;button.disabled=false;}
+          });
+          row.append(choose,button);list.append(row);
+        }
+        if(trigger.disabled)close();
         return;
       }
       for(const option of select.options){
@@ -528,7 +569,8 @@
       if(row.ball===null)
         return row.ball_origin===null&&row.ball_interpolated===false;
       if(!Array.isArray(row.ball)||row.ball.length!==2||
-         row.ball.some(coordinate=>!Number.isFinite(coordinate)||coordinate<0||coordinate>1))
+         row.ball.some(coordinate=>!Number.isFinite(coordinate)||coordinate>1)||
+         row.ball[0]<0||(row.ball[1]<0&&row.ball_interpolated!==true))
         return false;
       return (row.ball_origin==="vballnet"&&row.ball_interpolated===false)||
         (row.ball_origin==="vballnet_interpolated"&&row.ball_interpolated===true);
@@ -607,7 +649,7 @@
       while(overlay.cache.size>16)overlay.cache.delete(overlay.cache.keys().next().value);
       if(isRaw&&overlay.stabilizerView){
         const stats=value.ball_stabilizer;
-        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23"].includes(stats?.version)||
+        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24"].includes(stats?.version)||
            value.frames.some(row=>!Object.hasOwn(row,"stabilized_ball")||
              typeof row.ball_interpolated!=="boolean"||typeof row.ball_rejected!=="boolean"))
           throw Error("Нет результата Ball Stabilizer");
@@ -2757,6 +2799,12 @@
     ui.video.addEventListener(key,()=>{training.track=null;training.frame=null;
       if(training.active)trainingMessage("Пауза → щёлкните по игроку, коснувшемуся мяча.");});
   }
+  for(const id of ["studio-overlay-filters-collapse","studio-overlay-actions-collapse"]){
+    const button=$(id);
+    button.addEventListener("click",()=>{
+      button.setAttribute("aria-expanded",String(button.getAttribute("aria-expanded")!=="true"));
+    });
+  }
   if(overlay.mode){
     const selectMode=raw=>{
       if(overlay.raw===raw&&!overlay.stabilizerView&&!training.active)return;
@@ -3075,31 +3123,6 @@
     invalidateTrainingTouchPrediction();
     updateTrainingRallyLayers();
   });
-  const renderRallyVideoMarkers=list=>{
-    const firstCards=new Map();
-    for(const card of list.querySelectorAll("[data-rally-video]")){
-      const video=card.getAttribute("data-rally-video");
-      if(video&&!firstCards.has(video))firstCards.set(video,card);
-    }
-    const height=list.scrollHeight;
-    if(firstCards.size<2||!list.clientHeight||height<=list.clientHeight){
-      list.style.removeProperty("--rally-video-track");return;
-    }
-    const top=list.getBoundingClientRect().top;
-    const positions=[...firstCards.values()].map(card=>
-      Math.max(0,Math.min(1,(card.getBoundingClientRect().top-top+list.scrollTop-list.clientTop)/height))*100);
-    const layers=positions.map(percent=>{
-      const start="calc("+percent+"% - 1px)",end="calc("+percent+"% + 1px)";
-      const color="var(--rally-scroll-marker-color)";
-      return "linear-gradient(to bottom, transparent "+start+", "+color+" "+start+", "+color+" "+end+", transparent "+end+")";
-    });
-    list.style.setProperty("--rally-video-track",layers.join(","));
-  };
-  const refreshRallyVideoMarkers=()=>renderRallyVideoMarkers(ui.list);
-  if(ui.list){
-    if(typeof MutationObserver==="function")new MutationObserver(refreshRallyVideoMarkers).observe(ui.list,{childList:true});
-    if(typeof ResizeObserver==="function")new ResizeObserver(refreshRallyVideoMarkers).observe(ui.list);
-  }
   const rallyCardProgresses=new Map();
   const placeTrainingTimeline=()=>{
     const element=$("studio-timeline");
@@ -3365,7 +3388,7 @@
     previewLoad.timer=setTimeout(()=>{
       previewLoad.timer=null;
       if(s.videoKey===key&&previewLoad.key===key&&!previewLoad.pending)
-        loadPreviewVideo();
+        loadPreviewVideo(previewLoad.autoplay);
     },delay);
   };
   const loadPreviewVideo=(autoplay=false)=>{
@@ -3374,7 +3397,7 @@
     if(previewLoad.timer)clearTimeout(previewLoad.timer);
     previewLoad.timer=null;
     if(previewLoad.key!==key){previewLoad.key=key;previewLoad.retries=0;}
-    previewLoad.pending=true;
+    previewLoad.pending=true;previewLoad.autoplay=autoplay;
     const epoch=++previewLoad.epoch;
     previewLoad.sourceFps=0;
     const sourceInfo=window.VolleyballBrowserVideo?.sourceInfo?.(project,video)||
@@ -3397,7 +3420,8 @@
     if(window.VolleyballBrowserVideo?.load){
       try{
         Promise.resolve(window.VolleyballBrowserVideo.load(ui.video,project,video,{
-          autoplay,seek:s.seekAt
+          autoplay,seek:s.seekAt,getSeek:()=>s.seekAt,
+          getAutoplay:()=>previewLoad.autoplay&&previewIsVisible()
         })).then(onLoaded,onFailed);
       }catch(error){onFailed(error);}
     }else{
@@ -3643,8 +3667,9 @@
     s.selected=new RustSelection(window.VolleyballUi.engine);
     wasmReady=true;syncFavoritesSelection();cards();
   };
-  const clearVideo=()=>{
-    previewLoad.epoch++;previewLoad.key="";previewLoad.pending=false;previewLoad.retries=0;previewLoad.sourceFps=0;
+  const clearVideo=(keepFrame=false)=>{
+    if(!keepFrame)window.VolleyballPlayback?.releaseHold?.(ui.video);
+    previewLoad.epoch++;previewLoad.key="";previewLoad.pending=false;previewLoad.retries=0;previewLoad.sourceFps=0;previewLoad.autoplay=false;
     if(previewLoad.timer)clearTimeout(previewLoad.timer);
     previewLoad.timer=null;
     if(window.VolleyballBrowserVideo?.cancel)window.VolleyballBrowserVideo.cancel(ui.video);
@@ -3726,12 +3751,13 @@
   window.addEventListener("volley:montage-draft-change",()=>{
     if(wasmReady)renderSelection();
   });
-  const reset=()=>{
+  const reset=(keepFrame=false)=>{
     if(ui.rallyTotal)ui.rallyTotal.textContent="—";
+    if(ui.rallyFavoriteTotal)ui.rallyFavoriteTotal.textContent="0";
     s.generation++;s.run="";s.video="";s.items=[];s.total=0;s.filtered=0;s.offset=0;s.analysisOffset=0;
     s.loadingMore=false;s.canLoadMore=true;s.pageLoading=false;s.pageError="";s.fps=0;
     s.gold=new Set();s.revision="absent";s.writable=false;s.marksLoaded=false;s.selected.clear();
-    s.jobId="";stopPoll();clearVideo();clearTimeline();wipe(ui.list);
+    s.jobId="";stopPoll();clearVideo(keepFrame);clearTimeline();wipe(ui.list);
     ui.job.textContent="";ui.cancel.classList.add("hidden");
     ui.download.classList.add("hidden");renderSelection();
   };
@@ -3751,7 +3777,15 @@
   // source changes. Stale async responses must never reselect a different project.
   const setRuns=async(preferred="",exact=false,previewVideo="",rally=null)=>{
     if(s.pipelineBlocks?.has(s.project))return;
-    reset();
+    let keepFrame=false;
+    if(rally&&s.video&&rally.video!==s.video&&window.VolleyballPlayback?.holdFrame){
+      const {start,end}=rallyClipFrames(rally.item);
+      const seek=Number.isFinite(rally.requestedTime)?
+        Math.max(rally.offset+start/rally.fps,Math.min(rally.offset+end/rally.fps,rally.requestedTime)):
+        rally.offset+start/rally.fps;
+      keepFrame=window.VolleyballPlayback.holdFrame(ui.video,s.project,rally.video,seek);
+    }
+    reset(keepFrame);
     const source=s.chain?.choices.find(row=>row.value===s.analysis);
     if(source?.video){
       s.video=source.video;
@@ -3765,9 +3799,12 @@
       !s.analysis?"Сначала выберите анализ":
         rows.length?"Выберите постобработку":"Нет CPU-версий для анализа");
     ui.run.disabled=!s.analysis||!rows.length;
+    const fullRows=rows.filter(row=>!row.post_launch_partial);
+    const newestBatch=(fullRows.length?fullRows:rows).reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
+    const defaultRows=newestBatch?rows.filter(row=>row.post_launch_id===newestBatch.post_launch_id):fullRows.length?fullRows:rows;
     const defaultRun=source?.kind==="launch"&&!preferred?
-      rows.find(row=>row.video===previewVideo)?.rally_run_id||
-      s.projectVideos.map(video=>rows.find(row=>row.video===video)?.rally_run_id).find(Boolean)||"":preferred;
+      defaultRows.find(row=>row.video===previewVideo)?.rally_run_id||
+      s.projectVideos.map(video=>defaultRows.find(row=>row.video===video)?.rally_run_id).find(Boolean)||"":preferred;
     ui.run.value=exact?(rows.some(row=>row.rally_run_id===preferred)?preferred:""):
       window.VolleyStudioChain.latestRun(rows,defaultRun);
     refreshPicker(ui.run);
@@ -4218,7 +4255,6 @@
       const touches=validTimeline&&(typeof training==="undefined"||!training.active)&&
         !overlay.raw&&overlay.flags.touches?data.touch_annotations.filter(event=>
         overlay.actionFlags[cpuTouchKind(event.kind)]):[];
-      const ground=validTimeline&&!overlay.raw&&overlay.flags.touches?surfaceContacts(data):[];
       wipe(markers);
       if(!validTimeline){
         progress.setAttribute("aria-label","Шкала розыгрыша. Ожидание касаний CPU");
@@ -4237,16 +4273,6 @@
         tick.setAttribute("aria-hidden","true");
         markers.append(tick);
         count++;
-      }
-      for(const event of ground){
-        if(event.frame_index<start||event.frame_index>end)continue;
-        const tick=make("span","rally-card-touch-tick");
-        tick.style.left=(100*(event.frame_index-start)/duration)+"%";
-        tick.style.backgroundColor=surfaceContactColor(event);
-        tick.style.color=surfaceContactColor(event);
-        tick.title=formatTime(event.frame_index)+" с · "+surfaceContactLabel(event);
-        tick.setAttribute("aria-hidden","true");
-        markers.append(tick);
       }
       for(const serve of serves){
         const frame=Number(serve.trajectory_start_frame??serve.rally_start_frame);
@@ -4400,6 +4426,9 @@
       deferredPlay=true;
     }else if(ui.video.readyState>=1){
       try{ui.video.currentTime=s.seekAt;}catch{}
+    }else{
+      previewLoad.autoplay=previewIsVisible();
+      deferredPlay=true;
     }
     if(previous!==s.current){
       const old=rallyCardProgresses.get(previous),next=rallyCardProgresses.get(s.current);
@@ -4509,7 +4538,12 @@
     const groups=chain?.byAnalysis;
     const analysis=selectedAnalysis||[...(groups||[])].find(([,rows])=>rows.some(row=>row.rally_run_id===activeRun))?.[0];
     const runs=groups?.get(analysis)||[];
+    const active=runs.find(row=>row.rally_run_id===activeRun);
+    const fullRuns=runs.filter(row=>!row.post_launch_partial);
+    const newestBatch=(fullRuns.length?fullRuns:runs).reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
+    const batch=active?.post_launch_id||newestBatch?.post_launch_id||fullRuns[0]?.post_launch_id;
     for(const row of runs){
+      if(batch&&row.post_launch_id!==batch)continue;
       const current=choices.get(row.video);
       const newest=Number(row.created_at||0)-Number(current?.created_at||0)||
         row.rally_run_id.localeCompare(current?.run||"");
@@ -4589,6 +4623,13 @@
       cards();
       if(loaded.some(result=>result.status==="rejected"))
         message("Часть розыгрышей проекта недоступна. Обновите данные проекта.","error");
+    }
+    if(window.VolleyballPlayback?.warmSource&&previewIsVisible()){
+      const target=[...next.values()].find(source=>source.video!==s.video&&source.rows?.length);
+      if(target){
+        const {start}=rallyClipFrames(target.rows[0]);
+        window.VolleyballPlayback.warmSource(ui.video,project,target.video,target.offset+start/target.fps);
+      }
     }
   };
   const projectRallyEntries=(sources,activeRun,items,activeMarks,filter)=>{
@@ -4686,17 +4727,21 @@
       }
     }
   };
-  const projectRallyTotalLabel=sources=>{
+  const projectRallyTotalLabel=(sources,favoritesOnly=false)=>{
     let seconds=0,count=0;
     for(const source of sources){
       if(!Array.isArray(source.rows)||!Number.isFinite(source.fps)||source.fps<=0)return "—";
       count++;
-      for(const row of source.rows)seconds+=(row.end_frame-row.start_frame+1)/source.fps;
+      if(favoritesOnly&&!source.marked)return "—";
+      for(const row of source.rows){
+        if(!favoritesOnly||source.marked.has(row.candidate_id))seconds+=(row.end_frame-row.start_frame+1)/source.fps;
+      }
     }
-    return count?timeLabel(Math.round(seconds)):"—";
+    return count?(favoritesOnly&&seconds===0?"0":timeLabel(Math.round(seconds))):"—";
   };
   const cards=()=>{
     if(ui.rallyTotal)ui.rallyTotal.textContent=projectRallyTotalLabel(s.projectRallies?.values()||[]);
+    if(ui.rallyFavoriteTotal)ui.rallyFavoriteTotal.textContent=projectRallyTotalLabel(s.projectRallies?.values()||[],true);
     const previousScroll=ui.list.scrollTop;
     rallyCardProgresses.clear();
     wipe(ui.list);
@@ -4797,6 +4842,11 @@
       card.setAttribute("data-rally-id",id);
       if(!trainingList&&(source?.video||s.video))card.setAttribute("data-rally-video",source?.video||s.video);
       card.setAttribute("aria-label","Просмотр розыгрыша "+range);
+      if(!sameSource){
+        const warm=()=>window.VolleyballPlayback?.warmSource?.(ui.video,s.project,source.video,offset+start/rate);
+        card.addEventListener("pointerenter",warm);
+        card.addEventListener("focus",warm);
+      }
       card.addEventListener("click",e=>{
         if(!e.target.closest(".rally-card-progress,button,label,input"))open();
       });
@@ -5340,7 +5390,7 @@
     const update={signature,queue};
     s.queueRallyUpdates.set(project,update);
     const first=previous?.queue!==queue||!previous.signature;
-    const launch=JSON.stringify(["","launch",queue]);
+    const launch=JSON.stringify(["","launch",status.source_launch_id||queue]);
     const chooseNew=first&&(status.project_queue.active||previous?.live===true||!s.analysis);
     invalidateCatalog();
     void loadChain(chooseNew?launch:s.analysis,chooseNew?published[0]:s.run,

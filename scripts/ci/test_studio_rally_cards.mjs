@@ -7,6 +7,8 @@ import {runInNewContext} from "node:vm";
 const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const js=readFileSync(join(root,"rust/volley-app/static/studio.js"),"utf8");
 const css=readFileSync(join(root,"rust/volley-app/static/studio.css"),"utf8");
+assert.doesNotMatch(css,/\.rally-card:focus-visible\s*\{[^}]*outline:\s*2px solid #85b1ff/,"Inactive keyboard focus must not resemble active playback");
+assert.match(css,/#studio-preview-view \.rally-card:focus-visible\s*\{[^}]*outline:\s*1px dashed currentColor;[^}]*outline-offset:\s*-4px/,"Keyboard focus must remain visible as an inset dashed indicator");
 const segment=(from,to)=>{
   const a=js.indexOf(from),b=js.indexOf(to,a);
   assert.ok(a>=0&&b>a,"Missing preview segment "+from);

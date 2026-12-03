@@ -3,7 +3,7 @@
 //! No serving or blocking verdict without verified rally/court context.
 use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
 
-pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_keypoints_motion_v14_or_unknown_touch";
+pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_keypoints_motion_v15_or_unknown_touch";
 
 #[derive(Clone, Copy, Debug)]
 pub struct PoseEvidence {
@@ -275,6 +275,76 @@ pub(crate) fn refine_waist_rise(
         ..geometry.clone()
     })
 }
+pub(crate) fn refine_platform_receive(
+    e: &PoseEvidence,
+    geometry: &ActionPrediction,
+    before: &[[f64; 3]; 17],
+    after: &[[f64; 3]; 17],
+) -> Option<ActionPrediction> {
+    let [x1, y1, x2, y2] = e.player_bbox_norm;
+    let height = (y2 - y1) * e.video_height;
+    if !geometry.valid()
+        || matches!(geometry.kind, ActionKind::Serve | ActionKind::Block)
+        || ![x1, y1, x2, y2, e.ball_x_norm, e.ball_y_norm]
+            .iter()
+            .all(|v| (0.0..=1.0).contains(v))
+        || x1 >= x2
+        || !height.is_finite()
+        || height < 26.0
+        || !e.video_width.is_finite()
+        || e.video_width < 64.0
+        || e.video_height < 64.0
+    {
+        return None;
+    }
+    let point = |p: &[[f64; 3]; 17], i: usize, confidence: f64| {
+        let [x, y, c] = p[i];
+        (p[i].iter().all(|v| (0.0..=1.0).contains(v)) && c >= confidence)
+            .then_some([x * e.video_width / height, y * e.video_height / height])
+    };
+    let cur = &e.keypoints;
+    let ball = [
+        e.ball_x_norm * e.video_width / height,
+        e.ball_y_norm * e.video_height / height,
+    ];
+    let left = point(cur, 9, 0.22)?;
+    let right = point(cur, 10, 0.22)?;
+    if distance(left, right) > 0.15 {
+        return None;
+    }
+    let compact = distance(point(cur, 7, 0.25)?, left) <= 0.14
+        && distance(point(cur, 8, 0.25)?, right) <= 0.14;
+    let support = [(5, 7, 9), (6, 8, 10)]
+        .into_iter()
+        .filter_map(|(s, el, w)| {
+            let shoulder = point(cur, s, 0.35)?;
+            let elbow = point(cur, el, 0.35)?;
+            let wrist = point(cur, w, 0.35)?;
+            let a = point(before, w, 0.35)?[1] - point(before, s, 0.35)?[1];
+            let b = wrist[1] - shoulder[1];
+            let c = point(after, w, 0.35)?[1] - point(after, s, 0.35)?[1];
+            let length = distance(shoulder, elbow) + distance(elbow, wrist);
+            let extended = length >= 0.20 && distance(shoulder, wrist) >= 0.88 * length;
+            let near = segment_distance(ball, elbow, wrist);
+            (a >= -0.02
+                && (-0.14..=0.38).contains(&b)
+                && elbow[1] - shoulder[1] >= -0.10
+                && a - b >= 0.05
+                && a - c >= 0.05
+                && c <= b + 0.075
+                && near <= 0.22
+                && (compact || extended))
+                .then_some(cur[w][2] * (1.0 - near / 0.6))
+        })
+        .max_by(f64::total_cmp)?;
+    Some(ActionPrediction {
+        kind: ActionKind::Dig,
+        method: PredictionMethod::PoseKeypointsMotionV1,
+        evidence_score: (geometry.evidence_score * support).clamp(0.0, 1.0),
+        ..geometry.clone()
+    })
+}
+
 pub(crate) fn refine_overhead_peak(
     e: &PoseEvidence,
     geometry: &ActionPrediction,
@@ -808,6 +878,119 @@ mod tests {
             refine_with_motion(&bent, &geom(), &before, &after).map(|p| p.kind),
             Some(ActionKind::Dig)
         );
+    }
+
+    #[test]
+    fn lower_receive_uses_measured_platform_preparation_beyond_adjacent_frames() {
+        use crate::touch_pipeline::{refine_observed_pose_motion, PoseFrame, PosePlayer};
+
+        let make_pose = |arms: [[f64; 3]; 6]| {
+            let mut points = [[0.0; 3]; 17];
+            points[0] = [0.50, 0.39, 0.8];
+            for (index, [x, y, confidence]) in (5..11).zip(arms) {
+                points[index] = [0.50 + x * 0.5, 0.45 + y * 0.5, confidence];
+            }
+            points
+        };
+        let row = |frame_index, keypoints| PoseFrame {
+            frame_index,
+            players: vec![PosePlayer {
+                track_id: 3,
+                keypoints,
+                interpolated: false,
+            }],
+        };
+        let cases = [
+            (
+                [
+                    [-0.09, 0.0, 0.9],
+                    [0.09, 0.0, 0.9],
+                    [-0.10, 0.10, 0.7],
+                    [0.07, 0.10, 0.7],
+                    [-0.04, 0.08, 0.6],
+                    [0.01, 0.09, 0.30],
+                ],
+                [
+                    [-0.09, 0.0, 0.9],
+                    [0.09, 0.0, 0.9],
+                    [-0.10, -0.02, 0.7],
+                    [0.04, -0.03, 0.7],
+                    [-0.05, -0.06, 0.8],
+                    [-0.01, -0.07, 0.6],
+                ],
+                [
+                    [-0.09, 0.0, 0.9],
+                    [0.09, 0.0, 0.9],
+                    [-0.09, -0.07, 0.7],
+                    [0.05, -0.08, 0.7],
+                    [-0.05, -0.13, 0.8],
+                    [-0.01, -0.14, 0.6],
+                ],
+                [-0.04, -0.16],
+            ),
+            (
+                [
+                    [0.07, 0.0, 0.9],
+                    [-0.07, 0.0, 0.9],
+                    [-0.08, 0.13, 0.6],
+                    [-0.17, 0.13, 0.8],
+                    [-0.22, 0.24, 0.5],
+                    [-0.27, 0.25, 0.8],
+                ],
+                [
+                    [0.07, 0.0, 0.9],
+                    [-0.07, 0.0, 0.9],
+                    [-0.10, 0.08, 0.3],
+                    [-0.19, 0.08, 0.8],
+                    [-0.29, 0.13, 0.3],
+                    [-0.32, 0.12, 0.8],
+                ],
+                [
+                    [0.07, 0.0, 0.9],
+                    [-0.07, 0.0, 0.9],
+                    [0.08, 0.02, 0.2],
+                    [-0.17, 0.06, 0.8],
+                    [-0.10, 0.01, 0.2],
+                    [-0.30, 0.13, 0.8],
+                ],
+                [-0.34, -0.04],
+            ),
+        ];
+        for (start, impact, end, ball) in cases {
+            let (before, current, after) = (make_pose(start), make_pose(impact), make_pose(end));
+            let e = PoseEvidence {
+                keypoints: current,
+                ball_x_norm: 0.50 + ball[0] * 0.5,
+                ball_y_norm: 0.45 + ball[1] * 0.5,
+                video_width: 1000.0,
+                video_height: 1000.0,
+                player_bbox_norm: [0.25, 0.30, 0.75, 0.80],
+            };
+            let rows = [
+                row(6, before),
+                row(9, current),
+                row(10, current),
+                row(11, current),
+                row(14, after),
+            ];
+            assert_eq!(
+                refine_observed_pose_motion(&rows, 10, 3, &e, &geom()).map(|p| p.kind),
+                Some(ActionKind::Dig)
+            );
+            let mut still = rows.clone();
+            still[0] = row(6, current);
+            still[4] = row(14, current);
+            assert_ne!(
+                refine_observed_pose_motion(&still, 10, 3, &e, &geom()).map(|p| p.kind),
+                Some(ActionKind::Dig)
+            );
+            let mut far = e;
+            far.ball_x_norm = 0.95;
+            assert_ne!(
+                refine_observed_pose_motion(&rows, 10, 3, &far, &geom()).map(|p| p.kind),
+                Some(ActionKind::Dig)
+            );
+        }
     }
 
     #[test]

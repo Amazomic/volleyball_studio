@@ -5443,3 +5443,157 @@ Studio показывает кнопку перехода между debug и re
 
 - База: 47c33f524cb3a5b4f1a14332bec11faf9686f79f. Владелец: rust/volley-app/src/runtime.rs, потребитель main.rs. Для извлечённого пакета вне Git разрешён явный корень рядом с исполняемым файлом и BUILD-INFO.json; проверки чистого опубликованного develop для Git-репозитория сохранены. Отдельный каталог данных версии, release notes в docs/releases/v0.1.0-beta.2.md.
 - RED: копия ранее опубликованной release-сборки из develop на Windows с отдельным корнем и VOLLEY_REPOSITORY_ROOT отклоняла запуск (PermissionDenied: repository Git metadata is missing). GREEN: новый unit-тест проверяет отсутствие манифеста, наличие, несоответствие каталога и Git-корень. Windows scripts/check-all.ps1 PASS: 1204 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy; git diff --check PASS. Финальные HTTP/SHA, распакованный ZIP и контрольная сумма проверяются до публикации беты; Linux, независимая оценка GPU/реальных матчей и MP4 NOT TESTED.
+
+## 2026-12-01 — исключение Touch за пределами кадра
+
+- База: 6d7d6ed5c6963371c8ade9009c05d80077691a2b. Владелец: rust/volley-core/src/touch_pipeline.rs. Аппроксимация двух участков могла создать отрицательную координату излома; проверка границ и конечности отбрасывает только недопустимый Touch, не меняет Ball Stabilizer или Ground Detector. Версия piecewise_ballistic_motion_v19 исключает повторное использование устаревшего Touch evidence.
+- Диагностика только чтение: frame 8215, y=-12.618 px, разрешение 3840x2160. RED: новый синтетический тест воспроизвёл прежнее принятие отрицательного Y. GREEN: тот же тест проверяет четыре границы, NaN, infinity, валидные точки и сами границы. Windows scripts/check-all.ps1 PASS: 1205 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy; git diff --check PASS.
+- Пользовательские данные не изменялись. Полный повторный анализ реального матча, независимая GPU-оценка и экспорт NOT TESTED. Live HTTP/SHA проверяется после публикации.
+
+
+### 2026-12-01 — Отчёт по сохранённым касаниям и текущим привязкам
+
+- Base cb484fb21bb0469d94f67eef8fdd64cf61f2c1e5; owner: native_player_statistics, shared native_rally_evidence, studio_stats UI. Report v6 removes the redundant raw selected-ball gate; validated Touch results including stabilized contacts feed both report and montage. Source SHA, Track ID membership, physical-event and rally-context checks remain.
+- First open persists the current assignment snapshot; explicit recalculation uses current manual and automatic bindings (manual wins), without rerunning inference. Summary shows unassigned touches and initial serve candidates separately; old v5 snapshots are invalidated.
+- RED: targeted Rust regression reproduced Source Touch frame has no observed selected ball; Node report regression reproduced missing unassigned counts. GREEN: scripts/check-all.ps1 PASS (WASM, fmt, clippy, workspace Rust tests and 125 Node gates, including stabilized touch and manual assignment refresh); git diff --check PASS. GPU, real-match and manual browser visual tests NOT TESTED. Deployment queued after integration.
+
+## 2026-12-01 — динамический фон вертикального монтажа
+
+- База задачи: cb484fb21bb0469d94f67eef8fdd64cf61f2c1e5; интеграция поверх ca9b0dee3130b3ec88fffec17d6d9e6cd68872bc. Владельцы: rust/volley-media/src/montage.rs, rust/volley-app/src/montage.rs. Режимы vertical и vertical_blur используют одну реализацию: целый исходный кадр поверх размытой копии текущего кадра, без чёрных полей; vertical_follow и original сохранены. Метаданные новых MP4 описывают реальный фон. Граф вертикального монтажа передаётся FFmpeg файлом, не длинной командной строкой.
+- RED: старый vertical не прошёл проверку яркости фона. GREEN: 9 тестов original_montage, отдельно NVIDIA NVENC PASS; синтетическое красно-синее видео подтверждает смену цвета в центральной, верхней и нижней частях для обоих режимов. FFmpeg smoke через файл фильтра: 608x1080, 60 кадров, смена цвета подтверждена.
+- Windows scripts/check-all.ps1 PASS на задаче и интеграции: 1206 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy; git diff --check, node --check исторического media gate PASS. SSIM-проба сравнивает передний план с оригиналом; архивные результаты не изменены. Реальный матч, полный исторический media gate, ручная визуальная оценка пользовательского MP4 и GPU inference NOT TESTED; пользовательские данные не менялись. Live HTTP/SHA проверяется после публикации.
+
+## 2026-12-01 — восстановление вылета мяча вверх за кадр
+
+- База: 6c8910643f186ecbc8ce96bb802123c4085db08b. Владелец: rust/volley-core/src/ball_interpolation.rs. Ball Stabilizer v24 восстанавливает только подтверждённый выход через верхнюю границу и возвращение: две видимые опоры, восходящее и нисходящее движение, согласованные скорости и баллистическая дуга с отрицательным Y. Ограничение до 60 пропущенных кадров соответствует существующему окну возврата высокого мяча. Обычная интерполяция и правила Rally Detector не меняются.
+- CanonicalBallFrame и предпросмотр принимают отрицательный Y только у синтетической траектории; наблюдения, боковые и нижняя границы сохраняют прежнюю валидацию. Невидимый мяч не превращается в видимый Touch bbox. Старая версия v23 читается как историческая, не выдаётся за v24.
+- RED: синтетический тест на вылет вверх и JS-валидатор воспроизвели дефект. GREEN: тот же тест, проверка непрерывного moving-интервала без ложной неподвижности и границ, JS-проверки; scripts/check-all.ps1 PASS (1209 Rust tests, 30 ignored, 125 Node gates, WASM, fmt, clippy). git diff --check PASS. Read-only диагностика исходных детекций розыгрыша df534aee0812f111d680be05: кадр 6457 восстановлен с Y=-0.090768 вместо Y=0.009854; реальные опоры сохранены. Полный повторный анализ матча, новый GPU inference и экспорт NOT TESTED; данные пользователя не изменялись. Live HTTP/SHA проверяется после публикации.
+
+## 2026-12-01 — Очистка отчёта от непривязанных касаний
+
+- База: 30d9ed513cf67e5c9e335e6f32359242ebf10452. Владелец представления: rust/volley-app/static/studio_stats.js, studio.html, studio.css; локализация: rust/volley-web/src/studio_i18n.tsv. Сводка показывает касания и кандидатов подач только привязанных игроков. Подпись «Без типа» удалена, физически подтверждённые касания без типа остаются в общем числе игрока. Схема сохранённого отчёта, проверка целостности и пересчёт привязок не изменены.
+- RED: scripts/ci/test_native_stats_ui.mjs обнаружил прежние счётчики. GREEN: тот же тест (в том числе повторный пересчёт), test_studio_dom_ids.mjs, git diff --check и полный Windows scripts/check-all.ps1 PASS (WASM, fmt, clippy, Rust workspace, 125 Node gates). GPU, реальный матч и ручной визуальный тест NOT TESTED. Live HTTP/SHA проверяется после публикации.
+
+## 2026-12-01 — Длительность всех и избранных розыгрышей в предпросмотре
+
+- База: 57243a8a724e27feb91a6c80e5cfd0e979b3e989. Владелец представления: rust/volley-app/static/studio.js, studio.html, studio.css; локализация: rust/volley-web/src/lib.rs. Заголовок показывает общую длительность всех розыгрышей и сумму отмеченных звёздочкой по всем источникам текущего анализа. Существующий подсчёт кадров и FPS переиспользован, обновление выполняется при перерисовке после сохранения отметок; при пустом избранном — 0, при недоступных данных — тире. Серые показатели 11 px, узкий экран переносит их на отдельную строку.
+- RED: test_studio_preview_total.mjs не прошёл на прежней разметке. GREEN: тот же тест (разные FPS, добавление, удаление, пустое избранное и загрузка), test_studio_dom_ids.mjs, test_studio_viewport_layout.mjs, test_studio_rally_cards.mjs, test_volley_web_wasm.mjs и полный Windows scripts/check-all.ps1 PASS (WASM, fmt, clippy, Rust workspace, Node gates). Headless Edge, синтетическая статическая разметка: ширины 1890, 1410, 770, 504 px, геометрия заголовка неизменна при смене 0 на 1:00:00. Реальный матч, GPU, экспорт и ручной визуальный тест NOT TESTED. Live HTTP/SHA проверяется после публикации.
+
+## 2026-12-01 — Тип монтажа «СДВГ»
+
+- База bb5218319cdb6e5a1084638d8826ca454e45e55e. Подборка и шлюз очереди принадлежат rust/volley-app/src/native_sdvg_montage.rs и montage.rs, компоновка и графика — rust/volley-media/src/sdvg.rs и assets/sdvg. Профиль использует сохранённые версии розыгрышей, координаты физически подтверждённых контактов и существующие отметки атак. Тип действия и автоматическая привязка остаются оценочными. Верхние карточки чередуются по игрокам и источникам. Центр собирается из длинных розыгрышей, финальный выбирается по ближайшей длительности к оставшемуся времени. При необходимости подрезается его начало, чтобы сохранить конец. Длину задаёт звук нижнего клипа или отдельный трек. Титры, песочная и вечерняя плашки и трёхсекундное затухание включены в профиль.
+- RED: тесты выбора не компилировались до реализации. GREEN: подбор финального розыгрыша, чередование игроков, синтетический MP4 1080×1920 со звуком, проверки пикселей трёх слоёв и чёрного последнего кадра, проверка потока предпросмотра и запуска с загрузкой клипа. Штатный Windows scripts/check-all.ps1 PASS (1213 Rust-тестов, 30 ignored, 125 Node-проверок, WASM, fmt, clippy). Реальный матч и GPU-экспорт СДВГ NOT TESTED. Live HTTP и SHA проверяются из очереди после публикации.
+
+## 2026-12-01 — Фильтр касаний для верхних карточек СДВГ
+
+- База f589258692b4d7679515ea2250a27da4c99e3696. rust/volley-app/src/native_sdvg_montage.rs применяет тип из существующего словаря касаний. Ручная метка имеет приоритет, а по умолчанию выбираются атаки. Тип входит в отпечаток подбора и сохраняется в результате. Профиль позволяет выбрать конкретный тип или все подтверждённые касания. UI-контракт 38.
+- RED: проверка конструктора не нашла селект. GREEN: переключение с атак на блоки инвалидирует старый предпросмотр, использует уже загруженный клип и отправляет новый тип и отпечаток при запуске. Пройдены фильтрация сохранённых меток Rust, полный Windows scripts/check-all.ps1 и git diff --check. Экспорт реального матча и GPU-экспорт отдельно не проверялись. Live HTTP и SHA проверяются после публикации.
+
+## 2026-12-01 — Слайды отчёта в монтаже СДВГ
+
+- База 202af63fca945aa791c1253b1ce4363601e2171c. rust/volley-app/src/native_sdvg_montage.rs собирает отчёт по всем исходным интервалам выбранных сохранённых анализов. Считает розыгрыши строго с 4 и более атрибутированными касаниями, суммарное время всех розыгрышей и касания внутри них. Именные слайды группируются по ID игрока, ручные типы имеют приоритет, наличие автопривязок помечается. rust/volley-media/src/sdvg.rs держит каждый слайд ровно 90 кадров. Во время отчёта нижний клип скрыт, его источник и звук продолжают идти по прежней шкале. Если слайды не помещаются между началом и финальным затуханием, предпросмотр показывает требуемую длительность. UI-контракт 39.
+- RED: тест конструктора выявил отсутствие чекбокса. GREEN: тот же тест проверил опциональный отчёт, новый отпечаток и запуск. Rust-тесты проверили строгий порог, границы касаний, группировку по игрокам, длительность и границы слайдов. Синтетический FFmpeg-экспорт подтвердил видимость отчёта, возврат к тому же кадру нижнего клипа и финальное затухание. Полный Windows scripts/check-all.ps1 PASS (Rust, fmt, clippy, WASM и 125 Node-проверок). Реальный матч и GPU-экспорт отчёта отдельно не проверялись. Live HTTP и SHA проверяются после публикации.
+
+
+## 2026-12-01 — Распознавание нижнего приёма при перспективном сокращении предплечий
+
+- База 94231902d8ca29ea5678487fb4354926c6f88f9d; задача f3df94a172b3687defe7869f626b3e631561445c. Владельцы: rust/volley-core/src/pose_classification.rs, rust/volley-core/src/touch_pipeline/pose_motion.rs. Классификация pose_keypoints_motion_v15_or_unknown_touch учитывает сближенные кисти, положение предплечья и относительный подъём руки в окне 2–6 кадров. Приоритет верхней передачи сохранён; подтверждение касания, треки и правила розыгрыша не изменены.
+- RED: синтетическая регрессия не определяла тип касания. GREEN: тот же тест и read-only проверка сохранённых поз на кадрах 197, 2604, 2687, 4419 дали Dig. Первый полный прогон выявил 6 ошибок CUDA/NVDEC (cuInit=100, NVIDIA отсутствовала в Windows); после восстановления доступности GPU повторный Rust workspace PASS (1217 passed, 30 ignored). Полный новый анализ матча и независимая оценка качества NOT TESTED; сохранённые результаты пользователя не изменены.
+- check-all PASSED: fmt, clippy, Rust tests and 125 Node gates. Live HTTP/SHA: deployment verification after publication.
+
+## 2026-12-01 — Очистка неактивных каталогов сборки
+
+- База: 511d0ac355e8c05777c7e67a565261817b77a455. AGENTS.md: обязательная проверка в начале и конце задачи, перед сборкой и ежечасно при длительной работе; удаление только проверенных артефактов сборки без изменений более 60 минут, с защитой активных задач, deployment и пользовательских данных. Контракт AGENT_DELIVERY_POLICY.md ссылается на AGENTS.md.
+- Документационная проверка: наличие правила, ссылки и git diff --check; логика приложения не менялась. Live HTTP/SHA проверяется после публикации.
+
+## 2026-12-01 — Удаление дублирующего прогресса проекта из конвейера анализа
+
+- База: d0c4b39bce2d7f249687e7f742d7fb020ef6a839; задача: 0bcf717e7a8a9ffb2ef5ef75c2775a33aa6f32b8. DOM-адаптеры rust/volley-app/static/studio.html, studio.css, studio_tabs.js: удалён отдельный блок прогресса проекта и отдельных видео. Сохранены очередь, опрос статуса, общий ETA, история и граф стадий; API и WASM-контракт не изменены.
+- RED: тест отсутствия панели обнаружил старый DOM. GREEN: тот же тест, тест истории и статуса, DOM IDs, viewport, WASM и полный Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 125 Node gates). Реальная визуальная проверка браузерных размеров и повторный анализ матча NOT TESTED; GPU/медиа вне полного gate отдельно не запускались. Live HTTP/SHA проверяются после публикации.
+
+
+## 2026-12-01 — Маркеры касаний на карточках розыгрышей
+
+- База: 1159331d5f63d117a87d576abef447cc5940aec6; задача: a43488bfb321908d89ba10dec9c43499c70634fe. Владелец: rust/volley-app/static/studio.js, refreshRallyCardTouchTicks. Удалена отрисовка surface_contact_candidates только на шкале карточки; касания игроков, подачи, CPU-данные, диагностика видео и начисление очков сохранены.
+- RED: test_studio_rally_card_progress.mjs получил 7 вместо 4 маркеров. GREEN: тот же тест, карточки, DOM, viewport, WASM, preview_serve_label и полный Windows scripts/check-all.ps1 PASS (1217 Rust, 30 ignored; 125 Node gates, fmt, clippy). Визуальный браузерный сценарий и отдельный повторный анализ матча NOT TESTED. Live HTTP/SHA проверяются после публикации.
+
+## 2026-12-01 — Сворачивание панелей предпросмотра
+
+- База: 1159331d5f63d117a87d576abef447cc5940aec6; интеграция поверх f7e638262290dcec2ae88cc244b70b90f973ad31. DOM-адаптеры rust/volley-app/static/studio.html, studio.css, studio.js: независимые кнопки-стрелки слева скрывают только содержимое групп слоёв и типов касаний; выбранные параметры не изменяются. Подписи RU/EN в rust/volley-web/src/studio_i18n.tsv.
+- RED: новый регрессионный тест выявил отсутствие кнопок. GREEN: полный Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 126 Node gates). Edge headless на изолированной разметке: 1440×900, 1920×1080, 800×900, 480×812, независимое сворачивание, возврат ширины и сохранение checkbox PASS. После rebase повторены проверки сворачивания, касаний, карточек, DOM, viewport и WASM — PASS. Проверка полного интерфейса с пользовательским видео и GPU/медиа вне scope. Live HTTP/SHA проверяются после публикации.
+
+## 2026-12-02 — Приоритет подтверждённых ID при обновлении эталонов
+
+- База: 2803b32825274e9a30431ca503483d885c7b7e7a; задача: 79976248c2fd00b66a30b9146c934135fad9ed30. Владелец: rust/volley-app/src/native_player_tracks/reference_refresh.rs. Подтверждённая привязка определяет владельца нового эталона; сходство с другим игроком больше не блокирует сохранение. Фильтр дублей внутри своего альбома, лимиты и ревизии сохранены. Поле skipped_ambiguous сохранено как 0 для совместимости; назначения ID не меняются.
+- RED/GREEN: изолированный rustc --test на фактической функции и регрессии: Ambiguous вместо Novel, после исправления PASS. Полный Windows scripts/check-all.ps1 PASS (WASM, fmt, clippy, 1217 Rust passed, 30 ignored, 126 Node gates). Первые попытки прерваны обработкой stderr PowerShell и таймаутом SentinelX; повторный полный прогон успешен. Проверка реальных фотографий и отдельный GPU/медиа-прогон NOT TESTED. Live HTTP/SHA проверяются после публикации.
+
+## 2026-12-02 — Компактные одинаковые стрелки предпросмотра
+
+- База: a909df628c47f4800fb159c5caa8c21bae2bfebe; интеграция: a909df628c47f4800fb159c5caa8c21bae2bfebe. В rust/volley-app/static/studio.css фиксированы размеры обеих кнопок 20×20 px и свёрнутых оболочек 28×28 px, одинаковый фон и отступы; тонкий шеврон без внутренней рамки. Состояние фильтров и поведение сворачивания не менялись.
+- RED: test_studio_preview_overlay_collapse выявил растяжение стрелок; GREEN: полный Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 126 Node gates). Edge headless, изолированная разметка, 1440×900, 1920×1080, 800×900, 480×812: точная геометрия, общий левый край, одинаковые стили, независимость и сохранение checkbox PASS. Интеграционные UI/WASM проверки PASS. Реальный матч и GPU/медиа вне scope. Live HTTP/SHA проверяются после публикации.
+
+## 2026-12-02 — Упрощение списка розыгрышей предпросмотра
+
+- База: a909df628c47f4800fb159c5caa8c21bae2bfebe; задача: dcc4db5c3ed064935f6498bf071b8c8e62344830; интеграция поверх 31eaedca797b5f8d6fc27f983e3e936b5d9613c9. Владельцы: rust/volley-app/static/studio.html, studio.css, studio.js. Удалён пункт «Обычные» из фильтра списка и градиентные отметки видео с нативного скроллбара вместе с наблюдателями; сохранены остальные фильтры, прокрутка, темы и контракт API.
+- RED/GREEN: scripts/ci/test_studio_rally_scroll_markers.mjs выявил лишнюю опцию до исправления и прошёл после. Полный Windows scripts/check-all.ps1 PASS (WASM, fmt, clippy, Rust tests, 126 Node gates). Edge headless, изолированная разметка: 1440×900, 1920×1080, 800×900, 480×812, светлая/тёмная тема и прокрутка PASS. GPU, реальные видео и полный пользовательский сценарий NOT TESTED. Live HTTP/SHA проверяются после публикации.
+## 2026-12-02 — Контакт с сеткой при уже обнаруженном падении
+
+- Владелец: Ground Detector / Touch finalization, без изменения правил Rally Score. Base: 8c98ad5c1a9cfc9ad4f0e18610ce146bcc3ef18a. Версия: stabilized_tape_stall_independent_floor_v3. Повторный отскок не требуется только для независимо обнаруженного пола, если каноническая траектория подтверждает остановку возле ленты и последующее падение без перелёта и новых касаний.
+- Regression: cargo test -p volley-app --offline --locked terminal_tape_stall_preserves_independent_floor_without_rebound — RED (0 net), GREEN (PASS); проверены отсутствие пола, перелёт и промежуточное касание. scripts/check-all.ps1 — PASS (WASM, fmt, clippy, workspace tests, 126 Node gates). git diff --check — PASS.
+- Диагностика реального эпизода только чтением исходной сохранённой траектории: net 224.727 с / frame 5594, floor 225.393 с / frame 5614, failed_net_return=true, last touch Near, ожидаемый победитель Far. Новый GPU-анализ и полный CPU-replay не запускались, старые версии не изменялись. Независимые GPU/медиа-гейты NOT TESTED.
+- Проверенный инкремент подготовлен к штатному развёртыванию через deploy-volley-queue.ps1. Live SHA подтверждается после публикации.
+
+## 2026-12-03 — Ложное касание на вершине короткой дуги после атаки
+
+- Владелец: Touch Detector, rust/volley-core/src/motion/touch_detector.rs. Base: d1bc9dc44c2bbb56fb0fe9f9d6433b82369f84f3. Версия piecewise_ballistic_motion_v20. Перед прежним широким поиском вершины проверяется локальная вершина в пределах 3 кадров с той же аппроксимацией, без изменения порогов физического контакта и без обязательного наличия позы.
+- Regression short_post_attack_arc_is_not_another_contact: RED (лишнее событие frame 23), GREEN (атака сохранена, вершина исключена). cargo test -p volley-core --offline --locked и scripts/check-all.ps1 — PASS (WASM, fmt, clippy, workspace tests, 126 Node gates). git diff --check — PASS.
+- Диагностика только чтением сохранённых данных: frame 6307 (248.493 с) и 6338 (249.527 с) сохранены, frame 6316 (248.793 с) исключён. Из 146 старых Touch-кандидатов в этом видео 144 имеют соответствующий новый излом в пределах 3 кадров, отсутствуют два неподтверждённых позой кандидата, ни один подтверждённый позой не исчез. Это сравнение изломов, не полный CPU replay и не независимая оценка качества всех касаний. GPU/медиа-гейты NOT TESTED; старые версии не изменялись.
+- Подготовлено к штатному развёртыванию через deploy-volley-queue.ps1; live SHA проверяется после публикации.
+
+## 2026-12-03 — Потеря нисходящего мяча внутри площадки
+
+- Base: ca1d6a9b40963b88ddccc37971c6874fe9b51630. Владелец: Rally Score (terminal_loss_inside_court_v11), rust/volley-core/src/rally_score.rs; адаптеры cpu_rallies.rs, native_rally_evidence.rs и описание UI studio_tabs.js. Для подтверждённого terminal_loss при отсутствии пола определяется предварительное падение по последней точке внутри одной половины, нисходящему движению за 6 кадров и 45 кадрам без координат. Событие floor помечается terminal_loss_inside_court_v1; прямое падение и правило аута сохранены. Границы розыгрыша и GPU evidence не изменены.
+- RED: terminal_loss_inside_court_scores_as_floor_only_on_descent — FAIL до реализации; GREEN: 6 тестов rally_score PASS, валидация surface evidence, scripts/check-all.ps1 PASS (WASM, fmt, clippy, 1220 Rust passed, 30 ignored; 126 Node gates). git diff --check PASS.
+- Диагностика только чтением: 1095c1572b36cc67dd9808d2, terminal frame 6987, положение (-4,54; 1,54) м, падение на ближней половине, ожидаемая team_2 вместо team_1. Полный повторный анализ матча/GPU NOT TESTED; сохранённые результаты не изменялись. Чужие старые build caches не удалялись без подтверждения отсутствия активных/очередных задач, deployment cache исключён.
+- Подготовлено к штатному развёртыванию через deploy-volley-queue.ps1; live SHA проверяется после публикации.
+
+## 2026-12-03 — Единая вторая фаза для проекта с несколькими видео
+
+- Base: 324f08d466dd8be48808413c3b230146d2d3856c. Владельцы: rust/volley-app/src/studio_pipeline.rs, analysis_management.rs; rust/volley-web/src/domain.rs; rust/volley-app/static/studio.js, studio_tabs.js. Для выбранной проектной GPU-фазы CPU-очередь использует точный fusion каждого видео и source_launch_id; каталог связывает новые CPU-версии с исходной общей GPU-фазой, а предпросмотр не смешивает разные CPU-запуски. UI contract 40.
+- RED: post_queue_does_not_split_gpu_launch_and_keeps_cpu_versions (2 вместо 1); GREEN: этот тест, post_queue_uses_exact_gpu_source_per_video и тест предпросмотра PASS. Windows scripts/check-all.ps1 PASS (fmt, clippy, WASM, 1222 Rust passed, 30 ignored, 126 Node gates). Ошибки обёртки stderr и лимита json! устранены, полный повторный прогон успешен.
+- Диагностика проекта только чтением: два прежних самостоятельных post-запуска имели одинаковый fusion и не имели queue_id. Старые записи не переписывались; новый общий запуск требует выбора исходной проектной GPU-фазы. Реальные видео/GPU/полный CPU replay NOT TESTED. Чужие build caches не удалялись без подтверждения отсутствия активных задач; deployment cache исключён. Освобождение места в чужих кэшах: 0.
+- Подготовлено к штатному развёртыванию через deploy-volley-queue.ps1; live HTTP/SHA проверяются после публикации.
+
+## 2026-12-03 — Старые CPU-версии не дублируют первую фазу
+
+- Base: 1c215cc7c17841c8f4cf315823b7ec092c77ad3c. Владельцы: rust/volley-web/src/domain.rs, rust/volley-app/static/studio.js. Не включённые в очередь старые CPU-снимки с точно совпадающим fusion отображаются внутри соответствующей GPU-фазы как отдельные частичные версии; проектные версии по умолчанию имеют приоритет. Никакие сохранённые результаты не переписываются. UI contract 41.
+- RED: post_queue_does_not_split_gpu_launch_and_keeps_cpu_versions с двумя legacy CPU (2 вместо 1); GREEN: этот тест, Node header chain и preview video selector PASS. Read-only диагностика f9be01f4b877: «Светлый космос» — fusion первого видео «Горного ветра»; кандидат WASM возвращает один GPU-запуск, две полные CPU-версии по 137 розыгрышей и две частичные по 30. Текущий post завершился для 2/2 видео.
+- Windows scripts/check-all.ps1 PASS (fmt, clippy, WASM, 1222 Rust passed, 30 ignored, 126 Node gates). Первые прогоны: единичный сбой concurrent_overlay_requests_share_the_verified_index (повтор отдельно PASS), затем 4 CUDA-теста cuInit=100 при временно отсутствующем NVIDIA-адаптере; после восстановления устройства baseline gpu_preprocess PASS и полный повторный прогон PASS. Реальный GPU/медиа-анализ не запускали; пользовательский анализ не прерывали. Чужие build caches не удалялись без подтверждения отсутствия активных задач.
+- Подготовлено к штатному развёртыванию через deploy-volley-queue.ps1; live HTTP/SHA проверяются после публикации.
+
+## 2026-12-03 — Удаление версий второй фазы проекта
+
+- Base: f1ac6d672b67d2dff8e8dc2b0eda96c7bda00947. Владельцы: rust/volley-app/src/analysis_management.rs, studio_pipeline.rs, static/studio.js; rust/volley-web/src/domain.rs. Крестик возвращён в каждую строку CPU-версии, включая единственную. Удаление использует транзакционный журнал и отдельный hidden_post, сохраняет GPU-запуск, общие результаты и промежуточные артефакты. UI contract 42.
+- RED: test_studio_analysis_selection.mjs — отсутствие кнопок; post_queue_does_not_split_gpu_launch_and_keeps_cpu_versions — удалённый CPU оставался в списке. GREEN: оба теста, deleting_cpu_batch_preserves_gpu_launch_and_other_cpu_versions (два видео, общие результаты, legacy-версия) PASS. Полный Windows scripts/check-all.ps1 PASS: fmt, clippy, WASM, 1223 Rust passed, 30 ignored, 126 Node gates. git diff --check PASS.
+- Связь SentinelX временно прерывалась, полный прогон завершился успешно. Данные пользователя не удалялись; проверка удаления только на изолированных фикстурах. Чужие build caches не удалялись без подтверждения отсутствия активных задач. Реальный GPU/медиа-анализ не запускали.
+- Подготовлено к штатному развёртыванию через deploy-volley-queue.ps1; live HTTP/SHA проверяются после публикации.
+
+## 2026-12-03 — Длительность розыгрышей в отчёте
+
+- Base: 73ce1c90613ce723fc0eaa2c455122d9212dcc0b. Владельцы: rust/volley-core/src/statistics.rs, rust/volley-app/src/native_player_statistics.rs, static/studio_stats.js. В сводке четыре колонки: розыгрыши, касания игроков, самый длинный розыгрыш, среднее время розыгрыша. Длительности по включительным проверенным границам активной игры всех выбранных CPU-источников, без монтажного контекста; среднее взвешено по числу розыгрышей. Старые отчёты обновляются через версию алгоритма v7, UI contract 43. Карточки игроков не изменены.
+- RED: test_native_stats_ui.mjs — новые поля отсутствовали. GREEN: тот же тест, rally_duration_uses_all_inclusive_intervals_and_empty_is_unavailable и проверка версии сохранённого отчёта PASS. Windows scripts/check-all.ps1 PASS дважды, включая финальное название (fmt, clippy, Rust, WASM, 126 Node gates). Интеграция fast-forward из проверенного дерева; повторные UI/DOM/viewport проверки PASS. git diff --check PASS.
+- Реальные видео/GPU/ручная браузерная проверка NOT TESTED. Старые чужие build caches не удалялись: активность и владельцы не подтверждены, reparse points исключены. Живой deployment cache сохранён. Подготовлено к штатной очереди deploy-volley-queue.ps1; проверка live SHA после публикации.
+
+
+## 2026-12-03 — Переключение розыгрышей между видео без чёрного экрана
+
+- Base: 58362a49c26f2dcd1edc5adbfcd61ddd7e2b6c58. Владельцы DOM/media: rust/volley-app/static/studio.js, studio_playback.js, studio_fragments.js, studio.css. Готовый MP4 используется независимо от MSE; поздняя загрузка метаданных читает последнее выбранное время и режим воспроизведения. Прогревается один целевой интервал другого видео. При смене источника до готовности кадра показывается прогретый кадр либо последний декодированный кадр с индикатором загрузки; ошибочные/устаревшие события не открывают пустой плеер. CPU/GPU-результаты не менялись.
+- RED: test_primary_preview_playback.mjs (12 вместо 75 при повторном выборе до metadata). GREEN: проверки последнего seek/autoplay, MSE-independent MP4, alternate-source warm, cancellation, handoff и cross-video selector. Windows scripts/check-all.ps1 PASS: fmt, clippy, WASM, Rust tests, 126 Node gates. git diff --check PASS.
+- Read-only Edge CDP на рабочем проекте с двумя видео, кандидатные JS/CSS из task worktree: искусственная задержка metadata lookup 700 мс, сохранённый кадр видим, два быстрых клика приводят к последнему интервалу (1166.4 с), воспроизведение и возврат в первое видео успешны, исключений JS нет. Постоянный чёрный экран исходной версии не воспроизвёлся; подтверждён промежуток без кадра и потеря последнего seek. GPU/повторный анализ не запускали.
+- Чужие build caches не удалялись: активность и владельцы не подтверждены; live deployment cache исключён. Штатное развёртывание через scripts/deploy-volley-queue.ps1 и проверка live SHA после публикации.
+
+## 2026-12-03 — Разделение фокуса карточки и активного розыгрыша
+
+- Base: 035c7f9d48efd0c45b488946d8311fa256af7cae. Owner: rust/volley-app/static/studio.css. Синяя внешняя рамка только у .active, клавиатурный фокус — тонкий внутренний пунктир currentColor. Логика воспроизведения и данные анализа не изменены.
+- RED: test_studio_rally_cards.mjs (внешний outline на неактивной карточке). GREEN: тот же тест, DOM/viewport/WASM, Windows scripts/check-all.ps1 PASS (fmt, clippy, Rust tests, 126 Node gates). Edge headless, две синтетические карточки: один .active; при оставшемся фокусе старая карточка меняет solid 2px/3px на dashed 1px/-4px, новая сохраняет blue box-shadow. git diff --check PASS.
+- Реальный матч, ручной F5 и GPU NOT TESTED. Старые чужие caches не удалялись: владельцы и активность не подтверждены; live cache исключён. Применение через штатную очередь, live SHA проверяется после публикации.

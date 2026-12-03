@@ -324,7 +324,8 @@ impl CanonicalBallFrame {
                 !x.is_finite()
                     || !y.is_finite()
                     || !(0.0..=1.0).contains(&x)
-                    || !(0.0..=1.0).contains(&y)
+                    || y > 1.0
+                    || (y < 0.0 && !self.interpolated)
             })
             || (self.interpolated && self.ball.is_none())
         {
@@ -413,6 +414,7 @@ pub(crate) fn verified_ball_trajectory(
                 | "ball_stabilizer_v21"
                 | "ball_stabilizer_v22"
                 | "ball_stabilizer_v23"
+                | "ball_stabilizer_v24"
         )
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
@@ -782,6 +784,7 @@ fn load_primary_ball_trajectory(
                     | "ball_stabilizer_v20"
                     | "ball_stabilizer_v21"
                     | "ball_stabilizer_v22"
+                    | "ball_stabilizer_v23"
             )
         ) {
             return Ok(None);
@@ -1007,6 +1010,10 @@ fn use_stabilized_ball(
             frame.selected_ball = None;
             continue;
         };
+        if y < 0.0 {
+            frame.selected_ball = None;
+            continue;
+        }
         let (half_w, half_h) = frame.selected_ball.as_ref().map_or((0.005, 0.005), |ball| {
             let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
             ((x2 - x1) * 0.5, (y2 - y1) * 0.5)
@@ -1030,6 +1037,70 @@ fn use_stabilized_ball(
 #[cfg(test)]
 mod ball_stabilizer_postprocessing_tests {
     use super::*;
+
+    #[test]
+    fn upper_frame_flight_remains_synthetic_and_not_a_visible_touch_box() {
+        let row = CanonicalBallFrame {
+            frame: 0,
+            ball: Some([0.45, -0.12]),
+            interpolated: true,
+            rejected: false,
+        };
+        assert!(row.validate(0).is_ok());
+        assert!(CanonicalBallFrame {
+            interpolated: false,
+            ..row.clone()
+        }
+        .validate(0)
+        .is_err());
+        for ball in [[-0.1, 0.4], [1.1, 0.4], [0.4, 1.1]] {
+            assert!(CanonicalBallFrame {
+                ball: Some(ball),
+                ..row.clone()
+            }
+            .validate(0)
+            .is_err());
+        }
+        let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            points: vec![row.ball],
+            interpolated: vec![true],
+            rejected_frames: vec![],
+            confidence_frames: 0,
+            observed_frames: 0,
+        };
+        let mut frames = vec![TouchFrame {
+            frame_index: 0,
+            players: vec![],
+            selected_ball: None,
+        }];
+        use_stabilized_ball(&mut frames, &motion);
+        assert!(frames[0].selected_ball.is_none());
+    }
+
+    #[test]
+    fn upper_frame_flight_does_not_create_stationary_interval() {
+        use volley_core::ball_interpolation::{
+            stabilize_ball_motion, BallStabilizerSettings, ScoredBallSample,
+        };
+        let samples = (0..=48)
+            .filter_map(|frame| {
+                let t = frame as f64 - 24.0;
+                let y = 0.00065 * t * t - 0.12;
+                (y >= 0.0).then_some(ScoredBallSample {
+                    frame,
+                    point: [0.46 - 0.001 * frame as f64, y],
+                    confidence: 0.9,
+                })
+            })
+            .collect::<Vec<_>>();
+        let motion =
+            stabilize_ball_motion(&samples, 49, BallStabilizerSettings::default()).unwrap();
+        let intervals =
+            crate::cpu_retrack::ball_track::analyze_moving_ball(&motion.points, 1.5, 4.0, 1000)
+                .unwrap();
+        assert!(intervals.stationary.is_empty());
+        assert_eq!(intervals.detected, vec![(1, 47)]);
+    }
 
     #[test]
     fn primary_trajectory_reuse_checks_both_hashes_and_aligns_the_replay_tail() {

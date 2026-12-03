@@ -6,6 +6,7 @@ const text=path=>readFileSync(new URL("../../"+path,import.meta.url),"utf8");
 const html=text("rust/volley-app/static/studio.html");
 const source=text("rust/volley-app/static/studio_montage_builder.js");
 assert.ok(html.includes('src="/studio/montage-builder.js"'));
+assert.ok(html.includes('id="studio-montage-sdvg-report"'),"SDVG report checkbox is missing");
 assert.ok(text("rust/volley-app/src/studio_web.rs").includes('include_str!("../static/studio_montage_builder.js")'));
 class Element {
   constructor(tag="div") {
@@ -53,7 +54,7 @@ const fetch=async(url,options={})=>{
   ]});
   if(url.startsWith("/api/studio/analysis-overview?"))return reply({
     schema:"volley-native-analysis-overview/1",project_id:"1234abcdef01",video:new URLSearchParams(url.split("?")[1]).get("video"),metadata_only:true,
-    stages:[{key:"rallies",items:[{id:otherRun,count:6},{id:run,count:4}],truncated:false}]
+    stages:[{key:"rallies",items:url.includes("second.mp4")?[{id:otherRun,count:6}]:[{id:otherRun,count:6},{id:run,count:4}],truncated:false}]
   });
   if(url.startsWith("/api/cpu/native/rallies/timeline?")&&new URLSearchParams(url.split("?")[1]).get("rally_run_id")===otherRun)return reply({
     schema:"volley-native-rally-timeline/1",project_id:"1234abcdef01",rally_run_id:otherRun,video:"second.mp4",fps:30,total_frames:900,analysis_offset_sec:4,
@@ -65,6 +66,26 @@ const fetch=async(url,options={})=>{
   if(url.startsWith("/api/cpu/native/rallies/marks?"))return reply({candidate_ids:["a"]});
   if(url==="/api/montage/native/start")return reply({job_id:job,status:"queued"});
   if(url==="/api/montage/native/audio")return reply({audio_file:audio,duration_sec:31});
+  if(url==="/api/montage/native/sdvg/clip")return reply({clip_file:"clip_"+"9".repeat(32)+".mp4"});
+  if(url==="/api/montage/native/sdvg"){
+    assert.deepEqual(body.rally_run_ids,[run,otherRun]);
+    assert.equal(body.game_date,"2026-12-21");
+    assert.ok(["attack","block"].includes(body.action_kind));
+    assert.equal(body.include_report,body.action_kind==="block");
+    assert.equal(body.clip_file,"clip_"+"9".repeat(32)+".mp4");
+    if(body.operation==="start"){
+      assert.equal(body.expected_source_fingerprint,"8".repeat(64));
+      assert.equal(body.action_kind,"block");
+      jobState="running";
+      return reply({job_id:job,status:"queued"});
+    }
+    assert.equal(body.expected_source_fingerprint,null);
+    const attacks=body.action_kind==="attack";
+    return reply({project_id:"1234abcdef01",source_fingerprint:(attacks?"9":"8").repeat(64),
+      selected_rallies:4,attack_cards:attacks?6:0,contact_cards:attacks?6:4,action_kind:body.action_kind,
+      player_groups:3,selected_content_sec:31,requested_duration_sec:31,
+      report:body.include_report?{slides:4,start_sec:15,end_sec:27}:null});
+  }
   if(url==="/api/montage/native/player-highlights"||url==="/api/montage/native/game-report") {
     assert.deepEqual(body.rally_run_ids,[expectedRun]);
     if(url==="/api/montage/native/player-highlights")assert.equal(body.include_statistics,undefined);
@@ -310,6 +331,32 @@ assert.deepEqual(requests.filter(r=>r.url==="/api/montage/native/start").at(-1).
   {video:"second.mp4",start_frame:30,end_frame:89,analysis_offset_sec:4}
 ],"Cross-video playback and export must preserve clip order and offsets");
 await choose("report");assert.equal(montage("creative").classList.contains("hidden"),true);
+get("studio-run").value=run;
+await get("studio-project").fire("change");
+await choose("sdvg");
+assert.equal(montage("sdvg-action-field").classList.contains("hidden"),false);
+assert.equal(montage("sdvg-report").checked,false);
+assert.equal(montage("sdvg-clip-field").classList.contains("hidden"),false);
+assert.equal(montage("sdvg-date-field").classList.contains("hidden"),false);
+assert.equal(montage("duration-field").classList.contains("hidden"),true);
+get("studio-music").files=[];
+montage("sdvg-clip").files=[{size:1024,name:"visual.mp4"}];
+montage("sdvg-date").value="2026-12-21";
+await montage("preview").fire("click");
+assert.equal(montage("preview-list").children.length,2,montage("preview-list").textContent);
+assert.match(montage("preview-list").children[1].textContent,/Карточек: 6/);
+montage("sdvg-action").value="block";
+await montage("sdvg-action").fire("change");
+montage("sdvg-report").checked=true;
+await montage("sdvg-report").fire("change");
+await montage("start").fire("click");
+assert.match(montage("preview-list").children[2].textContent,/4 слайда|слайдов: 4/);
+assert.match(montage("preview-list").children[1].textContent,/Карточек: 4/);
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/sdvg/clip").length,1);
+assert.deepEqual(requests.filter(r=>r.url==="/api/montage/native/sdvg").map(r=>[r.body.operation,r.body.audio_file,r.body.audio_volume,r.body.action_kind]),
+  [["preview",null,100,"attack"],["preview",null,100,"block"],["start",null,100,"block"]]);
+await choose("report");
+assert.equal(montage("sdvg-clip-field").classList.contains("hidden"),true);
 console.log("Live montage builder: profiles, fingerprint, audio, sequenced preview, reordered export IDs, cleanup and source isolation passed");
 
 const libListeners=new Map();

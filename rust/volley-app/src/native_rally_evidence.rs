@@ -126,7 +126,9 @@ impl NativeSurfaceEvent {
                 .is_none_or(|p| p.iter().all(|v| v.is_finite() && (-0.5..=1.5).contains(v)))
             && (!matches!(
                 self.evidence.as_str(),
-                "trajectory_ground_contact_v3" | "trajectory_ground_contact_after_net_v1"
+                "trajectory_ground_contact_v3"
+                    | "trajectory_ground_contact_after_net_v1"
+                    | "terminal_loss_inside_court_v1"
             ) || self.position.is_some())
             && matches!(
                 (
@@ -140,6 +142,10 @@ impl NativeSurfaceEvent {
                     "nine_observed_ball_frames_vertical_reversal"
                         | "trajectory_ground_contact_v3"
                         | "trajectory_ground_contact_after_net_v1"
+                ) | (
+                    "floor",
+                    "near_half" | "far_half",
+                    "terminal_loss_inside_court_v1"
                 ) | (
                     "net",
                     "possible_deflection",
@@ -217,9 +223,7 @@ impl NativeMotion {
     pub(crate) fn probability(&self) -> f64 {
         self.probability
     }
-    pub(crate) fn ball_occluded_at_contact(&self) -> bool {
-        self.ball_occluded_at_contact
-    }
+
     fn supports_action_estimate(&self) -> bool {
         (self.body_contact_supported && self.contact_landmark.is_some())
             || (self.physical_motion_supported

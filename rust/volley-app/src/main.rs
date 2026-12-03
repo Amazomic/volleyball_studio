@@ -32,6 +32,7 @@ mod native_rally_marks;
 mod native_rally_preview;
 mod native_reid_cache;
 mod native_report_montage;
+mod native_sdvg_montage;
 mod playback;
 mod playback_fragments;
 mod player_catalog;
@@ -257,6 +258,12 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
         .route(
             "/api/montage/native/player-highlights",
             post(native_player_highlights::highlights),
+        )
+        .route("/api/montage/native/sdvg", post(native_sdvg_montage::sdvg))
+        .route(
+            "/api/montage/native/sdvg/clip",
+            post(native_sdvg_montage::upload)
+                .layer(axum::extract::DefaultBodyLimit::max(513 * 1024 * 1024)),
         )
         .route(
             "/api/montage/native/game-report",

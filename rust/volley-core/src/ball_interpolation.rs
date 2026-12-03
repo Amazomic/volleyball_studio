@@ -355,7 +355,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v23";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v24";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -1266,6 +1266,88 @@ fn recover_single_flight_gaps(
     restored
 }
 
+fn recover_upper_frame_flights(
+    points: &mut [Option<[f64; 2]>],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) {
+    const MAX_UPPER_FLIGHT_GAP: usize = 60;
+    const EDGE_ZONE: f64 = 0.05;
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let mut previous = None;
+    for right in 0..points.len() {
+        let Some(b) = points[right].filter(|_| !synthetic[right]) else {
+            continue;
+        };
+        let left = previous.replace(right);
+        let Some(left) = left else { continue };
+        let span = right - left;
+        let a = points[left].expect("Observed flight anchor");
+        if !(2..=MAX_UPPER_FLIGHT_GAP + 1).contains(&span)
+            || a[1] > EDGE_ZONE
+            || b[1] > EDGE_ZONE
+            || (a[0] - b[0]).abs() > 0.12
+        {
+            continue;
+        }
+        let support = |start: usize, end: usize| {
+            (start..end)
+                .filter_map(|i| points[i].filter(|_| !synthetic[i]).map(|p| (i, p)))
+                .collect::<Vec<_>>()
+        };
+        let before = support(left.saturating_sub(6), left);
+        let after = support(right + 1, (right + 7).min(points.len()));
+        if before.len() < 3 || after.len() < 3 {
+            continue;
+        }
+        let (p, pa) = before[0];
+        let (q, qb) = *after.last().expect("Flight return support");
+        let incoming = [
+            (a[0] - pa[0]) / (left - p) as f64,
+            (a[1] - pa[1]) / (left - p) as f64,
+        ];
+        let outgoing = [
+            (qb[0] - b[0]) / (q - right) as f64,
+            (qb[1] - b[1]) / (q - right) as f64,
+        ];
+        let duration = span as f64;
+        let chord = [(b[0] - a[0]) / duration, (b[1] - a[1]) / duration];
+        let gravity =
+            (outgoing[1] - incoming[1]) / (duration + 0.5 * (left - p + q - right) as f64);
+        let launch_y = chord[1] - 0.5 * gravity * duration;
+        let return_y = chord[1] + 0.5 * gravity * duration;
+        if incoming[1] >= -0.006
+            || outgoing[1] <= 0.006
+            || !(0.0..=MAX_VERTICAL_ACCEL).contains(&gravity)
+            || launch_y >= 0.0
+            || return_y <= 0.0
+            || (incoming[0] - chord[0]).abs() > MAX_ENDPOINT_VELOCITY_MISMATCH
+            || (outgoing[0] - chord[0]).abs() > MAX_ENDPOINT_VELOCITY_MISMATCH
+            || (incoming[1] + 0.5 * gravity * (left - p) as f64 - launch_y).abs()
+                > MAX_ENDPOINT_VELOCITY_MISMATCH
+            || (outgoing[1] - 0.5 * gravity * (q - right) as f64 - return_y).abs()
+                > MAX_ENDPOINT_VELOCITY_MISMATCH
+            || chord[0].hypot(launch_y).max(chord[0].hypot(return_y)) > max_step
+        {
+            continue;
+        }
+        let curve = |offset: usize| {
+            let t = offset as f64;
+            [
+                a[0] + chord[0] * t,
+                a[1] + chord[1] * t + 0.5 * gravity * t * (t - duration),
+            ]
+        };
+        if !(1..span).any(|i| curve(i)[1] < 0.0) {
+            continue;
+        }
+        for offset in 1..span {
+            points[left + offset] = Some(curve(offset));
+            synthetic[left + offset] = true;
+        }
+    }
+}
+
 pub fn stabilize_ball_motion(
     samples: &[ScoredBallSample],
     frames: usize,
@@ -1451,6 +1533,7 @@ pub fn stabilize_ball_motion(
     );
     fill_remaining_short_motion_gaps(&mut points, &mut interpolated, settings);
     recover_supported_transition_gaps(&raw_points, &mut points, &mut interpolated, settings);
+    recover_upper_frame_flights(&mut points, &mut interpolated, settings);
     rejected_frames.retain(|frame| {
         restored.binary_search(frame).is_err()
             && (interpolated[*frame] || points[*frame] != raw_points[*frame])
@@ -2345,6 +2428,29 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upper_frame_exit_reconstructs_ballistic_arc() {
+        let samples = (0..=48)
+            .filter_map(|frame| {
+                let t = frame as f64 - 24.0;
+                let y = 0.00065 * t * t - 0.12;
+                (y >= 0.0).then_some(ScoredBallSample {
+                    frame,
+                    point: [0.46 - 0.001 * frame as f64, y],
+                    confidence: 0.9,
+                })
+            })
+            .collect::<Vec<_>>();
+        let motion =
+            stabilize_ball_motion(&samples, 50, BallStabilizerSettings::default()).unwrap();
+        assert!(motion.points[24].is_some_and(|p| p[1] < -0.07));
+        assert!(motion.interpolated[24]);
+        for sample in samples {
+            assert_eq!(motion.points[sample.frame], Some(sample.point));
+        }
+        assert!(motion.points[49].is_none());
+    }
 
     #[test]
     fn supported_raw_rebound_is_not_replaced_by_a_shorter_synthetic_arc() {

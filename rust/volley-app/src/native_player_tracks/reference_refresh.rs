@@ -86,8 +86,6 @@ const MAX_REFRESH_TRACKS: usize = 128;
 const MAX_NEW_PHOTOS_PER_ATHLETE: usize = 3;
 const MAX_DISABLED_PER_ATHLETE: usize = 8;
 const NOVEL_COSINE_LIMIT: f32 = 0.92;
-const OTHER_ATHLETE_COSINE_LIMIT: f32 = 0.80;
-const OTHER_ATHLETE_MARGIN: f32 = 0.06;
 const DUPLICATE_COSINE_LIMIT: f32 = 0.995;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -226,7 +224,6 @@ fn max_cosine<'a>(target: &[f32], vectors: impl Iterator<Item = &'a Vec<f32>>) -
 enum PhotoDecision {
     Novel,
     Duplicate,
-    Ambiguous,
 }
 
 fn assess_photo(
@@ -238,17 +235,7 @@ fn assess_photo(
         .get(athlete)
         .map_or(-1.0, |rows| max_cosine(vector, rows.iter()));
     if own >= NOVEL_COSINE_LIMIT {
-        return PhotoDecision::Duplicate;
-    }
-    let other = active
-        .iter()
-        .filter(|(player, _)| player.as_str() != athlete)
-        .flat_map(|(_, vectors)| vectors.iter());
-    let other_score = max_cosine(vector, other);
-    if other_score >= OTHER_ATHLETE_COSINE_LIMIT
-        && (own < 0.0 || other_score + OTHER_ATHLETE_MARGIN >= own)
-    {
-        PhotoDecision::Ambiguous
+        PhotoDecision::Duplicate
     } else {
         PhotoDecision::Novel
     }
@@ -588,7 +575,6 @@ pub async fn refresh_reference_features(
         active.insert(album.player_id.clone(), values);
     }
     let mut proposals = Vec::new();
-    let mut skipped_ambiguous = 0;
     let mut skipped_duplicate = 0;
     let mut skipped_capacity = 0;
     let mut per_player_added = BTreeMap::<String, usize>::new();
@@ -596,7 +582,6 @@ pub async fn refresh_reference_features(
         let vector = &track_vectors[track_id];
         match assess_photo(vector, player_id, &active) {
             PhotoDecision::Duplicate => skipped_duplicate += 1,
-            PhotoDecision::Ambiguous => skipped_ambiguous += 1,
             PhotoDecision::Novel => {
                 let Some(album) = plan.albums.iter().find(|a| a.player_id == *player_id) else {
                     continue;
@@ -696,7 +681,7 @@ pub async fn refresh_reference_features(
         "added":added,
         "deactivated":deactivated,
         "skipped_duplicate":skipped_duplicate,
-        "skipped_ambiguous":skipped_ambiguous,
+        "skipped_ambiguous":0,
         "skipped_capacity":skipped_capacity,
         "reference_photos_preserved":true,
         "assignments_changed":false,
@@ -728,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_same_player_duplicate_and_cross_player_collision() {
+    fn confirmed_player_reference_ignores_other_player_similarity() {
         let mut active = BTreeMap::new();
         active.insert("alice".to_owned(), vec![embedding(1.0, 0.0)]);
         active.insert("bob".to_owned(), vec![embedding(0.0, 1.0)]);
@@ -738,7 +723,11 @@ mod tests {
         );
         assert_eq!(
             assess_photo(&embedding(0.1, 0.995), "alice", &active),
-            PhotoDecision::Ambiguous,
+            PhotoDecision::Novel,
+        );
+        assert_eq!(
+            assess_photo(&embedding(0.0, 1.0), "carol", &active),
+            PhotoDecision::Novel,
         );
         assert_eq!(
             assess_photo(&embedding(0.7, 0.0), "alice", &BTreeMap::new()),

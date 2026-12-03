@@ -200,6 +200,100 @@ mod tests {
     }
 
     #[test]
+    fn deleting_cpu_batch_preserves_gpu_launch_and_other_cpu_versions() {
+        let root = std::env::temp_dir().join(format!("volley-cpu-delete-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let launch = "1".repeat(32);
+        let post = "2".repeat(32);
+        let fusion = "3".repeat(32);
+        let replay = "4".repeat(32);
+        let original = "5".repeat(32);
+        let updated = "6".repeat(32);
+        let legacy = "7".repeat(32);
+        let shared = "8".repeat(32);
+        let other_fusion = "9".repeat(32);
+        let second_original = "a".repeat(32);
+        let second_updated = "b".repeat(32);
+        for (folder, id) in [
+            ("native_gpu_fusions", &other_fusion),
+            ("native_cpu_rallies", &shared),
+        ] {
+            record(&root, folder, id, json!({}));
+            let path = root.join(folder).join(id).join("manifest.json");
+            let mut row = storage::read_json(&path).unwrap().unwrap();
+            row["video"] = json!("other.mp4");
+            storage::write_json_atomic(&path, &row).unwrap();
+        }
+        record(&root, "native_gpu_fusions", &fusion, json!({}));
+        record(
+            &root,
+            "native_cpu_replays",
+            &replay,
+            json!({"source_fusion_id":fusion}),
+        );
+        for rally in [&original, &updated, &legacy] {
+            record(
+                &root,
+                "native_cpu_rallies",
+                rally,
+                json!({"source_replay_id":replay}),
+            );
+        }
+        for (id, second, mode, parent, result) in [
+            (&launch, &second_original, "full", Value::Null, &original),
+            (&post, &second_updated, "post", json!(launch), &updated),
+        ] {
+            let path = root.join("native_studio_pipelines").join(id);
+            fs::create_dir_all(&path).unwrap();
+            storage::write_json_atomic(
+                &path.join("status.json"),
+                &json!({
+                    "schema":"volley-studio-pipeline/1","project_id":"123456abcdef",
+                    "id":id,"queue_id":id,"queue_runs":[id,second],"mode":mode,"source_launch_id":parent,
+                    "video":"match.mp4","analysis_id":fusion,"postprocessing_id":result
+                }),
+            )
+            .unwrap();
+            let path = root.join("native_studio_pipelines").join(second);
+            fs::create_dir_all(&path).unwrap();
+            storage::write_json_atomic(&path.join("status.json"), &json!({
+                "schema":"volley-studio-pipeline/1","project_id":"123456abcdef",
+                "id":second,"queue_id":id,"queue_runs":[id,second],"mode":mode,"source_launch_id":parent,
+                "video":"other.mp4","analysis_id":other_fusion,"postprocessing_id":shared
+            })).unwrap();
+        }
+        let request = |id: &str| EditRequest {
+            project_id: "123456abcdef".into(),
+            video: "match.mp4".into(),
+            kind: "post_batch".into(),
+            id: id.into(),
+            action: "delete".into(),
+            name: None,
+        };
+        for (batch, rally) in [(&launch, &original), (&post, &updated), (&legacy, &legacy)] {
+            let trash = edit(&root, &request(batch)).unwrap().unwrap();
+            fs::remove_dir_all(trash).unwrap();
+            assert!(!root.join("native_cpu_rallies").join(rally).exists());
+            assert!(root.join("native_gpu_fusions").join(&fusion).is_dir());
+            assert!(root.join("native_cpu_replays").join(&replay).is_dir());
+            let launches = crate::studio_pipeline::project_launches(&root, "123456abcdef").unwrap();
+            assert!(launches.iter().any(|row| row["id"] == launch
+                && row["hidden"] != true
+                && row["post_hidden"] == true));
+            assert!(root.join("native_gpu_fusions").join(&other_fusion).is_dir());
+            if batch == &launch {
+                assert!(root.join("native_cpu_rallies").join(&shared).is_dir());
+                assert!(root.join("native_cpu_rallies").join(&updated).is_dir());
+                assert!(root.join("native_cpu_rallies").join(&legacy).is_dir());
+            }
+            if batch == &post {
+                assert!(!root.join("native_cpu_rallies").join(&shared).exists());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn committed_launch_delete_recovers_hidden_marker_and_checkpoint() {
         let root = std::env::temp_dir().join(format!("volley-launch-recover-{}", Uuid::new_v4()));
         let id = "a".repeat(32);
@@ -1054,7 +1148,7 @@ fn delete_launch(
             .as_str()
             .ok_or_else(|| storage::conflict("Invalid launch ID"))?;
         let members = crate::studio_pipeline::read_queue_rows(&pipeline_root, &req.project_id, id)?;
-        if id == req.id || launch["hidden"] == true {
+        if id == req.id || launch["source_launch_id"] == req.id || launch["hidden"] == true {
             rows.extend(members);
         } else {
             other_rows.extend(members);
@@ -1138,7 +1232,90 @@ fn delete_launch(
             }
         }
     }
-    let staged = stage_deletion(root, &paths, Some(&req.id))?;
+    let staged = stage_deletion(root, &paths, Some(&req.id), None)?;
+    Ok(Some(staged))
+}
+
+fn delete_post_batch(
+    root: &Path,
+    req: &EditRequest,
+) -> Result<Option<std::path::PathBuf>, ApiError> {
+    if !opaque_id(&req.id) || req.action != "delete" {
+        return Err(storage::bad_request("Некорректная версия второй фазы"));
+    }
+    let launches = crate::studio_pipeline::project_launches(root, &req.project_id)?;
+    let launch = launches.iter().find(|row| row["id"] == req.id);
+    let all = entries(root)?;
+    let mut selected = Vec::new();
+    if let Some(launch) = launch {
+        if launch["hidden"] == true || launch["post_hidden"] == true {
+            return Err(storage::not_found("Версия второй фазы не найдена"));
+        }
+        let members = launch["members"]
+            .as_array()
+            .ok_or_else(|| storage::conflict("Нет видео второй фазы"))?;
+        let mut found = false;
+        for member in members {
+            let Some(id) = member["postprocessing_id"]
+                .as_str()
+                .filter(|id| opaque_id(id))
+            else {
+                continue;
+            };
+            let Some((_, id, manifest)) = all
+                .iter()
+                .find(|(kind, key, _)| kind == "rallies" && key == id)
+            else {
+                continue;
+            };
+            if manifest["project_id"] != req.project_id || manifest["video"] != member["video"] {
+                return Err(storage::conflict(
+                    "Версия второй фазы относится к другому видео",
+                ));
+            }
+            found = true;
+            let shared = launches.iter().any(|other| {
+                other["id"] != req.id
+                    && other["hidden"] != true
+                    && other["post_hidden"] != true
+                    && other["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|row| row["postprocessing_id"] == *id)
+            });
+            if !shared {
+                selected.push(("rallies", id.as_str()));
+            }
+        }
+        if !found {
+            return Err(storage::not_found("Версия второй фазы не найдена"));
+        }
+    } else {
+        let target = all
+            .iter()
+            .find(|(kind, id, row)| {
+                kind == "rallies"
+                    && id == &req.id
+                    && row["project_id"] == req.project_id
+                    && row["video"] == req.video
+            })
+            .ok_or_else(|| storage::not_found("Версия второй фазы не найдена"))?;
+        if launches.iter().any(|row| {
+            row["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|member| member["postprocessing_id"] == req.id)
+        }) {
+            return Err(storage::conflict("Выберите общую версию второй фазы"));
+        }
+        selected.push(("rallies", target.1.as_str()));
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    let paths = artifact_paths(root, &selected)?;
+    let staged = stage_deletion(root, &paths, None, launch.map(|_| req.id.as_str()))?;
     Ok(Some(staged))
 }
 
@@ -1150,20 +1327,30 @@ fn checkpoint_id(id: &str) -> bool {
 }
 
 fn finish_launch_deletion(root: &Path, journal: &Value) -> Result<(), ApiError> {
-    let Some(id) = journal.get("hidden_launch").filter(|id| !id.is_null()) else {
+    let mut markers = Vec::new();
+    for field in ["hidden_launch", "hidden_post"] {
+        if let Some(id) = journal.get(field).filter(|id| !id.is_null()) {
+            let id = id
+                .as_str()
+                .filter(|id| opaque_id(id))
+                .ok_or_else(|| storage::conflict("Invalid deleted launch ID"))?;
+            markers.push((field, id));
+        }
+    }
+    if markers.is_empty() {
         return Ok(());
-    };
-    let id = id
-        .as_str()
-        .filter(|id| opaque_id(id))
-        .ok_or_else(|| storage::conflict("Invalid deleted launch ID"))?;
+    }
     let path = root.join("native_analysis_names.json");
     let mut names = storage::read_json(&path)?.unwrap_or_else(|| json!({}));
     let map = names
         .as_object_mut()
         .ok_or_else(|| storage::conflict("Invalid analysis names"))?;
-    map.remove(&format!("launch:{id}"));
-    map.insert(format!("hidden_launch:{id}"), json!(true));
+    for (field, id) in markers {
+        if field == "hidden_launch" {
+            map.remove(&format!("launch:{id}"));
+        }
+        map.insert(format!("{field}:{id}"), json!(true));
+    }
     storage::write_json_atomic(&path, &names)
 }
 
@@ -1171,6 +1358,9 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
     recover(root)?;
     if req.kind == "launch" {
         return edit_launch(root, req);
+    }
+    if req.kind == "post_batch" {
+        return delete_post_batch(root, req);
     }
     if !opaque_id(&req.id)
         || !matches!(req.kind.as_str(), "gpu" | "fusion" | "unlinked" | "rallies")
@@ -1422,7 +1612,7 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
             }
         }
     }
-    let staged = stage_deletion(root, &paths, None)?;
+    let staged = stage_deletion(root, &paths, None, None)?;
     for (stage, id) in &selected {
         names_map.remove(&format!("{stage}:{id}"));
     }
@@ -1468,8 +1658,9 @@ fn stage_deletion(
     root: &Path,
     paths: &[(String, String)],
     hidden_launch: Option<&str>,
+    hidden_post: Option<&str>,
 ) -> Result<std::path::PathBuf, ApiError> {
-    let journal = json!({"paths":paths,"hidden_launch":hidden_launch});
+    let journal = json!({"paths":paths,"hidden_launch":hidden_launch,"hidden_post":hidden_post});
     let txn = root.join("native_analysis_deletion");
     fs::create_dir(&txn).map_err(|e| storage::internal(format!("Create deletion journal: {e}")))?;
     if let Err(error) = storage::write_json_atomic(&txn.join("journal.json"), &journal) {
@@ -1525,7 +1716,7 @@ pub async fn change(
     projects::existing_project(&state, &req.project_id)?;
     let _lock = project_guard::write_guard(&state, &req.project_id)?;
     let _catalog_lock = catalog_guard(&state, &req.project_id)?;
-    if (req.kind == "launch"
+    if (matches!(req.kind.as_str(), "launch" | "post_batch")
         && crate::studio_pipeline::has_active_for_project(&req.project_id).await)
         || crate::studio_pipeline::uses_analysis(&state, &req.project_id, &req.video, &req.id)
             .await?

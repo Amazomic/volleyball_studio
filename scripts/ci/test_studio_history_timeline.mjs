@@ -133,7 +133,7 @@ const activity=source.slice(source.indexOf("  const pipelineStageActivity="),
   source.indexOf("  const updatePipelineGraph="));
 const graphLabel=source.slice(source.indexOf("  const graphLabel="),source.indexOf("  const graphText="));
 const showGraphResult=runInNewContext(registry+graphLabel+activity+source.slice(
-  source.indexOf("  const renderProjectQueue=queue=>{"),
+  source.indexOf("  const showGraphResult="),
   source.indexOf("  const liveHistory=()=>{")
 )+"\nshowGraphResult",{
   $:id=>id==="analysis-flow-result"?resultPanel:null,

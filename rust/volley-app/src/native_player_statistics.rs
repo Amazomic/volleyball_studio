@@ -20,7 +20,7 @@ use std::{
 };
 const MAX_SOURCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_STATS: u64 = 8 * 1024 * 1024;
-const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v5";
+const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v7";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatsSource {
@@ -169,9 +169,6 @@ fn count_native_contacts(
                 return Err("Untrusted, duplicate or unphysical Touch candidate".into());
             }
             if contact_frame == frame {
-                if row["selected_ball"].is_null() && !event.ball_occluded_at_contact() {
-                    return Err("Source Touch frame has no observed selected ball".into());
-                }
                 if track.is_some_and(|id| !observed.contains(&id)) {
                     return Err("Touch Track ID is absent from the same source frame".into());
                 }
@@ -309,6 +306,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
     let mut automatic_identity_ids = BTreeSet::<String>::new();
     let mut automatically_linked_tracks = 0u64;
     let mut rallies = 0u64;
+    let mut rally_durations = volley_core::statistics::RallyDurations::default();
     let mut sources = Vec::new();
     let mut track_breakdown = Vec::new();
     for input in &request.sources {
@@ -371,6 +369,9 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             *player_initial_serves.entry(id).or_default() += count;
         }
         rallies += run.expected_rallies;
+        for &(start, end) in &windows.intervals {
+            rally_durations.record(start, end);
+        }
         let subtotal = count_native_contacts(&run, &replay, &owners, &windows)
             .map_err(storage::bad_request)?;
         let report_candidates = subtotal.report_candidates();
@@ -488,6 +489,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         ));
     }
     let has_predictions = !predicted_counts.is_empty();
+    let (max_rally_duration_sec, mean_rally_duration_sec) = rally_durations.seconds();
     Ok(json!({
         "schema":"volley-native-player-statistics/1",
         "algorithm":REPORT_ALGORITHM,
@@ -496,6 +498,8 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         "sources":sources,"video_count":selected.len(),
         "roster_player_ids":names.keys().collect::<Vec<_>>(),
         "rally_candidates":rallies,
+        "max_rally_duration_sec":max_rally_duration_sec,
+        "mean_rally_duration_sec":mean_rally_duration_sec,
         "initial_serve_candidates":initial_serve_candidates,
         "unassigned_initial_serve_candidates":unassigned_initial_serve_candidates,
         "mean_player_touches":mean_touches,
@@ -1041,6 +1045,57 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn report_accepts_stabilized_touch_and_recounts_after_manual_assignment() {
+        let (root, mut run, replay, mut owners) = fixture();
+        let mut modified = Vec::new();
+        for line in fs::read_to_string(&replay).unwrap().lines() {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["frame_index"] == 42 {
+                row["selected_ball"] = Value::Null;
+            }
+            modified.extend(serde_json::to_vec(&row).unwrap());
+            modified.push(b'\n');
+        }
+        fs::write(&replay, &modified).unwrap();
+        run.replay_sha = format!("{:x}", Sha256::digest(&modified));
+        owners.source_sha = run.replay_sha.clone();
+        let scope = native_rally_evidence::RallyWindows {
+            intervals: vec![(0, 79)],
+            contexts: BTreeMap::new(),
+        };
+        owners.owners.remove(&8);
+        let before = count_native_contacts(&run, &replay, &owners, &scope).unwrap();
+        assert_eq!(before.report_candidates(), 5);
+        assert_eq!(before.per_track.get(&8), Some(&3));
+        assert_eq!(
+            before
+                .per_track
+                .iter()
+                .filter(|(id, _)| owners.owners.contains_key(id))
+                .map(|(_, n)| *n)
+                .sum::<u64>(),
+            2
+        );
+        owners.owners.insert(8, "player2".into());
+        let after = count_native_contacts(&run, &replay, &owners, &scope).unwrap();
+        assert_eq!(after.report_candidates(), before.report_candidates());
+        assert_eq!(
+            after
+                .per_track
+                .iter()
+                .filter(|(id, _)| owners.owners.contains_key(id))
+                .map(|(_, n)| *n)
+                .sum::<u64>(),
+            5
+        );
+        assert!(after
+            .montage_contacts
+            .iter()
+            .any(|c| c.frame == 42 && c.track_id == 8));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn native_stats_reject_missing_track_in_touch_frame_even_with_new_sha() {
         let (root, mut run, replay, mut owners) = fixture();
         let raw = fs::read(&replay).unwrap();
@@ -1118,6 +1173,9 @@ mod tests {
             "players":[{"player_id":"player1"},{"player_id":"player2"}]
         });
         assert!(matches_saved_report(&snapshot, &request, &project));
+        let mut old_snapshot = snapshot.clone();
+        old_snapshot["algorithm"] = json!("rally-roster-attributed-touches-v6");
+        assert!(!matches_saved_report(&old_snapshot, &request, &project));
         let mut reassigned = snapshot.clone();
         reassigned["sources"][0]["identity_revision"] = json!("new");
         assert!(matches_saved_report(&reassigned, &request, &project));

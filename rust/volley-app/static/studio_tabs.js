@@ -800,7 +800,7 @@
       const rules=make("ol","analysis-score-rules");
       for(const rule of [
         "Мяч упал внутри площадки: очко команде на противоположной половине.",
-        "Мяч ушёл в аут или розыгрыш закончился без события пола: очко сопернику команды последнего атрибутированного касания. Излом без Track ID не считается касанием игрока.",
+        "Если нисходящая траектория окончательно потеряна внутри одной половины, это предварительное падение на ней. При ауте или отсутствии такой оценки: очко сопернику команды последнего атрибутированного касания. Излом без Track ID не считается касанием игрока.",
         "Мяч после удара попал в сетку и опустился под ней до пола без нового касания: очко сопернику атакующей команды, если траектория подтверждает неудачный перелёт.",
         "Неоднозначная сторона падения уточняется по геометрии площадки и наблюдаемой рамке мяча. Если победитель не определён, очко не начисляется.",
         "Один розыгрыш — не более одного очка. Итоговый счётчик учитывает только розыгрыши с определённой командой-победителем."
@@ -1231,49 +1231,7 @@
       return true;
     }catch(error){output.textContent="Не удалось загрузить журнал: "+String(error.message||error);return false;}
   };
-  const renderProjectQueue=queue=>{
-    const target=$("studio-analysis-project-queue");
-    if(!target)return;
-    clear(target);
-    target.classList.toggle("hidden",!Array.isArray(queue?.videos)||!queue.videos.length);
-    if(!Array.isArray(queue?.videos)||!queue.videos.length)return;
-    const percent=Number(queue.progress_percent);
-    const summary=make("div","analysis-project-queue-summary");
-    summary.append(make("strong","","Проект · "+queue.completed_videos+"/"+queue.total_videos+" видео"),
-      make("span","",[
-        Number.isSafeInteger(queue.frames_processed)?queue.frames_processed.toLocaleString("ru-RU")+" кадров":"",
-        Number.isSafeInteger(queue.rallies_total)?queue.rallies_total.toLocaleString("ru-RU")+" розыгр.":"",
-        Number.isFinite(percent)?percent.toFixed(1)+"%":"—"
-      ].filter(Boolean).join(" · ")));
-    const aggregate=make("progress","analysis-project-queue-total");
-    aggregate.max=100;aggregate.value=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
-    aggregate.setAttribute("aria-label","Оценка общего прогресса по длительности отрезков");
-    target.append(summary,aggregate);
-    const labels={queued:"В очереди",running:"Анализируется",cancelling:"Останавливается",
-      complete:"Завершено",failed:"Ошибка",cancelled:"Отменено",interrupted:"Прервано"};
-    for(const video of queue.videos){
-      const name=Array.from(ui.video.options||[]).find(option=>option.value===video.video)?.textContent||video.video;
-      const row=make("div","analysis-project-queue-row");
-      const info=make("div","analysis-project-queue-summary");
-      const pct=Number(video.progress_percent);
-      const range=video.analysis_range;
-      const segment=range?historyDuration(range.start_sec*1000)+" – "+historyDuration(range.end_sec*1000):"Весь файл";
-      const rallies=Number.isSafeInteger(video.rallies_total)?" · "+
-        (Number.isSafeInteger(video.rallies_completed)?video.rallies_completed+"/":"")+video.rallies_total+" розыгр.":"";
-      const stage=queue.live_stale?"":video.status==="running"&&video.stage?" · "+pipelineStageLabel(video):"";
-      info.append(make("span","",name+" · "+segment),
-        make("span","",(queue.live_stale&&["running","queued","cancelling"].includes(video.status)?
-          "Ожидание данных":labels[video.status]||video.status)+stage+rallies+" · "+(Number.isFinite(pct)?pct.toFixed(1)+"%":"—")));
-      const progress=make("progress");progress.max=100;
-      progress.value=Number.isFinite(pct)?Math.max(0,Math.min(100,pct)):0;
-      progress.setAttribute("aria-label",name+" · прогресс");
-      row.append(info,progress);
-      if(video.error)row.append(make("span","analysis-error",String(video.error)));
-      target.append(row);
-    }
-  };
   const showGraphResult=(source,queue)=>{
-    renderProjectQueue(source?.live_stale&&queue?{...queue,live_stale:true}:queue);
     const target=$("analysis-flow-result");
     if(!target)return;
     clear(target);
@@ -1692,6 +1650,13 @@
     const project=projectId(),video=ui.video.value;
     if(!project||!video){saveMessage("Выберите проект и исходное видео.",true);return;}
     const source=mode==="post"?selectedGpuSource():"";
+    let sourceLaunch="";
+    if(mode==="post"){
+      try{
+        const tuple=JSON.parse($("studio-inference")?.value||"");
+        if(Array.isArray(tuple)&&tuple[1]==="launch"&&/^[a-f0-9]{32}$/.test(tuple[2]))sourceLaunch=tuple[2];
+      }catch{}
+    }
     if(mode!=="post"&&window.VolleyballEditor?.hasUnsavedChanges?.(project,video)){
       saveMessage("Сохраните начало и конец отрезка перед запуском анализа.",true);
       return;
@@ -1710,7 +1675,8 @@
       if(mode!=="post")payload.gpu=gpuProfile();
       payload.post=postProfile();
       if(mode==="post")payload.source_analysis_id=source;
-      const allVideos=mode==="full"&&Array.from(ui.video.options||[]).filter(option=>option.value).length>1;
+      const allVideos=(mode==="full"||mode==="post"&&sourceLaunch)&&Array.from(ui.video.options||[]).filter(option=>option.value).length>1;
+      if(allVideos&&sourceLaunch)payload.source_launch_id=sourceLaunch;
       const selectedOptions=Array.from(ui.video.options||[]).filter(option=>option.value&&(allVideos||option.value===video));
       await requireAnalysisCourts(project,selectedOptions);
       if(project!==projectId()||video!==ui.video.value)return;
@@ -1720,7 +1686,7 @@
         try{
           for(const option of Array.from(ui.video.options||[]).filter(item=>item.value)){
             restoreAnalysisSettings(project,option.value);
-            profiles[option.value]={gpu:gpuProfile(),post:postProfile()};
+            profiles[option.value]={...(mode==="post"?{}:{gpu:gpuProfile()}),post:postProfile()};
           }
         }finally{restoreAnalysisSettings(project,video);}
         payload.video_profiles=profiles;

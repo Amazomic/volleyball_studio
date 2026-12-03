@@ -212,6 +212,16 @@ pub(crate) fn reconcile_terminal_net_returns(
         };
         let Some((contact, floor)) =
             volley_core::motion::terminal_net_return_contacts(&motion.points, court, touch, end)
+                .or_else(|| {
+                    let floor = existing_floor?;
+                    let net = volley_core::motion::terminal_net_contact_with_floor(
+                        &motion.points,
+                        court,
+                        touch,
+                        floor,
+                    )?;
+                    Some((net, floor.clone()))
+                })
         else {
             continue;
         };
@@ -574,6 +584,64 @@ mod tests {
         assert_eq!(ground.len(), 1);
         assert!(net.is_empty());
     }
+    #[test]
+    fn terminal_tape_stall_preserves_independent_floor_without_rebound() {
+        let court = CourtTransform::new([[0.08, 0.98], [0.34, 0.30], [0.62, 0.30], [0.91, 0.98]])
+            .unwrap()
+            .with_net(Some([[0.23, 0.28], [0.71, 0.28]]))
+            .unwrap();
+        let mut points = (0..15)
+            .map(|i| Some([0.70 - 0.0045 * i as f64, 0.54 - 0.015 * i as f64]))
+            .collect::<Vec<_>>();
+        points.extend((0..7).map(|i| Some([0.632 + 0.0004 * i as f64, 0.305])));
+        points.extend((1..=13).map(|i| Some([0.634, 0.305 + 0.007 * i as f64])));
+        points.extend([None; 10]);
+        let floor = volley_core::motion::GroundContact {
+            frame: 34,
+            position: [0.634, 0.402],
+            landing: "far_half".into(),
+        };
+        let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            confidence_frames: 35,
+            observed_frames: 35,
+        };
+        let mut ground = vec![floor.clone()];
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
+            .unwrap();
+        assert_eq!(ground, vec![floor.clone()]);
+        assert_eq!(net.len(), 1);
+        assert!((14..=16).contains(&net[0].frame));
+
+        let mut crossing = motion.clone();
+        crossing.points[18] = Some([0.634, 0.26]);
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(&crossing, &court, &[(0, 44)], &[0], &mut ground, &mut net)
+            .unwrap();
+        assert!(net.is_empty());
+
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 44)],
+            &[0, 25],
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert!(net.is_empty());
+
+        let mut ground = Vec::new();
+        reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
+            .unwrap();
+        assert!(ground.is_empty());
+        assert!(net.is_empty());
+    }
+
     #[test]
     fn short_rally_tail_has_observation_context_after_preliminary_end() {
         let court =

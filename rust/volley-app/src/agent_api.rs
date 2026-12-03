@@ -21,6 +21,7 @@ pub async fn capabilities(State(state): State<Arc<AppState>>) -> Json<Value> {
             "preview_frame": {"method":"GET","path":"/api/video-preview","query":["video","time","width"]},
             "source_media": {"method":"GET","path":"/api/video-media","query":["project_id","video"]},
             "player_highlights": {"method":"POST","path":"/api/montage/native/player-highlights","operations":["preview","start"],"start_requires_preview_fingerprint":true},
+            "sdvg": {"method":"POST","path":"/api/montage/native/sdvg","operations":["preview","start"],"start_requires_preview_fingerprint":true,"clip_upload":"/api/montage/native/sdvg/clip"},
             "game_report": {"method":"POST","path":"/api/montage/native/game-report","operations":["preview","start"],"start_requires_preview_fingerprint":true},
             "render": {"method":"POST","path":"/api/montage/native/start","required":["project_id","clips"],"clip_fields":["video","start_frame","end_frame","analysis_offset_sec"],"preserves_order":true,"starts_job":true,"layouts":["original","vertical"]},
             "audio": {"method":"POST","path":"/api/montage/native/audio","multipart_field":"file"},

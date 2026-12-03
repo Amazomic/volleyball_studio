@@ -443,6 +443,8 @@ VBallNet + RTMPose: контакты и изломы ±0,1 с	VBallNet + RTMPose
 Скрыть записи истории текущего проекта; результаты анализа сохраняются	Hide this project's history entries; saved analysis results are retained
 Фильтры и режимы плеера	Player filters and modes
 Фильтры отображения	Display filters
+Свернуть или развернуть фильтры отображения	Collapse or expand display filters
+Свернуть или развернуть типы касаний	Collapse or expand touch types
 Разметка: двигайте отдельные углы или всю площадку вместе с сеткой, удерживая курсор внутри. Масштаб 10–124%: кнопки, колесо мыши, тачпад или жест двумя пальцами. Масштаб не меняет координаты, исходное видео не изменяется; обрезка пока не ограничивает GPU-анализ.	Marking mode: drag individual corners or drag inside the court to move all corners with the net. Zoom from 10% to 124% using buttons, the mouse wheel, touchpad or two-finger gestures. Zoom preserves annotation coordinates; the source video stays unchanged, and the trim range does not yet limit GPU analysis.
 
 Видео пока не выбраны. Добавьте исходные файлы выше.	No videos selected yet. Add source files above.
@@ -685,7 +687,7 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Записать ручные касания и типы в эталон	Save manual touches and types as reference
 
 ≈ Подачи	≈ Serves
-≈ Подачи взяты из начала траектории каждого розыгрыша в предпросмотре. Это кандидаты, а не подтверждённые касания; без привязанного Track ID подача учитывается только в общем числе.	≈ Serves come from the beginning of each rally's ball trajectory in Preview. These are candidates, not confirmed touches; without an assigned Track ID, a serve appears only in the total.
+≈ Подачи взяты из начала траектории розыгрыша. Учитываются только подачи, привязанные к игрокам. Это кандидаты, а не подтверждённые касания.	≈ Serves come from the start of a rally's ball trajectory. Only serves assigned to players are included. These are candidates, not confirmed touches.
 1 фаза · Первичный анализ	Phase 1 · Primary analysis
 2 фаза · Постобработка	Phase 2 · Post-processing
 Нейросеть · GPU	Neural network · GPU
@@ -763,3 +765,18 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Загрузка фрагментов…	Loading clips…
 Касание снизу	Low contact
 Общая длительность всех розыгрышей	Total duration of all rallies
+Касания игроков	Player touches
+Самый длинный розыгрыш	Longest rally
+Среднее время розыгрыша	Average rally duration
+Без привязки	Unassigned
+СДВГ	ADHD
+Клип для нижней части	Bottom video clip
+Дата игры	Game date
+Начало клипа, сек.	Clip start, seconds
+Отдельная музыка (по умолчанию звук клипа)	Separate soundtrack (defaults to clip audio)
+Вертикальный ролик с карточками касаний сверху, длинными розыгрышами в центре и клипом снизу.	Vertical reel with contact cards at the top, long rallies in the middle and a clip below.
+Длительность задаёт музыка. Используются сохранённые версии анализа всех видео проекта.	The soundtrack sets the duration. Saved analysis from all project videos is used.
+Тип касаний для верхних карточек	Contact type for top cards
+Касания без типа	Unclassified contacts
+Касания снизу	Low contacts
+Включать отчёт	Include report
