@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+if [[ "$(snapctl get refresh-recover)" == true ]];then
+  "$SNAP/bin/refresh-gate" initialize
+  snapctl unset refresh-recover
+fi

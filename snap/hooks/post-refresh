@@ -1,0 +1,3 @@
+#!/bin/bash
+set -euo pipefail
+exec "$SNAP/bin/refresh-gate" initialize

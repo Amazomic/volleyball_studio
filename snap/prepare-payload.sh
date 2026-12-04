@@ -30,6 +30,11 @@ PYBUILD
 cp -a "$gui/." "$out/gui/"
 install -m 755 "$repo/scripts/linux-installer/start-studio.sh" "$out/studio/start-studio"
 install -m 755 "$repo/snap/launch.sh" "$out/bin/launch"
+install -m 755 "$repo/snap/refresh-gate.sh" "$out/bin/refresh-gate"
+mkdir -p "$out/meta/hooks"
+for hook in install pre-refresh post-refresh configure;do
+  install -m 755 "$repo/snap/hooks/$hook" "$out/meta/hooks/$hook"
+done
 install -m 755 "$repo/snap/zenity.sh" "$out/studio/tools/bin/zenity"
 install -m 644 "$repo/snap/gui/volleyball-studio.desktop" "$out/meta/gui/volleyball-studio.desktop"
 install -m 644 "$repo/snap/gui/icon.png" "$out/meta/gui/icon.png"

@@ -53,7 +53,7 @@ start_progress(){
     mkfifo "$progress_dir/progress"
     exec 8<>"$progress_dir/progress"
     "$zenity_cmd" --progress --no-cancel --auto-close --percentage=0 --width=480 \
-      --title="Volleyball Studio" --text="Preparing Volleyball Studio..." <"$progress_dir/progress" 8>&- 9>&- >/dev/null 2>>"$log" &
+      --title="Volleyball Studio" --text="Preparing Volleyball Studio..." <"$progress_dir/progress" 7>&- 8>&- 9>&- >/dev/null 2>>"$log" &
     progress_pid=$!
   fi
   progress 0 "Preparing Volleyball Studio..."
@@ -64,9 +64,9 @@ notify(){
   printf '%s\n' "$*" >&2
   printf '%s\n' "$*" >>"$log"
   if ! $no_browser && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]];then
-    if [[ -x "$zenity_cmd" ]];then "$zenity_cmd" --warning --title="Volleyball Studio" --text="$*" 9>&- || true
-    elif command -v kdialog >/dev/null 2>&1;then kdialog --sorry "$*" 9>&- || true
-    elif [[ -x "$src/tools/bin/zenity" ]];then "$src/tools/bin/zenity" --warning --title="Volleyball Studio" --text="$*" 9>&- || true
+    if [[ -x "$zenity_cmd" ]];then "$zenity_cmd" --warning --title="Volleyball Studio" --text="$*" 7>&- 9>&- || true
+    elif command -v kdialog >/dev/null 2>&1;then kdialog --sorry "$*" 7>&- 9>&- || true
+    elif [[ -x "$src/tools/bin/zenity" ]];then "$src/tools/bin/zenity" --warning --title="Volleyball Studio" --text="$*" 7>&- 9>&- || true
     fi
   fi
 }
@@ -110,7 +110,7 @@ if [[ ! -x "$unzip_cmd" ]];then unzip_cmd="$(command -v unzip)";fi
 if [[ ! -x "$jq_cmd" ]];then jq_cmd="$(command -v jq)";fi
 if [[ -f "$src/tools/ca-certificates.crt" ]];then export CURL_CA_BUNDLE="$src/tools/ca-certificates.crt";fi
 local_http(){ "$curl_cmd" --noproxy '*' -fsS --connect-timeout 1 --max-time 3 "$@"; }
-open_browser(){ if ! $no_browser;then xdg-open "$1" </dev/null >/dev/null 2>&1 8>&- 9>&- & fi; }
+open_browser(){ if ! $no_browser;then xdg-open "$1" </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- & fi; }
 if [[ -f "$data_root/instance.json" ]];then
   pid="$("$jq_cmd" -er '.pid|numbers' "$data_root/instance.json" 2>/dev/null || true)"
   port="$("$jq_cmd" -er '.port|numbers' "$data_root/instance.json" 2>/dev/null || true)"

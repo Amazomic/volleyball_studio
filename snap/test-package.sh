@@ -7,6 +7,10 @@ snap_version="${3:-1.01}"
 [[ "$expected" =~ ^[a-f0-9]{40}$ ]]
 [[ "$(cat "$payload/studio/source-sha.txt")" == "$expected" ]]
 [[ -x "$payload/studio/app/volley-app" && -x "$payload/bin/launch" ]]
+[[ -x "$payload/bin/refresh-gate" ]]
+for hook in install pre-refresh post-refresh configure;do
+  [[ -x "$payload/meta/hooks/$hook" ]]
+done
 [[ -s "$payload/gui/share/zenity/zenity.ui" ]]
 [[ -s "$payload/gui/share/mime/mime.cache" ]]
 [[ -f "$payload/gui/share/icons/default/index.theme" && ! -L "$payload/gui/share/icons/default/index.theme" ]]
@@ -21,6 +25,7 @@ spec=yaml.safe_load((p/'meta/snap.yaml').read_text())
 assert spec['name']=='volleyball-studio' and spec['version']==sys.argv[3]
 assert spec['confinement']=='strict' and spec['architectures']==['amd64']
 assert spec['apps']['volleyball-studio']['command']=='bin/launch'
+assert spec['apps']['volleyball-studio']['refresh-mode']=='ignore-running'
 assert {'network','network-bind','opengl','home'} <= set(spec['apps']['volleyball-studio']['plugs'])
 for f in p.rglob('*'):
     if f.is_symlink():

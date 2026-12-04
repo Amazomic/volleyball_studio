@@ -26,6 +26,7 @@ jobs:
           bash scripts/ci/test_linux_start_progress.sh "$GITHUB_WORKSPACE"
           bash scripts/ci/test_linux_uninstall.sh "$GITHUB_WORKSPACE"
           bash scripts/ci/test_snap_refresh.sh "$GITHUB_WORKSPACE"
+          bash scripts/ci/test_snap_auto_close.sh "$GITHUB_WORKSPACE"
           for script in snap/*.sh scripts/linux-installer/*.sh; do bash -n "$script"; done
       - name: Build Linux toolchain
         run: docker build -t volley-linux-packager scripts/linux-installer

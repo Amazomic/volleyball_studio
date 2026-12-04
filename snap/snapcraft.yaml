@@ -34,6 +34,7 @@ layout:
 apps:
   volleyball-studio:
     command: bin/launch
+    refresh-mode: ignore-running
     desktop: meta/gui/volleyball-studio.desktop
     plugs:
       - network

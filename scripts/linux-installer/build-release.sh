@@ -19,6 +19,8 @@ cargo build --locked --release -p volley-web --target wasm32-unknown-unknown
 cp target/wasm32-unknown-unknown/release/volley_web.wasm volley-app/static/volley_web.wasm
 cargo test --locked -p volley-app linux_picker_decodes_paths_without_wsl_translation
 cargo test --locked -p volley-app legacy_ffmpeg_filter_graph_file_option_is_supported
+cargo test --locked -p volley-app idle_or_busy_server_report_guards_graceful_shutdown
+cargo test --locked -p volley-app browser_lifecycle
 cargo build --locked --release -p volley-app
 bash "$repo/scripts/linux-installer/build-packages.sh" "$repo" "$work/rust/target/release/volley-app" "$repo/scripts/linux-installer/runtime.lock.tsv" "$out/publish" "$version" "$sha"
 (cd "$out/publish";sha256sum *.deb >SHA256SUMS-linux.txt)

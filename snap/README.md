@@ -101,3 +101,46 @@ The isolated regression test scripts/ci/test_snap_refresh.sh uses small
 synthetic model/runtime archives, a mock HTTP response, and an isolated process.
 It must pass before packaging. Native CUDA, actual snapd refresh/revert and
 project-schema compatibility require separate real-installation acceptance.
+
+## Graceful shutdown before a normal Snap refresh
+
+Normal desktop launches hold a shared lifetime lock in
+$SNAP_COMMON/refresh-gate/lifetime.lock. The install and post-refresh hooks
+initialize this root-owned coordination directory. The launcher checks both
+the request marker and the currently installed revision before starting; the
+native server and its workers retain the lifetime lock. Browser and Zenity
+processes do not retain it.
+
+Snap metadata uses refresh-mode: ignore-running **only together with** the
+pre-refresh hook, because snapd otherwise rejects a manually requested
+refresh before the hook can run. The old revision's pre-refresh hook
+atomically publishes its revision as a shutdown request and waits up to 20
+seconds for an exclusive lifetime lock. The Rust watcher uses the existing
+ShutdownGate, which refuses admission during shutdown and does not cancel
+active analysis, GPU or export work. If the lock cannot be acquired, the
+hook returns failure and removes the request; the old installation remains
+usable. On success the request remains until the new revision's post-refresh
+hook clears it. An invocation delayed across a successful refresh cannot
+launch an old revision. The first update from a revision without this
+mechanism still requires closing the old Studio once.
+
+If snapd fails after a successful pre-refresh hook but before post-refresh,
+the gate deliberately remains closed. Retry the normal refresh; if the
+failed change is finished and the old revision remains installed, the
+administrator can recover startup with:
+
+    snap set volleyball-studio refresh-recover=true
+
+The configure hook clears the stale request, without modifying projects or
+replacing the lock inode. Do not recover while an update is running.
+The normal snapd refresh hooks are not executed for an explicit snap revert.
+Close Studio before reverting; the native watcher also recognizes a changed
+current revision and requests an idle shutdown, but a live revert is not a
+supported acceptance scenario. Do not force updates or remove the package
+while working. No experimental user-daemon setting is required.
+
+The shell and Rust tests exercise the normal pre/post-refresh protocol,
+held lifetime locks, deferred shutdown during a busy CPU operation,
+late old-revision launches and existing launcher regressions. Real snapd
+refresh through the App Center, root-hook confinement and revert acceptance
+must be tested separately on an installed candidate before stable promotion.

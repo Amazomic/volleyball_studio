@@ -399,6 +399,36 @@ pub(crate) async fn try_shutdown(state: &AppState, gate: &ShutdownGate) -> bool 
     // New HTTP work has been excluded since begin_shutdown was called.
     true
 }
+#[cfg(target_os = "linux")]
+pub(crate) async fn watch_snap_refresh(
+    state: Arc<AppState>,
+    gate: Arc<ShutdownGate>,
+    notify: Arc<tokio::sync::Notify>,
+    common: PathBuf,
+    current: PathBuf,
+    revision: String,
+) {
+    let request = common.join("refresh-gate/request");
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let requested = fs::read_to_string(&request).is_ok_and(|value| value.trim() == revision);
+        let superseded = fs::read_link(&current).is_ok_and(|value| {
+            value
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name != revision)
+        });
+        if (requested || superseded)
+            && gate.inflight() == 0
+            && active_job_types(&state).await.is_empty()
+            && try_shutdown(&state, &gate).await
+        {
+            notify.notify_one();
+            return;
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) async fn windows_shutdown(
     headers: axum::http::HeaderMap,
@@ -843,6 +873,39 @@ mod tests {
             full_inference: crate::inference_full::FullInferenceManager::new(),
         });
         assert!(super::active_job_types(&state).await.is_empty());
+        #[cfg(target_os = "linux")]
+        {
+            use std::time::Duration;
+            let common = root.join("snap-common");
+            fs::create_dir_all(common.join("refresh-gate")).unwrap();
+            let current = common.join("current");
+            std::os::unix::fs::symlink("5", &current).unwrap();
+            let request = common.join("refresh-gate/request");
+            let refresh_gate = Arc::new(ShutdownGate::default());
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let hold = state.statistics_limit.acquire().await.unwrap();
+            let watcher = tokio::spawn(watch_snap_refresh(
+                state.clone(),
+                refresh_gate.clone(),
+                notify.clone(),
+                common.clone(),
+                current,
+                "5".to_owned(),
+            ));
+            fs::write(&request, "5\n").unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1200), notify.notified())
+                    .await
+                    .is_err()
+            );
+            assert!(refresh_gate.enter().is_some());
+            drop(hold);
+            tokio::time::timeout(Duration::from_secs(3), notify.notified())
+                .await
+                .unwrap();
+            watcher.await.unwrap();
+            assert!(refresh_gate.enter().is_none());
+        }
         let hold = state.statistics_limit.acquire().await.unwrap();
         assert_eq!(
             super::active_job_types(&state).await,

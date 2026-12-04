@@ -564,6 +564,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         gate.clone(),
         shutdown_requested.clone(),
     ));
+    #[cfg(target_os = "linux")]
+    if let (Some(common), Some(snap), Ok(revision)) = (
+        env::var_os("SNAP_COMMON"),
+        env::var_os("SNAP"),
+        env::var("SNAP_REVISION"),
+    ) {
+        let current = PathBuf::from(snap).join("../current");
+        tokio::spawn(runtime::watch_snap_refresh(
+            state.clone(),
+            gate.clone(),
+            shutdown_requested.clone(),
+            PathBuf::from(common),
+            current,
+            revision,
+        ));
+    }
     let router = app_with_gate(state.clone(), gate.clone());
     #[cfg(windows)]
     let router = router.route(
