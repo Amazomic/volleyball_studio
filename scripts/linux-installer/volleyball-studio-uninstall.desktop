@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Uninstall Volleyball Studio
+Name[ru]=Удалить Volleyball Studio
+Comment=Remove the application, models and caches
+Comment[ru]=Удалить приложение, модели и кэш
+Exec=/usr/bin/volleyball-studio-uninstall
+Icon=volleyball-studio
+Terminal=false
+Categories=Utility;
+Keywords=uninstall;remove;volleyball;

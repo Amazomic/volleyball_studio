@@ -19,7 +19,7 @@ chmod 755 "$base/app/volley-app"
 printf '%s\n' "$version" >"$base/version.txt"
 printf '%s\n' "$sha" >"$base/source-sha.txt"
 printf '{"version":"%s","source_sha":"%s","platform":"linux-x86_64"}\n' "$version" "$sha" >"$base/app/BUILD-INFO.json"
-cp "$lock" "$base/runtime.lock.tsv"
+tr -d '\r' <"$lock" >"$base/runtime.lock.tsv"
 install -m 755 "$repo/scripts/linux-installer/start-studio.sh" "$base/start-studio"
 cp "$repo/scripts/linux-installer/volleyball-studio.desktop" "$base/"
 cp "$repo/rust/volley-app/static/volleyball-photo.png" "$base/volleyball-studio.png"
@@ -81,4 +81,5 @@ Priority: optional
 Description: Volleyball Studio online installer
  Native volleyball video analysis and montage; downloads verified AI models and runtimes on first launch.
 EOF
-dpkg-deb --root-owner-group -Zxz -z6 --build "$deb" "$out/volleyball-studio_${version#v}_amd64.deb"
+bash "$repo/scripts/linux-installer/configure-deb.sh" "$repo" "$deb" "$version"
+dpkg-deb --root-owner-group -Zxz -z6 --build "$deb" "$out/volleyboll_studio_${version}_online_installer.deb"

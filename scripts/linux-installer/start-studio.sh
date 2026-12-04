@@ -8,8 +8,9 @@ build="$(<"$src/source-sha.txt")"
 if [[ "$(uname -m)" != x86_64 ]];then echo "Volleyball Studio requires x86_64 Linux" >&2;exit 1;fi
 if [[ "$(id -u)" == 0 ]];then echo "Run Volleyball Studio as a normal desktop user, not root." >&2;exit 1;fi
 data_root="${XDG_DATA_HOME:-$HOME/.local/share}/volleyball-studio"
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/volleyball-studio/$version"
-mkdir -p "$data_root/releases" "$cache" "$data_root/data"
+cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/volleyball-studio"
+cache="$cache_root/$version"
+mkdir -p "$data_root"
 release="$data_root/releases/$version-$build"
 log="$data_root/launcher.log"
 no_browser=false
@@ -71,6 +72,9 @@ notify(){
 exec 9>"$data_root/launcher.lock"
 progress 0 "Checking for another Studio instance..."
 flock -w 120 9 || { notify "Another Studio launch is in progress. Try again.";exit 1; }
+[[ "$data_root/launcher.lock" -ef /proc/$$/fd/9 ]] || exit 1
+if [[ "${VOLLEY_LINUX_DEB:-}" == 1 ]];then [[ -x /usr/bin/volleyball-studio && -x /usr/lib/volleyball-studio/start-studio ]] || exit 1;fi
+mkdir -p "$data_root/releases" "$cache" "$data_root/data"
 trap 'notify "Installation or startup failed. See $log. Run the installer again to resume verified downloads."' ERR
 progress 0 "Preparing application files..."
 if [[ ! -f "$release/.base-ready" ]];then
@@ -218,6 +222,8 @@ done
   export VOLLEY_REPOSITORY_ROOT="$app" VOLLEY_RUST_DATA_ROOT="$data_root/data" VOLLEY_RUST_BIND="127.0.0.1:$port"
   unset VOLLEY_DEV_UI_ROOT VOLLEY_SHUTDOWN_TOKEN
   export ORT_DYLIB_PATH="$ort" VOLLEY_OPENVINO_C_LIB="$ov"
+  export XDG_CACHE_HOME="$cache_root/runtime" CUDA_CACHE_PATH="$cache_root/runtime/cuda"
+  mkdir -p "$CUDA_CACHE_PATH"
   export LD_LIBRARY_PATH="$libpaths${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   exec nohup "$app/volley-app" </dev/null >>"$data_root/studio.log" 2>&1
 ) 8>&- 9>&- &

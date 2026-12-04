@@ -3,7 +3,7 @@ set -euo pipefail
 out="$1"
 cache_source="$2"
 version="$3"
-deb="$out/volleyball-studio_${version#v}_amd64.deb"
+deb="$out/volleyboll_studio_${version}_online_installer.deb"
 [[ -s "$deb" ]]
 [[ "$(id -u)" == 0 ]] || { echo "Run inside a disposable Linux test container" >&2;exit 1; }
 useradd -m -s /bin/bash volley-smoke
@@ -25,7 +25,7 @@ http(){ curl --noproxy '*' -fsS --max-time 180 "$@"; }
 json_post(){ local url="$1";shift;http -H 'Content-Type: application/json' --data "$1" "$url"; }
 base_data="$home/.local/share/volleyball-studio"
 dpkg -i "$deb"
-dpkg-query -W -f='${Version}\n' volleyball-studio | grep -qx "${version#v}-1"
+dpkg-query -W -f='${Version}\n' volleyball-studio | grep -qx "${version#v}-2"
 if [[ "${VOLLEY_TEST_GUI:-0}" == 1 ]];then
   Xvfb :99 -screen 0 1024x768x24 -ac >/tmp/volley-xvfb.log 2>&1 &
   xvfb_pid=$!
