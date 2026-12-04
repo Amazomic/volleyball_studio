@@ -1,0 +1,111 @@
+name: Windows installer build and signing
+on:
+  push:
+    branches: [develop]
+    paths:
+      - scripts/windows-installer/**
+      - scripts/build-windows-installer.ps1
+      - .github/workflows/windows-installer.yml
+  workflow_dispatch:
+    inputs:
+      request_signing:
+        description: Request signature after Foundation approval
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installer:
+    if: github.ref == 'refs/heads/develop' || (github.ref == 'refs/heads/master' && inputs.request_signing)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate signing authorization
+        if: ${{ inputs.request_signing }}
+        shell: pwsh
+        env:
+          ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+          ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          POLICY: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          CONFIG: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/master' -or $env:ENABLED -ne 'true') {
+            throw 'Signing requires approved SignPath configuration and reviewed master source.'
+          }
+          foreach ($name in @('ORG','PROJECT','POLICY','CONFIG','TOKEN')) {
+            if (![Environment]::GetEnvironmentVariable($name)) { throw "Missing configuration: $name" }
+          }
+      - name: Install pinned compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') {
+            throw 'Unexpected compiler digest'
+          }
+          $sig = Get-AuthenticodeSignature $file
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Pyrsys') {
+            throw 'Invalid compiler publisher signature'
+          }
+          $p = Start-Process $file -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/PORTABLE',('/DIR="'+$dir+'"')) -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or !(Test-Path "$dir\ISCC.exe")) { throw 'Compiler installation failed' }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          ./scripts/build-windows-installer.ps1 -Compiler "$env:RUNNER_TEMP\inno\ISCC.exe" -OutputDirectory "$env:RUNNER_TEMP\unsigned"
+          $exe = Get-Item "$env:RUNNER_TEMP\unsigned\Volleyball-Studio-Setup-v1.01.exe"
+          if ($exe.VersionInfo.ProductName.Trim() -ne 'Volleyball Studio' -or $exe.VersionInfo.ProductVersion.Trim() -ne '1.01') {
+            throw 'Unexpected installer product metadata'
+          }
+      - name: Upload unsigned installer
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-windows-installer
+          path: ${{ runner.temp }}/unsigned/Volleyball-Studio-Setup-v1.01.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Request manually approved SignPath signature
+        if: ${{ inputs.request_signing }}
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signed
+      - name: Verify signed installer
+        if: ${{ inputs.request_signing }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "$env:RUNNER_TEMP\signed" -Recurse -File)
+          if ($files.Count -ne 1 -or $files[0].Name -ne 'Volleyball-Studio-Setup-v1.01.exe') {
+            throw 'Unexpected signed artifact content'
+          }
+          $sig = Get-AuthenticodeSignature $files[0].FullName
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'SignPath Foundation') {
+            throw 'Expected valid SignPath Foundation signature'
+          }
+          if ($files[0].VersionInfo.ProductName.Trim() -ne 'Volleyball Studio' -or $files[0].VersionInfo.ProductVersion.Trim() -ne '1.01') {
+            throw 'Signed artifact product metadata mismatch'
+          }
+      - name: Upload verified signed installer
+        if: ${{ inputs.request_signing }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-windows-installer
+          path: ${{ runner.temp }}/signed/**/Volleyball-Studio-Setup-v1.01.exe
+          if-no-files-found: error
+          retention-days: 7

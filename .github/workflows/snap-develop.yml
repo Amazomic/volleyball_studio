@@ -1,0 +1,71 @@
+name: Linux develop — DEB and Snap edge
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: volleyball-studio-snap-develop
+  cancel-in-progress: false
+jobs:
+  packages:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate source and launcher contracts
+        run: |
+          bash scripts/ci/test_linux_start_progress.sh "$GITHUB_WORKSPACE"
+          bash scripts/ci/test_linux_uninstall.sh "$GITHUB_WORKSPACE"
+          for script in snap/*.sh scripts/linux-installer/*.sh; do bash -n "$script"; done
+      - name: Build Linux toolchain
+        run: docker build -t volley-linux-packager scripts/linux-installer
+      - name: Build current Rust and WASM from develop
+        run: |
+          mkdir -p "$RUNNER_TEMP/volley-linux"
+          docker run --rm \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/src,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/volley-linux,target=/out" \
+            volley-linux-packager \
+            bash /src/scripts/linux-installer/build-release.sh /src /out v1.01 "$GITHUB_SHA"
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml snapd
+          sudo snap install snapcraft --classic
+      - name: Assemble strict Snap from the freshly built DEB
+        run: |
+          base="$RUNNER_TEMP/volley-linux"
+          deb="$base/publish/volleyboll_studio_v1.01_online_installer.deb"
+          bash snap/stage-gui.sh "$base/gui"
+          bash snap/prepare-payload.sh "$GITHUB_WORKSPACE" "$deb" "$(sha256sum "$deb" | cut -d' ' -f1)" "$base/gui" "$base/payload" "$GITHUB_SHA"
+          bash snap/test-package.sh "$base/payload" "$GITHUB_SHA"
+          snap pack "$base/payload" "$base/publish"
+          (cd "$base/publish"; sha256sum *.snap > SHA256SUMS-snap.txt)
+      - name: Retain tested DEB and Snap candidates
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-develop-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/volley-linux/publish/*.deb
+            ${{ runner.temp }}/volley-linux/publish/*.snap
+            ${{ runner.temp }}/volley-linux/publish/SHA256SUMS-*.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish only to latest/edge
+        if: github.ref == 'refs/heads/develop'
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          if [ -z "$SNAPCRAFT_STORE_CREDENTIALS" ]; then
+            echo "::error::Missing scoped Snap Store publishing credential"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/volley-linux/publish"
+          sha256sum -c SHA256SUMS-snap.txt
+          snapcraft upload volleyball-studio_1.01_amd64.snap --release=latest/edge
+          snapcraft status volleyball-studio

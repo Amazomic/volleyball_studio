@@ -12,7 +12,7 @@ separate changes. On a Linux amd64 packaging machine with Docker, snapd,
 dpkg-deb, Python 3 and PyYAML:
 
     bash snap/stage-gui.sh /absolute/path/gui
-    bash snap/prepare-payload.sh "$PWD" /absolute/path/volleyboll_studio_v1.01_online_installer.deb b5aef8d4d8d242fcc12d52aacac18424f19d53f789ea1bdb78b9b18460cce427 /absolute/path/gui /absolute/path/payload
+    bash snap/prepare-payload.sh "$PWD" /absolute/path/volleyboll_studio_v1.01_online_installer.deb b5aef8d4d8d242fcc12d52aacac18424f19d53f789ea1bdb78b9b18460cce427 /absolute/path/gui /absolute/path/payload f03642c08ece971f9de0106c101c60573b0eb549
     snap pack /absolute/path/payload /absolute/path/output
 
 The payload preparer validates the DEB identity and hash, then converts
@@ -43,3 +43,5 @@ before promoting a candidate to stable. The initial native GPU and
 montage smoke ran on Ubuntu 26.04, RTX 5070 Ti Laptop GPU, NVIDIA 595.99.02.
 No full real-match analysis, removable-media workflow, other distributions,
 or all graphical file-picker interactions have been verified.
+
+Hosted develop builds produce a new Linux binary and DEB at the exact checked-out SHA; the Snap payload validator rejects mismatched source metadata. GitHub Actions retains both artifacts and uploads only to latest/edge after the build and packaging checks. The store credential must be restricted to volleyball-studio and latest/edge. CUDA tests still require a physical NVIDIA GPU.
