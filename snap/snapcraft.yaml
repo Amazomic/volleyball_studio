@@ -1,0 +1,51 @@
+name: volleyball-studio
+title: Volleyball Studio
+version: '1.01'
+summary: AI-powered volleyball match analysis and video editing
+description: |
+  Volleyball Studio is a local video-analysis application for volleyball.
+  Detect players and the ball, identify touches and rallies, review match
+  statistics, link tracked players, and create highlight videos.
+
+  Analysis runs locally on your computer. An NVIDIA GPU with a compatible
+  driver is required for CUDA inference. First launch downloads approximately
+  2.47 GB of verified AI models and inference libraries. Internet access is
+  required for these downloads.
+
+  The interface opens in your web browser. Source videos remain unchanged.
+  Application files, downloaded models and caches are managed by Snap.
+  Source code, support and documentation are available on GitHub.
+base: core24
+grade: stable
+confinement: strict
+license: MIT
+website: https://github.com/Amazomic/volleyball_studio
+source-code: https://github.com/Amazomic/volleyball_studio
+issues: https://github.com/Amazomic/volleyball_studio/issues
+contact: https://github.com/Amazomic/volleyball_studio/issues
+icon: snap/gui/icon.png
+platforms:
+  amd64:
+    build-on: [amd64]
+    build-for: [amd64]
+layout:
+  /usr/share/zenity:
+    bind: $SNAP/gui/share/zenity
+apps:
+  volleyball-studio:
+    command: bin/launch
+    desktop: meta/gui/volleyball-studio.desktop
+    plugs:
+      - network
+      - network-bind
+      - home
+      - removable-media
+      - desktop
+      - desktop-legacy
+      - x11
+      - wayland
+      - opengl
+parts:
+  verified-payload:
+    plugin: dump
+    source: snap-payload

@@ -1,0 +1,9 @@
+exclude:
+  - $SNAP_USER_COMMON/cache
+  - $SNAP_USER_COMMON/share/volleyball-studio/releases
+  - $SNAP_USER_COMMON/share/volleyball-studio/launcher.log
+  - $SNAP_USER_COMMON/share/volleyball-studio/studio.log
+  - $SNAP_USER_COMMON/share/volleyball-studio/instance.json
+  - $SNAP_USER_COMMON/share/volleyball-studio/launcher.lock
+  - $SNAP_USER_COMMON/share/volleyball-studio/.progress.*
+  - $SNAP_USER_DATA/.cache

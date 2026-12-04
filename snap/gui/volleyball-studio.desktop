@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Volleyball Studio
+Comment=AI-powered volleyball match analysis
+Comment[ru]=Анализ волейбольных матчей с помощью ИИ
+Exec=volleyball-studio
+Icon=${SNAP}/meta/gui/icon.png
+Terminal=false
+Categories=AudioVideo;Video;

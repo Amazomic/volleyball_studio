@@ -16,6 +16,8 @@ log="$data_root/launcher.log"
 no_browser=false
 if [[ "${1:-}" == --no-browser ]];then no_browser=true;shift;fi
 [[ "$#" == 0 ]] || { echo "Unknown installer argument" >&2;exit 2; }
+zenity_cmd=/usr/bin/zenity
+if [[ -n "${SNAP:-}" && "${VOLLEY_ZENITY:-}" == "$SNAP/studio/tools/bin/zenity" ]];then zenity_cmd="$VOLLEY_ZENITY";fi
 progress_pid=''
 progress_dir=''
 progress(){
@@ -46,11 +48,11 @@ finish_progress(){
 }
 start_progress(){
   if ! $no_browser && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]];then
-    [[ -x /usr/bin/zenity ]] || { echo "Install the DEB with apt to resolve Zenity." >&2;exit 1; }
+    [[ -x "$zenity_cmd" ]] || { echo "Zenity is unavailable." >&2;exit 1; }
     progress_dir="$(mktemp -d "$data_root/.progress.XXXXXXXX")"
     mkfifo "$progress_dir/progress"
     exec 8<>"$progress_dir/progress"
-    /usr/bin/zenity --progress --no-cancel --auto-close --percentage=0 --width=480 \
+    "$zenity_cmd" --progress --no-cancel --auto-close --percentage=0 --width=480 \
       --title="Volleyball Studio" --text="Preparing Volleyball Studio..." <"$progress_dir/progress" 8>&- >/dev/null 2>>"$log" &
     progress_pid=$!
   fi
@@ -63,7 +65,7 @@ notify(){
   printf '%s\n' "$*" >&2
   printf '%s\n' "$*" >>"$log"
   if ! $no_browser && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]];then
-    if [[ -x /usr/bin/zenity ]];then /usr/bin/zenity --warning --title="Volleyball Studio" --text="$*" 9>&- || true
+    if [[ -x "$zenity_cmd" ]];then "$zenity_cmd" --warning --title="Volleyball Studio" --text="$*" 9>&- || true
     elif command -v kdialog >/dev/null 2>&1;then kdialog --sorry "$*" 9>&- || true
     elif [[ -x "$src/tools/bin/zenity" ]];then "$src/tools/bin/zenity" --warning --title="Volleyball Studio" --text="$*" 9>&- || true
     fi
@@ -86,7 +88,9 @@ if [[ ! -f "$release/.base-ready" ]];then
 fi
 src="$release"
 # Migrate the old bundled GTK wrapper to the distribution's native Zenity.
-if [[ -x /usr/bin/zenity && -f "$src/tools/bin/zenity" && ! -L "$src/tools/bin/zenity" ]];then
+if [[ -n "${SNAP:-}" && "$zenity_cmd" == "$SNAP/studio/tools/bin/zenity" ]];then
+  ln -sfn "$zenity_cmd" "$src/tools/bin/zenity"
+elif [[ -x /usr/bin/zenity && -f "$src/tools/bin/zenity" && ! -L "$src/tools/bin/zenity" ]];then
   ln -sfn /usr/bin/zenity "$src/tools/bin/zenity"
 fi
 export PATH="$src/tools/bin:$PATH"
