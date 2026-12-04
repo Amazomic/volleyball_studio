@@ -32,6 +32,7 @@
 - [Правила интерфейса](UI_LAYOUT_POLICY.md)
 - [Критерии улучшения анализа и монтажа](AGENT_IMPROVEMENT_CHECKLIST.md)
 - [Параллельная работа и шаблоны](AGENT_PARALLEL_WORKFLOW.md)
+- [Production release contract](RELEASE_POLICY.md)
 - [Rust workspace](../rust/README.md) · [HTTP-приложение](../rust/volley-app/README.md) · [WASM](../rust/volley-web/README.md)
 - [Машиночитаемые владельцы](RUST_CANONICAL_OWNERS.json)
 - [Текущий API и возможности монтажа](../.agents/skills/volleyball-reels-studio/references/current-runtime.md)
@@ -42,6 +43,7 @@
 - [Закрытая дорожная карта Rust](RUST_ROADMAP.md) · [машиночитаемый источник](RUST_ROADMAP.json) · [инвентарь миграции](RUST_REWRITE_SCOPE.md)
 - [Историческая оценка этапа 84](RUST_BENCHMARK_84.md) и связанные машинные свидетельства
 - [Пилотная независимая оценка](RUST_PILOT_ANNOTATION.md)
+- [Stable v1.01 release record](releases/v1.01.md)
 - [Бета v0.1.0-beta.2](releases/v0.1.0-beta.2.md) — сведения о новом бета-релизе.
 - [Бета v0.1.0-beta.1](releases/v0.1.0-beta.1.md) — сведения о конкретном релизе, не руководство к текущему develop.
 

@@ -4,6 +4,8 @@ Keep shared rules here and details in linked documents. Follow the requested sco
 
 **Обязательный для всех агентов контракт:** [docs/AGENT_DELIVERY_POLICY.md](docs/AGENT_DELIVERY_POLICY.md). Каждая задача делается в новой локальной ветке и отдельном worktree, затем проверяется, сливается интегратором в `develop`, пушится **только** в `origin/develop` и применяется к работающей Studio с проверкой точного SHA сборки. `master` не изменять, не сливать и не пушить без прямого указания пользователя — включая релизы. Ответ **«Выполнил»** возможен только после проверенной пересборки и развёртывания со ссылкой на Studio. Все параллельные агенты работают только в своих task-ветках.
 
+**Mandatory release tracking:** [docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). Every release must compare the exact candidate with the previous published version, record key user-visible changes in docs/releases/<tag>.md, verify platform artifacts and publish matching GitHub notes. The policy also applies to pre-releases, hotfixes and asset replacements; it does not authorize release publication or master changes.
+
 ## Windows-native execution (mandatory)
 
 - На HOME-PC сборка, тесты, инференс GPU и запуск Volleyball Studio выполняются **нативно в Windows 11**: PowerShell/CMD, Windows Rust target `x86_64-pc-windows-msvc`, Windows FFmpeg, ONNX Runtime/CUDA DLL и пути Windows. Не использовать WSL/Ubuntu, `wsl.exe` или Linux ELF для этих операций без нового прямого разрешения пользователя.
