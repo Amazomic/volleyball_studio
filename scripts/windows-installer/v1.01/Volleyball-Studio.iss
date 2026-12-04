@@ -36,10 +36,18 @@ ExtraDiskSpaceRequired=2400000000
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+[CustomMessages]
+english.UpgradeBusy=Volleyball Studio is processing a task. Finish or cancel the task before updating. Your files have not been changed.
+russian.UpgradeBusy=Volleyball Studio выполняет задачу. Завершите или отмените её перед обновлением. Файлы приложения не изменены.
+english.UpgradeBlocked=Volleyball Studio could not be safely stopped. Close the installed Studio and run Setup again. Your files have not been changed.
+russian.UpgradeBlocked=Не удалось безопасно завершить установленную Volleyball Studio. Закройте её и повторите установку. Файлы приложения не изменены.
+english.UpgradeLaunching=Volleyball Studio is starting. Finish launching it and retry Setup.
+russian.UpgradeLaunching=Volleyball Studio запускается. Дождитесь окончания запуска и повторите установку.
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 [Files]
 Source: "Get-InstallerPayload.ps1"; Flags: dontcopy
+Source: "Stop-InstalledStudio.ps1"; Flags: dontcopy
 Source: "{code:MainArchive}"; DestDir: "{app}"; ExternalSize: 1680000000; Hash: "{#MainHash}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
 Source: "{code:CudaArchive}"; DestDir: "{app}"; ExternalSize: 1410029152; Hash: "{#CudaHash}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
 Source: "Start-VolleyballStudio.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -50,6 +58,57 @@ Name: "{autodesktop}\Volleyball Studio"; Filename: "{sys}\WindowsPowerShell\v1.0
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Start-VolleyballStudio.ps1"""; Description: "{cm:LaunchProgram,Volleyball Studio}"; Flags: postinstall nowait skipifsilent
 [Code]
+var
+ LaunchLock: LongWord;
+
+function CreateMutexW(Attributes: LongWord; InitialOwner: Boolean; Name: String): LongWord;
+ external 'CreateMutexW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: LongWord; Milliseconds: LongWord): LongWord;
+ external 'WaitForSingleObject@kernel32.dll stdcall';
+function ReleaseMutex(Handle: LongWord): Boolean;
+ external 'ReleaseMutex@kernel32.dll stdcall';
+function CloseHandle(Handle: LongWord): Boolean;
+ external 'CloseHandle@kernel32.dll stdcall';
+
+procedure ReleaseLaunchLock;
+begin
+ if LaunchLock <> 0 then begin
+   ReleaseMutex(LaunchLock);
+   CloseHandle(LaunchLock);
+   LaunchLock := 0;
+ end;
+end;
+
+function AcquireLaunchLock: Boolean;
+var
+ WaitResult: LongWord;
+begin
+ Result := False;
+ if LaunchLock <> 0 then begin
+   Result := True;
+   exit;
+ end;
+ LaunchLock := CreateMutexW(0, False, 'Local\VolleyballStudio-v1.01-launch');
+ if LaunchLock = 0 then exit;
+ WaitResult := WaitForSingleObject(LaunchLock, 30000);
+ Result := (WaitResult = 0) or (WaitResult = 128);
+ if not Result then begin
+   CloseHandle(LaunchLock);
+   LaunchLock := 0;
+ end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+ if CurStep = ssPostInstall then ReleaseLaunchLock;
+end;
+
+procedure DeinitializeSetup;
+begin
+ ReleaseLaunchLock;
+end;
+
+
 function CacheDirectory: String;
 begin
  Result := ExpandConstant('{localappdata}\VolleyballStudio\installer-cache\v1.01');
@@ -87,4 +146,22 @@ begin
    Result := 'Unable to start payload preparation.'
  else if ResultCode <> 0 then
    Result := 'Payload preparation failed. Run Setup again to resume saved downloads.';
+ if Result <> '' then exit;
+ if not AcquireLaunchLock then begin
+   Result := CustomMessage('UpgradeLaunching');
+   exit;
+ end;
+ ExtractTemporaryFile('Stop-InstalledStudio.ps1');
+ Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
+   ExpandConstant('{tmp}\Stop-InstalledStudio.ps1') + '" -InstallDirectory "' +
+   ExpandConstant('{app}') + '"';
+ if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+   Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+   Result := CustomMessage('UpgradeBlocked')
+ else if ResultCode = 20 then
+   Result := CustomMessage('UpgradeBusy')
+ else if ResultCode <> 0 then
+   Result := CustomMessage('UpgradeBlocked');
+ Log('Safe installed Studio shutdown check: ' + IntToStr(ResultCode));
+ if Result <> '' then ReleaseLaunchLock;
 end;
