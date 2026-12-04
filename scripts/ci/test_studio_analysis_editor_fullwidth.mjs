@@ -22,6 +22,9 @@ assert.match(html,/id="studio-analysis-player"[\s\S]*class="analysis-editor-cont
 assert.match(css,/\.analysis-editor-timeline\{[^}]*grid-column:1\/-1/);
 assert.match(css,/\.analysis-flow-dialog-body :is\(input:not\(\[type="checkbox"\]\):not\(\[type="range"\]\),select\)/);
 assert.match(css,/\.analysis-editor-selected-range\{[^}]*background:#efb84a/);
+assert.match(html,/<div class="analysis-editor-controls">\s*<div class="analysis-editor-trim">/);
+for (const id of ["studio-analysis-trim-start","studio-analysis-trim-end","studio-analysis-court-mode","studio-analysis-net-mode","studio-analysis-edit-save"])
+  assert.ok(html.includes('id="'+id+'"'));
 assert.match(html,/id="studio-analysis-set-start">Установить начало по метке<\/button>/);
 assert.match(html,/id="studio-analysis-set-end">Установить конец по метке<\/button>/);
 console.log("PASS: primary-analysis video fills container width with preserved aspect and aligned timeline/overlay");
