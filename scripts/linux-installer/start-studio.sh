@@ -53,13 +53,12 @@ start_progress(){
     mkfifo "$progress_dir/progress"
     exec 8<>"$progress_dir/progress"
     "$zenity_cmd" --progress --no-cancel --auto-close --percentage=0 --width=480 \
-      --title="Volleyball Studio" --text="Preparing Volleyball Studio..." <"$progress_dir/progress" 8>&- >/dev/null 2>>"$log" &
+      --title="Volleyball Studio" --text="Preparing Volleyball Studio..." <"$progress_dir/progress" 8>&- 9>&- >/dev/null 2>>"$log" &
     progress_pid=$!
   fi
   progress 0 "Preparing Volleyball Studio..."
 }
 trap 'finish_progress failure' EXIT
-start_progress
 notify(){
   finish_progress failure
   printf '%s\n' "$*" >&2
@@ -71,10 +70,19 @@ notify(){
     fi
   fi
 }
-exec 9>"$data_root/launcher.lock"
-progress 0 "Checking for another Studio instance..."
-flock -w 120 9 || { notify "Another Studio launch is in progress. Try again.";exit 1; }
+exec 9>>"$data_root/launcher.lock"
+lock_rc=0
+flock -n -E 75 9 || lock_rc=$?
+if [[ "$lock_rc" == 75 ]];then
+  if $no_browser;then
+    printf '%s\n' "Volleyball Studio startup is already in progress." >&2
+    exit 75
+  fi
+  exit 0
+fi
+if [[ "$lock_rc" != 0 ]];then notify "Unable to acquire the Studio launcher lock. See $log.";exit "$lock_rc";fi
 [[ "$data_root/launcher.lock" -ef /proc/$$/fd/9 ]] || exit 1
+start_progress
 if [[ "${VOLLEY_LINUX_DEB:-}" == 1 ]];then [[ -x /usr/bin/volleyball-studio && -x /usr/lib/volleyball-studio/start-studio ]] || exit 1;fi
 mkdir -p "$data_root/releases" "$cache" "$data_root/data"
 trap 'notify "Installation or startup failed. See $log. Run the installer again to resume verified downloads."' ERR
