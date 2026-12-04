@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Build native Linux package toolchain
         run: docker build -t volley-linux-packager scripts/linux-installer
-      - name: Build and verify AppImage and DEB artifacts
+      - name: Build and verify DEB artifact
         run: |
           mkdir -p "$RUNNER_TEMP/volley-linux"
           docker run --rm \
@@ -22,6 +22,5 @@ jobs:
         with:
           name: linux-release-candidates
           path: |
-            ${{ runner.temp }}/volley-linux/publish/*.AppImage
             ${{ runner.temp }}/volley-linux/publish/*.deb
             ${{ runner.temp }}/volley-linux/publish/SHA256SUMS-linux.txt

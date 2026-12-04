@@ -15,19 +15,64 @@ log="$data_root/launcher.log"
 no_browser=false
 if [[ "${1:-}" == --no-browser ]];then no_browser=true;shift;fi
 [[ "$#" == 0 ]] || { echo "Unknown installer argument" >&2;exit 2; }
-exec 9>"$data_root/launcher.lock"
-flock -w 120 9 || { echo "Another Studio launch is in progress" >&2;exit 1; }
+progress_pid=''
+progress_dir=''
+progress(){
+  local pct="$1";shift
+  if [[ -n "$progress_pid" ]] && kill -0 "$progress_pid" 2>/dev/null;then
+    printf '%s\n# %s\n' "$pct" "$*" >&8 || true
+  fi
+  printf '%s\n' "$*" >&2
+}
+finish_progress(){
+  if [[ -n "$progress_pid" ]];then
+    if [[ "$1" == success ]];then progress 100 "Volleyball Studio is ready.";fi
+    exec 8>&-
+    if [[ "$1" != success ]];then kill "$progress_pid" 2>/dev/null || true;fi
+    for _ in {1..20};do
+      kill -0 "$progress_pid" 2>/dev/null || break
+      sleep .05
+    done
+    kill "$progress_pid" 2>/dev/null || true
+    wait "$progress_pid" 2>/dev/null || true
+    progress_pid=''
+  fi
+  if [[ -n "$progress_dir" ]];then
+    rm -f -- "$progress_dir/progress"
+    rmdir "$progress_dir" || true
+    progress_dir=''
+  fi
+}
+start_progress(){
+  if ! $no_browser && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]];then
+    [[ -x /usr/bin/zenity ]] || { echo "Install the DEB with apt to resolve Zenity." >&2;exit 1; }
+    progress_dir="$(mktemp -d "$data_root/.progress.XXXXXXXX")"
+    mkfifo "$progress_dir/progress"
+    exec 8<>"$progress_dir/progress"
+    /usr/bin/zenity --progress --no-cancel --auto-close --percentage=0 --width=480 \
+      --title="Volleyball Studio" --text="Preparing Volleyball Studio..." <"$progress_dir/progress" 8>&- >/dev/null 2>>"$log" &
+    progress_pid=$!
+  fi
+  progress 0 "Preparing Volleyball Studio..."
+}
+trap 'finish_progress failure' EXIT
+start_progress
 notify(){
+  finish_progress failure
   printf '%s\n' "$*" >&2
   printf '%s\n' "$*" >>"$log"
-  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]];then
-    if command -v zenity >/dev/null 2>&1;then zenity --warning --title="Volleyball Studio" --text="$*" 9>&- || true
+  if ! $no_browser && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]];then
+    if [[ -x /usr/bin/zenity ]];then /usr/bin/zenity --warning --title="Volleyball Studio" --text="$*" 9>&- || true
     elif command -v kdialog >/dev/null 2>&1;then kdialog --sorry "$*" 9>&- || true
     elif [[ -x "$src/tools/bin/zenity" ]];then "$src/tools/bin/zenity" --warning --title="Volleyball Studio" --text="$*" 9>&- || true
     fi
   fi
 }
+exec 9>"$data_root/launcher.lock"
+progress 0 "Checking for another Studio instance..."
+flock -w 120 9 || { notify "Another Studio launch is in progress. Try again.";exit 1; }
 trap 'notify "Installation or startup failed. See $log. Run the installer again to resume verified downloads."' ERR
+progress 0 "Preparing application files..."
 if [[ ! -f "$release/.base-ready" ]];then
   temp="$(mktemp -d "$data_root/releases/.stage.XXXXXXXX")"
   cp -a "$src/." "$temp/"
@@ -36,6 +81,10 @@ if [[ ! -f "$release/.base-ready" ]];then
   mv "$temp" "$release"
 fi
 src="$release"
+# Migrate the old bundled GTK wrapper to the distribution's native Zenity.
+if [[ -x /usr/bin/zenity && -f "$src/tools/bin/zenity" && ! -L "$src/tools/bin/zenity" ]];then
+  ln -sfn /usr/bin/zenity "$src/tools/bin/zenity"
+fi
 export PATH="$src/tools/bin:$PATH"
 curl_cmd="$src/tools/bin/curl"
 unzip_cmd="$src/tools/bin/unzip"
@@ -45,7 +94,7 @@ if [[ ! -x "$unzip_cmd" ]];then unzip_cmd="$(command -v unzip)";fi
 if [[ ! -x "$jq_cmd" ]];then jq_cmd="$(command -v jq)";fi
 if [[ -f "$src/tools/ca-certificates.crt" ]];then export CURL_CA_BUNDLE="$src/tools/ca-certificates.crt";fi
 local_http(){ "$curl_cmd" --noproxy '*' -fsS --connect-timeout 1 --max-time 3 "$@"; }
-open_browser(){ if ! $no_browser;then xdg-open "$1" </dev/null >/dev/null 2>&1 9>&- & fi; }
+open_browser(){ if ! $no_browser;then xdg-open "$1" </dev/null >/dev/null 2>&1 8>&- 9>&- & fi; }
 if [[ -f "$data_root/instance.json" ]];then
   pid="$("$jq_cmd" -er '.pid|numbers' "$data_root/instance.json" 2>/dev/null || true)"
   port="$("$jq_cmd" -er '.port|numbers' "$data_root/instance.json" 2>/dev/null || true)"
@@ -53,6 +102,7 @@ if [[ -f "$data_root/instance.json" ]];then
   if [[ "$pid" =~ ^[0-9]+$ && "$port" =~ ^[0-9]+$ && "$owner" == "$data_root/releases/"*/app/volley-app && "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" == "$owner" ]];then
     status="$(local_http "http://127.0.0.1:$port/internal/rewrite-status" || true)"
     if [[ -n "$status" ]] && [[ "$("$jq_cmd" -r '.pid' <<<"$status")" == "$pid" ]];then
+      finish_progress success
       open_browser "http://127.0.0.1:$port/studio"
       echo "http://127.0.0.1:$port/studio"
       exit 0
@@ -64,9 +114,20 @@ fi
 valid_file(){
   [[ -f "$1" && "$(stat -c %s "$1")" == "$2" ]] && [[ "$(sha256sum "$1" | cut -d' ' -f1)" == "$3" ]]
 }
+total_bytes=0
+done_bytes=0
+download_progress(){
+  local filename="$1" bytes="$2" partial="$3" phase="$4" current=0
+  if [[ -f "$partial" ]];then current="$(stat -c %s "$partial" 2>/dev/null || echo 0)";fi
+  (( current <= bytes )) || current="$bytes"
+  local downloaded=$((done_bytes+current))
+  local pct=$((downloaded*100/total_bytes))
+  progress "$((pct*94/100))" "$phase: $filename - $((downloaded/1048576)) / $((total_bytes/1048576)) MiB ($pct% of required files)"
+}
 fetch(){
   local filename="$1" bytes="$2" sha="$3" url="$4" file="$cache/$1" part="$cache/$1.partial"
   [[ "$filename" =~ ^[A-Za-z0-9._-]+$ && "$bytes" =~ ^[0-9]+$ && "$sha" =~ ^[a-f0-9]{64}$ && "$url" == https://* ]]
+  download_progress "$filename" "$bytes" "$file" "Checking cached file"
   if valid_file "$file" "$bytes" "$sha";then return;fi
   if [[ -f "$file" ]];then rm -f -- "$file";fi
   if [[ -f "$part" ]] && (( $(stat -c %s "$part") >= bytes ));then
@@ -75,7 +136,14 @@ fetch(){
   fi
   printf 'Downloading %s (%s bytes)\n' "$filename" "$bytes" >&2
   for attempt in 1 2 3 4 5;do
-    if "$curl_cmd" --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --connect-timeout 20 --max-time 1800 --retry 2 --retry-delay 2 --continue-at - --output "$part" "$url";then
+    "$curl_cmd" --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --connect-timeout 20 --max-time 1800 --retry 2 --retry-delay 2 --continue-at - --output "$part" "$url" 8>&- &
+    local transfer=$!
+    while kill -0 "$transfer" 2>/dev/null;do
+      download_progress "$filename" "$bytes" "$part" "Downloading"
+      sleep 1
+    done
+    if wait "$transfer";then
+      download_progress "$filename" "$bytes" "$part" "Verifying SHA-256"
       if valid_file "$part" "$bytes" "$sha";then mv "$part" "$file";return;fi
       rm -f -- "$part"
     else
@@ -93,11 +161,20 @@ install_runtime(){
   if [[ -f "$src/app/.runtime-ready" && "$(<"$src/app/.runtime-ready")" == "$lockhash" ]] &&
      [[ -s "$src/app/models/rf-detr-medium.onnx" ]] &&
      [[ -s "$src/app/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0" ]];then return;fi
+  total_bytes=0
+  done_bytes=0
+  while IFS=$'\t' read -r kind file bytes sha url;do
+    [[ -n "$kind" ]] || continue
+    [[ "$bytes" =~ ^[0-9]+$ ]] || return 1
+    total_bytes=$((total_bytes+bytes))
+  done <"$src/runtime.lock.tsv"
+  (( total_bytes > 0 )) || return 1
   temp="$(mktemp -d "$src/.runtime-stage.XXXXXXXX")" || return 1
   mkdir -p "$temp/runtime" || return 1
   while IFS=$'\t' read -r kind file bytes sha url;do
     [[ -n "$kind" ]] || continue
     fetch "$file" "$bytes" "$sha" "$url" || { rm -rf -- "$temp";return 1; }
+    download_progress "$file" "$bytes" "$cache/$file" "Extracting verified files"
     case "$kind" in
       models) "$unzip_cmd" -q "$cache/$file" 'models/*' -d "$temp" || return 1;;
       ort) "$unzip_cmd" -q "$cache/$file" -d "$temp/runtime/ort" || return 1;;
@@ -105,6 +182,7 @@ install_runtime(){
       openvino) "$unzip_cmd" -q "$cache/$file" -d "$temp/runtime/openvino" || return 1;;
       *) echo "Invalid runtime lock entry" >&2;return 1;;
     esac
+    done_bytes=$((done_bytes+bytes))
   done <"$src/runtime.lock.tsv"
   [[ -s "$temp/models/rf-detr-medium.onnx" && -s "$temp/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0" ]] || return 1
   if [[ -e "$src/app/runtime" ]];then rm -rf -- "$src/app/runtime";fi
@@ -115,20 +193,15 @@ install_runtime(){
   mv "$src/app/.runtime-ready.tmp" "$src/app/.runtime-ready"
   rmdir "$temp"
 }
-progress_pid=''
-if [[ ! -f "$src/app/.runtime-ready" && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1;then
-  (while :;do printf '# Downloading and verifying models and NVIDIA libraries. Progress is saved if the connection is interrupted.\n';sleep 2;done) 9>&- | zenity --progress --pulsate --no-cancel --title="Volleyball Studio — Online installation" --auto-close 9>&- &
-  progress_pid=$!
-fi
-install_runtime >>"$log" 2>&1 || { [[ -z "$progress_pid" ]] || kill "$progress_pid" 2>/dev/null || true;notify "Download or installation failed. Retry to resume. See $log.";exit 1; }
-[[ -z "$progress_pid" ]] || kill "$progress_pid" 2>/dev/null || true
-if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" && "${VOLLEY_LINUX_DEB:-}" != 1 ]] && ! $no_browser;then
-  apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
-  mkdir -p "$apps" "$icons"
-  cp "$src/volleyball-studio.png" "$icons/volleyball-studio.png"
-  escaped="$(printf '%s' "$src/start-studio" | sed 's/[\\\x22\x60$]/\\&/g')"
-  printf '[Desktop Entry]\nType=Application\nName=Volleyball Studio\nExec="%s"\nIcon=volleyball-studio\nTerminal=false\nCategories=AudioVideo;Video;\n' "$escaped" >"$apps/volleyball-studio.desktop"
+progress 0 "Checking models and runtime libraries..."
+install_runtime >>"$log" 2>&1 || { notify "Download or installation failed. Retry to resume. See $log.";exit 1; }
+progress 95 "Starting local Studio server..."
+# Migrate only the menu entry previously generated by Studio's AppImage.
+old_entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/volleyball-studio.desktop"
+if [[ -f "$old_entry" ]] && grep -Fxq 'Name=Volleyball Studio' "$old_entry" &&
+   grep -Fq "Exec=\"$data_root/releases/" "$old_entry" &&
+   grep -Fq '/start-studio"' "$old_entry";then
+  rm -f -- "$old_entry"
 fi
 app="$src/app"
 ort="$app/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0"
@@ -139,7 +212,7 @@ port=''
 for candidate in $(seq 8875 8895);do
   if ! (echo >/dev/tcp/127.0.0.1/"$candidate") 2>/dev/null;then port="$candidate";break;fi
 done
-[[ -n "$port" ]] || { notify "No free local port in 8875–8895";exit 1; }
+[[ -n "$port" ]] || { notify "No free local port in 8875-8895";exit 1; }
 (
   cd "$app"
   export VOLLEY_REPOSITORY_ROOT="$app" VOLLEY_RUST_DATA_ROOT="$data_root/data" VOLLEY_RUST_BIND="127.0.0.1:$port"
@@ -147,7 +220,7 @@ done
   export ORT_DYLIB_PATH="$ort" VOLLEY_OPENVINO_C_LIB="$ov"
   export LD_LIBRARY_PATH="$libpaths${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   exec nohup "$app/volley-app" </dev/null >>"$data_root/studio.log" 2>&1
-) 9>&- &
+) 8>&- 9>&- &
 pid=$!
 url="http://127.0.0.1:$port"
 ready=false
@@ -161,6 +234,7 @@ $ready || { notify "Studio did not start. See $data_root/studio.log";exit 1; }
 "$jq_cmd" -n --argjson pid "$pid" --argjson port "$port" --arg exe "$app/volley-app" '{pid:$pid,port:$port,exe:$exe}' >"$data_root/instance.json.tmp"
 mv "$data_root/instance.json.tmp" "$data_root/instance.json"
 if [[ ! -f "$src/app/.cuda-verified" ]];then
+  progress 97 "Checking NVIDIA CUDA and opening model sessions..."
   preflight="$("$curl_cmd" --noproxy '*' -fsS --max-time 180 -H 'Content-Type: application/json' -d '{"probe_runtime":true,"device":"cuda"}' "$url/api/inference/native/preflight" || true)"
   printf '%s\n' "$preflight" >>"$log"
   if "$jq_cmd" -e '.model_checks_passed and (.runtime_sessions|length>=2) and all(.runtime_sessions[];.session_opened==true)' <<<"$preflight" >/dev/null 2>&1;then
@@ -170,5 +244,6 @@ if [[ ! -f "$src/app/.cuda-verified" ]];then
     if $no_browser;then exit 1;fi
   fi
 fi
+finish_progress success
 open_browser "$url/studio"
 echo "$url/studio"

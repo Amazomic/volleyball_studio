@@ -3,9 +3,8 @@ set -euo pipefail
 out="$1"
 cache_source="$2"
 version="$3"
-appimage="$out/Volleyball-Studio-Setup-$version-Online-x86_64.AppImage"
 deb="$out/volleyball-studio_${version#v}_amd64.deb"
-[[ -s "$appimage" && -s "$deb" ]]
+[[ -s "$deb" ]]
 [[ "$(id -u)" == 0 ]] || { echo "Run inside a disposable Linux test container" >&2;exit 1; }
 useradd -m -s /bin/bash volley-smoke
 home=/home/volley-smoke
@@ -25,8 +24,43 @@ as_user(){ runuser -u volley-smoke -- env HOME="$home" XDG_DATA_HOME="$home/.loc
 http(){ curl --noproxy '*' -fsS --max-time 180 "$@"; }
 json_post(){ local url="$1";shift;http -H 'Content-Type: application/json' --data "$1" "$url"; }
 base_data="$home/.local/share/volleyball-studio"
-chmod +x "$appimage"
-url="$(as_user env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --no-browser)"
+dpkg -i "$deb"
+dpkg-query -W -f='${Version}\n' volleyball-studio | grep -qx "${version#v}-1"
+if [[ "${VOLLEY_TEST_GUI:-0}" == 1 ]];then
+  Xvfb :99 -screen 0 1024x768x24 -ac >/tmp/volley-xvfb.log 2>&1 &
+  xvfb_pid=$!
+  trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
+  for _ in {1..50};do DISPLAY=:99 xwininfo -root >/dev/null 2>&1 && break;sleep .1;done
+  mkdir -p "$home/test-bin"
+  cat >"$home/test-bin/xdg-open" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$1" >"$HOME/browser-url"
+EOF
+  chmod +x "$home/test-bin/xdg-open"
+  chown -R volley-smoke:volley-smoke "$home/test-bin"
+  as_user env DISPLAY=:99 PATH="$home/test-bin:/usr/bin:/bin" /usr/bin/volleyball-studio >/tmp/volley-first-url 2>/tmp/volley-first-progress &
+  launch_pid=$!
+  visible=false
+  for _ in {1..100};do
+    if DISPLAY=:99 xwininfo -root -tree 2>/dev/null | grep -q '"Volleyball Studio"';then visible=true;break;fi
+    kill -0 "$launch_pid" 2>/dev/null || break
+    sleep .1
+  done
+  $visible || { cat /tmp/volley-first-progress; cat "/launcher.log" || true; echo "No real progress window" >&2;exit 1; }
+  [[ ! -s "$home/browser-url" ]]
+  echo "PASS real Zenity progress window appears before browser"
+  wait "$launch_pid"
+  url="$(cat /tmp/volley-first-url)"
+  for _ in {1..50};do [[ -s "$home/browser-url" ]] && break;sleep .1;done
+  [[ "$(cat "$home/browser-url")" == "$url" ]]
+  ! DISPLAY=:99 xwininfo -root -tree | grep -q '"Volleyball Studio"'
+  grep -q 'Checking NVIDIA CUDA' /tmp/volley-first-progress
+  grep -q 'Downloading:.*MiB' "$base_data/launcher.log"
+  grep -q 'Extracting verified files:.*100% of required files' "$base_data/launcher.log"
+  echo "PASS real progress closes, download MiB and percentages logged, CUDA stage shown, browser handoff occurs after preparation"
+else
+  url="$(as_user /usr/bin/volleyball-studio --no-browser)"
+fi
 base="${url%/studio}"
 [[ "$url" =~ ^http://127\.0\.0\.1:[0-9]+/studio$ ]]
 http "$url" > /tmp/volley-studio.html
@@ -37,11 +71,11 @@ release="$(find "$base_data/releases" -mindepth 1 -maxdepth 1 -type d | head -1)
 [[ -f "$release/app/.cuda-verified" ]]
 pid="$(http "$base/internal/rewrite-status"|jq -er .pid)"
 [[ "$(as_user readlink "/proc/$pid/exe")" == "$release/app/volley-app" ]]
-[[ "$(as_user env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --no-browser)" == "$url" ]]
+[[ "$(as_user /usr/bin/volleyball-studio --no-browser)" == "$url" ]]
 [[ "$(http "$base/internal/rewrite-status"|jq -er .pid)" == "$pid" ]]
 [[ -s "$cache/Volleyball-Studio-$version-models.zip" ]]
 [[ -z "$(find "$cache" -maxdepth 1 -name '*.partial' -print -quit)" ]]
-echo "PASS AppImage first launch, actual GitHub model download, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance"
+echo "PASS DEB first launch, actual GitHub model download, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance"
 source="$base_data/data/uploads/project_sources/fixture.mp4"
 mkdir -p "$(dirname "$source")"
 chown -R volley-smoke:volley-smoke "$base_data/data"
@@ -81,7 +115,6 @@ close_tab
 echo "PASS Linux last-tab graceful shutdown"
 dpkg -i "$deb"
 dpkg-query -W -f='${Status}\n' volleyball-studio|grep -qx 'install ok installed'
-rm -rf -- "$release"
 url="$(as_user /usr/bin/volleyball-studio --no-browser)"
 base="${url%/studio}"
 http "$url" >/dev/null
