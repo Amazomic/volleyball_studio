@@ -6,6 +6,8 @@ expected="$3"
 gui="$4"
 out="$5"
 source_sha="$6"
+snap_version="${7:-1.01}"
+[[ "$snap_version" == 1.01 || "$snap_version" == "1.01-dev.${source_sha:0:12}" ]]
 [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
 [[ "$(sha256sum "$previous" | cut -d' ' -f1)" == "$expected" ]]
@@ -32,9 +34,10 @@ install -m 755 "$repo/snap/zenity.sh" "$out/studio/tools/bin/zenity"
 install -m 644 "$repo/snap/gui/volleyball-studio.desktop" "$out/meta/gui/volleyball-studio.desktop"
 install -m 644 "$repo/snap/gui/icon.png" "$out/meta/gui/icon.png"
 install -m 644 "$repo/snap/snapshots.yaml" "$out/meta/snapshots.yaml"
-python3 - "$repo/snap/snapcraft.yaml" "$out/meta/snap.yaml" <<'PY'
+python3 - "$repo/snap/snapcraft.yaml" "$out/meta/snap.yaml" "$snap_version" <<'PY'
 import sys,yaml
 with open(sys.argv[1]) as f: spec=yaml.safe_load(f)
+spec['version']=sys.argv[3]
 spec['links']={key:[spec.pop(key)] for key in ('website','source-code','issues','contact')}
 for key in ('parts','platforms','icon'):
     spec.pop(key,None)

@@ -17,10 +17,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Identify exact source and Snap version
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "SNAP_VERSION=1.01-dev.${GITHUB_SHA:0:12}" >> "$GITHUB_ENV"
       - name: Validate source and launcher contracts
         run: |
           bash scripts/ci/test_linux_start_progress.sh "$GITHUB_WORKSPACE"
           bash scripts/ci/test_linux_uninstall.sh "$GITHUB_WORKSPACE"
+          bash scripts/ci/test_snap_refresh.sh "$GITHUB_WORKSPACE"
           for script in snap/*.sh scripts/linux-installer/*.sh; do bash -n "$script"; done
       - name: Build Linux toolchain
         run: docker build -t volley-linux-packager scripts/linux-installer
@@ -42,8 +47,8 @@ jobs:
           base="$RUNNER_TEMP/volley-linux"
           deb="$base/publish/volleyboll_studio_v1.01_online_installer.deb"
           bash snap/stage-gui.sh "$base/gui"
-          bash snap/prepare-payload.sh "$GITHUB_WORKSPACE" "$deb" "$(sha256sum "$deb" | cut -d' ' -f1)" "$base/gui" "$base/payload" "$GITHUB_SHA"
-          bash snap/test-package.sh "$base/payload" "$GITHUB_SHA"
+          bash snap/prepare-payload.sh "$GITHUB_WORKSPACE" "$deb" "$(sha256sum "$deb" | cut -d' ' -f1)" "$base/gui" "$base/payload" "$GITHUB_SHA" "$SNAP_VERSION"
+          bash snap/test-package.sh "$base/payload" "$GITHUB_SHA" "$SNAP_VERSION"
           snap pack "$base/payload" "$base/publish"
           (cd "$base/publish"; sha256sum *.snap > SHA256SUMS-snap.txt)
       - name: Retain tested DEB and Snap candidates
@@ -61,11 +66,28 @@ jobs:
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         run: |
+          latest="$(git ls-remote origin refs/heads/develop | cut -f1)"
+          test -n "$latest"
+          if [ "$latest" != "$GITHUB_SHA" ]; then
+            echo "Skipping superseded build $GITHUB_SHA; develop is $latest"
+            exit 0
+          fi
           if [ -z "$SNAPCRAFT_STORE_CREDENTIALS" ]; then
             echo "::error::Missing scoped Snap Store publishing credential"
             exit 1
           fi
           cd "$RUNNER_TEMP/volley-linux/publish"
           sha256sum -c SHA256SUMS-snap.txt
-          snapcraft upload volleyball-studio_1.01_amd64.snap --release=latest/edge
+          snapcraft upload "volleyball-studio_${SNAP_VERSION}_amd64.snap" --release=latest/edge
           snapcraft status volleyball-studio
+          for attempt in $(seq 1 12); do
+            if curl -fsS --max-time 15 -H 'Snap-Device-Series: 16' \
+              'https://api.snapcraft.io/v2/snaps/info/volleyball-studio?fields=name,version,revision' |
+              jq -e --arg version "$SNAP_VERSION" '."channel-map"[] | select(.channel.track=="latest" and .channel.risk=="edge" and .channel.architecture=="amd64" and .version==$version)' > store-release.json; then
+              echo "Published $SNAP_VERSION from $GITHUB_SHA (revision $(jq -r .revision store-release.json))" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Store did not confirm the expected edge version"
+          exit 1

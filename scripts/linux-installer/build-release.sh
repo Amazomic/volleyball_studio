@@ -4,11 +4,15 @@ repo="$1"
 out="$2"
 version="$3"
 sha="$4"
+[[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+git_source(){ GIT_OPTIONAL_LOCKS=0 git -c safe.directory="$repo" -C "$repo" "$@"; }
+[[ "$(git_source rev-parse HEAD)" == "$sha" ]]
+git_source diff --quiet HEAD --
+export VOLLEY_BUILD_GIT_SHA="$sha"
 mkdir -p "$out/publish"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work/rust"
-tar -C "$repo/rust" --exclude=target -cf - . | tar -C "$work/rust" -xf -
+git_source archive "$sha" rust | tar -C "$work" -xf -
 cd "$work/rust"
 rustup target add wasm32-unknown-unknown
 cargo build --locked --release -p volley-web --target wasm32-unknown-unknown

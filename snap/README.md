@@ -45,3 +45,59 @@ No full real-match analysis, removable-media workflow, other distributions,
 or all graphical file-picker interactions have been verified.
 
 Hosted develop builds produce a new Linux binary and DEB at the exact checked-out SHA; the Snap payload validator rejects mismatched source metadata. GitHub Actions retains both artifacts and uploads only to latest/edge after the build and packaging checks. The store credential must be restricted to volleyball-studio and latest/edge. CUDA tests still require a physical NVIDIA GPU.
+
+## Automatic updates from develop
+
+The workflow .github/workflows/snap-develop.yml runs on every push to develop
+and can be dispatched manually. The Rust/WASM build takes committed source
+from exactly GITHUB_SHA; the package carries the full SHA in BUILD-INFO.json
+and the visible Snap version is 1.01-dev.<first 12 SHA characters>. The
+workflow tests the launcher, upgrade and rollback, validates the DEB and Snap,
+retains checksummed artifacts, skips a superseded commit before publication,
+and verifies the exact expected edge version using the public Store API.
+Only latest/edge is published automatically. Promote the same reviewed revision
+to beta/candidate/stable after native acceptance; do not rebuild between channels.
+
+For the initial GitHub setup, the owner must resolve any GitHub Actions
+billing/account lock and create a scoped Snap Store credential. On a trusted
+desktop, authenticate interactively using Ubuntu One:
+
+    umask 077
+    snapcraft export-login --snaps=volleyball-studio --channels=latest/edge \
+      --acls=package_access,package_push,package_update,package_release \
+      /absolute/private/path/volley-edge.credentials
+    gh secret set SNAPCRAFT_STORE_CREDENTIALS --repo Amazomic/volleyball_studio \
+      < /absolute/private/path/volley-edge.credentials
+
+Do not commit or print credentials, or reuse an unrestricted publisher login.
+Remove the temporary exported credential after confirming the secret is present;
+rotate it before expiry. Re-run the workflow after the account lock is resolved.
+
+The launcher keeps project data in $SNAP_USER_COMMON/share/volleyball-studio/data.
+Each native application release remains a portable bundle with its own executable
+and tools, as required by the Rust portable-bundle contract. Extracted dependencies
+are shared under dependencies/<SHA-256 of runtime.lock.tsv>; completed downloads
+are cached under $SNAP_USER_COMMON/cache/volleyball-studio/downloads/<archive SHA-256>.
+A matching legacy extraction is imported using hard links without moving the
+original directories. A changed lock is staged and verified before publication;
+unchanged archives are reused by SHA-256. Previous dependency sets and legacy
+release directories remain available for rollback. They are excluded from
+automatic snapshots; project data is not excluded. No automatic deletion of
+previous release directories or dependency sets is performed.
+
+Snap tracks the native application in its application cgroup. The launcher
+refuses to open a different build while an older owned server is running;
+finish active tasks and close its browser tabs first. Do not force a refresh
+while analysis is active. Snap's normal refresh and revert commands manage the
+installed package; common project data is not rolled back. Backward compatibility
+of data schema changes must be tested separately before stable promotion.
+
+    snap info volleyball-studio
+    snap refresh --list
+    snap refresh volleyball-studio
+    snap revert volleyball-studio
+
+The isolated regression test scripts/ci/test_snap_refresh.sh uses small
+synthetic model/runtime archives, a mock HTTP response, and an isolated process.
+It must pass before packaging. Native CUDA, actual snapd refresh/revert and
+project-schema compatibility require separate real-installation acceptance.

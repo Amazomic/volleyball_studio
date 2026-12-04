@@ -118,6 +118,10 @@ if [[ -f "$data_root/instance.json" ]];then
   if [[ "$pid" =~ ^[0-9]+$ && "$port" =~ ^[0-9]+$ && "$owner" == "$data_root/releases/"*/app/volley-app && "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" == "$owner" ]];then
     status="$(local_http "http://127.0.0.1:$port/internal/rewrite-status" || true)"
     if [[ -n "$status" ]] && [[ "$("$jq_cmd" -r '.pid' <<<"$status")" == "$pid" ]];then
+      if [[ -n "${SNAP:-}" && "$owner" != "$release/app/volley-app" ]];then
+        notify "A previous Studio version is still running. Finish active tasks and close its browser tabs before opening the updated version."
+        exit 1
+      fi
       finish_progress success
       open_browser "http://127.0.0.1:$port/studio"
       echo "http://127.0.0.1:$port/studio"
@@ -140,9 +144,30 @@ download_progress(){
   local pct=$((downloaded*100/total_bytes))
   progress "$((pct*94/100))" "$phase: $filename - $((downloaded/1048576)) / $((total_bytes/1048576)) MiB ($pct% of required files)"
 }
+archive_path(){
+  if [[ -n "${SNAP:-}" ]];then
+    printf '%s\n' "$cache_root/downloads/$2/$1"
+  else
+    printf '%s\n' "$cache/$1"
+  fi
+}
 fetch(){
-  local filename="$1" bytes="$2" sha="$3" url="$4" file="$cache/$1" part="$cache/$1.partial"
-  [[ "$filename" =~ ^[A-Za-z0-9._-]+$ && "$bytes" =~ ^[0-9]+$ && "$sha" =~ ^[a-f0-9]{64}$ && "$url" == https://* ]]
+  local filename="$1" bytes="$2" sha="$3" url="$4" file part legacy
+  [[ "$filename" =~ ^[A-Za-z0-9._-]+$ && "$bytes" =~ ^[0-9]+$ && "$sha" =~ ^[a-f0-9]{64}$ && "$url" == https://* && "$filename" != . && "$filename" != .. ]] || return 1
+  file="$(archive_path "$filename" "$sha")"
+  part="$file.partial"
+  mkdir -p "$(dirname "$file")" || return 1
+  if [[ -n "${SNAP:-}" && ! -e "$file" ]];then
+    for legacy in "$cache_root"/v[0-9]*;do
+      if valid_file "$legacy/$filename" "$bytes" "$sha";then
+        ln "$legacy/$filename" "$file" || return 1
+        break
+      fi
+    done
+    if [[ ! -e "$file" && ! -e "$part" && -f "$cache/$filename.partial" ]];then
+      cp --reflink=auto "$cache/$filename.partial" "$part" || return 1
+    fi
+  fi
   download_progress "$filename" "$bytes" "$file" "Checking cached file"
   if valid_file "$file" "$bytes" "$sha";then return;fi
   if [[ -f "$file" ]];then rm -f -- "$file";fi
@@ -171,12 +196,63 @@ fetch(){
   echo "Download failed: $filename" >&2
   return 1
 }
+runtime_ready(){
+  local target="$1" lockhash="$2"
+  [[ -f "$target/.runtime-ready" && "$(<"$target/.runtime-ready")" == "$lockhash" ]] &&
+    [[ -s "$target/models/rf-detr-medium.onnx" ]] &&
+    [[ -s "$target/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0" ]] &&
+    [[ -n "$(find "$target/runtime/openvino/openvino/libs" -maxdepth 1 -name 'libopenvino_c.so*' -type f -print -quit 2>/dev/null)" ]]
+}
+publish_runtime(){
+  local stage="$1" target="$2" broken
+  if [[ -e "$target" || -L "$target" ]];then
+    broken="$(mktemp -d "$data_root/dependencies/.invalid.XXXXXXXX")" || return 1
+    mv -T "$target" "$broken/runtime" || return 1
+  fi
+  mv -T "$stage" "$target"
+}
+link_runtime(){
+  local target="$1" lockhash="$2" name path
+  if [[ ! -L "$src/app/models" && ! -L "$src/app/runtime" ]] && runtime_ready "$src/app" "$lockhash";then
+    return 0
+  fi
+  for name in models runtime;do
+    path="$src/app/$name"
+    if [[ -L "$path" && "$(readlink "$path")" == "$target/$name" ]];then continue;fi
+    if [[ -d "$path" && ! -L "$path" ]];then
+      mv "$path" "$(mktemp -d "$src/.legacy-$name.XXXXXXXX")/$name" || return 1
+    elif [[ -e "$path" || -L "$path" ]];then
+      [[ -L "$path" ]] || return 1
+      unlink "$path" || return 1
+    fi
+    ln -s "$target/$name" "$path" || return 1
+  done
+  printf '%s\n' "$lockhash" >"$src/app/.runtime-ready.tmp" || return 1
+  mv "$src/app/.runtime-ready.tmp" "$src/app/.runtime-ready"
+}
 install_runtime(){
-  local lockhash file bytes sha url kind temp
+  local lockhash file bytes sha url kind temp target legacy archive
   lockhash="$(sha256sum "$src/runtime.lock.tsv" | cut -d' ' -f1)"
-  if [[ -f "$src/app/.runtime-ready" && "$(<"$src/app/.runtime-ready")" == "$lockhash" ]] &&
-     [[ -s "$src/app/models/rf-detr-medium.onnx" ]] &&
-     [[ -s "$src/app/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0" ]];then return;fi
+  target="$src/app"
+  if [[ -n "${SNAP:-}" ]];then
+    target="$data_root/dependencies/$lockhash"
+    mkdir -p "$data_root/dependencies" || return 1
+    if ! runtime_ready "$target" "$lockhash";then
+      for legacy in "$data_root/releases/"*/app;do
+        [[ -d "$legacy/models" && ! -L "$legacy/models" && -d "$legacy/runtime" && ! -L "$legacy/runtime" ]] || continue
+        runtime_ready "$legacy" "$lockhash" || continue
+        temp="$(mktemp -d "$data_root/dependencies/.stage.XXXXXXXX")" || return 1
+        cp -al "$legacy/models" "$legacy/runtime" "$temp/" || { rm -rf -- "$temp";return 1; }
+        printf '%s\n' "$lockhash" >"$temp/.runtime-ready" || return 1
+        publish_runtime "$temp" "$target" || return 1
+        break
+      done
+    fi
+  fi
+  if runtime_ready "$target" "$lockhash";then
+    if [[ -n "${SNAP:-}" ]];then link_runtime "$target" "$lockhash" || return 1;fi
+    return 0
+  fi
   total_bytes=0
   done_bytes=0
   while IFS=$'\t' read -r kind file bytes sha url;do
@@ -185,29 +261,41 @@ install_runtime(){
     total_bytes=$((total_bytes+bytes))
   done <"$src/runtime.lock.tsv"
   (( total_bytes > 0 )) || return 1
-  temp="$(mktemp -d "$src/.runtime-stage.XXXXXXXX")" || return 1
+  if [[ -n "${SNAP:-}" ]];then
+    temp="$(mktemp -d "$data_root/dependencies/.stage.XXXXXXXX")" || return 1
+  else
+    temp="$(mktemp -d "$src/.runtime-stage.XXXXXXXX")" || return 1
+  fi
   mkdir -p "$temp/runtime" || return 1
   while IFS=$'\t' read -r kind file bytes sha url;do
     [[ -n "$kind" ]] || continue
     fetch "$file" "$bytes" "$sha" "$url" || { rm -rf -- "$temp";return 1; }
-    download_progress "$file" "$bytes" "$cache/$file" "Extracting verified files"
+    archive="$(archive_path "$file" "$sha")"
+    download_progress "$file" "$bytes" "$archive" "Extracting verified files"
     case "$kind" in
-      models) "$unzip_cmd" -q "$cache/$file" 'models/*' -d "$temp" || return 1;;
-      ort) "$unzip_cmd" -q "$cache/$file" -d "$temp/runtime/ort" || return 1;;
-      cuda-*) "$unzip_cmd" -q "$cache/$file" -d "$temp/runtime/$kind" || return 1;;
-      openvino) "$unzip_cmd" -q "$cache/$file" -d "$temp/runtime/openvino" || return 1;;
+      models) "$unzip_cmd" -q "$archive" 'models/*' -d "$temp" || return 1;;
+      ort) "$unzip_cmd" -q "$archive" -d "$temp/runtime/ort" || return 1;;
+      cuda-*) "$unzip_cmd" -q "$archive" -d "$temp/runtime/$kind" || return 1;;
+      openvino) "$unzip_cmd" -q "$archive" -d "$temp/runtime/openvino" || return 1;;
       *) echo "Invalid runtime lock entry" >&2;return 1;;
     esac
     done_bytes=$((done_bytes+bytes))
   done <"$src/runtime.lock.tsv"
   [[ -s "$temp/models/rf-detr-medium.onnx" && -s "$temp/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0" ]] || return 1
-  if [[ -e "$src/app/runtime" ]];then rm -rf -- "$src/app/runtime";fi
-  if [[ -e "$src/app/models" ]];then rm -rf -- "$src/app/models";fi
-  mv "$temp/runtime" "$src/app/runtime" || return 1
-  mv "$temp/models" "$src/app/models" || return 1
-  printf '%s\n' "$lockhash" >"$src/app/.runtime-ready.tmp"
-  mv "$src/app/.runtime-ready.tmp" "$src/app/.runtime-ready"
-  rmdir "$temp"
+  if [[ -n "${SNAP:-}" ]];then
+    printf '%s\n' "$lockhash" >"$temp/.runtime-ready" || return 1
+    runtime_ready "$temp" "$lockhash" || return 1
+    publish_runtime "$temp" "$target" || return 1
+    link_runtime "$target" "$lockhash" || return 1
+  else
+    if [[ -e "$src/app/runtime" ]];then rm -rf -- "$src/app/runtime";fi
+    if [[ -e "$src/app/models" ]];then rm -rf -- "$src/app/models";fi
+    mv "$temp/runtime" "$src/app/runtime" || return 1
+    mv "$temp/models" "$src/app/models" || return 1
+    printf '%s\n' "$lockhash" >"$src/app/.runtime-ready.tmp"
+    mv "$src/app/.runtime-ready.tmp" "$src/app/.runtime-ready"
+    rmdir "$temp"
+  fi
 }
 progress 0 "Checking models and runtime libraries..."
 install_runtime >>"$log" 2>&1 || { notify "Download or installation failed. Retry to resume. See $log.";exit 1; }
@@ -223,7 +311,7 @@ app="$src/app"
 ort="$app/runtime/ort/onnxruntime/capi/libonnxruntime.so.1.22.0"
 ov="$(find "$app/runtime/openvino/openvino/libs" -maxdepth 1 -name 'libopenvino_c.so*' -type f | sort | head -1)"
 [[ -f "$ort" && -f "$ov" ]]
-libpaths="$(find "$app/runtime" -type f -name '*.so*' -printf '%h\n' | sort -u | paste -sd: -)"
+libpaths="$(find -H "$app/runtime" -type f -name '*.so*' -printf '%h\n' | sort -u | paste -sd: -)"
 port=''
 for candidate in $(seq 8875 8895);do
   if ! (echo >/dev/tcp/127.0.0.1/"$candidate") 2>/dev/null;then port="$candidate";break;fi

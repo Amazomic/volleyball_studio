@@ -7,3 +7,4 @@ exclude:
   - $SNAP_USER_COMMON/share/volleyball-studio/launcher.lock
   - $SNAP_USER_COMMON/share/volleyball-studio/.progress.*
   - $SNAP_USER_DATA/.cache
+  - $SNAP_USER_COMMON/share/volleyball-studio/dependencies
