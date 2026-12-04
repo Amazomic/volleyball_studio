@@ -1,10 +1,25 @@
-param([Parameter(Mandatory=$true)][string]$InstallDirectory)
+param([Parameter(Mandatory=$true)][string]$InstallDirectory,[switch]$Uninstall)
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\')
 $exe=Join-Path $root 'volley-app.exe'
+$uninstallAncestors=@{}
+if($Uninstall){
+    $child=Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
+    for($depth=0;$child -and $depth -lt 12;$depth++){
+        $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($child.ParentProcessId)"
+        if(!$parent -or $parent.CreationDate -gt $child.CreationDate){break}
+        if($parent.ExecutablePath -and
+            [IO.Path]::GetDirectoryName($parent.ExecutablePath) -eq $root -and
+            $parent.Name -match '^unins[0-9]{3}\.exe$'){
+            $uninstallAncestors[[int]$parent.ProcessId]=$parent.CreationDate
+        }
+        $child=$parent
+    }
+}
 function Get-InstalledProcesses {
     @(Get-CimInstance Win32_Process | Where-Object {
-        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -and
+        !($uninstallAncestors.ContainsKey([int]$_.ProcessId) -and $uninstallAncestors[[int]$_.ProcessId] -eq $_.CreationDate)
     })
 }
 function Get-VerifiedStatus($process) {

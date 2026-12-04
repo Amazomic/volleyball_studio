@@ -30,6 +30,7 @@ Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
 SetupLogging=yes
+UninstallLogging=yes
 SetupMutex=VolleyballStudio.Windows.Install
 RestartApplications=no
 ExtraDiskSpaceRequired=2400000000
@@ -43,11 +44,18 @@ english.UpgradeBlocked=Volleyball Studio could not be safely stopped. Close the 
 russian.UpgradeBlocked=Не удалось безопасно завершить установленную Volleyball Studio. Закройте её и повторите установку. Файлы приложения не изменены.
 english.UpgradeLaunching=Volleyball Studio is starting. Finish launching it and retry Setup.
 russian.UpgradeLaunching=Volleyball Studio запускается. Дождитесь окончания запуска и повторите установку.
+english.UninstallBusy=Volleyball Studio is processing a task. Finish or cancel the task before uninstalling. No files have been removed.
+russian.UninstallBusy=Volleyball Studio выполняет задачу. Завершите или отмените её перед удалением. Файлы не удалены.
+english.UninstallBlocked=Volleyball Studio could not be safely stopped. Close the installed Studio and retry removal. No files have been removed.
+russian.UninstallBlocked=Не удалось безопасно завершить установленную Volleyball Studio. Закройте её и повторите удаление. Файлы не удалены.
+english.MaintenanceBusy=Volleyball Studio Setup or another maintenance operation is running. Please retry after it finishes.
+russian.MaintenanceBusy=Выполняется установка или другое обслуживание Volleyball Studio. Повторите после завершения.
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 [Files]
 Source: "Get-InstallerPayload.ps1"; Flags: dontcopy
 Source: "Stop-InstalledStudio.ps1"; Flags: dontcopy
+Source: "Stop-InstalledStudio.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{code:MainArchive}"; DestDir: "{app}"; ExternalSize: 1680000000; Hash: "{#MainHash}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
 Source: "{code:CudaArchive}"; DestDir: "{app}"; ExternalSize: 1410029152; Hash: "{#CudaHash}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
 Source: "Start-VolleyballStudio.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -57,6 +65,29 @@ Name: "{autoprograms}\Volleyball Studio"; Filename: "{sys}\WindowsPowerShell\v1.
 Name: "{autodesktop}\Volleyball Studio"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Start-VolleyballStudio.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\volleyball.ico"; Tasks: desktopicon
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Start-VolleyballStudio.ps1"""; Description: "{cm:LaunchProgram,Volleyball Studio}"; Flags: postinstall nowait skipifsilent
+[UninstallDelete]
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.partial"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.chunk"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.http"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.error"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.partial"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.chunk"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.http"
+Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.error"
+Type: dirifempty; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01"
+Type: dirifempty; Name: "{localappdata}\VolleyballStudio\installer-cache"
+Type: files; Name: "{app}\runtime\cuda\.verified-v1.01"
+Type: dirifempty; Name: "{app}\runtime\cuda"
+Type: dirifempty; Name: "{app}\runtime\ort"
+Type: dirifempty; Name: "{app}\runtime\openvino"
+Type: dirifempty; Name: "{app}\runtime\ffmpeg"
+Type: dirifempty; Name: "{app}\runtime"
+Type: dirifempty; Name: "{app}\models\openvino"
+Type: dirifempty; Name: "{app}\models"
+Type: dirifempty; Name: "{app}\licenses"
+Type: dirifempty; Name: "{app}"
 [Code]
 var
  LaunchLock: LongWord;
@@ -109,6 +140,41 @@ begin
 end;
 
 
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+ ResultCode: Integer;
+ Params, Failure: String;
+begin
+ if CurUninstallStep <> usAppMutexCheck then exit;
+ if CheckForMutexes('VolleyballStudio.Windows.Install') or (not AcquireLaunchLock) then begin
+   SuppressibleMsgBox(CustomMessage('MaintenanceBusy'), mbError, MB_OK, IDOK);
+   Abort;
+ end;
+ Failure := '';
+ ResultCode := -1;
+ Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
+   ExpandConstant('{app}\Stop-InstalledStudio.ps1') + '" -InstallDirectory "' +
+   ExpandConstant('{app}') + '" -Uninstall';
+ if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+   Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+   Failure := CustomMessage('UninstallBlocked')
+ else if ResultCode = 20 then
+   Failure := CustomMessage('UninstallBusy')
+ else if ResultCode <> 0 then
+   Failure := CustomMessage('UninstallBlocked');
+ Log('Safe installed Studio uninstall check: ' + IntToStr(ResultCode));
+ if Failure <> '' then begin
+   ReleaseLaunchLock;
+   SuppressibleMsgBox(Failure, mbError, MB_OK, IDOK);
+   Abort;
+ end;
+end;
+
+procedure DeinitializeUninstall;
+begin
+ ReleaseLaunchLock;
+end;
+
 function CacheDirectory: String;
 begin
  Result := ExpandConstant('{localappdata}\VolleyballStudio\installer-cache\v1.01');
@@ -137,6 +203,10 @@ var
  Params: String;
 begin
  Result := '';
+ if not AcquireLaunchLock then begin
+   Result := CustomMessage('UpgradeLaunching');
+   exit;
+ end;
  ExtractTemporaryFile('Get-InstallerPayload.ps1');
  Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
    ExpandConstant('{tmp}\Get-InstallerPayload.ps1') + '" -SourceDirectory "' +
@@ -146,11 +216,11 @@ begin
    Result := 'Unable to start payload preparation.'
  else if ResultCode <> 0 then
    Result := 'Payload preparation failed. Run Setup again to resume saved downloads.';
- if Result <> '' then exit;
- if not AcquireLaunchLock then begin
-   Result := CustomMessage('UpgradeLaunching');
+ if Result <> '' then begin
+   ReleaseLaunchLock;
    exit;
  end;
+
  ExtractTemporaryFile('Stop-InstalledStudio.ps1');
  Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
    ExpandConstant('{tmp}\Stop-InstalledStudio.ps1') + '" -InstallDirectory "' +

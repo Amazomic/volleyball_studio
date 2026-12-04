@@ -21,9 +21,20 @@ $serverId=$null
 $baseUrl=$null
 $installed=$false
 try {
+    foreach($name in @('runtime\ort','runtime\cuda','runtime\openvino','runtime\ffmpeg','models\openvino','licenses')){
+        New-Item -ItemType Directory -Force (Join-Path $target $name)|Out-Null
+    }
     $p=Start-Process $Installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LANG=english','/TASKS=desktopicon',('/DIR="'+$target+'"'),('/LOG="'+$TestRoot+'\install.log"')) -Wait -PassThru
     if($p.ExitCode){throw "Installer exit $($p.ExitCode)"}
     $installed=$true
+    $cache=Join-Path $env:LOCALAPPDATA 'VolleyballStudio\installer-cache\v1.01'
+    New-Item -ItemType Directory -Force $cache|Out-Null
+    foreach($suffix in @('.partial','.chunk','.http','.error')){
+        $fixture=Join-Path $cache ('Volleyball-Studio-v1.01-cuda-x64.zip'+$suffix)
+        if(!(Test-Path $fixture)){Set-Content $fixture 'uninstall fixture' -Encoding ASCII}
+    }
+    $marker=Join-Path $target 'runtime\cuda\.verified-v1.01'
+    if(!(Test-Path $marker)){Set-Content $marker 'uninstall fixture' -Encoding ASCII}
     if(!(Test-Path $reg)){throw 'Missing Windows uninstall registration'}
     foreach($name in @('volley-app.exe','runtime\cuda\cublas64_13.dll','runtime\ort\onnxruntime.dll','runtime\openvino\openvino_c.dll','runtime\ffmpeg\ffmpeg.exe','models\rf-detr-medium.onnx','Start-VolleyballStudio.ps1','volleyball.ico','unins000.exe')){
         if(!(Test-Path (Join-Path $target $name) -PathType Leaf)){throw "Missing installed file $name"}
@@ -58,14 +69,21 @@ try {
     if($serverId -and $baseUrl){
         $status=Invoke-RestMethod "$baseUrl/internal/rewrite-status" -TimeoutSec 5
         $owner=Get-CimInstance Win32_Process -Filter "ProcessId=$serverId"
-        if($status.pid -eq $serverId -and $status.shutdown_safe -and $owner.ExecutablePath -eq $exe){Stop-Process -Id $serverId}
+        if($status.pid -ne $serverId -or !$status.shutdown_safe -or @($status.active_jobs).Count -or $owner.ExecutablePath -ne $exe){throw 'Cannot safely exercise uninstaller on running Studio'}
     }
     if($installed -and (Test-Path "$target\unins000.exe")){
         $p=Start-Process "$target\unins000.exe" -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$TestRoot+'\uninstall.log"')) -Wait -PassThru
         if($p.ExitCode){throw "Uninstaller exit $($p.ExitCode)"}
+        $deadline=(Get-Date).AddSeconds(30)
+        while((Test-Path $target) -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 250}
+        if($serverId){
+            if(Get-Process -Id $serverId -ErrorAction SilentlyContinue){throw 'Uninstaller left Studio running'}
+            if(!(Select-String -Path "$TestRoot\uninstall.log" -Pattern 'Safe installed Studio uninstall check: 0' -Quiet)){throw 'Safe uninstall guard not executed'}
+        }
+        if(Test-Path (Join-Path $env:LOCALAPPDATA 'VolleyballStudio\installer-cache\v1.01')){throw 'Uninstaller left its download cache'}
         Start-Sleep -Seconds 2
-        if((Test-Path $reg) -or (Test-Path $exe) -or @($links|Where-Object {Test-Path $_}).Count){throw 'Uninstaller did not remove installed app and shortcuts'}
+        if((Test-Path $reg) -or (Test-Path $target) -or @($links|Where-Object {Test-Path $_}).Count){throw 'Uninstaller did not remove installed app and shortcuts'}
         if($serverId -and !(Test-Path "$data\.cuda-verified-v1.01")){throw 'Uninstaller removed user data'}
-        Write-Output 'PASS: uninstall removes application and shortcuts, preserves separate user data'
+        Write-Output 'PASS: uninstall stops running Studio and removes application directory, shortcuts and cache; preserves separate user data'
     }
 }
