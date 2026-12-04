@@ -12,4 +12,5 @@ $outputPath=(Resolve-Path -LiteralPath $OutputDirectory).Path
 if($LASTEXITCODE){throw "Installer compiler failed: $LASTEXITCODE"}
 $setup=Join-Path $outputPath 'Volleyball-Studio-Setup-v1.01.exe'
 if(!(Test-Path -LiteralPath $setup -PathType Leaf)){throw 'Installer output missing'}
+& (Join-Path $PSScriptRoot 'ci\test_windows_installer_icon.ps1') -Installer $setup
 Get-FileHash -LiteralPath $setup -Algorithm SHA256
