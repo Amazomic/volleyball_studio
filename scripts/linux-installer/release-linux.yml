@@ -1,0 +1,27 @@
+name: Build Linux release packages
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Build native Linux package toolchain
+        run: docker build -t volley-linux-packager scripts/linux-installer
+      - name: Build and verify AppImage and DEB artifacts
+        run: |
+          mkdir -p "$RUNNER_TEMP/volley-linux"
+          docker run --rm \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/src,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/volley-linux,target=/out" \
+            volley-linux-packager \
+            bash /src/scripts/linux-installer/build-release.sh /src /out v1.01 "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-release-candidates
+          path: |
+            ${{ runner.temp }}/volley-linux/publish/*.AppImage
+            ${{ runner.temp }}/volley-linux/publish/*.deb
+            ${{ runner.temp }}/volley-linux/publish/SHA256SUMS-linux.txt

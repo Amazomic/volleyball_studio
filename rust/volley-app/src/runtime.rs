@@ -536,7 +536,7 @@ pub(crate) async fn rewrite_status(
             "POST /api/montage/native/plan (CPU-based selection, read-only)",
             "POST /api/rallies/native/marks (read/set gold marks, isolated root)",
             "POST /api/quick-reel/native/select (explicit local video refs, isolated root)",
-            "POST /api/quick-reel/native/pick (native Windows desktop dialog, original paths not copied)",
+            "POST /api/quick-reel/native/pick (native desktop dialog, original paths not copied)",
             "POST /api/quick-reel/native/upload (streamed browser drop, isolated 2 GiB/file)",
             "POST /api/quick-reel/native/release (safe selection/copy cleanup)",
             "POST /api/quick-reel/native/start (independent fresh CUDA GPU/CPU + original-source MP4; isolated root)",
