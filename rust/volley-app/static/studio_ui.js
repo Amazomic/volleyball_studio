@@ -164,6 +164,7 @@
   };
   window.VolleyballStudioActivity={
     begin,
+    hasActiveTasks:()=>activeTasks.size>0,
     setTaskActive(kind,active){
       if(active)activeTasks.add(kind);
       else activeTasks.delete(kind);

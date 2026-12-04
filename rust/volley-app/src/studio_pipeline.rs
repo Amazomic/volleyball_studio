@@ -894,6 +894,12 @@ pub(crate) async fn admission_guard() -> tokio::sync::MutexGuard<'static, ()> {
     static ADMISSION: OnceLock<Mutex<()>> = OnceLock::new();
     ADMISSION.get_or_init(|| Mutex::new(())).lock().await
 }
+pub(crate) async fn cancel_for_shutdown() {
+    if let Some(job) = manager().lock().await.as_ref() {
+        job.cancel.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) async fn has_active() -> bool {
     manager().lock().await.is_some()
 }

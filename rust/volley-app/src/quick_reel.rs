@@ -94,6 +94,12 @@ pub struct QuickReelManager {
     current: Mutex<Option<Running>>,
 }
 impl QuickReelManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        if let Some(job) = self.current.lock().await.as_ref() {
+            let _ = job.cancel.send(true);
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         self.current.lock().await.is_some()
     }

@@ -32,6 +32,7 @@ const TASKS_SCRIPT: &str = include_str!("../static/studio_tasks.js");
 const OVERVIEW_SCRIPT: &str = include_str!("../static/studio_overview.js");
 const CHAIN_SCRIPT: &str = include_str!("../static/studio_chain.js");
 const UI_SCRIPT: &str = include_str!("../static/studio_ui.js");
+const LIFECYCLE_SCRIPT: &str = include_str!("../static/studio_lifecycle.js");
 const TABS_SCRIPT: &str = include_str!("../static/studio_tabs.js");
 const TRACKS_SCRIPT: &str = include_str!("../static/studio_tracks.js");
 const STATS_SCRIPT: &str = include_str!("../static/studio_stats.js");
@@ -229,6 +230,14 @@ pub async fn chain_js() -> Response {
         CHAIN_SCRIPT,
     )
 }
+pub async fn lifecycle_js() -> Response {
+    studio_asset(
+        "application/javascript; charset=utf-8",
+        "studio_lifecycle.js",
+        LIFECYCLE_SCRIPT,
+    )
+}
+
 pub async fn ui_js() -> Response {
     studio_asset("text/javascript; charset=utf-8", "studio_ui.js", UI_SCRIPT)
 }

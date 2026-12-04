@@ -124,6 +124,14 @@ pub struct MontageManager {
 }
 
 impl MontageManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        if let Some(job) = self.current.lock().await.as_ref() {
+            if matches!(job.status.lock().await.state, "queued" | "running") {
+                let _ = job.cancel.send(true);
+            }
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         let current = self.current.lock().await;
         if let Some(job) = current.as_ref() {

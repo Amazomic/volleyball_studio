@@ -12,22 +12,33 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::PathBuf,
-    sync::{atomic::AtomicBool, Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 use volley_media::preparation::primary_preview::{scope_root, PrimaryPreviewPlan};
 
-static ENCODING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static ENCODING: OnceLock<Mutex<HashMap<PathBuf, Arc<AtomicBool>>>> = OnceLock::new();
 
-fn active_previews() -> &'static Mutex<HashSet<PathBuf>> {
-    ENCODING.get_or_init(|| Mutex::new(HashSet::new()))
+fn active_previews() -> &'static Mutex<HashMap<PathBuf, Arc<AtomicBool>>> {
+    ENCODING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub(crate) fn has_active() -> bool {
     active_previews()
         .lock()
         .map_or(true, |guard| !guard.is_empty())
+}
+
+pub(crate) fn cancel_for_shutdown() {
+    if let Ok(active) = active_previews().lock() {
+        for cancel in active.values() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 struct ActivePreview(PathBuf);
@@ -54,9 +65,11 @@ pub(crate) fn enqueue(
         eprintln!("Primary preview queue unavailable: lock poisoned");
         return;
     };
-    if !running.insert(key.clone()) {
+    if running.contains_key(&key) {
         return;
     }
+    let cancel = Arc::new(AtomicBool::new(false));
+    running.insert(key.clone(), cancel.clone());
     drop(running);
     tokio::task::spawn_blocking(move || {
         let _guard = ActivePreview(key);
@@ -76,10 +89,7 @@ pub(crate) fn enqueue(
                 return Err("Preview source differs from completed GPU analysis".into());
             }
             let plan = PrimaryPreviewPlan::new(&source, &state.data_root, &project, &video)?;
-            volley_media::preparation::primary_preview::encode_separately(
-                &plan,
-                &AtomicBool::new(false),
-            )
+            volley_media::preparation::primary_preview::encode_separately(&plan, &cancel)
         })();
         if let Err(error) = result {
             eprintln!("Independent primary preview unavailable: {error}");

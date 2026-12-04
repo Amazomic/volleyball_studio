@@ -77,6 +77,14 @@ pub struct FullInferenceManager {
     current: Mutex<Option<Active>>,
 }
 impl FullInferenceManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        if let Some(job) = self.current.lock().await.as_ref() {
+            if !terminal(&snapshot(&job.status).phase) {
+                job.cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         let current = self.current.lock().await;
         current

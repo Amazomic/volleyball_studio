@@ -254,6 +254,7 @@ pub(crate) fn exclusive_instance(repository: &Path) -> io::Result<InstanceGuard>
 #[derive(Default)]
 pub(crate) struct ShutdownGate {
     state: std::sync::Mutex<GateState>,
+    pub(crate) browser_sessions: crate::browser_lifecycle::BrowserSessions,
 }
 #[derive(Default)]
 struct GateState {
@@ -278,6 +279,15 @@ impl ShutdownGate {
         gate.inflight += 1;
         Some(RequestHold { gate: self.clone() })
     }
+    pub(crate) fn begin_browser_shutdown(&self) -> bool {
+        let mut gate = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.draining {
+            return false;
+        }
+        gate.draining = true;
+        true
+    }
+
     fn begin_shutdown(&self) -> bool {
         let mut gate = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if gate.draining || gate.inflight != 0 {
@@ -293,7 +303,7 @@ impl ShutdownGate {
             .draining = false;
     }
 
-    fn inflight(&self) -> usize {
+    pub(crate) fn inflight(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
