@@ -179,7 +179,7 @@ assert.equal((css.match(/@property --stage-progress/g)||[]).length,1);
 assert.match(css,/@property --stage-progress\{syntax:"<percentage>";inherits:true/);
 assert.match(css,/\.analysis-flow-node::before,\.analysis-flow-node::after\{[^}]*height:1\.5px/);
 assert.match(css,/\.analysis-flow-dialog-body\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
-assert.match(css,/\.analysis-flow-dialog-body>div:not\(\.analysis-profile-toggle\):not\(\.analysis-editor\)\{[^}]*grid-template-columns:minmax\(0,1fr\) minmax\(95px,138px\)/);
+assert.match(css,/\.analysis-flow-dialog-body>div:not\(\.analysis-profile-toggle\):not\(\.analysis-editor\):not\(\.analysis-profile-source\)\{[^}]*grid-template-columns:minmax\(0,1fr\) minmax\(95px,138px\)/);
 assert.match(css,/\.analysis-flow-dialog-panel\{[^}]*width:min\(1040px,100%\)/);
 assert.match(css,/\.analysis-flow-dialog-panel\.is-editor\{width:min\(1200px,100%\)/);
 assert.match(css,/\.analysis-flow-dialog-panel\.is-compact\{width:min\(780px,100%\)/);

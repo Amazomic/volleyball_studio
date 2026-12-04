@@ -2115,9 +2115,9 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-dialog-body{min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:auto;padding:14px 16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;align-items:start;gap:10px 22px}
 .analysis-flow-dialog-body>*{min-width:0}
 .analysis-flow-dialog-body .analysis-score-rules{grid-column:1/-1;margin:0;padding-left:22px;display:grid;gap:10px;font-size:13px;line-height:1.45}
-.analysis-flow-dialog-body>div:not(.analysis-profile-toggle):not(.analysis-editor){display:grid;grid-template-columns:minmax(0,1fr) minmax(95px,138px);align-items:center;gap:12px}
+.analysis-flow-dialog-body>div:not(.analysis-profile-toggle):not(.analysis-editor):not(.analysis-profile-source){display:grid;grid-template-columns:minmax(0,1fr) minmax(95px,138px);align-items:center;gap:12px}
 .analysis-flow-dialog-body .analysis-profile-fields{display:contents}
-.analysis-flow-dialog-body .analysis-profile-source{grid-column:1/-1}
+.analysis-flow-dialog-body>div.analysis-profile-source{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) min(280px,65%);align-items:center;gap:12px}
 .analysis-flow-dialog-body .analysis-editor{grid-column:1/-1}
 .analysis-flow-dialog-body .analysis-editor-grid{grid-template-columns:minmax(0,1.4fr) minmax(285px,1fr);gap:10px}
 .analysis-flow-dialog-body :is(input:not([type="checkbox"]):not([type="range"]),select){width:100%;min-width:0;height:36px;padding:6px 8px;background:#0e1a2b;color:#edf3ff;border:1px solid #3a506d;border-radius:7px}
