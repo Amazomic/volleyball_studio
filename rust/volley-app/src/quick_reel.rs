@@ -338,17 +338,34 @@ async fn desktop_paths(raw: &[String]) -> Result<Vec<String>, ApiError> {
     }
     Ok(paths)
 }
+fn desktop_picker_executable() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let executable = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is missing or invalid"))?
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    #[cfg(not(windows))]
+    let executable = PathBuf::from("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
+    if !executable.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Windows PowerShell executable is missing",
+        ));
+    }
+    Ok(executable)
+}
+
 pub async fn native_pick(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
     ensure_write(&state)?;
-    let executable = if cfg!(windows) {
-        "powershell.exe"
-    } else {
-        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-    };
+    let executable = desktop_picker_executable().map_err(|error| {
+        eprintln!("Windows file picker: {error}");
+        storage::bad_request("Системный проводник недоступен. Используйте перетаскивание файлов.")
+    })?;
     let mut program = tokio::process::Command::new(executable);
     let command = powershell_command(PICK_SCRIPT);
     program
@@ -1878,6 +1895,24 @@ mod tests {
         assert!(!is_id("../another-file"));
         assert!(!is_id("0123456789ABCDEF0123456789ABCDEF"));
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_picker_starts_without_powershell_on_path() {
+        let executable = desktop_picker_executable().unwrap();
+        assert!(executable.is_absolute());
+        let command = powershell_command("[Console]::Out.WriteLine('[]')");
+        let result = std::process::Command::new(executable)
+            .args(["-NoLogo", "-NoProfile", "-STA", "-EncodedCommand", &command])
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Vec<String>>(&result.stdout).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
     #[test]
     fn windows_picker_script_encoding_is_utf16le_base64() {
         assert_eq!(powershell_command("A"), "QQA=");

@@ -34,7 +34,7 @@ try{
   $env:VOLLEY_RUST_BIND="127.0.0.1:$port"
   $env:ORT_DYLIB_PATH=Join-Path $root 'runtime\ort\onnxruntime.dll'
   $env:VOLLEY_OPENVINO_C_LIB=Join-Path $root 'runtime\openvino\openvino_c.dll'
-  $env:PATH="$root;$root\runtime\ort;$root\runtime\cuda;$root\runtime\openvino;$root\runtime\ffmpeg;$env:SystemRoot\System32;$env:SystemRoot"
+  $env:PATH="$root;$root\runtime\ort;$root\runtime\cuda;$root\runtime\openvino;$root\runtime\ffmpeg;$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0;$env:SystemRoot"
   $env:CUDA_PATH=$null
   $env:CUDA_PATH_V13_4=$null
   $started=Start-Process $exe -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $DataRoot 'launcher.log') -RedirectStandardError (Join-Path $DataRoot 'launcher-error.log')
