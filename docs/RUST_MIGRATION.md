@@ -5690,3 +5690,7 @@ Base ddd97bbd29f47648784edc2969f49fd013f3fba3. Owner: rust/volley-app/static/stu
 ### 2026-12-04 - Production release tracking
 
 Base: d96cca0d5967912f86ca0b7677d294b9f42ab687. Owners: AGENTS.md, docs/AGENT_DELIVERY_POLICY.md, docs/RELEASE_POLICY.md, docs/releases/v1.01.md, docs/README.md. Require versioned release records, previous-published-version comparisons, net user-facing notes and platform-specific publication gates. Retrospective v1.01 baseline records known limits. Documentation links and git diff --check verified before commit; no application logic or release assets changed. Deployment verified separately. Historical cache ownership/inactivity not established; no foreign caches deleted.
+
+### 2026-12-05 — Preparation editor layout
+
+Base: 371937912db31187028c4b850637cca1cfa2c669. Owners: rust/volley-app/static/studio.html, studio.css. Remove the remaining static guidance, place compact time fields above video, preserve its aspect ratio within a wider dialog, place all court actions below timeline controls, retain dynamic status. Regression RED before fix; all 127 non-GPU Node gates PASS (126 initial, updated stage-width assertion rerun PASS; unchanged WASM artifact from base deployment). Full Rust gate not rerun: Rust sources unchanged since previously recorded full gate on d96cca0d. Edge headless returned no DOM measurements; visual/interactive browser and real media/GPU NOT TESTED. Historical cache ownership/inactivity not established; no foreign caches deleted. Deployment verified separately.
