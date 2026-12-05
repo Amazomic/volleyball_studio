@@ -558,7 +558,7 @@
       const progress=entry?.reid_progress;
       if(progress?.stage==="failed")return "Ошибка автопривязки";
       if(done||progress?.stage==="complete"){
-        const count=run?.automatic_identity?.automatic_count;
+        const count=run?.automatic_identity?.automatic_count??run?.automatic_identity_count;
         return Number.isSafeInteger(count)?count.toLocaleString("ru-RU")+" ID привязано":"Завершено";
       }
       if(!running)return "—";
@@ -592,7 +592,7 @@
       if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(total)||total<0)return "—";
       return count.toLocaleString("ru-RU")+"/"+total.toLocaleString("ru-RU")+" типов касаний определено";
     }
-    if(entry?.rallies_total&&run?.rally_stage_progress&&rallyBlockStages.includes(id)){
+    if(entry?.rallies_total&&rallyBlockStages.includes(id)){
       const fmt=value=>Number.isSafeInteger(value)?value.toLocaleString("ru-RU"):"—";
       const count=id==="pose"?fmt(entry.sampled_frames)+" кадров":fmt(entry.tracks)+" Track ID";
       return count+" · "+fmt(entry.rallies_completed)+"/"+fmt(entry.rallies_total)+" розыгр."+
@@ -601,7 +601,7 @@
     if(id==="pose"&&!entry&&!running&&done){
       const {processed,total}=run?.pose_frame_progress||{};
       if(Number.isSafeInteger(processed)&&processed>=0&&Number.isSafeInteger(total)&&total>0&&processed===total)
-        return processed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU")+" кадров · Из кэша";
+        return processed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU")+" кадров";
     }
     if(id==="pose"&&!entry&&(run?.gpu_jobs?.pose||run?.primary_tracking?.pose_ready||running)){
       const shared=run?.shared_pose;
@@ -615,13 +615,14 @@
       return "С RF-DETR";
     }
     let result="";
-    if(id==="ball_stabilizer"&&entry&&run?.ball_stabilizer){
-      const stats=run.ball_stabilizer;
+    if(id==="ball_stabilizer"&&(entry||done)&&(run?.ball_stabilizer||run?.gpu_rally_mask?.ball_stabilizer||run?.gpu_ball_stabilizer)){
+      const stats=run.ball_stabilizer||run.gpu_rally_mask?.ball_stabilizer||run.gpu_ball_stabilizer;
+      if(!Number.isSafeInteger(stats.rejected_frames)||!Number.isSafeInteger(stats.interpolated_frames))return "—";
       result="−"+stats.rejected_frames+" / +"+stats.interpolated_frames+" точек";
       const continuity=stats.continuity??run?.gpu_rally_mask?.ball_stabilizer?.continuity;
       const gaps=continuity?.internal_gap_count;
       if(Number.isSafeInteger(gaps)&&gaps>=0)result+=" · разрывов: "+gaps;
-    }else if(id==="rallies"&&entry&&Number.isSafeInteger(run?.gpu_rally_count??run?.gpu_rally_mask?.merged?.length)){
+    }else if(id==="rallies"&&(entry||done)&&Number.isSafeInteger(run?.gpu_rally_count??run?.gpu_rally_mask?.merged?.length)){
       const count=run.gpu_rally_count??run.gpu_rally_mask.merged.length;
       const noun=count%10===1&&count%100!==11?"розыгрыш":
         count%10>=2&&count%10<=4&&(count%100<12||count%100>14)?"розыгрыша":"розыгрышей";
@@ -1013,7 +1014,8 @@
       device.dataset.device=graphDevices[id];
       const indicator=make("span","analysis-flow-node-status");
       indicator.setAttribute("aria-hidden","true");
-      node.append(device,headingRow,indicator);
+      const cacheLabel=make("span","analysis-flow-node-cache","cache");
+      node.append(device,cacheLabel,headingRow,indicator);
       node.dataset.status="idle";
       node.title=graphHoverDescriptions[id]||graphLabel(id,run);
       node.addEventListener("click",()=>openGraphSettings(id));
@@ -1088,7 +1090,7 @@
     const complete=run?.status==="complete";
     const savedGpu={
       ball:run?.gpu_jobs?.ball,rallies:run?.gpu_rally_mask||Number.isSafeInteger(run?.gpu_rally_count),players:run?.gpu_jobs?.players,
-      ball_stabilizer:run?.gpu_rally_mask?.ball_stabilizer,
+      ball_stabilizer:run?.gpu_rally_mask?.ball_stabilizer||run?.gpu_ball_stabilizer,
       boxes:run?.primary_tracking?.replay_id||run?.cpu_runs?.tracking,
       touch_detector:run?.primary_tracking?.pose_sampling?.version,
       pose:run?.gpu_jobs?.pose||(run?.primary_tracking?.pose_ready?run.primary_tracking.replay_id:Number(run?.player_tracking_stats?.refined_poses)>0?run?.cpu_runs?.tracking:null)
@@ -1114,7 +1116,11 @@
         (id==="boxes"&&!!run?.primary_tracking?.replay_id&&!cached)||
         (id==="pose"&&hasPose)||
         (id==="touch_detector"&&!!savedGpu.touch_detector&&!cached));
-      const reused=!running&&!entry&&((cached&&!!savedGpu[id])||(run?.result_reused===true&&!!savedCpu[id]));
+      const cacheEntry=id==="pose"&&!hasPose?null:run?.cached_stage_results?.[id];
+      const poseProgress=run?.pose_frame_progress;
+      const reused=!running&&!entry&&(!!cacheEntry||(cached&&!!savedGpu[id])||(run?.result_reused===true&&!!savedCpu[id])||
+        (id==="pose"&&hasPose&&Number.isSafeInteger(poseProgress?.total)&&poseProgress.total>0&&poseProgress.processed===poseProgress.total));
+      const resultEntry=entry||(reused?cacheEntry:null);
       node.classList.toggle("is-active",!!running);
       node.classList.toggle("is-complete",done);
       node.classList.toggle("is-reused",reused);
@@ -1139,9 +1145,8 @@
           inputFrames?stageResultText(id,{...(focused?entry:null),...inputFrames},run,Date.now(),false,true):
           running&&!focused&&!parallelReid?
           window.VolleyballUi.translate("Выполняется")+(otherVideos.length?" · "+otherVideos.join(", "):""):
-          reused&&id!=="pose"?window.VolleyballUi.translate("Из кэша"):
           node.classList.contains("is-skipped")?window.VolleyballUi.translate("Пропущено"):
-          stageResultText(id,entry,run,Date.now(),done||reused,running);
+          stageResultText(id,resultEntry,run,Date.now(),done||reused,running);
         stats.textContent=id!=="touch_detector"&&id!=="touches"&&id!=="rally_score"&&running&&pct!==null?Math.round(pct)+"% · "+statusText:statusText;
         const sharedPose=id==="pose"&&!entry&&
           (run?.shared_pose?.source_stage_id==="players"||
@@ -1150,7 +1155,7 @@
           sharedPose?"RTMPose и RF-DETR использовали общий GPU-проход. "+stats.textContent:stats.textContent;
       }
       if(id==="boxes"||id==="tracking"){
-        const metrics=(done||reused)&&!(id==="boxes"&&entry?.rallies_total)?playerTrackingSummary(run,id):null;
+        const metrics=(done||reused)&&!(id==="boxes"&&resultEntry?.rallies_total)?playerTrackingSummary(run,id):null;
         const detail=node.parentElement.querySelector(".analysis-flow-node-stage-metrics");
         if(detail){
           detail.textContent=metrics?.text||"";
@@ -1161,6 +1166,7 @@
       if(node.title!==(graphHoverDescriptions[id]||label))node.title=graphHoverDescriptions[id]||label;
       const statusLabel={complete:"Завершено",failed:"Ошибка",running:"Выполняется",idle:"Не выполнялось"};
       node.setAttribute?.("aria-label",label+" · "+graphDevices[id]+" · "+statusLabel[node.dataset.status]+
+        (reused&&node.dataset.status==="complete"?" · cache":"")+
         (otherVideos.length?" · "+otherVideos.join(", "):""));
     }
     paintGraphEdges(target,run,active,ballInput);

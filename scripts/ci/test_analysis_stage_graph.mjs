@@ -74,7 +74,7 @@ assert.equal(format("touches",{frames_processed:1186,frames_total:1186},{touch_d
 assert.equal(format("touches",null,{touch_detector_count:12,touch_attribution_count:8,project_queue:{touch_detector_count:29,touch_attribution_count:20}},0,true,false),"20/29 типов касаний определено");
 assert.equal(format("pose",{started_ms:1000,frames_processed:30,frames_total:120},run,3000,false,true),"30 / 120 кадров");
 assert.equal(format("pose",{duration_ms:4000,finished_ms:5000,frames_processed:120,frames_total:120},run,5000,true,false),"120 / 120 кадров");
-assert.equal(format("pose",null,{primary_tracking:{pose_ready:true},pose_frame_progress:{processed:120,total:120}},0,true,false),"120 / 120 кадров · Из кэша");
+assert.equal(format("pose",null,{primary_tracking:{pose_ready:true},pose_frame_progress:{processed:120,total:120}},0,true,false),"120 / 120 кадров");
 const sharedPose={gpu_jobs:{pose:"pose-run"},stages:[{id:"players",duration_ms:36000}],
   shared_pose:{source_stage_id:"players",sampled_frames:175,player_poses:612,duration_ms:36000}};
 const scopedPose={gpu_jobs:{pose:"pose-run"},stages:[{id:"players",duration_ms:36000}],
@@ -349,7 +349,9 @@ const card=id=>({
     contains(name){return Boolean(this[name]);}
   },
   style:{setProperty(){}},
+  nextElementSibling:{classList:{contains:name=>name==="analysis-flow-node-stats"},textContent:""},
   removeAttribute(){},
+  setAttribute(name,value){this[name]=value;},
   querySelector(){return {classList:{toggle(){}}};}
 });
 const inputNode=withClass("video",["is-complete"]);
@@ -408,6 +410,29 @@ vm.runInContext('updatePipelineGraph(graph,{status:"failed",stage_id:"ball",stag
 assert.equal(ballCard.dataset.status,"failed");
 assert.equal(poseCard.dataset.status,"idle");
 const render=run=>{stageContext.testRun=run;vm.runInContext("updatePipelineGraph(graph,testRun)",stageContext);};
+const cachedRun={status:"complete",gpu_reused:true,result_reused:true,gpu_jobs:{ball:"ball-run",pose:"pose-run"},
+  cached_stage_results:{ball:{frames_processed:120,frames_total:120},pose:{frames_processed:75,frames_total:75}},
+  cpu_runs:{touches:"touch-run"},touch_detector_count:29,touch_attribution_count:20};
+render(cachedRun);
+assert.equal(ballCard.classList["is-reused"],true);
+assert.equal(ballCard.nextElementSibling.textContent,"120 / 120 кадров");
+assert.match(ballCard["aria-label"],/ · cache$/);
+assert.equal(poseCard.nextElementSibling.textContent,"75 / 75 кадров");
+assert.equal(touchCard.nextElementSibling.textContent,"20/29 типов касаний определено");
+render({status:"running",gpu_reused:true,cached_stage_results:{pose:{frames_processed:20,frames_total:100}}});
+assert.equal(poseCard.classList["is-reused"],false,"An incomplete pose pass is not cached evidence");
+render({...cachedRun,result_reused:false,status:"running",stage_id:"touches",stages:[{id:"touches",started_ms:2000}]});
+assert.equal(ballCard.classList["is-reused"],true);
+assert.equal(touchCard.classList["is-reused"],false);
+render({status:"complete",stages:[{id:"ball",finished_ms:2000,frames_processed:100,frames_total:100}]});
+assert.equal(ballCard.classList["is-reused"],false);
+assert.equal(ballCard.nextElementSibling.textContent,"100 / 100 кадров");
+assert.doesNotMatch(ballCard["aria-label"],/cache/);
+assert.match(css,/\.analysis-flow-node-cache\{[^}]*top:5px;right:6px/);
+assert.match(css,/\.analysis-flow-node\.is-reused\[data-status="complete"\] \.analysis-flow-node-cache\{display:block\}/);
+assert.equal(format("rallies",null,{gpu_rally_count:2},0,true,false),"2 розыгрыша");
+assert.equal(format("ball_stabilizer",null,{gpu_ball_stabilizer:{rejected_frames:4,interpolated_frames:6}},0,true,false),"−4 / +6 точек");
+assert.equal(format("identity",null,{automatic_identity_count:8},0,true,false),"8 ID привязано");
 render({status:"running",stage_id:"boxes",stage:"CPU · Связывание рамок игроков",
   stages:[{id:"ball",finished_ms:1000},{id:"boxes",started_ms:2000}],
   project_queue:{active:true,videos:[{id:"next",status:"running",stage_id:"ball",video:"next.mp4"}]}});

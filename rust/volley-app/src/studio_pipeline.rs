@@ -409,6 +409,9 @@ fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         "rally_score_count":status["rally_score_count"],
         "shared_pose":status["shared_pose"],
         "pose_frame_progress":status["pose_frame_progress"],
+        "cached_stage_results":status["cached_stage_results"],
+        "automatic_identity_count":status["automatic_identity"]["automatic_count"],
+        "gpu_ball_stabilizer":status["gpu_rally_mask"]["ball_stabilizer"],
         "rally_stage_progress":status["rally_stage_progress"],
         "player_tracking_stats":status["player_tracking_stats"],
         "ball_stabilizer":status["ball_stabilizer"],
@@ -1041,6 +1044,71 @@ fn copy_rally_touch_count(status: &mut Value, source: &Value) {
     status["touch_detector_count_basis"] = source["touch_detector_count_basis"].clone();
 }
 
+fn cached_stage_results(source: &Value, full: bool) -> Value {
+    let mut results = json!({});
+    let allowed = |id: &str| {
+        matches!(
+            id,
+            "ball"
+                | "ball_stabilizer"
+                | "rallies"
+                | "touch_detector"
+                | "players"
+                | "boxes"
+                | "pose"
+        ) || (full
+            && matches!(
+                id,
+                "tracking" | "touches" | "rally_score" | "publish" | "identity"
+            ))
+    };
+    if let Some(inherited) = source["cached_stage_results"].as_object() {
+        for (id, entry) in inherited {
+            if allowed(id) {
+                results[id.as_str()] = entry.clone();
+            }
+        }
+    }
+    if let Some(stages) = source["stages"].as_array() {
+        for entry in stages {
+            if let Some(id) = entry["id"].as_str().filter(|id| allowed(id)) {
+                if entry["finished_ms"].is_u64() {
+                    results[id] = entry.clone();
+                }
+            }
+        }
+    }
+    for id in ["boxes", "pose"] {
+        let block = &source["rally_stage_progress"][id];
+        if block["state"] == "complete" {
+            results[id] = block.clone();
+        }
+    }
+    results
+}
+
+#[test]
+fn cache_stage_results_preserve_metrics_without_cpu_results_for_gpu_reuse() {
+    let source = json!({
+        "stages":[
+            {"id":"ball","finished_ms":100,"frames_processed":120,"frames_total":120},
+            {"id":"players","finished_ms":200,"frames_processed":50,"frames_total":50},
+            {"id":"tracking","finished_ms":300,"frames_processed":80,"frames_total":80},
+            {"id":"identity","started_ms":400}
+        ],
+        "rally_stage_progress":{"pose":{"state":"complete","sampled_frames":20,"rallies_total":3,"rallies_completed":3}},
+        "cached_stage_results":{"rallies":{"finished_ms":50}}
+    });
+    let gpu = cached_stage_results(&source, false);
+    assert_eq!(gpu["ball"]["frames_processed"], 120);
+    assert_eq!(gpu["pose"]["sampled_frames"], 20);
+    assert_eq!(gpu["rallies"]["finished_ms"], 50);
+    assert!(gpu["tracking"].is_null());
+    let full = cached_stage_results(&source, true);
+    assert_eq!(full["tracking"]["frames_total"], 80);
+    assert!(full["identity"].is_null());
+}
+
 fn read(path: &Path) -> Result<Value, ApiError> {
     let meta =
         fs::symlink_metadata(path).map_err(|_| storage::not_found("Статус анализа не найден"))?;
@@ -1050,6 +1118,44 @@ fn read(path: &Path) -> Result<Value, ApiError> {
     let mut status =
         storage::read_json(path)?.ok_or_else(|| storage::not_found("Пустой статус анализа"))?;
     normalize_rally_touch_count(&mut status);
+    if status["gpu_reused"] == true && status["cached_stage_results"].is_null() {
+        let mut results = json!({});
+        let mut previous = status["reused_from_id"].clone();
+        let Some(root) = path.parent().and_then(Path::parent) else {
+            return Ok(status);
+        };
+        for _ in 0..32 {
+            let Some(id) = previous.as_str() else { break };
+            let Ok(file) = status_path(root, id) else {
+                break;
+            };
+            if !fs::symlink_metadata(&file)
+                .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+            {
+                break;
+            }
+            let Ok(Some(source)): Result<Option<Value>, _> = storage::read_json(&file) else {
+                break;
+            };
+            if source["id"] != id
+                || source["project_id"] != status["project_id"]
+                || source["analysis_id"] != status["analysis_id"]
+                || source["source_identity"] != status["source_identity"]
+            {
+                break;
+            }
+            let full = status["result_reused"] == true && source["cpu_runs"] == status["cpu_runs"];
+            if let Some(entries) = cached_stage_results(&source, full).as_object() {
+                for (id, entry) in entries {
+                    if results[id.as_str()].is_null() {
+                        results[id.as_str()] = entry.clone();
+                    }
+                }
+            }
+            previous = source["reused_from_id"].clone();
+        }
+        status["cached_stage_results"] = results;
+    }
     Ok(status)
 }
 fn status_path(root: &Path, id: &str) -> Result<PathBuf, ApiError> {
@@ -2584,6 +2690,7 @@ async fn pipeline(
         status["profile"]["gpu"] = json!(gpu);
         status["gpu_model_stack"] = source["gpu_model_stack"].clone();
         status["gpu_reused"] = json!(true);
+        status["cached_stage_results"] = cached_stage_results(&source, false);
         status["reused_from_id"] = source["id"].clone();
         save(path, status)?;
         log_event(
@@ -2635,6 +2742,7 @@ async fn pipeline(
         status["rallies_published"] = existing["rallies_published"].clone();
         status["gpu_reused"] = json!(true);
         status["result_reused"] = json!(true);
+        status["cached_stage_results"] = cached_stage_results(&existing, true);
         status["reused_from_id"] = existing["id"].clone();
         status["ball_stabilizer"] = existing["ball_stabilizer"].clone();
         status["ground_detector"] = existing["ground_detector"].clone();
@@ -2670,6 +2778,7 @@ async fn pipeline(
             status["analysis_frames_processed"] = json!(pipeline_frames_processed(&existing));
             status["gpu_rally_mask_sha256"] = existing["gpu_rally_mask_sha256"].clone();
             status["gpu_reused"] = json!(true);
+            status["cached_stage_results"] = cached_stage_results(&existing, false);
             status["reused_from_id"] = existing["id"].clone();
             log_event(
                 path,
