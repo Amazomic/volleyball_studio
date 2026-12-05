@@ -121,7 +121,7 @@ assert.ok(image.src.includes("time=0.000"));
 assert.equal(element("studio-analysis-toggle-play").disabled,false);
 assert.equal(element("studio-analysis-toggle-play").hidden,false,"Frame fallback has no native play control");
 assert.equal(element("studio-analysis-seek").max,"6679769");
-assert.equal(element("studio-analysis-trim-end").value,"6679.77");
+assert.match(element("studio-analysis-range-label").textContent,/1:51:19\.77$/);
 assert.equal(element("analysis-media-fixture").style["--frame-ratio"],"0.5625");
 
 await image.fire("load");
@@ -148,7 +148,7 @@ await canvas.fire("pointerup",{pointerId:1});
 element("studio-analysis-seek").value="31700";
 await element("studio-analysis-seek").fire("input");
 await element("studio-analysis-set-start").fire("click");
-assert.equal(element("studio-analysis-trim-start").value,"31.70");
+assert.match(element("studio-analysis-range-label").textContent,/00:31\.70/);
 await new Promise(resolve=>setTimeout(resolve,160));
 assert.match(image.src,/time=31.700/);
 assert.match(element("studio-analysis-edit-status").textContent,/несохранённые изменения|кадр/);

@@ -17,7 +17,7 @@ assert.match(css,/analysis-flow-node\{.*padding:19px 12px 19px/);
 
 // All parameter names have visible hover/focus explanations and a11y descriptions.
 const labels=[...view.matchAll(/<label\b([^>]*data-analysis-hint="([^"]+)"[^>]*)>([\s\S]*?)<\/label>/g)];
-assert.equal(labels.length,49,"Tooltip inventory changed: audit new setting labels");
+assert.equal(labels.length,47,"Tooltip inventory changed: audit new setting labels");
 const ids=new Set();
 for(const [,attrs,hint,body] of labels){
   assert.ok(hint.length>=50,"Explanations must state the effect, not only repeat the title");
@@ -83,8 +83,5 @@ for(const c of controls){
   state.set(c.id,c.baseline);
 }
 assert.equal(snapshot(),original,"Settings fixture must restore exactly");
-for(const id of ["studio-analysis-trim-start","studio-analysis-trim-end"]){
-  assert.ok(ids.has(id),"Editor trim labels need accurately scoped tooltips");
-}
 console.log("Analysis settings tooltips: "+labels.length+" labels, "+controls.length+
   " profile controls correctly map to native request, obsolete switch absent: OK");
