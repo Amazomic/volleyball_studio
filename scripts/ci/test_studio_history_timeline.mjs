@@ -109,18 +109,23 @@ assert.equal(graphSource,null);
 assert.equal(ui.historyList.children.length,0);
 const projectReadyStart=source.indexOf('  window.addEventListener("volley:project-ready",()=>{');
 const projectReadyEnd=source.indexOf("  for(const nav",projectReadyStart);
-let projectReady,resolveHistory;
+let projectReady,resolveHistory,notice="old project",noticeError=true;
 const loadHistory=runInNewContext(source.slice(to,source.indexOf("  ui.historyRefresh.addEventListener",to))+
   source.slice(projectReadyStart,projectReadyEnd)+"\nloadHistory",{
     state,ui,projectId:()=>project,renderHistory,liveHistory:()=>null,resetLog:()=>{},
+    saveMessage:(message,error=false)=>{notice=message;noticeError=error;},
     get:()=>new Promise(resolve=>{resolveHistory=resolve;}),
     window:{addEventListener:(event,callback)=>{projectReady=callback;}}
   });
 project=current.project_id;
 const pending=loadHistory();
 project="ddddeeeeffff";
+ui.progress.value=100;
 projectReady();
 assert.equal(graphSource,null);
+assert.equal(ui.progress.value,0);
+assert.notEqual(notice,"old project");
+assert.equal(noticeError,false);
 project=current.project_id;
 projectReady();
 resolveHistory({schema:"volley-studio-pipeline-history/1",project_id:project,

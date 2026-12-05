@@ -1521,10 +1521,12 @@
   const displayPipeline=(status,notifyCompletion=false)=>{
     if(!status||status.schema!=="volley-studio-pipeline/1")return;
     const percent=Number(status.progress_percent);
-    ui.progress.value=Number.isFinite(percent)?Math.max(0,Math.min(percent,100)):0;
+    const selectedProject=status.project_id===projectId();
+    if(selectedProject)
+      ui.progress.value=Number.isFinite(percent)?Math.max(0,Math.min(percent,100)):0;
     const active=status.project_queue?.active===true||["queued","running","cancelling"].includes(status.status);
     if(status.status==="cancelling")state.stopRequested=true;
-    state.lastPipelineStatusAt=Date.now();
+    if(selectedProject)state.lastPipelineStatusAt=Date.now();
     const stage=concurrentStageLabel(status)||String(status.stage||"Обработка");
     const project=String(status.project_id||"");
     const mode=["full","gpu","post"].includes(status.mode)?status.mode:"full";
@@ -1534,14 +1536,14 @@
       window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:status}));
       window.VolleyballTasks?.set("analysis",{label:status.project_queue?"Анализ проекта":runLabel,
         projectId:project,stage,progress:status.project_queue?.progress_percent??percent});
-      saveMessage(status.status==="cancelling"?
+      if(selectedProject)saveMessage(status.status==="cancelling"?
         "Отмена запрошена · ожидаем остановки текущего GPU/CPU-вызова":
         stage+" · "+(Number.isFinite(percent)?percent.toFixed(1)+"%":"—"));
     }else{
-      window.VolleyballTasks?.clear("analysis");
+      if(status.status!=="idle")window.VolleyballTasks?.clear("analysis");
       const identityFailed=status.completion_quality==="identity_failed";
       const identityReview=status.completion_quality==="identity_review_required";
-      saveMessage(status.status==="complete"?
+      if(selectedProject)saveMessage(status.status==="complete"?
         (identityFailed?
           "Анализ сохранён, но автопривязка игроков не выполнена: "+
             String(status.automatic_identity_error||"не удалось вычислить совпадения")+
@@ -1577,7 +1579,7 @@
       stopPipelinePolling();
       state.pipelineId="";state.pipelineProject="";state.pipelineQueue="";state.stopRequested=false;
       loadHistory();
-      if(status.status==="failed"||status.status==="interrupted")
+      if(selectedProject&&(status.status==="failed"||status.status==="interrupted"))
         announce(runLabel+": "+String(status.error||stage),true);
     }
     updateProfile();
@@ -1600,7 +1602,7 @@
         displayPipeline(status,true);
       }
     }catch(e){
-      if(state.pipelineId===id&&++state.pollErrors===3){
+      if(state.pipelineId===id&&++state.pollErrors===3&&project===projectId()){
         saveMessage("Связь с анализом временно потеряна, повторяем подключение: "+String(e.message||e),true);
       }
     }finally{state.polling=false;}
@@ -1610,7 +1612,7 @@
     if(!project||state.pipelineId)return;
     const epoch=state.analysisGeneration;
     const status=await get("/api/studio/pipeline/status",{project_id:project});
-    if(project!==projectId()||epoch!==state.analysisGeneration)return;
+    if(project!==projectId()||epoch!==state.analysisGeneration||status.project_id!==project)return;
     if(status.project_queue?.active||["queued","running","cancelling"].includes(status.status)){
       recordHistoryRun(project,status.id);
       state.pipelineId=status.id;
@@ -1622,7 +1624,7 @@
       stopPipelinePolling();
       await pollPipeline();
       if(state.pipelineId)state.pipelineTimer=setInterval(pollPipeline,1800);
-    }else if(status.status!=="idle"){
+    }else{
       // Restoring an old completed job must not invalidate GPU/CPU snapshots.
       if(status.status==="complete")state.completedId=status.id;
       displayPipeline(status);
@@ -2014,6 +2016,9 @@
       state.historyRows=[];
       state.historyOffset=0;
       ui.historyMore.classList.add("hidden");
+      ui.progress.value=0;
+      saveMessage("Готово к новому запуску.");
+      state.lastPipelineStatusAt=null;
     }
     if(state.latestPipeline?.project_id!==project)state.latestPipeline=null;
     renderHistory();

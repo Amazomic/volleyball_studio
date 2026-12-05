@@ -42,7 +42,7 @@ context.switchTab("players");
 assert.equal(videoLoads,1,"Changing project must reload analysis data");
 assert.equal(playerLoads,1,"Invalidating players cache must reload library");
 
-let completionEvents=0;
+let completionEvents=0, notice="", noticeError=false;
 const pipelineState={completedId:"",pipelineId:"",pipelineProject:""};
 const pipelineContext={
   state:pipelineState,
@@ -51,7 +51,7 @@ const pipelineContext={
   window:{VolleyballTasks:{clear(){},set(){}},
     dispatchEvent:()=>completionEvents++},
   CustomEvent:class{constructor(name,config){this.type=name;this.detail=config.detail;}},
-  saveMessage(){},stopPipelinePolling(){},announce(){},updateLiveHistory(){},
+  saveMessage(message,error=false){notice=message;noticeError=error;},stopPipelinePolling(){},announce(){},updateLiveHistory(){},
   updateProfile(){},loadLog:()=>Promise.resolve(),failure:err=>{throw err;}
 };
 runInNewContext(section(tabs,"  const concurrentStageLabel=status=>{","  const historyTimeLine=row=>")+section(tabs,"  const displayPipeline=(status,notifyCompletion=false)=>{",
@@ -65,6 +65,16 @@ pipelineContext.displayPipeline(status,true);
 assert.equal(completionEvents,1,"A newly completed pipeline must refresh snapshots");
 pipelineContext.displayPipeline(status,true);
 assert.equal(completionEvents,1,"Completion must be processed only once");
+
+pipelineContext.displayPipeline({...status,completion_quality:"identity_review_required"});
+assert.match(notice,/Track ID/);
+assert.equal(noticeError,true);
+pipelineContext.displayPipeline({...status,project_id:"deleted-project",status:"complete",progress_percent:99});
+assert.match(notice,/Track ID/,"A foreign completion must not overwrite the selected project's notice");
+assert.equal(pipelineContext.ui.progress.value,100);
+pipelineContext.displayPipeline({schema:status.schema,project_id:status.project_id,status:"idle"});
+assert.equal(noticeError,false);
+assert.equal(pipelineContext.ui.progress.value,0);
 
 assert.ok(/if\(previewCache\.peek\(path\)===null(?:\s*&&[^)]*)?\)/.test(preview),
   "Previously cached rally preview must not display an intermediate loading state");
