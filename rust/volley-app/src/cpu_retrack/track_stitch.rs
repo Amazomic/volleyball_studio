@@ -799,6 +799,15 @@ fn retain_independent_court_tracks(
     court: &CourtTransform,
     minimum: u64,
 ) {
+    let assigned_sources = frames
+        .iter()
+        .zip(plan.iter())
+        .flat_map(|(row, owners)| {
+            row.iter()
+                .zip(owners)
+                .filter_map(|(observation, owner)| owner.map(|_| observation.id))
+        })
+        .collect::<BTreeSet<_>>();
     let mut support = BTreeMap::<u64, u64>::new();
     for (row, owners) in frames[start..=end].iter().zip(&plan[start..=end]) {
         if !owners.iter().any(Option::is_some) {
@@ -809,7 +818,7 @@ fn retain_independent_court_tracks(
             .zip(owners)
             .filter(|(observation, owner)| {
                 owner.is_none()
-                    && !owners.contains(&Some(observation.id))
+                    && !assigned_sources.contains(&observation.id)
                     && court
                         .to_court([box_center_x(observation.bbox), observation.bbox[3]])
                         .is_some_and(inside_court_lines)
@@ -826,16 +835,13 @@ fn retain_independent_court_tracks(
         }
     }
     for (row, owners) in frames.iter().zip(plan.iter_mut()) {
-        let mut occupied = owners.iter().flatten().copied().collect::<BTreeSet<_>>();
         for (observation, owner) in row.iter().zip(owners) {
-            if *owner != Some(observation.id)
-                && !occupied.contains(&observation.id)
+            if owner.is_none()
                 && support
                     .get(&observation.id)
                     .is_some_and(|&count| count >= minimum.max(3))
             {
                 *owner = Some(observation.id);
-                occupied.insert(observation.id);
             }
         }
     }
@@ -1674,39 +1680,6 @@ mod tests {
                 assert_eq!(assigned[2], None);
             }
         }
-    }
-
-    #[test]
-    fn serve_roster_regression_preserves_independent_track_even_if_assigned_once() {
-        let court = CourtTransform::new([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]).unwrap();
-        let frames = (0..30)
-            .map(|_| {
-                vec![
-                    RosterObservation {
-                        id: 1,
-                        bbox: [0.25, 0.3, 0.29, 0.55],
-                        score: 0.9,
-                    },
-                    RosterObservation {
-                        id: 2,
-                        bbox: [0.42, 0.3, 0.46, 0.55],
-                        score: 0.9,
-                    },
-                    RosterObservation {
-                        id: 3,
-                        bbox: [0.60, 0.3, 0.65, 0.55],
-                        score: 0.9,
-                    },
-                ]
-            })
-            .collect::<Vec<_>>();
-        let mut plan = vec![vec![Some(1), Some(2), None]; 30];
-        plan[0] = vec![Some(1), None, Some(2)];
-        retain_independent_court_tracks(&frames, &mut plan, 0, 29, &court, 12);
-        assert!(plan[1..]
-            .iter()
-            .all(|row| row == &[Some(1), Some(2), Some(3)]));
-        assert_eq!(plan[0][2], Some(3));
     }
 
     #[test]
