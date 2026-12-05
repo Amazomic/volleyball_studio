@@ -59,7 +59,7 @@ fn intersections(a: Line, b: Line, width: f64, height: f64) -> Option<[f64; 2]> 
     let rb = b.rho as f64 * 2.0;
     let x = (ra * sb - rb * sa) / det / width;
     let y = (rb * ca - ra * cb) / det / height;
-    (x.is_finite() && y.is_finite() && (-0.45..=1.45).contains(&x) && (-0.45..=1.45).contains(&y))
+    (x.is_finite() && y.is_finite() && (-0.5..=1.5).contains(&x) && (-0.5..=1.5).contains(&y))
         .then_some([x, y])
 }
 
@@ -214,11 +214,348 @@ fn infer_partial_court(
     best
 }
 
+fn hough_candidates(
+    pixels: &[(f64, f64)],
+    width: usize,
+    height: usize,
+    min_votes: u32,
+    max_lines: usize,
+    rho_window: i32,
+) -> Vec<Line> {
+    let bins = (width as f64).hypot(height as f64).ceil() as usize + 3;
+    let stride = bins * 2 + 1;
+    let mut votes = vec![0_u32; ANGLES * stride];
+    let trig: Vec<_> = (0..ANGLES)
+        .map(|a| (a as f64).to_radians().sin_cos())
+        .collect();
+    for &(x, y) in pixels {
+        for (angle, &(s, c)) in trig.iter().enumerate() {
+            let r = ((x * c + y * s) * 0.5).round() as isize + bins as isize;
+            if (0..stride as isize).contains(&r) {
+                votes[angle * stride + r as usize] += 1;
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for _ in 0..max_lines {
+        let Some((idx, &count)) = votes.iter().enumerate().max_by_key(|(_, v)| *v) else {
+            break;
+        };
+        if count < min_votes {
+            break;
+        }
+        let theta = idx / stride;
+        let rho = (idx % stride) as i32 - bins as i32;
+        lines.push(Line {
+            theta,
+            rho,
+            votes: count,
+        });
+        for da in -4..=4 {
+            let raw = theta as i32 + da;
+            let a = raw.rem_euclid(180) as usize;
+            let center = if !(0..180).contains(&raw) { -rho } else { rho };
+            for dr in -rho_window..=rho_window {
+                let r = center + dr + bins as i32;
+                if (0..stride as i32).contains(&r) {
+                    votes[a * stride + r as usize] = 0;
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn tape_pixels(rgb: &[u8], width: usize, height: usize, family: usize) -> Vec<(f64, f64)> {
+    let chroma = |i: usize| {
+        let [r, g, b] = [rgb[i] as i32, rgb[i + 1] as i32, rgb[i + 2] as i32];
+        match family {
+            0 => b - r,
+            1 => g - r.max(b),
+            2 => r - g.max(b),
+            _ => r.min(g) - b,
+        }
+    };
+    let mut pixels = Vec::new();
+    for y in (2..height - 2).step_by(2) {
+        for x in (2..width - 2).step_by(2) {
+            let i = (y * width + x) * 3;
+            let value = chroma(i);
+            if value < if family >= 2 { 35 } else { 12 } {
+                continue;
+            }
+            if family == 0 && rgb[i + 2].saturating_add(12) < rgb[i + 1] {
+                continue;
+            }
+            let d = 8.min(x).min(y).min(width - 1 - x).min(height - 1 - y);
+            let neighbor = [i - d * 3, i + d * 3, i - d * width * 3, i + d * width * 3]
+                .iter()
+                .map(|&j| chroma(j))
+                .min()
+                .unwrap_or(value);
+            if value >= neighbor + 9 {
+                pixels.push((x as f64, y as f64));
+            }
+        }
+    }
+    pixels
+}
+
+fn at_x(line: Line, x: f64, width: f64, height: f64) -> Option<f64> {
+    let (s, c) = (line.theta as f64).to_radians().sin_cos();
+    (s.abs() > 0.2).then(|| (line.rho as f64 * 2.0 - x * width * c) / (s * height))
+}
+
+fn at_y(line: Line, y: f64, width: f64, height: f64) -> Option<f64> {
+    let (s, c) = (line.theta as f64).to_radians().sin_cos();
+    (c.abs() > 0.2).then(|| (line.rho as f64 * 2.0 - y * height * s) / (c * width))
+}
+
+fn observed_net(
+    lines: &[Line],
+    pixels: &[(f64, f64)],
+    court: [[f64; 2]; 4],
+    w: f64,
+    h: f64,
+) -> Option<[[f64; 2]; 2]> {
+    let [left, right] = CourtTransform::new(court).ok()?.zones()?.ground_divider;
+    let mid_y = (left[1] + right[1]) * 0.5;
+    let ground_width = (right[0] - left[0]).abs();
+    let slope = (right[1] - left[1]) * h / ((right[0] - left[0]) * w);
+    if !slope.is_finite() {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for &line in lines {
+        let Some((lo, hi, count)) = line_support(line, pixels) else {
+            continue;
+        };
+        let x0 = lo[0] / w;
+        let x1 = hi[0] / w;
+        let Some(y0) = at_x(line, x0, w, h) else {
+            continue;
+        };
+        let Some(y1) = at_x(line, x1, w, h) else {
+            continue;
+        };
+        let center = (y0 + y1) * 0.5;
+        let line_slope = (y1 - y0) * h / ((x1 - x0) * w);
+        if x1 - x0 < ground_width * 0.68
+            || x1 - x0 < 0.2
+            || center > mid_y + 0.035
+            || center < mid_y - 0.30
+            || (line_slope - slope).abs() > 0.32
+            || x0 > left[0].min(right[0]) + 0.13
+            || x1 < left[0].max(right[0]) - 0.13
+        {
+            continue;
+        }
+        candidates.push((count, center, [[x0, y0], [x1, y1]]));
+    }
+    let strongest = candidates.iter().map(|c| c.0).max()?;
+    candidates
+        .into_iter()
+        .filter(|c| c.0 * 3 >= strongest * 2)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|c| c.2)
+}
+
+fn side_evidence(line: Line, pixels: &[(f64, f64)], height: f64) -> Option<(f64, f64, usize)> {
+    let (sin, cos) = (line.theta as f64).to_radians().sin_cos();
+    let mut bins = [0_usize; 64];
+    for &(x, y) in pixels {
+        if (x * cos + y * sin - line.rho as f64 * 2.0).abs() <= 3.0 {
+            bins[(y / height * 64.0) as usize] += 1;
+        }
+    }
+    let mut groups = Vec::new();
+    let mut current: Option<(usize, usize, usize)> = None;
+    for (i, &count) in bins.iter().enumerate() {
+        if count < 3 {
+            continue;
+        }
+        if let Some((start, end, total)) = current {
+            if i - end <= 6 {
+                current = Some((start, i, total + count));
+                continue;
+            }
+            groups.push((start, end, total));
+        }
+        current = Some((i, i, count));
+    }
+    groups.extend(current);
+    let (start, end, count) = groups.into_iter().max_by_key(|g| g.2)?;
+    (end - start >= 7).then_some((start as f64 / 64.0, (end + 1) as f64 / 64.0, count))
+}
+
+fn colored_perimeter(
+    pixels: &[(f64, f64)],
+    lines: &[Line],
+    width: usize,
+    height: usize,
+) -> Option<(f64, [[f64; 2]; 4], bool)> {
+    let (w, h) = (width as f64, height as f64);
+    let supported: Vec<_> = lines
+        .iter()
+        .copied()
+        .filter_map(|line| {
+            let (lo, hi, count) = line_support(line, pixels)?;
+            Some((line, lo, hi, count))
+        })
+        .collect();
+    let sides: Vec<_> = supported
+        .iter()
+        .filter_map(|&(line, _, _, _)| {
+            side_evidence(line, pixels, h).map(|(start, _, count)| (line, start, count))
+        })
+        .collect();
+    let mut best: Option<(f64, [[f64; 2]; 4], bool)> = None;
+    for &(near, nlo, nhi, ncount) in &supported {
+        let Some(ny) = at_x(near, 0.5, w, h) else {
+            continue;
+        };
+        if !(0.48..=1.04).contains(&ny) || (nhi[0] - nlo[0]) < w * 0.22 {
+            continue;
+        }
+        for &(left, ly, lcount) in &sides {
+            let Some(lx) = at_y(left, ny, w, h) else {
+                continue;
+            };
+            if lx > 0.38 {
+                continue;
+            }
+            for &(right, ry, rcount) in &sides {
+                let Some(rx) = at_y(right, ny, w, h) else {
+                    continue;
+                };
+                if rx < 0.62 {
+                    continue;
+                }
+                let Some(nl) = intersections(near, left, w, h) else {
+                    continue;
+                };
+                let Some(nr) = intersections(near, right, w, h) else {
+                    continue;
+                };
+                if nr[0] - nl[0] < 0.46 || (nl[1] - nr[1]).abs() > 0.22 {
+                    continue;
+                }
+
+                if (ly - ry).abs() > 0.18 || ly.max(ry) > ny - 0.15 {
+                    continue;
+                }
+                let far_candidates = supported.iter().filter_map(|&(far, flo, fhi, fcount)| {
+                    let fy = at_x(far, 0.5, w, h)?;
+                    if fy > ny - 0.17
+                        || fy < 0.05
+                        || (fy - (ly + ry) * 0.5).abs() > 0.15
+                        || fhi[0] - flo[0] < w * 0.12
+                    {
+                        return None;
+                    }
+                    let fl = intersections(far, left, w, h)?;
+                    let fr = intersections(far, right, w, h)?;
+                    if fr[0] - fl[0] < 0.15 || fr[0] - fl[0] > nr[0] - nl[0] + 0.12 {
+                        return None;
+                    }
+                    if flo[0] / w < fl[0] - 0.18 || fhi[0] / w > fr[0] + 0.18 {
+                        return None;
+                    }
+                    Some((fl, fr, fcount as f64, false))
+                });
+                let inferred = at_y(left, ly, w, h)
+                    .zip(at_y(right, ry, w, h))
+                    .map(|(x0, x1)| ([x0, ly], [x1, ry], 0.0, true));
+                for (fl, fr, fcount, inferred) in far_candidates.chain(inferred) {
+                    if fr[0] - fl[0] < 0.15
+                        || fr[0] - fl[0] > nr[0] - nl[0] + 0.12
+                        || fl[1].max(fr[1]) > ny - 0.17
+                    {
+                        continue;
+                    }
+                    let court = [nl, fl, fr, nr];
+                    if CourtTransform::new(court).is_err() {
+                        continue;
+                    }
+                    let score = (ncount.min(lcount).min(rcount) as f64 * 2.0
+                        + (ncount + lcount + rcount) as f64
+                        + fcount * 2.0)
+                        * (ny - (fl[1] + fr[1]) * 0.5)
+                        * if inferred { 0.62 } else { 1.0 };
+                    if best.as_ref().is_none_or(|b| score > b.0) {
+                        best = Some((score, court, inferred));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn detect_colored(rgb: &[u8], width: usize, height: usize) -> Option<CourtDetection> {
+    let mut best: Option<(f64, [[f64; 2]; 4], bool, usize)> = None;
+    for family in 0..3 {
+        let pixels = tape_pixels(rgb, width, height, family);
+        if pixels.len() < 65 || pixels.len() > width * height / 10 {
+            continue;
+        }
+        let lines = hough_candidates(
+            &pixels,
+            width,
+            height,
+            (width.min(height) as f64 * 0.035).max(12.0) as u32,
+            28,
+            4,
+        );
+        if let Some((score, court, inferred)) = colored_perimeter(&pixels, &lines, width, height) {
+            if best.as_ref().is_none_or(|b| {
+                (!inferred && b.2)
+                    || (inferred == b.2 && score / pixels.len() as f64 > b.0 / b.3 as f64)
+            }) {
+                best = Some((score, court, inferred, pixels.len()));
+            }
+        }
+    }
+    let (score, court, inferred, pixel_count) = best?;
+    let pixels = tape_pixels(rgb, width, height, 3);
+    let net = if pixels.len() >= 30 && pixels.len() < width * height / 10 {
+        observed_net(
+            &hough_candidates(
+                &pixels,
+                width,
+                height,
+                (width.min(height) as f64 * 0.035).max(12.0) as u32,
+                28,
+                4,
+            ),
+            &pixels,
+            court,
+            width as f64,
+            height as f64,
+        )
+    } else {
+        None
+    };
+    if inferred && net.is_none() {
+        return None;
+    }
+    Some(CourtDetection {
+        court,
+        net,
+        confidence: (score / pixel_count as f64).clamp(0.10, if inferred { 0.28 } else { 0.95 }),
+        frames_considered: 1,
+        inferred,
+    })
+}
+
 /// Detect painted court lines; when incomplete, suggest a low-confidence
 /// geometry-prior extrapolation rather than requiring four visible boundaries.
 pub fn detect_frame(rgb: &[u8], width: usize, height: usize) -> Option<CourtDetection> {
     if width < 96 || height < 72 || rgb.len() != width.checked_mul(height)?.checked_mul(3)? {
         return None;
+    }
+    if let Some(found) = detect_colored(rgb, width, height) {
+        return Some(found);
     }
     let mut pixels = Vec::new();
     // Thin the chromaticity-filtered line mask to avoid thick painted lines
@@ -252,53 +589,8 @@ pub fn detect_frame(rgb: &[u8], width: usize, height: usize) -> Option<CourtDete
     if pixels.len() < 65 || pixels.len() > width * height / 6 {
         return None;
     }
-    let diag = ((width * width + height * height) as f64).sqrt();
-    let bins = diag.ceil() as usize + 3;
-    let stride = bins * 2 + 1;
-    let mut votes = vec![0u32; ANGLES * stride];
-    let trig: Vec<(f64, f64)> = (0..ANGLES)
-        .map(|angle| {
-            let rad = (angle as f64).to_radians();
-            (rad.cos(), rad.sin())
-        })
-        .collect();
-    for &(x, y) in &pixels {
-        for (angle, &(c, s)) in trig.iter().enumerate() {
-            let r = ((x * c + y * s) * 0.5).round() as isize + bins as isize;
-            if r >= 0 && (r as usize) < stride {
-                votes[angle * stride + r as usize] += 1;
-            }
-        }
-    }
-    // Side lines may only be visible over a short distance behind players.
-    // Keep weaker Hough peaks; geometry/segment support rejects noise later.
     let min_votes = ((width.min(height) as f64) * 0.075).round().max(16.0) as u32;
-    let mut lines = Vec::new();
-    for _ in 0..40 {
-        let Some((idx, &count)) = votes.iter().enumerate().max_by_key(|(_, v)| *v) else {
-            break;
-        };
-        if count < min_votes {
-            break;
-        }
-        let angle = idx / stride;
-        let rho = (idx % stride) as i32 - bins as i32;
-        lines.push(Line {
-            theta: angle,
-            rho,
-            votes: count,
-        });
-        // Suppress adjacent peaks generated by painted line thickness.
-        for da in -4i32..=4 {
-            let a = ((angle as i32 + da).rem_euclid(ANGLES as i32)) as usize;
-            for dr in -5i32..=5 {
-                let r = rho + dr + bins as i32;
-                if r >= 0 && (r as usize) < stride {
-                    votes[a * stride + r as usize] = 0;
-                }
-            }
-        }
-    }
+    let lines = hough_candidates(&pixels, width, height, min_votes, 40, 5);
     if lines.len() < 2 {
         return None;
     }
@@ -550,6 +842,53 @@ fn combine_frames_with_support(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fragmented_blue_tape_and_yellow_net_on_sand() {
+        const W: usize = 360;
+        const H: usize = 640;
+        let mut rgb = [178, 162, 136].repeat(W * H);
+        let mut paint = |a: [i32; 2], b: [i32; 2], color: [u8; 3], gaps: bool| {
+            for step in 0..=1000 {
+                if gaps && (step / 110) % 3 == 1 {
+                    continue;
+                }
+                let x = a[0] + (b[0] - a[0]) * step / 1000;
+                let y = a[1] + (b[1] - a[1]) * step / 1000;
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        let (x, y) = (x + dx, y + dy);
+                        if x >= 0 && y >= 0 && x < W as i32 && y < H as i32 {
+                            let i = (y as usize * W + x as usize) * 3;
+                            rgb[i..i + 3].copy_from_slice(&color);
+                        }
+                    }
+                }
+            }
+        };
+        let blue = [48, 86, 126];
+        paint([103, 210], [257, 210], blue, true);
+        paint([103, 210], [-105, 616], blue, true);
+        paint([257, 210], [465, 616], blue, true);
+        paint([-105, 616], [465, 616], blue, true);
+        paint([25, 222], [335, 211], [191, 157, 26], false);
+        paint([25, 258], [335, 247], [191, 157, 26], false);
+        let result = detect_frame(&rgb, W, H).expect("fragmented colored tape");
+        for (actual, expected) in result.court.iter().zip([
+            [-105.0 / 360.0, 616.0 / 640.0],
+            [103.0 / 360.0, 210.0 / 640.0],
+            [257.0 / 360.0, 210.0 / 640.0],
+            [465.0 / 360.0, 616.0 / 640.0],
+        ]) {
+            assert!(
+                (actual[0] - expected[0]).hypot(actual[1] - expected[1]) < 0.08,
+                "{:?}",
+                result.court
+            );
+        }
+        let net = result.net.expect("yellow net");
+        assert!(net.iter().all(|p| p[1] < 0.37), "{net:?}");
+    }
+
     #[test]
     fn synthetic_painted_court() {
         const W: usize = 320;

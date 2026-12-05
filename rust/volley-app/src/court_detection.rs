@@ -1,4 +1,4 @@
-//! Bounded source-video FFmpeg sampling; pure Rust CPU geometry detection.
+//! Single source-video frame; pure Rust CPU geometry detection.
 //! Detection is advisory: a user confirms/adjusts it in the editor.
 use crate::{
     storage::{self, ApiResult},
@@ -8,11 +8,9 @@ use axum::{extract::State, http::HeaderMap, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{process::Stdio, sync::Arc, time::Duration};
-use volley_core::court_detection::{combine_frames, combine_frames_advisory, detect_frame};
+use volley_core::court_detection::detect_frame;
 use volley_core::court_geometry::CourtTransform;
 
-// The detector provides the two physically different halves and observed
-// net area from one source of truth. No artificial net is fabricated.
 fn zone_response(corners: [[f64; 2]; 4], net: Option<[[f64; 2]; 2]>) -> Value {
     CourtTransform::new(corners)
         .and_then(|t| t.with_net(net))
@@ -30,22 +28,51 @@ pub(crate) struct DetectionRequest {
     start_sec: f64,
 }
 
-/// Median background across a short fixed-camera window removes moving
-/// players that otherwise obscure the same painted line on every frame.
-fn temporal_median_rgb(frames: &[u8], frame_bytes: usize, count: usize) -> Option<Vec<u8>> {
-    if !(3..=7).contains(&count) || frames.len() != frame_bytes.checked_mul(count)? {
+fn frame_output_args() -> [&'static str; 10] {
+    [
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgb24",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "ppm",
+        "-pix_fmt",
+        "rgb24",
+    ]
+}
+
+fn decode_ppm(bytes: &[u8]) -> Option<(&[u8], usize, usize)> {
+    let mut parts = bytes.splitn(4, |&b| b == b'\n');
+    if parts.next()? != b"P6" {
         return None;
     }
-    let mut result = vec![0_u8; frame_bytes];
-    for (offset, channel) in result.iter_mut().enumerate() {
-        let mut samples = [0_u8; 7];
-        for (index, sample) in samples.iter_mut().enumerate().take(count) {
-            *sample = frames[index * frame_bytes + offset];
-        }
-        samples[..count].sort_unstable();
-        *channel = samples[count / 2];
+    let mut dims = std::str::from_utf8(parts.next()?)
+        .ok()?
+        .split_ascii_whitespace();
+    let w: usize = dims.next()?.parse().ok()?;
+    let h: usize = dims.next()?.parse().ok()?;
+    if dims.next().is_some()
+        || !(1..=1280).contains(&w)
+        || !(1..=1280).contains(&h)
+        || parts.next()? != b"255"
+    {
+        return None;
     }
-    Some(result)
+    let pixels = parts.next()?;
+    (pixels.len() == w * h * 3).then_some((pixels, w, h))
+}
+
+fn signature_pixels(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let mut resized = Vec::with_capacity(640 * 360 * 3);
+    for y in 0..360 {
+        for x in 0..640 {
+            let i = (y * height / 360 * width + x * width / 640) * 3;
+            resized.extend_from_slice(&rgb[i..i + 3]);
+        }
+    }
+    resized
 }
 
 pub(crate) async fn detect(
@@ -57,13 +84,9 @@ pub(crate) async fn detect(
     if !req.start_sec.is_finite() || !(0.0..=172800.0).contains(&req.start_sec) {
         return Err(storage::bad_request("Invalid calibration sample time"));
     }
-    // Existing source-ownership validation is shared with video edits.
     let source = crate::video_edits::calibration_source(&state, &req.project_id, &req.video)?;
     let dimensions = volley_media::probe(&source).map_err(storage::bad_request)?;
     let aspect_ratio = dimensions.width as f64 / dimensions.height as f64;
-    const W: usize = 640;
-    const H: usize = 360;
-    const N: usize = 7;
     let mut command = tokio::process::Command::new("ffmpeg");
     command
         .args([
@@ -74,24 +97,11 @@ pub(crate) async fn detect(
             "-threads",
             "2",
         ])
-        .args(["-ss", &format!("{:.3}", (req.start_sec - 3.0).max(0.0))])
+        .args(["-ss", &format!("{:.6}", req.start_sec)])
         .arg("-i")
         .arg(source)
-        .args([
-            "-t",
-            "8",
-            "-vf",
-            "fps=1,scale=640:360:flags=bicubic,format=rgb24",
-        ])
-        .args([
-            "-frames:v",
-            "7",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "pipe:1",
-        ])
+        .args(frame_output_args())
+        .arg("pipe:1")
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
@@ -101,71 +111,41 @@ pub(crate) async fn detect(
         .map_err(|_| storage::bad_request("Court frame extraction timed out"))?
         .map_err(|e| storage::bad_request(format!("FFmpeg unavailable: {e}")))?;
     if !output.status.success() {
-        return Err(storage::bad_request("Unable to decode calibration frames"));
+        return Err(storage::bad_request("Unable to decode calibration frame"));
     }
-    let frame_bytes = W * H * 3;
-    if output.stdout.len() % frame_bytes != 0 || output.stdout.len() > N * frame_bytes {
+    let Some((pixels, width, height)) = decode_ppm(&output.stdout) else {
         return Err(storage::bad_request(
             "Invalid decoded court frame dimensions",
         ));
-    }
-    let total = output.stdout.len() / frame_bytes;
-    let detected: Vec<_> = output
-        .stdout
-        .chunks_exact(frame_bytes)
-        .filter_map(|pixels| detect_frame(pixels, W, H))
-        .collect();
-    // Strong agreement is preferred. Two independent matching frames are
-    // still useful as a reviewed suggestion when lines are briefly occluded.
-    let strong = combine_frames(&detected);
-    if strong.is_none() {
-        // Only borrow a human-confirmed calibration from the same apparent camera view.
-        // The proposed lines remain advisory and are never saved automatically.
-        if let Some(mut learned) = output
-            .stdout
-            .chunks_exact(frame_bytes)
-            .filter_map(|pixels| crate::training_samples::match_court(&state, pixels, aspect_ratio))
-            .max_by(|a, b| {
-                a["confidence"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    .total_cmp(&b["confidence"].as_f64().unwrap_or(0.0))
-            })
-        {
+    };
+    let result = detect_frame(pixels, width, height);
+    if result.is_none() {
+        if let Some(mut learned) = crate::training_samples::match_court(
+            &state,
+            &signature_pixels(pixels, width, height),
+            aspect_ratio,
+        ) {
             if let Ok(corners) = serde_json::from_value::<[[f64; 2]; 4]>(learned["court"].clone()) {
                 let net = serde_json::from_value::<Option<[[f64; 2]; 2]>>(learned["net"].clone())
                     .unwrap_or(None);
                 learned["zones"] = zone_response(corners, net);
             }
-            learned["sampled_frames"] = json!(total);
+            learned["sampled_frames"] = json!(1);
             learned["supporting_frames"] = json!(0);
+            learned["sample_time_sec"] = json!(req.start_sec);
             learned["review_required"] = json!(true);
-            learned["message"] = json!("Найден похожий ранее размеченный ракурс. Проверьте углы и сетку перед сохранением.");
+            learned["message"]=json!("Найден похожий ранее размеченный ракурс. Проверьте углы и сетку перед сохранением.");
             return Ok(Json(learned));
         }
     }
-    let weak = strong.is_none();
-    let advisory = if weak {
-        combine_frames_advisory(&detected)
-    } else {
-        None
-    };
-    // This last resort is a *single* composite observation, never counted
-    // as N independent votes. Every result still needs manual confirmation.
-    let temporal_composite = strong.is_none() && advisory.is_none();
-    let result = strong.or(advisory).or_else(|| {
-        temporal_median_rgb(&output.stdout, frame_bytes, total)
-            .and_then(|median| detect_frame(&median, W, H))
-    });
     Ok(Json(match result {
         Some(c) => json!({"detected":true,"court":c.court,"net":c.net,
-            "zones":zone_response(c.court, c.net),
-            "confidence":c.confidence,"sampled_frames":total,
-            "supporting_frames":detected.len(),"weak_consensus":weak || c.inferred,
-            "inferred":c.inferred,"temporal_composite":temporal_composite}),
+            "zones":zone_response(c.court,c.net),"confidence":c.confidence,
+            "sampled_frames":1,"supporting_frames":1,"sample_time_sec":req.start_sec,
+            "weak_consensus":false,"temporal_composite":false,"inferred":c.inferred,"review_required":true}),
         None => json!({"detected":false,"court":[],"net":null,"zones":null,
-            "sampled_frames":total,"supporting_frames":detected.len(),
-            "message":"Не удалось уверенно выделить границы площадки на этих кадрах. Выберите более четкий момент видео или отметьте углы вручную"}),
+            "sampled_frames":1,"supporting_frames":0,"sample_time_sec":req.start_sec,
+            "message":"Не удалось уверенно выделить границы площадки на выбранном кадре. Выберите более четкий момент видео или отметьте углы вручную"}),
     }))
 }
 
@@ -185,21 +165,14 @@ mod tests {
     }
 
     #[test]
-    fn median_preserves_static_floor_and_removes_moving_occlusions() {
-        // Five video frames; the same white paint is visible in every frame,
-        // but a dark player silhouette covers it once at each pixel.
-        let frames = [
-            [10_u8, 210, 210],
-            [210, 10, 210],
-            [210, 210, 10],
-            [210, 210, 210],
-            [210, 210, 210],
-        ];
-        let flattened: Vec<u8> = frames.into_iter().flatten().collect();
-        assert_eq!(
-            temporal_median_rgb(&flattened, 3, 5),
-            Some(vec![210, 210, 210])
-        );
-        assert!(temporal_median_rgb(&flattened, 3, 2).is_none());
+    fn single_frame_preserves_portrait_dimensions_and_rejects_multiple_frames() {
+        let args = frame_output_args();
+        assert_eq!(args[0..2], ["-frames:v", "1"]);
+        assert!(args[3].contains("force_original_aspect_ratio=decrease"));
+        let ppm = b"P6\n1 2\n255\n\x00\x0a\xff\x01\x02\x03";
+        let (pixels, w, h) = decode_ppm(ppm).unwrap();
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(pixels, &ppm[11..]);
+        assert!(decode_ppm(&[ppm.as_slice(), ppm.as_slice()].concat()).is_none());
     }
 }

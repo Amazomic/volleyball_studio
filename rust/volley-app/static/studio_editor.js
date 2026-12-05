@@ -422,16 +422,18 @@
   $("studio-analysis-court-auto").addEventListener("click",async()=>{
     if(!valid())return;
     const token=generation,epoch=editEpoch,button=$("studio-analysis-court-auto");
-    button.disabled=true;message("Поиск линий площадки и сетки на нескольких кадрах…");
+    const sampleTime=Math.max(0,cursor());
+    if(!stillMode)video.pause();
+    button.disabled=true;message("Поиск линий площадки и сетки на выбранном кадре…");
     try{
       const result=await api("/api/video-court/detect",{
         method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({project_id:project,video:source,start_sec:Math.max(0,cursor())})
+        body:JSON.stringify({project_id:project,video:source,start_sec:sampleTime})
       });
       if(token!==generation||epoch!==editEpoch)return;
       if(!result.detected){message(result.message||"Не удалось уверенно распознать разметку. Отметьте углы вручную.",true);return;}
       corners=result.court;net=result.net||null;geometrySource="automatic";setMarking(true);markModified();draw();
-      message((result.inferred?"Часть границ достроена по размерам площадки и перспективе — проверьте положение каждой точки. ":result.temporal_composite?"Разметка восстановлена из нескольких кадров — проверьте её. ":result.weak_consensus?"Предварительная разметка (мало совпавших кадров). ":"Найдена разметка. ")+"Подтверждений: "+result.supporting_frames+"/"+result.sampled_frames+". "+(net?"Три зоны выделены: две половины и сетка. ":"Две половины выделены; сетка не распознана, разметьте её вручную. ")+"Проверьте геометрию и сохраните.");
+      message((result.learned?"Найден похожий размеченный ракурс. ":result.inferred?"Часть границ достроена по видимым линиям — проверьте каждую точку. ":"Найдена разметка на выбранном кадре. ")+(net?"Сетка распознана. ":"Сетка не распознана, отметьте её вручную. ")+"Проверьте геометрию и нажмите «Готово».");
     }catch(error){if(token===generation)message(error.message,true);}
     finally{button.disabled=!valid();}
   });  modeButton.addEventListener("click",()=>setMarking(!marking));

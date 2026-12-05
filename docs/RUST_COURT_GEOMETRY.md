@@ -137,3 +137,24 @@ Remaining parity work:
 3. Rally starts, serving player origins and stable team sides over
    long occlusions / set-side switches.
 4. Differential checks on human-reviewed matches versus Python outputs.
+
+## Automatic markup from the selected frame
+
+The editor passes the current cursor timestamp to `POST /api/video-court/detect`.
+The CPU detector decodes one RGB frame, with FFmpeg display rotation and an
+aspect-preserving size bounded by 1280 pixels on either axis. It does not sample
+nearby frames or require temporal consensus.
+
+Colored tape evidence is separated into blue, green and red contrast families.
+Hough candidates merge disconnected segments; supported perimeter lines and
+their projective intersections define the court. When the far boundary is
+missing, a proposal from supported side extents is explicitly inferred and
+requires independent net evidence. The yellow net candidate is ranked by
+length, direction and position relative to the projected court divider, with
+preference for the supported upper edge. Neutral light-line recognition and
+same-frame learned calibration fallback are retained.
+
+The proposal remains editable and is never saved automatically. A missing
+boundary is not a measured boundary, and a detected net top is not evidence
+of contact or a measured ground projection. Off-frame corners remain within
+the existing normalized coordinate contract.
