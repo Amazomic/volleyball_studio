@@ -724,6 +724,10 @@
           <details id="studio-analysis-editor" class="analysis-editor">
             <summary>Обрезка видео и разметка площадки</summary>
             <div class="analysis-editor-grid">
+              <div class="analysis-editor-trim">
+                <label tabindex="0" class="analysis-setting-help " data-analysis-hint="Начало GPU-анализа выбранного видео. Сохраните отрезок; анализируются только кадры внутри него." aria-description="Начало GPU-анализа выбранного видео. Сохраните отрезок; анализируются только кадры внутри него." data-analysis-hint-en="Saved start of this video's GPU analysis interval. Only frames within the saved range are analyzed.">Начало, сек<input id="studio-analysis-trim-start" type="number" min="0" step="0.01" value="0"></label>
+                <label tabindex="0" class="analysis-setting-help " data-analysis-hint="Конец GPU-анализа выбранного видео. Исходный файл сохраняется без изменений." aria-description="Конец GPU-анализа выбранного видео. Исходный файл сохраняется без изменений." data-analysis-hint-en="Saved end of this video's GPU analysis interval. The original file remains unchanged.">Конец, сек<input id="studio-analysis-trim-end" type="number" min="0" step="0.01" value="0"></label>
+              </div>
               <div class="analysis-editor-media">
                 <div id="studio-analysis-stage" class="analysis-editor-stage">
                   <div id="studio-analysis-frame" class="analysis-editor-frame">
@@ -737,22 +741,6 @@
                     <button type="button" class="secondary" id="studio-analysis-zoom-in" aria-label="Увеличить изображение">+</button>
                   </div>
                 </div>
-              </div>
-              <div class="analysis-editor-controls">
-                <div class="analysis-editor-trim">
-                  <label tabindex="0" class="analysis-setting-help " data-analysis-hint="Начало GPU-анализа выбранного видео. Сохраните отрезок; анализируются только кадры внутри него." aria-description="Начало GPU-анализа выбранного видео. Сохраните отрезок; анализируются только кадры внутри него." data-analysis-hint-en="Saved start of this video's GPU analysis interval. Only frames within the saved range are analyzed.">Начало, сек<input id="studio-analysis-trim-start" type="number" min="0" step="0.01" value="0"></label>
-                  <label tabindex="0" class="analysis-setting-help " data-analysis-hint="Конец GPU-анализа выбранного видео. Исходный файл сохраняется без изменений." aria-description="Конец GPU-анализа выбранного видео. Исходный файл сохраняется без изменений." data-analysis-hint-en="Saved end of this video's GPU analysis interval. The original file remains unchanged.">Конец, сек<input id="studio-analysis-trim-end" type="number" min="0" step="0.01" value="0"></label>
-                </div>
-                <div class="analysis-editor-actions">
-                  <button type="button" class="secondary" id="studio-analysis-court-auto">Определить поле и сетку</button>
-                  <button type="button" class="secondary" id="studio-analysis-court-mode">Разметить поле</button>
-                  <button type="button" class="secondary" id="studio-analysis-net-mode">Разметить сетку</button>
-                  <button type="button" class="secondary" id="studio-analysis-court-undo">Убрать точку</button>
-                  <button type="button" class="secondary" id="studio-analysis-court-clear">Сбросить поле</button>
-                  <button type="button" class="primary" id="studio-analysis-edit-save">Сохранить</button>
-                </div>
-                <p id="studio-analysis-edit-status" class="panel-note" role="status" aria-live="polite">Выберите видео для обрезки и разметки.</p>
-                <p class="panel-note">Разметка: двигайте отдельные углы или всю площадку вместе с сеткой, удерживая курсор внутри. Масштаб 10–124%: кнопки, колесо мыши, тачпад или жест двумя пальцами. Масштаб не меняет координаты, исходное видео не изменяется; обрезка пока не ограничивает GPU-анализ.</p>
               </div>
               <div class="analysis-editor-timeline">
                 <div class="analysis-editor-ruler">
@@ -768,6 +756,17 @@
                   <button type="button" class="secondary" id="studio-analysis-set-start">Установить начало по метке</button>
                   <button type="button" class="secondary" id="studio-analysis-set-end">Установить конец по метке</button>
                 </div>
+              </div>
+              <div class="analysis-editor-controls">
+                <div class="analysis-editor-actions">
+                  <button type="button" class="secondary" id="studio-analysis-court-auto">Определить поле и сетку</button>
+                  <button type="button" class="secondary" id="studio-analysis-court-mode">Разметить поле</button>
+                  <button type="button" class="secondary" id="studio-analysis-net-mode">Разметить сетку</button>
+                  <button type="button" class="secondary" id="studio-analysis-court-undo">Убрать точку</button>
+                  <button type="button" class="secondary" id="studio-analysis-court-clear">Сбросить поле</button>
+                  <button type="button" class="primary" id="studio-analysis-edit-save">Сохранить</button>
+                </div>
+                <p id="studio-analysis-edit-status" class="panel-note" role="status" aria-live="polite">Выберите видео для обрезки и разметки.</p>
               </div>
             </div>
           </details>
