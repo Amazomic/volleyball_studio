@@ -52,6 +52,11 @@ Load only applicable references and sections:
 - Never use user `project/`, `results/`, originals, personal photos or active jobs as development fixtures. Runtime writes/test data stay in isolated roots outside the repository; legacy data is read-only.
 - No new comments in code/configuration/settings; explain decisions in documentation. No unrelated cleanup, dependencies or abstractions without a task-specific need.
 
+## Mandatory analysis algorithm invariants
+
+- [Положение о неизменяемых инвариантах алгоритмов анализа](docs/ANALYSIS_ALGORITHM_POLICY.md) обязательно для всех агентов. Не менять согласованную игровую семантику, область обработки и критерии фильтрации при несвязанных исправлениях. Изменять инварианты только по прямому согласованию с владельцем проекта; сохранять и выполнять регрессионные проверки.
+- TD-001: после определения границ розыгрышей Touch Detector должен учитывать только события внутри этих границ. Предварительные изломы, используемые для определения самих границ, не должны попадать в итоговый счётчик касаний.
+
 ## Verify the changed behavior
 
 - Reproduce behavior failures and add regression coverage before implementation. Verify observable results and consumers, not only source text. Trace settings through input → Rust → saved profile/result → UI/export as applicable.

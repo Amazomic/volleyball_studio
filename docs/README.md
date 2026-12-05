@@ -11,6 +11,7 @@
 
 ## Анализ и данные
 
+- [Обязательные инварианты алгоритмов анализа](ANALYSIS_ALGORITHM_POLICY.md)
 - [Архитектура Rust и конвейер анализа](RUST_ARCHITECTURE.md)
 - [Работа с исходным видео без деградации](PRIMARY_SOURCE_FIDELITY.md)
 - [Ball Stabilizer](BALL_STABILIZER.md)
