@@ -360,6 +360,135 @@ fn observed_net(
         .map(|c| c.2)
 }
 
+fn line_intersection(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> Option<[f64; 2]> {
+    let d = [a[1][0] - a[0][0], a[1][1] - a[0][1]];
+    let e = [b[1][0] - b[0][0], b[1][1] - b[0][1]];
+    let det = d[0] * e[1] - d[1] * e[0];
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let offset = [b[0][0] - a[0][0], b[0][1] - a[0][1]];
+    let t = (offset[0] * e[1] - offset[1] * e[0]) / det;
+    let point = [a[0][0] + t * d[0], a[0][1] + t * d[1]];
+    point
+        .iter()
+        .all(|v| v.is_finite() && (-0.5..=1.5).contains(v))
+        .then_some(point)
+}
+
+fn net_ground_line(top: [[f64; 2]; 2], bottom: [[f64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
+    const NET_HEIGHT_M: f64 = 2.43;
+    const NET_MESH_M: f64 = 1.0;
+    let plane = CourtTransform::new([bottom[0], top[0], top[1], bottom[1]]).ok()?;
+    let x = -COURT_LENGTH_M / 2.0 - COURT_LENGTH_M * (NET_HEIGHT_M - NET_MESH_M) / NET_MESH_M;
+    let ground = [
+        plane.floor_to_image([x, -COURT_WIDTH_M / 2.0])?,
+        plane.floor_to_image([x, COURT_WIDTH_M / 2.0])?,
+    ];
+    let top_width = top[1][0] - top[0][0];
+    let bottom_width = bottom[1][0] - bottom[0][0];
+    let ground_width = ground[1][0] - ground[0][0];
+    if !(0.55..=1.45).contains(&(ground_width / bottom_width))
+        || !(0.7..=1.3).contains(&(bottom_width / top_width))
+        || ground
+            .iter()
+            .zip(bottom)
+            .any(|(g, b)| g[1] <= b[1] || g[1] - b[1] > 0.35 || (g[0] - b[0]).abs() > 0.25)
+    {
+        return None;
+    }
+    Some(ground)
+}
+
+fn far_from_net_ground(court: [[f64; 2]; 4], ground: [[f64; 2]; 2]) -> Option<[[f64; 2]; 4]> {
+    let [nl, fl, fr, nr] = court;
+    let ml = line_intersection([nl, fl], ground)?;
+    let mr = line_intersection([nr, fr], ground)?;
+    let mid_width = mr[0] - ml[0];
+    let tape_width = ground[1][0] - ground[0][0];
+    if mid_width < 0.15
+        || !(0.90..=1.30).contains(&(tape_width / mid_width))
+        || ml[1] >= nl[1] - 0.08
+        || mr[1] >= nr[1] - 0.08
+    {
+        return None;
+    }
+    let half = CourtTransform::new([nl, ml, mr, nr]).ok()?;
+    let far_x = COURT_LENGTH_M * 1.5;
+    let far = [
+        half.floor_to_image([far_x, -COURT_WIDTH_M / 2.0])?,
+        half.floor_to_image([far_x, COURT_WIDTH_M / 2.0])?,
+    ];
+    if far[0][1] >= ml[1] - 0.025
+        || far[1][1] >= mr[1] - 0.025
+        || far[1][0] - far[0][0] < 0.10
+        || far[0][1] < 0.04
+        || far[1][1] < 0.04
+    {
+        return None;
+    }
+    let result = [nl, far[0], far[1], nr];
+    CourtTransform::new(result).ok()?;
+    Some(result)
+}
+
+fn reconstruct_with_net(
+    court: [[f64; 2]; 4],
+    top: [[f64; 2]; 2],
+    lines: &[Line],
+    pixels: &[(f64, f64)],
+    w: f64,
+    h: f64,
+) -> Option<[[f64; 2]; 4]> {
+    let span = top[1][0] - top[0][0];
+    if span < 0.2 {
+        return None;
+    }
+    let top_y = |x: f64| top[0][1] + (x - top[0][0]) * (top[1][1] - top[0][1]) / span;
+    let mut candidates = Vec::new();
+    for &line in lines {
+        let Some((lo, hi, count)) = line_support(line, pixels) else {
+            continue;
+        };
+        let (x0, x1) = (lo[0] / w, hi[0] / w);
+        let Some(y0) = at_x(line, x0, w, h) else {
+            continue;
+        };
+        let Some(y1) = at_x(line, x1, w, h) else {
+            continue;
+        };
+        if !(0.72..=1.25).contains(&((x1 - x0) / span))
+            || (x0 - top[0][0]).abs() > 0.12
+            || (x1 - top[1][0]).abs() > 0.12
+        {
+            continue;
+        }
+        let (gap0, gap1) = (y0 - top_y(x0), y1 - top_y(x1));
+        let gap_ratio = (gap0 + gap1) * 0.5 * h / (span * w);
+        if !(0.045..=0.28).contains(&gap_ratio)
+            || gap0 < 0.012
+            || gap1 < 0.012
+            || (gap0 - gap1).abs() > (gap0 + gap1) * 0.22
+        {
+            continue;
+        }
+        let Some(ground) = net_ground_line(top, [[x0, y0], [x1, y1]]) else {
+            continue;
+        };
+        let Some(reconstructed) = far_from_net_ground(court, ground) else {
+            continue;
+        };
+        let slope_error = (gap0 - gap1).abs() * h;
+        let score =
+            count as f64 * ((x1 - x0) / span).min(1.0) / (1.0 + slope_error / (span * w) * 12.0);
+        candidates.push((score, reconstructed));
+    }
+    candidates
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, court)| court)
+}
+
 fn side_evidence(line: Line, pixels: &[(f64, f64)], height: f64) -> Option<(f64, f64, usize)> {
     let (sin, cos) = (line.theta as f64).to_radians().sin_cos();
     let mut bins = [0_usize; 64];
@@ -516,27 +645,32 @@ fn detect_colored(rgb: &[u8], width: usize, height: usize) -> Option<CourtDetect
             }
         }
     }
-    let (score, court, inferred, pixel_count) = best?;
+    let (score, mut court, mut inferred, pixel_count) = best?;
     let pixels = tape_pixels(rgb, width, height, 3);
-    let net = if pixels.len() >= 30 && pixels.len() < width * height / 10 {
-        observed_net(
-            &hough_candidates(
-                &pixels,
-                width,
-                height,
-                (width.min(height) as f64 * 0.035).max(12.0) as u32,
-                28,
-                4,
-            ),
+    let lines = if pixels.len() >= 30 && pixels.len() < width * height / 10 {
+        hough_candidates(
             &pixels,
-            court,
-            width as f64,
-            height as f64,
+            width,
+            height,
+            (width.min(height) as f64 * 0.035).max(12.0) as u32,
+            28,
+            4,
         )
     } else {
-        None
+        Vec::new()
     };
-    if inferred && net.is_none() {
+    let net = observed_net(&lines, &pixels, court, width as f64, height as f64);
+    let reconstructed = net.and_then(|top| {
+        reconstruct_with_net(court, top, &lines, &pixels, width as f64, height as f64)
+    });
+    if let Some(recovered) = reconstructed {
+        let disagreement = (1..=2)
+            .any(|i| (court[i][0] - recovered[i][0]).hypot(court[i][1] - recovered[i][1]) > 0.06);
+        if inferred || disagreement {
+            court = recovered;
+            inferred = true;
+        }
+    } else if inferred {
         return None;
     }
     Some(CourtDetection {
@@ -842,6 +976,86 @@ fn combine_frames_with_support(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn net_geometry_fixture(misleading_far_line: bool, bottom_visible: bool) -> Vec<u8> {
+        const W: usize = 360;
+        const H: usize = 640;
+        let mut rgb = [178, 162, 136].repeat(W * H);
+        let mut paint = |a: [i32; 2], b: [i32; 2], color: [u8; 3]| {
+            for step in 0..=1000 {
+                let x = a[0] + (b[0] - a[0]) * step / 1000;
+                let y = a[1] + (b[1] - a[1]) * step / 1000;
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        let (x, y) = (x + dx, y + dy);
+                        if x >= 0 && y >= 0 && x < W as i32 && y < H as i32 {
+                            let i = (y as usize * W + x as usize) * 3;
+                            rgb[i..i + 3].copy_from_slice(&color);
+                        }
+                    }
+                }
+            }
+        };
+        let blue = [48, 86, 126];
+        let yellow = [191, 157, 26];
+        paint([-70, 610], [430, 610], blue);
+        paint([75, 275], [-5, 460], blue);
+        paint([285, 275], [365, 460], blue);
+        paint([55, 185], [305, 185], yellow);
+        if misleading_far_line {
+            paint([75, 275], [285, 275], blue);
+        }
+        if bottom_visible {
+            paint([63, 216], [297, 216], yellow);
+        }
+        rgb
+    }
+
+    #[test]
+    fn missing_far_line_is_reconstructed_from_net_plane_not_visible_side_end() {
+        check_net_geometry(net_geometry_fixture(false, true));
+    }
+
+    #[test]
+    fn misleading_cross_line_cannot_override_net_geometry() {
+        check_net_geometry(net_geometry_fixture(true, true));
+    }
+
+    #[test]
+    fn top_tape_alone_cannot_reconstruct_hidden_far_line() {
+        let rgb = net_geometry_fixture(false, false);
+        assert!(detect_frame(&rgb, 360, 640).is_none());
+    }
+
+    fn check_net_geometry(rgb: Vec<u8>) {
+        let result =
+            detect_frame(&rgb, 360, 640).expect("court supported by three boundaries and net");
+        assert!(result.inferred);
+        let expected = [
+            [-70.0 / 360.0, 610.0 / 640.0],
+            [120.0 / 360.0, 170.0 / 640.0],
+            [240.0 / 360.0, 170.0 / 640.0],
+            [430.0 / 360.0, 610.0 / 640.0],
+        ];
+        for (got, want) in result.court.iter().zip(expected) {
+            assert!(
+                (got[0] - want[0]).hypot(got[1] - want[1]) < 0.055,
+                "court={:?}",
+                result.court
+            );
+        }
+        let zones = CourtTransform::new(result.court).unwrap().zones().unwrap();
+        assert!(
+            zones
+                .ground_divider
+                .iter()
+                .all(|p| (p[1] - 255.0 / 640.0).abs() < 0.035),
+            "{:?}",
+            zones.ground_divider
+        );
+        assert!(result.net.is_some());
+    }
+
     #[test]
     fn fragmented_blue_tape_and_yellow_net_on_sand() {
         const W: usize = 360;
