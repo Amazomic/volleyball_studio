@@ -1882,7 +1882,7 @@ fn cpu_lineage_valid(
         && touches["ground_detector_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
         && touches["terminal_net_return_version"] == volley_core::motion::TERMINAL_NET_RETURN_VERSION
         && rallies["ground_boundary_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && rallies["materialization_version"] == "primary_gpu_intervals_direct_v2"
+        && rallies["materialization_version"] == "primary_gpu_intervals_direct_v3"
         && rallies["rally_score_version"] == volley_core::rally_score::RALLY_SCORE_VERSION
         && rallies["team_side_version"] == volley_core::court_geometry::TEAM_SIDE_VERSION
         && touches["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
@@ -6677,7 +6677,7 @@ mod branching_tests {
                 "schema":"volley-native-cpu-rally-proposals/1","state":"provisional_rally_segments","rally_run_id":rally,
                 "court_contact_context_version":"not_computed_primary_gpu_v1",
                 "ground_boundary_version":volley_core::motion::GROUND_DETECTOR_VERSION,
-                "materialization_version":"primary_gpu_intervals_direct_v2",
+                "materialization_version":"primary_gpu_intervals_direct_v3",
                 "rally_score_version":volley_core::rally_score::RALLY_SCORE_VERSION,
                 "team_side_version":volley_core::court_geometry::TEAM_SIDE_VERSION,
                 "preliminary_rally_scope_version":"primary_gpu_rally_mask_v1",

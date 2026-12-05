@@ -704,7 +704,7 @@
     const linked=event=>Number.isSafeInteger(event.provisional_track_id)&&event.provisional_track_id>0;
     const touch_annotations=(raw.touch_annotations||[]).filter(linked);
     return {...raw,touch_annotations,touch_frames:touch_annotations.map(event=>event.frame_index),
-      serve_proposals:(raw.serve_proposals||[]).filter(linked)};
+      serve_proposals:(raw.serve_proposals||[]).filter(event=>event.kind==="serve"&&Number.isSafeInteger(event.trajectory_start_frame??event.rally_start_frame))};
   };
   const floorContactColor="#e8b84e";
   const floorContactLabel=outcome=>"Касание пола · "+({
@@ -4286,6 +4286,7 @@
             " · Track ID "+serve.provisional_track_id:" · игрок пока не определён");
         tick.setAttribute("aria-hidden","true");
         markers.append(tick);
+        count++;
       }
       progress.setAttribute("aria-label",
         "Выбрать момент воспроизведения · "+count+" касаний из CPU-постобработки");
@@ -4338,13 +4339,14 @@
       const kind=cpuTouchKind(touch.kind);
       counts.set(kind,(counts.get(kind)||0)+1);
     }
+    if(serves.length)counts.set("serve",(counts.get("serve")||0)+serves.length);
     const breakdown=Object.entries(labels)
       .filter(([kind])=>counts.has(kind))
       .map(([kind,label])=>label+" ×"+counts.get(kind));
     if(counts.has("unknown_touch"))
       breakdown.push("Касание ×"+counts.get("unknown_touch"));
     ui.viewDescription.textContent="Фрагмент "+clock(start)+" – "+clock(end)+
-      ". Касаний из CPU-постобработки: "+touches.length+
+      ". Касаний из CPU-постобработки: "+(touches.length+serves.length)+
       ". Касаний пола: "+ground.filter(event=>event.surface==="floor").length+
       ". Касаний сетки: "+ground.filter(event=>event.surface==="net").length+
       ". Оценка типов: "+(breakdown.join(" · ")||"нет данных")+

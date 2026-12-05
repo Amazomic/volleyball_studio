@@ -96,6 +96,10 @@ timeline.data.serve_proposals=[
 refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,6,"One marker for the measured serve, plus an unmatched proposal");
 assert.equal(markers.children.filter(x=>x.style.left==="10%").length,1);
+timeline.data.serve_proposals.push({kind:"serve",trajectory_start_frame:112,rally_start_frame:100,provisional_track_id:null});
+timeline.data=previewTouchTimeline(timeline.data);
+refreshRallyCardTouchTicks();
+assert.equal(markers.children.length,7,"An unassigned serve remains on the rally timeline");
 timeline.data.touch_annotations.pop();
 delete timeline.data.serve_proposals;
 refreshRallyCardTouchTicks();

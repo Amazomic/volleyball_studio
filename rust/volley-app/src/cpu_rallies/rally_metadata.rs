@@ -73,7 +73,7 @@ pub(crate) fn parse_initial_serves(
     data: &Value,
     manifest: &Value,
     intervals: &[(u64, u64)],
-) -> Result<BTreeMap<u64, (u64, u64)>, String> {
+) -> Result<BTreeMap<u64, (u64, Option<u64>)>, String> {
     let mut result = BTreeMap::new();
     if data["initial_serve_proposals"].is_null()
         && manifest["initial_serve_proposal_count"].is_null()
@@ -113,9 +113,7 @@ pub(crate) fn parse_initial_serves(
         {
             return Err("Invalid initial serve proposal".into());
         }
-        if let Some(pair) = at.zip(id) {
-            result.insert(start, pair);
-        }
+        result.insert(start, (at.unwrap_or(start), id));
     }
     Ok(result)
 }
@@ -126,15 +124,13 @@ pub(crate) fn include_initial_serve(
     interval: (u64, u64),
     first_floor: Option<u64>,
     offset_sec: f64,
-    serve: Option<(u64, u64)>,
+    serve: Option<(u64, Option<u64>)>,
 ) {
     let Some((at, id)) = serve else { return };
-    if !(interval.0..=interval.1).contains(&at)
-        || first_floor.is_some_and(|floor| at >= floor)
-        || !roster.contains(&id)
-    {
+    if !(interval.0..=interval.1).contains(&at) || first_floor.is_some_and(|floor| at >= floor) {
         return;
     }
+    let id = id.filter(|id| roster.contains(id));
     let Some(touches) = metadata["touches"].as_array_mut() else {
         return;
     };
@@ -143,7 +139,8 @@ pub(crate) fn include_initial_serve(
     }
     let time = offset_sec + at as f64 / 30.0;
     if let Some(event) = touches.iter_mut().find(|event| {
-        event["track_id"].as_u64() == Some(id)
+        id.is_some()
+            && event["track_id"].as_u64() == id
             && event["time_sec"]
                 .as_f64()
                 .is_some_and(|t| (t - time).abs() < 1e-8)
@@ -392,8 +389,9 @@ mod tests {
         let ranges = [(10, 40), (50, 80)];
         assert_eq!(
             parse_initial_serves(&data, &manifest, &ranges).unwrap(),
-            BTreeMap::from([(10, (15, 1))])
+            BTreeMap::from([(10, (15, Some(1))), (50, (52, None))])
         );
+
         let mut invalid = data.clone();
         invalid["initial_serve_proposals"][1]["rally_start_frame"] = json!(10);
         assert!(parse_initial_serves(&invalid, &manifest, &ranges).is_err());
@@ -403,9 +401,16 @@ mod tests {
     }
 
     #[test]
-    fn initial_serve_is_added_to_saved_metadata_once_and_only_for_roster() {
+    fn initial_serve_is_saved_once_even_without_roster_assignment() {
         let mut saved = json!({"touches":[{"track_id":2,"kind":"dig","time_sec":3.0}]});
-        include_initial_serve(&mut saved, &[1, 2], (10, 100), Some(80), 2.0, Some((15, 1)));
+        include_initial_serve(
+            &mut saved,
+            &[1, 2],
+            (10, 100),
+            Some(80),
+            2.0,
+            Some((15, Some(1))),
+        );
         assert_eq!(
             saved["touches"],
             json!([
@@ -414,12 +419,36 @@ mod tests {
             ])
         );
         let expected = saved.clone();
-        include_initial_serve(&mut saved, &[1, 2], (10, 100), Some(80), 2.0, Some((15, 1)));
+        include_initial_serve(
+            &mut saved,
+            &[1, 2],
+            (10, 100),
+            Some(80),
+            2.0,
+            Some((15, Some(1))),
+        );
         assert_eq!(saved, expected);
         let mut other = json!({"touches":[]});
-        include_initial_serve(&mut other, &[1, 2], (10, 100), Some(80), 2.0, Some((15, 7)));
-        include_initial_serve(&mut other, &[1, 2], (10, 100), Some(12), 2.0, Some((15, 1)));
-        assert_eq!(other["touches"], json!([]));
+        include_initial_serve(
+            &mut other,
+            &[1, 2],
+            (10, 100),
+            Some(80),
+            2.0,
+            Some((15, Some(7))),
+        );
+        include_initial_serve(
+            &mut other,
+            &[1, 2],
+            (10, 100),
+            Some(12),
+            2.0,
+            Some((15, Some(1))),
+        );
+        assert_eq!(
+            other["touches"],
+            json!([{"track_id":null,"kind":"serve","time_sec":2.5}])
+        );
     }
 
     #[test]

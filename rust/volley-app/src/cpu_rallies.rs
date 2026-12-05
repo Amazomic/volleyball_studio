@@ -887,7 +887,7 @@ fn publish_primary_from_touches(
     side_source: Option<(&Path, &str, &crate::video_edits::CourtSnapshot)>,
     offset_sec: f64,
     surface_events: &std::collections::VecDeque<SurfaceEventProposal>,
-    initial_serves: &std::collections::BTreeMap<u64, (u64, u64)>,
+    initial_serves: &std::collections::BTreeMap<u64, (u64, Option<u64>)>,
     motion: Option<&volley_core::ball_interpolation::StabilizedBallMotion>,
     terminal_losses: &[(u64, u64)],
     cancel: Option<&AtomicBool>,
@@ -1117,7 +1117,7 @@ fn publish_primary_from_touches(
             (start, end),
             first_floor.map(|event| event.frame_index),
             offset_sec,
-            initial_serves.get(&start).copied(),
+            Some(initial_serves.get(&start).copied().unwrap_or((start, None))),
         );
         write_proposal(
             &mut writer,
@@ -1643,7 +1643,7 @@ fn process_inner(
                 "trajectory_court_surface_v3"
             },
             "materialization_version": if primary_only {
-                "primary_gpu_intervals_direct_v2"
+                "primary_gpu_intervals_direct_v3"
             } else {
                 "cpu_rally_frame_reconstruction_v1"
             },
@@ -1806,7 +1806,7 @@ mod tests {
             None,
             0.0,
             &surface,
-            &std::collections::BTreeMap::from([(12, (15, 1)), (50, (52, 10))]),
+            &std::collections::BTreeMap::from([(12, (15, Some(1))), (50, (52, Some(10)))]),
             None,
             &[],
             None,

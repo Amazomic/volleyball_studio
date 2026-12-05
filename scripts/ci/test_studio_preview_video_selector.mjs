@@ -170,7 +170,7 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
   assert.equal(data.data.rally_run_id,"run-b");
   assert.deepEqual(Array.from(data.data.touch_frames),[31],"Only player-linked contacts enter preview");
   assert.deepEqual(Array.from(data.data.touch_annotations,event=>event.provisional_track_id),[6]);
-  assert.deepEqual(Array.from(data.data.serve_proposals,event=>event.provisional_track_id),[6]);
+  assert.deepEqual(Array.from(data.data.serve_proposals,event=>event.provisional_track_id),[null,6]);
   assert.equal(data.data.surface_contact_candidates.length,1,"Floor evidence remains visible independently");
   assert.equal(data.data.raw_touch_candidates,3,"Raw detector count is preserved");
   assert.equal(data.end.textContent,"180","The full timeline uses the second video's actual duration");

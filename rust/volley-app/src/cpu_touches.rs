@@ -2479,7 +2479,7 @@ pub(crate) struct InitialServeProposal {
     source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_flight_origin_v11";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_flight_origin_v12";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -2488,10 +2488,12 @@ fn unique_post_serve_entry(
     frames: &[TouchFrame],
     rally_start: u64,
     launch_frame: u64,
+    matches_origin: impl Fn(u64) -> bool,
+    allow_interior_entry: bool,
 ) -> Option<u64> {
     let mut tracks = BTreeMap::<u64, Vec<(u64, [f64; 4])>>::new();
     for frame in frames.iter().filter(|frame| {
-        frame.frame_index >= rally_start && frame.frame_index < rally_start.saturating_add(90)
+        frame.frame_index >= rally_start && frame.frame_index < launch_frame.saturating_add(90)
     }) {
         for player in &frame.players {
             tracks
@@ -2501,8 +2503,14 @@ fn unique_post_serve_entry(
         }
     }
     let mut candidates = tracks.into_iter().filter_map(|(id, samples)| {
-        let &(first_frame, first) = samples.first()?;
-        if first_frame < launch_frame.saturating_add(5) {
+        if !matches_origin(id) {
+            return None;
+        }
+        let first_visible = samples.first()?.0;
+        let &(first_frame, first) = samples.iter().find(|(frame, _)| *frame >= launch_frame)?;
+        let new_entry = first_visible > launch_frame;
+        let edge = first[0] <= 0.02 || first[2] >= 0.98 || first[1] <= 0.02 || first[3] >= 0.98;
+        if !edge && !(new_entry && allow_interior_entry) {
             return None;
         }
         let center = |bbox: [f64; 4]| [(bbox[0] + bbox[2]) * 0.5, (bbox[1] + bbox[3]) * 0.5];
@@ -2512,6 +2520,7 @@ fn unique_post_serve_entry(
         let mut entered = false;
         for &(frame, bbox) in samples
             .iter()
+            .skip_while(|(frame, _)| *frame < first_frame)
             .take_while(|(frame, _)| *frame <= first_frame.saturating_add(30))
         {
             observations += 1;
@@ -2522,7 +2531,10 @@ fn unique_post_serve_entry(
                 || (first[1] <= 0.02 && current[1] - initial[1] >= 0.05)
                 || (first[3] >= 0.98 && initial[1] - current[1] >= 0.05);
         }
-        (observations >= 8 && last_frame.saturating_sub(first_frame) >= 10 && entered).then_some(id)
+        (observations >= 8
+            && last_frame.saturating_sub(first_frame) >= 10
+            && (entered || (new_entry && allow_interior_entry && !edge)))
+            .then_some(id)
     });
     let id = candidates.next()?;
     candidates.next().is_none().then_some(id)
@@ -2704,7 +2716,7 @@ fn deepest_far_serve_track(
             {
                 if let Some(evidence) = court
                     .player_evidence(player.bbox_xyxy_norm)
-                    .filter(|e| e.side == CourtSide::Far)
+                    .filter(|e| e.side == CourtSide::Far && e.in_serve_zone)
                 {
                     depths
                         .entry(player.track_id)
@@ -2727,15 +2739,65 @@ fn deepest_far_serve_track(
             } else {
                 x[middle]
             };
-            Some((id, median))
+            Some((id, median, x.len()))
         })
         .collect::<Vec<_>>();
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let &(id, depth) = candidates.first()?;
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    let &(id, depth, support) = candidates.first()?;
     candidates
         .get(1)
-        .is_none_or(|other| other.1 < depth)
+        .is_none_or(|other| other.1 < depth || (other.1 == depth && other.2 < support))
         .then_some(id)
+}
+
+fn visible_launch_players(
+    frames: &[TouchFrame],
+    launch: u64,
+    min_score: f64,
+    matches_origin: impl Fn(u64) -> bool,
+) -> Vec<(u64, f64)> {
+    let mut candidates = BTreeMap::<u64, f64>::new();
+    for frame in frames.iter().filter(|frame| {
+        (launch.saturating_sub(8)..launch.saturating_add(INITIAL_SERVE_CONTACT_FRAMES))
+            .contains(&frame.frame_index)
+    }) {
+        let Some(ball) = frame
+            .selected_ball
+            .as_ref()
+            .filter(|ball| ball.passes_ball_score(min_score))
+        else {
+            continue;
+        };
+        let [a, b, c, d] = ball.bbox_xyxy_norm;
+        let (x, y) = ((a + c) * 0.5, (b + d) * 0.5);
+        for player in &frame.players {
+            if !matches_origin(player.track_id) {
+                continue;
+            }
+            let [x1, y1, x2, y2] = player.bbox_xyxy_norm;
+            let (width, height) = (x2 - x1, y2 - y1);
+            if width <= 0.0 || height <= 0.0 {
+                continue;
+            }
+            let dx = (x - (x1 + x2) * 0.5).abs() / width;
+            let dy = (y - (y1 + height * 0.20)).abs() / height;
+            let clipped = x1 <= 0.02 || x2 >= 0.98 || y1 <= 0.02 || y2 >= 0.98;
+            if frame.frame_index < launch && !clipped {
+                continue;
+            }
+            let max_dy = if clipped { 1.0 } else { 0.70 };
+            if dx <= 0.85 && dy <= max_dy {
+                let score = dx.hypot(dy) + launch.saturating_sub(frame.frame_index) as f64 * 0.03;
+                candidates
+                    .entry(player.track_id)
+                    .and_modify(|previous| *previous = previous.min(score))
+                    .or_insert(score);
+            }
+        }
+    }
+    let mut ranked = candidates.into_iter().collect::<Vec<_>>();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked
 }
 
 pub(crate) fn initial_serve_proposal(
@@ -2767,19 +2829,41 @@ pub(crate) fn initial_serve_proposal(
         })
     };
     let candidate = launch.and_then(|launch| {
-        if let Some((court, (_, CourtSide::Far, _))) = court.zip(origin) {
-            if let Some(id) = deepest_far_serve_track(frames, launch, court) {
-                return Some(id);
-            }
-        }
         let mut strikers = visible_serve_strikers(frames, poses, launch, dimensions, settings);
         strikers.retain(|&id| matches_origin(id));
-        match strikers.len() {
-            0 => unique_post_serve_entry(frames, rally_start, launch)
-                .filter(|&id| matches_origin(id)),
-            1 => strikers.first().copied(),
-            _ => None,
+        if strikers.len() == 1 {
+            return strikers.first().copied();
         }
+        if strikers.len() > 1 {
+            return None;
+        }
+        if origin.is_some() {
+            let visible =
+                visible_launch_players(frames, launch, settings.min_ball_score, matches_origin);
+            if let Some(&(id, score)) = visible.first() {
+                if visible.get(1).is_none_or(|other| other.1 > score + 0.15) {
+                    return Some(id);
+                }
+                if let Some((court, (_, CourtSide::Far, _))) = court.zip(origin) {
+                    return deepest_far_serve_track(frames, launch, court)
+                        .filter(|id| visible.iter().any(|(candidate, _)| candidate == id));
+                }
+                return None;
+            }
+        }
+        unique_post_serve_entry(
+            frames,
+            rally_start,
+            launch,
+            matches_origin,
+            origin.is_some(),
+        )
+        .or_else(|| {
+            let (court, (_, CourtSide::Far, _)) = court.zip(origin)? else {
+                return None;
+            };
+            deepest_far_serve_track(frames, launch, court)
+        })
     });
     InitialServeProposal {
         rally_start_frame: rally_start,
@@ -5371,6 +5455,57 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn serve_roster_regression_visible_launch_without_pose_and_late_interior() {
+        let mut frames = serve_entry_fixture(100, 24);
+        for frame in &mut frames {
+            frame.players[0].bbox_xyxy_norm = [0.40, 0.30, 0.45, 0.50];
+        }
+        let visible = visible_launch_players(&frames, 100, 0.35, |id| id == 7);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].0, 7);
+        for frame in &mut frames[24..] {
+            frame.players[1].bbox_xyxy_norm = [0.60, 0.60, 0.65, 0.80];
+        }
+        assert_eq!(
+            unique_post_serve_entry(&frames, 100, 100, |id| id == 42, true),
+            Some(42)
+        );
+        assert_eq!(
+            unique_post_serve_entry(&frames, 100, 100, |id| id == 42, false),
+            None
+        );
+    }
+
+    #[test]
+    fn serve_roster_regression_clipped_server_at_flight_start() {
+        let mut frames = serve_entry_fixture(100, 0);
+        for frame in &mut frames {
+            frame.players.retain(|p| p.track_id == 42);
+            for player in &mut frame.players {
+                player.bbox_xyxy_norm = [0.66, 0.80, 0.90, 1.0];
+            }
+            frame.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [0.73, 0.67, 0.75, 0.69];
+        }
+        let visible = visible_launch_players(&frames, 104, 0.35, |_| true);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].0, 42);
+    }
+
+    #[test]
+    fn serve_roster_regression_partially_visible_entry() {
+        let frames = serve_entry_fixture(100, 0);
+        let proposal = initial_serve_proposal(
+            &frames,
+            &[],
+            100,
+            (1920, 1080),
+            TouchSettings::default(),
+            None,
+        );
+        assert_eq!(proposal.provisional_track_id, Some(42));
     }
 
     #[test]

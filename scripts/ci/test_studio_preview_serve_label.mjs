@@ -38,7 +38,7 @@ timeline.data.touch_annotations=[];
 timeline.data.serve_proposals[0].provisional_track_id=null;
 timeline.data.touch_annotations=[{kind:"unknown_touch",frame_index:100,ball_position_px:[300,200],provisional_track_id:null}];
 timeline.data=context.projectTimeline(timeline.data);
-assert.deepEqual(draw(),[],"Unbound serve and motion are not rendered as player touches");
+assert.deepEqual(draw(),["≈ Подача · не определён"],"Unbound serve remains visible, unbound ordinary motion stays hidden");
 console.log("Serve proposals are rendered on video with source, time and filter checks: OK");
 
 timeline.data.touch_annotations=[{kind:"serve",frame_index:92,ball_position_px:[300,200],provisional_track_id:7},
