@@ -113,6 +113,7 @@ const stored=new Map(),calls=[];
 function createTestEnvironment(initialHash="#preview",flags={}){
   const nodes=new Map([...new Set([...ids,...[...markup.matchAll(/id="([^"]+)"/g)].map(match=>match[1])])].map(id=>[id,new Node()]));
   const byId=id=>nodes.get(id);
+  byId("analysis-flow-dialog").classList.add("hidden");
   for(const attrs of profileInputs){
     const input=new Node("input");
     input.id=attrs.id;input.type=attrs.type;

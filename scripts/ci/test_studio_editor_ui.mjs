@@ -239,3 +239,72 @@ await dialogContext.finish();
 assert.equal(closed,2,"Other stages still close normally");
 assert.equal(calls,2);
 console.log("PASS: modal Done awaits save, blocks duplicate submission, and preserves other stage dialogs");
+
+
+assert.match(tabs,/if\(id==="video"\)void refreshPreparationCount\(\)/);
+assert.match(tabs,/window\.addEventListener\("volley:court-calibration-updated",/);
+const countStart=tabs.indexOf("  let preparationCountEpoch=0;");
+const countEnd=tabs.indexOf("  const closeGraphSettings=",countStart);
+assert.ok(countStart>=0&&countEnd>countStart,"Preparation count owner");
+let countProject="p1",countOpen=true,countEditor=true,countFail=false;
+const countState={formProject:"p1"};
+const countUi={video:{options:[{value:""},{value:"first.mp4"},{value:"second.mp4"}]}};
+const countLabel={textContent:""};
+const countDocument={documentElement:{lang:"ru"}};
+const savedEdits=new Map([["p1/first.mp4",{court:[]}],["p1/second.mp4",{court:[]}]]);
+let countRequests=[];
+let delayedCount=null;
+const countScope=vm.createContext({
+  state:countState,ui:countUi,projectId:()=>countProject,document:countDocument,
+  graphDialog:{classList:{contains:()=>!countOpen},querySelector:()=>({classList:{contains:()=>countEditor}})},
+  $:id=>id==="analysis-flow-dialog-description"?countLabel:{
+    classList:{contains:()=>!countOpen},querySelector:()=>({classList:{contains:()=>countEditor}})
+  },
+  get:async(path,{project_id,video})=>{
+    assert.equal(path,"/api/video-edit");countRequests.push([project_id,video]);
+    if(countFail)throw Error("Unavailable");
+    const result=savedEdits.get(project_id+"/"+video)||{court:[]};
+    if(delayedCount)await delayedCount;
+    return result;
+  }
+});
+vm.runInContext(tabs.slice(countStart,countEnd)+"this.refresh=refreshPreparationCount;",countScope);
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Размечено видео 0/2");
+assert.equal(countRequests.length,2,"Only actual source videos are queried");
+savedEdits.set("p1/first.mp4",{court:[[0,0],[1,0],[1,1],[0,1]]});
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Размечено видео 1/2");
+savedEdits.set("p1/second.mp4",{court:[[0,0],[1,0],[1,1],[0,1]]});
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Размечено видео 2/2");
+savedEdits.set("p1/first.mp4",{court:[]});
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Размечено видео 1/2","Clearing a saved court reduces the count");
+countFail=true;
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Размечено видео —/2","Failed reads must not falsely show zero");
+countFail=false;
+let releaseCount;
+delayedCount=new Promise(resolve=>{releaseCount=resolve;});
+const obsolete=countScope.refresh();
+delayedCount=null;
+countProject="p2";countState.formProject="p2";
+countUi.video.options=[{value:"other.mp4"}];
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Размечено видео 0/1");
+releaseCount();await obsolete;
+assert.equal(countLabel.textContent,"Размечено видео 0/1","Late old-project results are ignored");
+countDocument.documentElement.lang="en";
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Marked videos 0/1");
+countOpen=false;
+countRequests=[];
+await countScope.refresh();
+assert.equal(countRequests.length,0);
+countOpen=true;countEditor=false;
+countLabel.textContent="Other stage";
+await countScope.refresh();
+assert.equal(countLabel.textContent,"Other stage");
+assert.equal(countRequests.length,0);
+console.log("PASS: saved video preparation count, project isolation, errors, locale and modal scope");

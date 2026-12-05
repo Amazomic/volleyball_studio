@@ -757,6 +757,29 @@
     graphHint.textContent=description.trim();
     positionGraphHint();
   };
+  let preparationCountEpoch=0;
+  const refreshPreparationCount=async()=>{
+    const active=()=>!graphDialog.classList.contains("hidden")&&
+      graphDialog.querySelector(".analysis-flow-dialog-panel").classList.contains("is-editor");
+    if(!active())return;
+    const token=++preparationCountEpoch,project=projectId();
+    const label=$("analysis-flow-dialog-description");
+    const show=(marked,total)=>{
+      label.textContent=(document.documentElement.lang==="en"?"Marked videos ":"Размечено видео ")+marked+"/"+total;
+    };
+    if(!project){show(0,0);return;}
+    if(state.formProject!==project){show("—","—");return;}
+    const videos=[...new Set(Array.from(ui.video.options||[]).map(option=>option.value).filter(Boolean))];
+    if(!videos.length){show(0,0);return;}
+    show("—",videos.length);
+    try{
+      const edits=await Promise.all(videos.map(video=>get("/api/video-edit",{project_id:project,video})));
+      if(token!==preparationCountEpoch||project!==projectId()||!active())return;
+      show(edits.filter(edit=>Array.isArray(edit?.court)&&edit.court.length===4).length,videos.length);
+    }catch{
+      if(token===preparationCountEpoch&&project===projectId()&&active())show("—",videos.length);
+    }
+  };
   const closeGraphSettings=()=>{
     if(graphSaving)return false;
     hideGraphHint();
@@ -813,6 +836,7 @@
     panel.classList.toggle("is-editor",id==="video");
     panel.classList.toggle("is-compact",id!=="video"&&body.children.length<=4);
     $("analysis-flow-dialog").classList.remove("hidden");
+    if(id==="video")void refreshPreparationCount();
     $("analysis-flow-dialog-close").focus();
   };
   graphDialog.addEventListener("pointerover",event=>{
@@ -835,6 +859,10 @@
   window.addEventListener("resize",hideGraphHint);
   window.addEventListener("volley:ui-language",()=>{
     if(graphHintTarget)showGraphHint(graphHintTarget);
+    void refreshPreparationCount();
+  });
+  window.addEventListener("volley:court-calibration-updated",event=>{
+    if(event.detail?.project_id===projectId())void refreshPreparationCount();
   });
   $("analysis-flow-dialog-close").addEventListener("click",closeGraphSettings);
   const finishGraphSettings=async()=>{
@@ -1605,6 +1633,7 @@
     const project=projectId(),old=ui.video.value;
     const token=runtime.beginLoad("analysis");
     state.analysisGeneration++;
+    void refreshPreparationCount();
     loadHistory();
     if(!project){
       resetLog();
@@ -1646,6 +1675,7 @@
       videos.includes(savedVideo)?savedVideo:
       videos[0]||"");
     state.formProject=project;
+    void refreshPreparationCount();
     restoreAnalysisSettings(project,ui.video.value);
     window.VolleyballEditor?.load(project,ui.video.value,true);
     updateProfile();
