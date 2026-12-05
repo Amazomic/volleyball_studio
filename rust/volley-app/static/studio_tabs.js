@@ -719,7 +719,7 @@
   const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",rallies:"CPU",
     players:"GPU",boxes:"CPU",touch_detector:"CPU",pose:"GPU",tracking:"CPU",
     touches:"CPU",rally_score:"CPU",publish:"CPU",identity:"GPU/CPU"};
-  let graphMoved=[],graphFocus=null,graphHintTarget=null;
+  let graphMoved=[],graphFocus=null,graphHintTarget=null,graphSaving=false;
   const graphDialog=$("analysis-flow-dialog");
   const graphHint=document.createElement("div");
   graphHint.className="analysis-flow-stage-hint hidden";
@@ -758,6 +758,7 @@
     positionGraphHint();
   };
   const closeGraphSettings=()=>{
+    if(graphSaving)return false;
     hideGraphHint();
     const dialog=$("analysis-flow-dialog");
     if(dialog.classList.contains("hidden"))return;
@@ -770,7 +771,7 @@
     if(graphFocus?.isConnected)graphFocus.focus({preventScroll:true});
   };
   const openGraphSettings=id=>{
-    closeGraphSettings();
+    if(closeGraphSettings()===false)return;
     graphFocus=document.activeElement;
     $("analysis-flow-dialog-title").textContent=graphLabel(id,mainGraph?._graphRun);
     $("analysis-flow-dialog-description").textContent=graphDescriptions[id]||"";
@@ -836,7 +837,20 @@
     if(graphHintTarget)showGraphHint(graphHintTarget);
   });
   $("analysis-flow-dialog-close").addEventListener("click",closeGraphSettings);
-  $("analysis-flow-dialog-ok").addEventListener("click",closeGraphSettings);
+  const finishGraphSettings=async()=>{
+    if(graphSaving)return;
+    const dialog=$("analysis-flow-dialog");
+    if(!dialog.querySelector(".analysis-flow-dialog-panel").classList.contains("is-editor")){
+      closeGraphSettings();return;
+    }
+    const done=$("analysis-flow-dialog-ok"),close=$("analysis-flow-dialog-close");
+    graphSaving=true;done.disabled=true;close.disabled=true;
+    let saved=false;
+    try{saved=await window.VolleyballEditor.finish();}
+    finally{graphSaving=false;done.disabled=false;close.disabled=false;}
+    if(saved)closeGraphSettings();
+  };
+  $("analysis-flow-dialog-ok").addEventListener("click",finishGraphSettings);
   $("analysis-flow-dialog").addEventListener("click",event=>{
     if(event.target.id==="analysis-flow-dialog")closeGraphSettings();
   });

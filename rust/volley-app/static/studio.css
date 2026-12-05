@@ -408,6 +408,7 @@ body{min-width:0}
 .analysis-editor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
 .analysis-editor-actions button{padding:7px 10px;min-height:34px}
 .analysis-editor-actions .primary{margin-left:auto}
+.analysis-flow-dialog-panel.is-editor #studio-analysis-edit-save{display:none}
 .analysis-editor button[hidden]{display:none}
 .analysis-editor-zoom{display:inline-flex;align-items:center;border:1px solid #415976;border-radius:8px;overflow:hidden;gap:0;font-variant-numeric:tabular-nums}
 .analysis-editor-zoom button{min-height:32px;min-width:33px;padding:4px 9px;border:0;border-radius:0;font-size:17px}

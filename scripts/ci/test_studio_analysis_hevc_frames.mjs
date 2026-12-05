@@ -58,7 +58,7 @@ element("studio-analysis-stage").parentElement=element("analysis-viewport-fixtur
 element("analysis-viewport-fixture").parentElement=element("analysis-media-fixture");
 const requests=[],writes=[];
 const win={
-  devicePixelRatio:1,addEventListener(){},
+  devicePixelRatio:1,addEventListener(){},dispatchEvent(){},
   ResizeObserver:class {observe(){}},
   VolleyballStudioActivity:{
     async fetch(path,options={}){
@@ -103,7 +103,7 @@ vm.runInNewContext(editor,{
   window:win,document:documentMock,
   sessionStorage:{getItem:k=>storage.get("session:"+k)||null,setItem:(k,v)=>storage.set("session:"+k,v)},
   localStorage:{getItem:k=>storage.get("local:"+k)||null,setItem:(k,v)=>storage.set("local:"+k,v),removeItem:k=>storage.delete("local:"+k)},
-  URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,
+  URLSearchParams,CustomEvent:class {constructor(type,options){this.type=type;this.detail=options.detail;}},setTimeout,clearTimeout,setInterval,clearInterval,
   ResizeObserver:win.ResizeObserver,console
 });
 const source="linked_47983479be9b4e6b86d57005b73aca8e.mp4";

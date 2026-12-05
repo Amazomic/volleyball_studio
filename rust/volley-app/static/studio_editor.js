@@ -69,7 +69,7 @@
     message("HEVC: кадровое воспроизведение без звука. Скорость обновления кадров зависит от декодирования; обрезка и разметка доступны.");
   };
 
-  let baseRevision="",dirty=false,draftTimer=null,editEpoch=0;
+  let baseRevision="",dirty=false,draftTimer=null,editEpoch=0,saving=false;
   const revision=data=>data.edit_revision||JSON.stringify([data.trim_start_sec??0,data.trim_end_sec??null,data.court||[],data.net||null,data.source_revision??null]);
   const draftKey=(id,name)=>"volley:editor-draft:v1:"+JSON.stringify([id,name]);
   const readDraft=(id,name)=>{
@@ -544,19 +544,20 @@
     end.value=current();markModified();
   });
   [begin,end].forEach(node=>node.addEventListener("input",markModified));
-  save.addEventListener("click",async()=>{
-    if(!valid())return;
+  const saveEdits=async()=>{
+    if(!valid()||saving)return false;
+    if(!settingsLoaded){message("Настройки видео ещё не загружены.",true);return false;}
     const from=Number(begin.value),to=Number(end.value);
     if(!Number.isFinite(from)||from<0||!Number.isFinite(to)||to<=from
       ||(duration>0&&to>duration+.5)){
-      message("Конец должен быть позже начала и не выходить за длительность видео.",true);return;
+      message("Конец должен быть позже начала и не выходить за длительность видео.",true);return false;
     }
     if(corners.length!==0&&corners.length!==4){
-      message("Отметьте все 4 угла площадки или сбросьте разметку.",true);return;
+      message("Отметьте все 4 угла площадки или сбросьте разметку.",true);return false;
     }
     const token=generation,epoch=editEpoch;
     const court=corners.map(p=>[...p]);
-    save.disabled=true;
+    saving=true;save.disabled=true;
     try{
       const result=await api("/api/video-edit",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({project_id:project,video:source,trim_start_sec:from,
@@ -580,13 +581,17 @@
           }catch(error){
             if(token===generation)
               message("Поле сохранено, но обучающий пример не записан: "+error.message,true);
+            return false;
           }
         }
       }
+      return token===generation&&!dirty;
     }catch(error){
       if(token===generation)message(error.message,true);
-    }finally{save.disabled=!valid();}
-  });
+      return false;
+    }finally{saving=false;save.disabled=!valid();}
+  };
+  save.addEventListener("click",saveEdits);
   const load=async(projectId,videoName,reuse=false)=>{
     if(reuse&&project===projectId&&source===videoName&&(settingsLoaded||settingsLoading))return;
     flushDraft();
@@ -628,7 +633,7 @@
       if(token!==generation)return;
       video.src=url("/api/video-source",{project_id:project,video:source});
       video.load();
-      message(restored?"Восстановлен несохранённый черновик. Нажмите «Сохранить» для применения.":"Разметка загружена. Видео читается по частям.");
+      message(restored?"Восстановлен несохранённый черновик. Подтвердите изменения для применения.":"Разметка загружена. Видео читается по частям.");
       settingsLoaded=true;
       updateClock();draw();
     }catch(error){
@@ -651,6 +656,7 @@
   syncControls();
   window.VolleyballEditor={
     load,
+    finish:async()=>!saving&&(!dirty||await saveEdits()),
     hasUnsavedChanges:(projectId,videoName)=>
       project===projectId&&source===videoName&&dirty,
     isLoading:(projectId,videoName)=>
