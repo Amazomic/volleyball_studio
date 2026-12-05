@@ -54,7 +54,8 @@ const canvas=element("studio-analysis-court");
 canvas.getContext=()=>new Proxy({},{
   get:(_,name)=>name==="measureText"?()=>({width:60}):()=>{}
 });
-element("studio-analysis-stage").parentElement=element("analysis-media-fixture");
+element("studio-analysis-stage").parentElement=element("analysis-viewport-fixture");
+element("analysis-viewport-fixture").parentElement=element("analysis-media-fixture");
 const requests=[],writes=[];
 const win={
   devicePixelRatio:1,addEventListener(){},

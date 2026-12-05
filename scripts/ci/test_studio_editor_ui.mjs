@@ -48,7 +48,8 @@ function el(id){
 ids.forEach(el);
 const ctx=new Proxy({}, {get(_target,key){return key==="measureText"?()=>({width:20}):()=>{};},set(){return true;}});
 el("studio-analysis-court").getContext=()=>ctx;
-el("studio-analysis-stage").parentElement=el("studio-analysis-media-fixture");
+el("studio-analysis-stage").parentElement=el("analysis-viewport-fixture");
+el("analysis-viewport-fixture").parentElement=el("studio-analysis-media-fixture");
 const video=el("studio-analysis-player");
 video.currentTime=0;
 video.duration=3600;

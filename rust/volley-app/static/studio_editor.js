@@ -6,7 +6,7 @@
   const wrapper=$("studio-analysis-editor");
   const video=$("studio-analysis-player"),still=$("studio-analysis-still"),canvas=$("studio-analysis-court");
   const stage=$("studio-analysis-stage"),frame=$("studio-analysis-frame");
-  const media=stage.parentElement,context=canvas.getContext("2d");
+  const viewport=stage.parentElement,media=viewport.parentElement,context=canvas.getContext("2d");
   const begin=$("studio-analysis-trim-start"),end=$("studio-analysis-trim-end");
   const seek=$("studio-analysis-seek"),clock=$("studio-analysis-time");
   const rangeLabel=$("studio-analysis-range-label");
@@ -258,7 +258,7 @@
   for(const [name,color] of [["Ближняя половина","#34d399"],["Дальняя половина","#60a5fa"],["Сетка","#35e0ef"]]){
     const item=document.createElement("span");item.textContent="● "+name;item.style.color=color;legend.appendChild(item);
   }
-  media.insertBefore(legend,stage.nextSibling);
+  media.insertBefore(legend,viewport.nextSibling);
   const pointXY=([x,y],stageRect,frameRect)=>[
     frameRect.left-stageRect.left+x*frameRect.width,
     frameRect.top-stageRect.top+y*frameRect.height
