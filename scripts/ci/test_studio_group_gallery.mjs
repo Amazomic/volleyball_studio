@@ -23,7 +23,7 @@ const state={
 const items=makeNode("div"),more=makeNode("button"),splits=[];
 const context={
   state,window:previewWasmWindow(),galleryItems:items,galleryMore:more,
-  clear:element=>{element.children=[];},
+  reconcileTrackCards:(element,cards)=>{element.children=cards;},clear:element=>{element.children=[];},
   node:makeNode,
   path:(url,args)=>url+"?"+new URLSearchParams(args),
   attachSuggestions(){},
