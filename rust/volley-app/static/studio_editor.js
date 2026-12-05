@@ -15,6 +15,7 @@
   const playhead=$("studio-analysis-playhead"),playButton=$("studio-analysis-toggle-play");
   const status=$("studio-analysis-edit-status"),save=$("studio-analysis-edit-save");
   const modeButton=$("studio-analysis-court-mode");
+  const undoButton=$("studio-analysis-court-undo"),clearButton=$("studio-analysis-court-clear");
   const zoomOut=$("studio-analysis-zoom-out"),zoomIn=$("studio-analysis-zoom-in");
   const zoomLabel=$("studio-analysis-zoom-label");
   const minZoom=0.10,maxZoom=1.24,zoomStep=0.08;
@@ -55,6 +56,7 @@
     stillMode=true;stillCursor=0;stillReady=false;
     video.pause();video.removeAttribute("src");video.load();
     video.hidden=true;still.hidden=false;
+    syncToolVisibility();
     playButton.disabled=false;playButton.textContent="▶ Воспроизвести";
     duration=Number(meta.duration_sec)||0;
     const width=Number(meta.width),height=Number(meta.height);
@@ -148,11 +150,17 @@
   const resetTouchGesture=()=>{
     touchPoints.clear();pinch=null;touchSnapshot=null;pinchBlocked=false;
   };
+  const syncToolVisibility=()=>{
+    playButton.hidden=!stillMode&&!marking;
+    undoButton.hidden=!marking;
+    clearButton.hidden=!marking;
+  };
   const setMarking=active=>{
     resetTouchGesture();
     marking=Boolean(active);
     stage.classList.toggle("marking",marking);
     video.controls=!marking;
+    syncToolVisibility();
     modeButton.textContent=marking?"Завершить разметку":"Разметить поле";
     modeButton.setAttribute("aria-pressed",String(marking));
     stage.style.setProperty("--editor-zoom",marking?String(zoom):"1");
@@ -161,6 +169,7 @@
   };
   const syncControls=()=>{
     for(const node of wrapper.querySelectorAll("button,input"))node.disabled=!valid();
+    syncToolVisibility();
     updateZoomControls();
   };
   const zoomGestureEnabled=()=>marking&&valid();
@@ -405,10 +414,10 @@
   $("studio-analysis-net-mode").addEventListener("click",()=>{
     markingNet=true;netPoints=[];setMarking(true);message("Отметьте два конца верхней линии сетки");
   });
-  $("studio-analysis-court-undo").addEventListener("click",()=>{
+  undoButton.addEventListener("click",()=>{
     corners.pop();geometrySource="manual";draw();markModified();
   });
-  $("studio-analysis-court-clear").addEventListener("click",()=>{
+  clearButton.addEventListener("click",()=>{
     corners=[];net=null;markingNet=false;netPoints=[];courtDrag=null;geometrySource="manual";draw();markModified();
   });
   $("studio-analysis-court-auto").addEventListener("click",async()=>{
