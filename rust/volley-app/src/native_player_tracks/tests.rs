@@ -2138,7 +2138,9 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
         },
     )
     .unwrap();
-    assert_eq!(saved["assigned_count"], 2);
+    assert_eq!(saved["assigned_count"], 1);
+    assert_eq!(saved["displaced_manual_track_ids"], json!([7]));
+    assert_eq!(saved["identity_conflict_track_ids"], json!([]));
     assert_eq!(saved["manual_overlap"]["track_id"], 8);
     assert_eq!(saved["manual_overlap"]["other_track_id"], 7);
     assert_eq!(saved["manual_overlap"]["frame"], 1);
@@ -2151,7 +2153,11 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
         },
     )
     .unwrap();
-    assert_eq!(unassigned["unassigned_track_ids"], json!([]));
+    assert_eq!(unassigned["unassigned_track_ids"], json!([7]));
+    assert_eq!(
+        unassigned["automatic_unassigned_reasons"]["7"],
+        "manually_suppressed"
+    );
     let sidecar = data
         .join("projects")
         .join(id)
@@ -2160,12 +2166,24 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
     let stored: Value = serde_json::from_slice(&fs::read(sidecar).unwrap()).unwrap();
     assert!(stored.get("evidence_source").is_none());
     assert_eq!(stored["source_replay_sha256"], source_sha);
-    assert_eq!(read_internal(&state, &query).unwrap()["assigned_count"], 2);
+    assert_eq!(read_internal(&state, &query).unwrap()["assigned_count"], 1);
+    assert_eq!(stored["assignments"], json!({"8":"abcdef012345"}));
+    assert_eq!(stored["automatic_suppressed_ids"], json!([7]));
     assert_eq!(
         change(&state, &assign).unwrap_err().0,
         axum::http::StatusCode::CONFLICT
     );
+    let simultaneous = TrackEdit {
+        track_ids: vec![7, 8],
+        expected_revision: saved["revision"].as_str().unwrap().into(),
+        ..assign.clone()
+    };
+    assert_eq!(
+        change(&state, &simultaneous).unwrap_err().0,
+        axum::http::StatusCode::CONFLICT
+    );
     let different = TrackEdit {
+        track_ids: vec![8],
         player_id: Some("fedcba654321".into()),
         expected_revision: saved["revision"].as_str().unwrap().into(),
         ..assign.clone()
@@ -2234,7 +2252,9 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
         },
     )
     .unwrap();
-    assert_eq!(reassigned["assigned_count"], 2);
+    assert_eq!(reassigned["assigned_count"], 1);
+    assert_eq!(reassigned["displaced_manual_track_ids"], json!([8]));
+    assert_eq!(reassigned["unassigned_track_ids"], json!([8]));
     assert!(!repo.join("results").exists());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -2648,6 +2668,18 @@ fn unassigned_gallery_orders_saved_similarity_before_pagination() {
     doc["assignments"]["8"] = json!("abcdef012345");
     let remaining = filtered_page(&ctx, &doc, "revision", 0, 2, Some("unassigned"), None).unwrap();
     assert_eq!(ids(&remaining), vec![9, 7]);
+    doc["assignments"] = json!({});
+    doc["automatic_suppressed_ids"] = json!([8]);
+    let first = filtered_page(&ctx, &doc, "revision", 0, 2, Some("unassigned"), None).unwrap();
+    let last = filtered_page(&ctx, &doc, "revision", 2, 2, Some("unassigned"), None).unwrap();
+    assert_eq!(ids(&first), vec![9, 7]);
+    assert_eq!(ids(&last), vec![10, 8]);
+    doc["automatic_suppressed_ids"] = json!([9, 8]);
+    let first = filtered_page(&ctx, &doc, "revision", 0, 2, Some("unassigned"), None).unwrap();
+    let last = filtered_page(&ctx, &doc, "revision", 2, 2, Some("unassigned"), None).unwrap();
+    assert_eq!(ids(&first), vec![7, 10]);
+    assert_eq!(ids(&last), vec![9, 8]);
+    assert_eq!(last["deferred_track_ids"], json!([9, 8]));
     fs::remove_dir_all(root).unwrap();
 }
 

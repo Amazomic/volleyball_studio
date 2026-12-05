@@ -140,6 +140,8 @@ assert.equal(assigned.rows[0].identity_conflict,false);
 assert.equal(assigned.rows[0].assigned_player_name,"Player");
 assert.deepEqual(assigned.reasons,{"8":"no_photo"});
 assert.deepEqual(assigned.comparison,[8]);
+const displaced=edited("assign",[7],{unassigned_track_ids:[8,9],displaced_manual_track_ids:[9],automatic_unassigned_reasons:{"9":"manually_suppressed"}},{viewPlayer:"p"});
+assert.deepEqual(displaced.rows.map(row=>row.track_id),[7],"displaced manual ID leaves the former player gallery immediately");
 const filtered=edited("assign",[7],{unassigned_track_ids:[8]});
 assert.deepEqual(filtered.rows.map(row=>row.track_id),[8]);
 assert.equal(filtered.filteredTotal,1);assert.equal(filtered.offset,0);
