@@ -81,6 +81,33 @@ impl SharedReidCrops {
         Ok(())
     }
 
+    pub(crate) fn capture_cuda(
+        &self,
+        frame: u64,
+        gpu: &volley_inference::gpu_preprocess::GpuPreprocessor,
+        view: volley_inference::gpu_preprocess::Nv12View,
+        matrix: u8,
+        boxes: &[[f64; 4]],
+    ) -> Result<(), String> {
+        let mut buffer = self
+            .0
+            .lock()
+            .map_err(|_| "ReID crop buffer lock poisoned")?;
+        for &bbox in boxes {
+            if buffer.crops.len() >= buffer.capacity {
+                break;
+            }
+            let Ok(crop) = crop_box(bbox, view.width as u32, view.height as u32) else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                buffer.crops.entry((frame, crop))
+            {
+                entry.insert(gpu.reid_crop_bgr(view, crop, matrix)?);
+            }
+        }
+        Ok(())
+    }
     pub(super) fn get(
         &self,
         source: &Path,

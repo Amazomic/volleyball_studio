@@ -671,13 +671,13 @@ fn run(
             .bind(&input.original, input.range.map_or(0.0, |r| r.start_sec))
             .is_ok()
     });
-    let outcome = volley_media::raw_decoder::decode_original_frames_selected_in_range(
+    let outcome = decode_pose_frames(
         &input.original,
         input.decoded_frames,
         input.range,
-        &input.selected,
+        Some(&input.selected),
         stop,
-        |index, pixels, width, height| {
+        |index, frame| {
             if input.options.cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
                 return Err("cancelled".into());
             }
@@ -764,7 +764,7 @@ fn run(
             }
             if let Some(shared_reid) = shared_reid {
                 if let Some(boxes) = recovered_reid.remove(&index) {
-                    if let Err(error) = shared_reid.capture(index, pixels, width, height, &boxes) {
+                    if let Err(error) = frame.capture_reid(shared_reid, index, &boxes) {
                         eprintln!("Shared recovered ReID crop unavailable: {error}");
                     }
                 }
@@ -791,7 +791,7 @@ fn run(
             )?;
             if let Some(shared_reid) = shared_reid {
                 if let Some(boxes) = active.reid_plan.remove(&index) {
-                    if let Err(error) = shared_reid.capture(index, pixels, width, height, &boxes) {
+                    if let Err(error) = frame.capture_reid(shared_reid, index, &boxes) {
                         eprintln!("Shared ReID crop unavailable: {error}");
                     }
                 }
@@ -830,8 +830,7 @@ fn run(
                     .collect::<Vec<_>>();
                 let joints = estimate_group(
                     engine.as_mut().ok_or("Missing rally RTMPose")?,
-                    pixels,
-                    (width, height),
+                    frame,
                     &boxes,
                     &visibility,
                 )?;

@@ -557,6 +557,132 @@ fn run_inner(
     })
 }
 
+pub(super) fn decode_selected_pose_frames(
+    original: &Path,
+    source: ZeroCopySource,
+    range: Option<volley_media::raw_decoder::AnalysisRange>,
+    expected_frames: u64,
+    selection: &[(u64, u64)],
+    cancelled: &AtomicBool,
+    mut consume: impl FnMut(u64, &GpuPreprocessor, Nv12View, u8) -> Result<(), String>,
+) -> Result<(), String> {
+    if expected_frames == 0
+        || expected_frames > volley_media::frame_windows::MAX_FRAMES
+        || selection.is_empty()
+        || selection
+            .iter()
+            .any(|&(first, last)| first > last || last >= expected_frames)
+        || selection.windows(2).any(|p| p[0].1 >= p[1].0)
+    {
+        return Err("Invalid NVDEC pose frame selection".into());
+    }
+    let gpu = GpuPreprocessor::new()?;
+    let start = range.map_or(0.0, |r| r.start_sec);
+    let whole = range.is_none() && selection == [(0, expected_frames - 1)];
+    let windows = plan_decode_windows(&source.timeline, start, expected_frames, selection, whole)?;
+    let mut selected = selection
+        .iter()
+        .flat_map(|&(first, last)| first..=last)
+        .peekable();
+    let mut geometry = None;
+    for window in windows {
+        let map_ranges = planned_map_ranges(&source.timeline, window, selection, start)?;
+        let mut previous = None;
+        let receipt = decode_video_file_window_with_map_ranges(
+            original,
+            source.codec,
+            window,
+            map_ranges,
+            cancelled,
+            |frame| {
+                let mut completion = GpuFrameCompletion {
+                    gpu: &gpu,
+                    complete: false,
+                };
+                if cancelled.load(Ordering::Acquire) {
+                    return Err("cancelled".into());
+                }
+                if previous.is_some_and(|p| frame.frame_index <= p) {
+                    return Err("NVDEC pose frame order changed".into());
+                }
+                previous = Some(frame.frame_index);
+                let source_index = window.map_or(0, |w| w.first_frame) + frame.frame_index;
+                let Some(&next) = selected.peek() else {
+                    completion.complete = true;
+                    return Ok(());
+                };
+                let desired =
+                    closest_display_frame(&source.timeline.timestamps, start + next as f64 / 30.0)
+                        .ok_or("Cannot align NVDEC pose timestamp")?;
+                if desired > source_index {
+                    completion.complete = true;
+                    return Ok(());
+                }
+                if desired < source_index {
+                    return Err("NVDEC omitted a selected pose frame".into());
+                }
+                let shape = (
+                    frame.width,
+                    frame.height,
+                    frame.pitch,
+                    frame.bit_depth,
+                    frame.chroma,
+                );
+                if geometry.is_some_and(|previous| previous != shape) {
+                    return Err("NVDEC pose source geometry changed".into());
+                }
+                geometry = Some(shape);
+                let input = Nv12View {
+                    ptr: frame.device_ptr,
+                    pitch: frame.pitch,
+                    width: frame.width,
+                    height: frame.height,
+                };
+                let canonical = if frame.bit_depth != 8
+                    || frame.chroma != 1
+                    || source.rotation != 0
+                    || source.full_range
+                {
+                    Some(gpu.canonical_frame(
+                        input,
+                        frame.bit_depth,
+                        frame.chroma,
+                        source.rotation,
+                        source.full_range,
+                    )?)
+                } else {
+                    None
+                };
+                let view = match &canonical {
+                    Some((buffer, width, height)) => buffer.view(*width, *width, *height)?,
+                    None => input,
+                };
+                while let Some(&index) = selected.peek() {
+                    let desired = closest_display_frame(
+                        &source.timeline.timestamps,
+                        start + index as f64 / 30.0,
+                    )
+                    .ok_or("Cannot align NVDEC pose timestamp")?;
+                    if desired != source_index {
+                        break;
+                    }
+                    consume(index, &gpu, view, source.matrix)?;
+                    selected.next();
+                }
+                gpu.finish()?;
+                completion.complete = true;
+                Ok(())
+            },
+        )?;
+        if previous.is_some_and(|index| index >= receipt.frames) {
+            return Err("NVDEC pose frame exceeds decoder receipt".into());
+        }
+    }
+    if selected.peek().is_some() {
+        return Err("NVDEC supplied fewer selected pose frames than expected".into());
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod bounded_tests {
     use super::*;

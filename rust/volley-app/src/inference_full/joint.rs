@@ -191,6 +191,39 @@ fn zero_copy_codec(original: &Path, cancelled: &AtomicBool) -> Result<ZeroCopySo
     Ok(source)
 }
 
+pub(crate) fn try_decode_pose_frames_cuda(
+    original: &Path,
+    expected_frames: u64,
+    range: Option<AnalysisRange>,
+    selection: &[(u64, u64)],
+    cancelled: &AtomicBool,
+    consume: impl FnMut(
+        u64,
+        &volley_inference::gpu_preprocess::GpuPreprocessor,
+        volley_inference::gpu_preprocess::Nv12View,
+        u8,
+    ) -> Result<(), String>,
+) -> Result<bool, String> {
+    let source = match zero_copy_codec(original, cancelled) {
+        Ok(source) => source,
+        Err(error) if error == "cancelled" => return Err(error),
+        Err(error) => {
+            eprintln!("RTMPose NVDEC zero-copy unavailable before decoding: {error}");
+            return Ok(false);
+        }
+    };
+    eprintln!("RTMPose decoder: NVDEC zero-copy, CUDA crop and visibility mask");
+    zero_copy::decode_selected_pose_frames(
+        original,
+        source,
+        range,
+        expected_frames,
+        selection,
+        cancelled,
+        consume,
+    )?;
+    Ok(true)
+}
 #[derive(Debug)]
 pub(crate) struct JointPair {
     pub ball_job_id: String,

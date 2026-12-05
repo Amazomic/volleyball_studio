@@ -17,8 +17,8 @@ use axum::{
 };
 #[cfg(any(unix, windows))]
 pub(crate) use joint::{
-    quick_rally_analysis, run_joint_pair, JointProgressData, PrimaryRallySettings,
-    GAMEPLAY_CONTACT_FILTER_VERSION,
+    quick_rally_analysis, run_joint_pair, try_decode_pose_frames_cuda, JointProgressData,
+    PrimaryRallySettings, GAMEPLAY_CONTACT_FILTER_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

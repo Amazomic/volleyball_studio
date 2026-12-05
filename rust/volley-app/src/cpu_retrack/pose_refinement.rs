@@ -9,12 +9,17 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use volley_core::{bbox_iou, fusion::Candidate, tracker::PoseEvidence};
+use volley_inference::gpu_preprocess::{GpuPreprocessor, Nv12View};
 use volley_inference::{pose::PoseEngine, Device};
-use volley_media::raw_decoder::{decode_original_frames_in_range, AnalysisRange};
+use volley_media::raw_decoder::{
+    decode_original_frames_in_range, decode_original_frames_selected_in_range, AnalysisRange,
+};
 mod early;
 pub(crate) use early::{CompletedRallies, EarlyPoseOptions, EarlyPoseWorker, RallyWorkerSender};
 
-pub(crate) const POLICY: &str = "original_rgb_stable_track_pose_attachment_v7";
+pub(crate) const POLICY: &str = "stable_track_pose_attachment_v8";
+pub(crate) const PREVIOUS_RGB_STABLE_TRACK_POLICY: &str =
+    "original_rgb_stable_track_pose_attachment_v7";
 pub(crate) const PREVIOUS_STABLE_TRACK_POLICY: &str =
     "original_rgb_stable_track_pose_attachment_v6";
 pub(crate) const REJECTED_LEADING_POLICY: &str = "original_rgb_stabilized_track_crops_v4";
@@ -581,15 +586,106 @@ fn frame_crops(
     Ok(crops)
 }
 
+#[derive(Clone, Copy)]
+enum PoseFrame<'a> {
+    Host {
+        pixels: &'a [u8],
+        width: usize,
+        height: usize,
+    },
+    Cuda {
+        gpu: &'a GpuPreprocessor,
+        view: Nv12View,
+        matrix: u8,
+    },
+}
+
+impl PoseFrame<'_> {
+    fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::Host { width, height, .. } => (width, height),
+            Self::Cuda { view, .. } => (view.width, view.height),
+        }
+    }
+
+    fn capture_reid(
+        self,
+        cache: &crate::native_player_tracks::SharedReidCrops,
+        index: u64,
+        boxes: &[[f64; 4]],
+    ) -> Result<(), String> {
+        match self {
+            Self::Host {
+                pixels,
+                width,
+                height,
+            } => cache.capture(index, pixels, width, height, boxes),
+            Self::Cuda { gpu, view, matrix } => cache.capture_cuda(index, gpu, view, matrix, boxes),
+        }
+    }
+}
+
+fn decode_pose_frames(
+    original: &Path,
+    expected_frames: u64,
+    range: Option<AnalysisRange>,
+    selected: Option<&[(u64, u64)]>,
+    cancelled: &AtomicBool,
+    mut consume: impl FnMut(u64, PoseFrame<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    if expected_frames == 0 {
+        return Err("Missing RTMPose source frames".into());
+    }
+    let all = [(0, expected_frames - 1)];
+    if crate::inference_full::try_decode_pose_frames_cuda(
+        original,
+        expected_frames,
+        range,
+        selected.unwrap_or(&all),
+        cancelled,
+        |index, gpu, view, matrix| consume(index, PoseFrame::Cuda { gpu, view, matrix }),
+    )? {
+        return Ok(());
+    }
+    let host = |index, pixels: &[u8], width, height| {
+        consume(
+            index,
+            PoseFrame::Host {
+                pixels,
+                width,
+                height,
+            },
+        )
+    };
+    match selected {
+        Some(selection) => decode_original_frames_selected_in_range(
+            original,
+            expected_frames,
+            range,
+            selection,
+            cancelled,
+            host,
+        ),
+        None => decode_original_frames_in_range(original, expected_frames, range, cancelled, host),
+    }
+}
 fn estimate_group(
     engine: &mut PoseEngine,
-    pixels: &[u8],
-    (width, height): (usize, usize),
+    frame: PoseFrame<'_>,
     boxes: &[[f64; 4]],
     visibility: &[Visibility],
 ) -> Result<Vec<Option<PoseJoints>>, String> {
-    let estimates =
-        engine.infer_batch_original_visible(pixels, width, height, boxes, visibility)?;
+    let (width, height) = frame.dimensions();
+    let estimates = match frame {
+        PoseFrame::Host { pixels, .. } => {
+            engine.infer_batch_original_visible(pixels, width, height, boxes, visibility)?
+        }
+        PoseFrame::Cuda { gpu, view, matrix } => {
+            let input = engine.allocate_cuda_pose_input(boxes.len())?;
+            gpu.pose_input_visible(view, &input, boxes, matrix, visibility)?;
+            engine.infer_cuda_pose_input(&input, width, height, boxes)?
+        }
+    };
     if estimates.len() != boxes.len() || visibility.len() != boxes.len() {
         return Err("RTMPose batch length mismatch".into());
     }
@@ -645,12 +741,13 @@ pub(super) fn refine(
     let total = pose_frame_total(&source, measure, cancelled)?;
     let mut processed = 0;
     on_frames(processed, total)?;
-    decode_original_frames_in_range(
+    decode_pose_frames(
         source.original,
         source.decoded_frames,
         source.range,
+        None,
         cancelled,
-        |index, pixels, width, height| {
+        |index, frame| {
             if index >= source.frames {
                 return Ok(());
             }
@@ -676,8 +773,7 @@ pub(super) fn refine(
                 }
                 let estimates = estimate_group(
                     engine.as_mut().ok_or("Missing RTMPose engine")?,
-                    pixels,
-                    (width, height),
+                    frame,
                     &boxes,
                     &visibility,
                 )?;
@@ -1031,6 +1127,63 @@ pub(super) fn attach(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires NVIDIA NVDEC and CUDA preprocessing"]
+    fn pose_zero_copy_preserves_trimmed_sparse_frames() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!(
+            "volley-pose-zero-copy-{}.mp4",
+            uuid::Uuid::new_v4()
+        ));
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=30:duration=5",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-g",
+                "30",
+                "-pix_fmt",
+                "yuv420p",
+                "-y",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut frames = Vec::new();
+        let selection = [(3, 5), (72, 75)];
+        let range = AnalysisRange {
+            start_sec: 0.5,
+            end_sec: 4.5,
+        };
+        let result = decode_pose_frames(
+            &path,
+            120,
+            Some(range),
+            Some(&selection),
+            &AtomicBool::new(false),
+            |index, frame| {
+                let PoseFrame::Cuda { gpu, view, matrix } = frame else {
+                    return Err("Supported fixture unexpectedly used host pixels".into());
+                };
+                let crop = gpu.reid_crop_bgr(view, [30, 30, 80, 120], matrix)?;
+                assert_eq!(crop.len(), 128 * 256 * 3);
+                frames.push(index);
+                Ok(())
+            },
+        );
+        fs::remove_file(path).unwrap();
+        result.unwrap();
+        assert_eq!(frames, [3, 4, 5, 72, 73, 74, 75]);
+    }
+
     #[test]
     fn masked_partial_arm_is_saved_without_inventing_other_joints() {
         let mut joints = [[0.0; 3]; 17];
