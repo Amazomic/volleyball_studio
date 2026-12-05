@@ -509,6 +509,64 @@ fn read_canonical_ball_motion(
 const PRIMARY_TOUCH_BREAKS_FILE: &str = "touch_detector.json";
 const PRIMARY_TOUCH_BREAKS_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+pub(crate) const RALLY_TOUCH_COUNT_BASIS: &str = "confirmed_rally_contacts_v1";
+
+fn confirmed_touch_intervals(mask: &Value) -> Option<Vec<(u64, u64)>> {
+    if mask["schema"] != "volley-primary-rally-mask/1" || !mask["fallback_reason"].is_null() {
+        return None;
+    }
+    let intervals: Vec<(u64, u64)> = serde_json::from_value(mask["merged"].clone()).ok()?;
+    if intervals.iter().any(|&(start, end)| start > end)
+        || intervals.windows(2).any(|pair| pair[0].1 >= pair[1].0)
+    {
+        return None;
+    }
+    Some(intervals)
+}
+
+pub(crate) fn saved_rally_touch_count(mask: &Value) -> Option<u64> {
+    if mask["gameplay_contact_filter_applied"] != true
+        || mask["gameplay_contact_filter_version"]
+            != crate::inference_full::GAMEPLAY_CONTACT_FILTER_VERSION
+    {
+        return None;
+    }
+    let intervals = confirmed_touch_intervals(mask)?;
+    let counts: Vec<(u64, u64, u64)> =
+        serde_json::from_value(mask["gameplay_contact_counts"].clone()).ok()?;
+    let mut by_interval = BTreeMap::new();
+    for (start, end, count) in counts {
+        if start > end || by_interval.insert((start, end), count).is_some() {
+            return None;
+        }
+    }
+    intervals.iter().try_fold(0_u64, |sum, interval| {
+        sum.checked_add(*by_interval.get(interval)?)
+    })
+}
+
+pub(crate) fn confirmed_rally_touch_count(
+    mask: &Value,
+    break_frames: impl Iterator<Item = i64>,
+) -> Result<u64, String> {
+    if let Some(count) = saved_rally_touch_count(mask) {
+        return Ok(count);
+    }
+    if mask["gameplay_contact_filter_applied"] == true {
+        return Err("Invalid retained rally gameplay contact counts".into());
+    }
+    let intervals = confirmed_touch_intervals(mask).ok_or("Invalid confirmed rally touch scope")?;
+    Ok(break_frames
+        .filter_map(|frame| u64::try_from(frame).ok())
+        .filter(|&frame| {
+            let index = intervals.partition_point(|&(_, end)| end < frame);
+            intervals
+                .get(index)
+                .is_some_and(|&(start, _)| frame >= start)
+        })
+        .count() as u64)
+}
+
 pub(crate) fn trajectory_breaks(
     motion: &volley_core::ball_interpolation::StabilizedBallMotion,
     dimensions: (u32, u32),

@@ -1011,13 +1011,46 @@ fn folder(state: &AppState, project_id: &str, create: bool) -> Result<PathBuf, A
 fn save(path: &Path, status: &Value) -> Result<(), String> {
     storage::write_json_atomic(path, status).map_err(|e| format!("Сохранение статуса: {e:?}"))
 }
+fn set_rally_touch_count(status: &mut Value, count: u64) {
+    status["touch_detector_count"] = json!(count);
+    status["touch_detector_count_basis"] = json!(cpu_touches::RALLY_TOUCH_COUNT_BASIS);
+}
+
+fn normalize_rally_touch_count(status: &mut Value) {
+    if status["schema"] != SCHEMA
+        && status["gpu_rally_mask"]["schema"] != "volley-primary-rally-mask/1"
+    {
+        return;
+    }
+    if let Some(count) = cpu_touches::saved_rally_touch_count(&status["gpu_rally_mask"]) {
+        set_rally_touch_count(status, count);
+    } else if status["gpu_rally_mask"]["gameplay_contact_filter_applied"] == true
+        || status["touch_detector_count_basis"] != cpu_touches::RALLY_TOUCH_COUNT_BASIS
+    {
+        if !status["touch_detector_count"].is_null() {
+            status["touch_detector_count"] = Value::Null;
+        }
+        if !status["touch_detector_count_basis"].is_null() {
+            status["touch_detector_count_basis"] = Value::Null;
+        }
+    }
+}
+
+fn copy_rally_touch_count(status: &mut Value, source: &Value) {
+    status["touch_detector_count"] = source["touch_detector_count"].clone();
+    status["touch_detector_count_basis"] = source["touch_detector_count_basis"].clone();
+}
+
 fn read(path: &Path) -> Result<Value, ApiError> {
     let meta =
         fs::symlink_metadata(path).map_err(|_| storage::not_found("Статус анализа не найден"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(storage::bad_request("Файл статуса анализа повреждён"));
     }
-    storage::read_json(path)?.ok_or_else(|| storage::not_found("Пустой статус анализа"))
+    let mut status =
+        storage::read_json(path)?.ok_or_else(|| storage::not_found("Пустой статус анализа"))?;
+    normalize_rally_touch_count(&mut status);
+    Ok(status)
 }
 fn status_path(root: &Path, id: &str) -> Result<PathBuf, ApiError> {
     if !valid_id(id) {
@@ -1431,6 +1464,7 @@ fn publish_primary_rally_mask(
         Some((decoded_frames, decoded_frames)),
     )?;
     status["gpu_rally_mask"] = mask.clone();
+    normalize_rally_touch_count(status);
     status["analysis_frames_processed"] = json!(decoded_frames);
     status["ground_detector"] = mask["ground_detector"].clone();
     save(path, status)?;
@@ -2543,7 +2577,7 @@ async fn pipeline(
         status["analysis_id"] = source["analysis_id"].clone();
         status["analysis_range"] = source["analysis_range"].clone();
         status["gpu_jobs"] = source["gpu_jobs"].clone();
-        status["touch_detector_count"] = source["touch_detector_count"].clone();
+        copy_rally_touch_count(status, &source);
         status["shared_pose"] = source["shared_pose"].clone();
         status["rally_block_pipeline"] = source["rally_block_pipeline"].clone();
         status["pose_frame_progress"] = source["pose_frame_progress"].clone();
@@ -2566,6 +2600,7 @@ async fn pipeline(
         )?;
     } else if let Some(existing) = reusable.full.filter(|v| {
         request.mode == PipelineMode::Full
+            && v["touch_detector_count"].as_u64().is_some()
             && (v["primary_tracking"]["pose_ready"] != true
                 || v["pose_frame_progress"]["basis"] == "stable_crop_frames_v1")
             && v["automatic_identity"]["decision_policy"] == "track_photo_consensus_v1"
@@ -2588,7 +2623,7 @@ async fn pipeline(
         status["shared_pose"] = existing["shared_pose"].clone();
         status["pose_frame_progress"] = existing["pose_frame_progress"].clone();
         status["gpu_rally_mask"] = existing["gpu_rally_mask"].clone();
-        status["touch_detector_count"] = existing["touch_detector_count"].clone();
+        copy_rally_touch_count(status, &existing);
         status["analysis_frames_processed"] = json!(pipeline_frames_processed(&existing));
         status["gpu_rally_mask_sha256"] = existing["gpu_rally_mask_sha256"].clone();
         status["touch_attribution_count"] = existing["touch_attribution_count"].clone();
@@ -2631,7 +2666,7 @@ async fn pipeline(
             status["shared_pose"] = existing["shared_pose"].clone();
             status["pose_frame_progress"] = existing["pose_frame_progress"].clone();
             status["gpu_rally_mask"] = existing["gpu_rally_mask"].clone();
-            status["touch_detector_count"] = existing["touch_detector_count"].clone();
+            copy_rally_touch_count(status, &existing);
             status["analysis_frames_processed"] = json!(pipeline_frames_processed(&existing));
             status["gpu_rally_mask_sha256"] = existing["gpu_rally_mask_sha256"].clone();
             status["gpu_reused"] = json!(true);
@@ -2795,10 +2830,7 @@ async fn pipeline(
                                     }
                                 }
                                 Some(inference_full::JointProgressData::TouchCount(count)) => {
-                                    if status["touch_detector_count"].as_u64() == Some(count) {
-                                        return Ok(());
-                                    }
-                                    status["touch_detector_count"] = json!(count);
+                                    set_rally_touch_count(status, count);
                                     return save(path, status);
                                 }
                                 None => {}
@@ -2942,6 +2974,7 @@ async fn pipeline(
         }
     }
     status["gpu_rally_mask"] = primary_mask;
+    normalize_rally_touch_count(status);
     status["gpu_rally_mask_sha256"] = json!(primary.sha256);
     status["primary_rally_source"] =
         json!({"ball_job_id":primary.ball_job_id,"sha256":primary.sha256});
@@ -3145,7 +3178,11 @@ async fn pipeline(
     }
     status["ground_detector"] = ground.summary.clone();
     if status["touch_detector_count"].is_null() {
-        status["touch_detector_count"] = json!(ground.breaks.len());
+        let count = cpu_touches::confirmed_rally_touch_count(
+            &status["gpu_rally_mask"],
+            ground.breaks.iter().map(|impact| impact.frame),
+        )?;
+        set_rally_touch_count(status, count);
     }
     save(path, status)?;
     log_event(
@@ -5912,6 +5949,90 @@ mod tests {
         let mut foreign = status.clone();
         foreign["original_source"] = json!({"sha256":"different"});
         assert!(parse_primary_rally_scope(&bytes, "ball-job-123", &foreign).is_err());
+    }
+
+    #[test]
+    fn touch_count_regression_saved_mask_excludes_rejected_rallies_and_legacy_total() {
+        let dir = std::env::temp_dir().join(format!("studio-touch-count-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("status.json");
+        let saved = json!({
+            "touch_detector_count":1202,
+            "gpu_rally_mask":{
+                "schema":"volley-primary-rally-mask/1",
+                "merged":[[100,200],[400,500]],
+                "rally_intervals":[[85,215],[385,515]],
+                "gameplay_contact_filter_applied":true,
+                "gameplay_contact_filter_version":"serve_plus_two_non_surface_breaks_v1",
+                "gameplay_contact_counts":[[100,200,5],[250,350,2],[400,500,7]]
+            }
+        });
+        save(&path, &saved).unwrap();
+        let result = read(&path).unwrap();
+        assert_eq!(result["touch_detector_count"], 12);
+        assert_eq!(
+            history_row(&path, "run", &result)["touch_detector_count"],
+            12
+        );
+        assert_eq!(result["gpu_rally_mask"], saved["gpu_rally_mask"]);
+        let unchanged: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(unchanged, saved);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn touch_count_regression_unverified_legacy_and_uncalibrated_scope() {
+        let mask = json!({
+            "schema":"volley-primary-rally-mask/1",
+            "merged":[[100,200],[400,500]],
+            "rally_intervals":[[85,215],[385,515]],
+            "gameplay_contact_filter_applied":false
+        });
+        let mut old = json!({"schema":SCHEMA,"touch_detector_count":1202,"gpu_rally_mask":mask});
+        normalize_rally_touch_count(&mut old);
+        assert!(old["touch_detector_count"].is_null());
+        let count = cpu_touches::confirmed_rally_touch_count(
+            &mask,
+            [
+                -1, 85, 99, 100, 150, 200, 201, 215, 250, 385, 400, 500, 501, 515,
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(count, 5);
+        set_rally_touch_count(&mut old, count);
+        normalize_rally_touch_count(&mut old);
+        assert_eq!(old["touch_detector_count"], 5);
+        let mut reused = json!({"schema":SCHEMA,"gpu_rally_mask":mask});
+        copy_rally_touch_count(&mut reused, &old);
+        normalize_rally_touch_count(&mut reused);
+        assert_eq!(reused["touch_detector_count"], 5);
+        let mut malformed = mask.clone();
+        malformed["merged"] = json!([[100, 200], [200, 300]]);
+        assert!(cpu_touches::confirmed_rally_touch_count(&malformed, [200].into_iter()).is_err());
+    }
+
+    #[test]
+    fn touch_count_regression_saved_counts_are_complete_and_unambiguous() {
+        let mut mask = json!({
+            "schema":"volley-primary-rally-mask/1",
+            "merged":[[100,200],[400,500]],
+            "gameplay_contact_filter_applied":true,
+            "gameplay_contact_filter_version":"serve_plus_two_non_surface_breaks_v1",
+            "gameplay_contact_counts":[[100,200,5],[250,350,2]]
+        });
+        assert!(cpu_touches::saved_rally_touch_count(&mask).is_none());
+        assert!(
+            cpu_touches::confirmed_rally_touch_count(&mask, [100, 250, 400].into_iter()).is_err()
+        );
+        mask["gameplay_contact_counts"] = json!([[100, 200, 5], [100, 200, 7], [400, 500, 7]]);
+        assert!(cpu_touches::saved_rally_touch_count(&mask).is_none());
+        mask["gameplay_contact_counts"] = json!([[100, 200, 5], [400, 500, 7], [250, 350, 2]]);
+        assert_eq!(
+            cpu_touches::confirmed_rally_touch_count(&mask, [1, 250, 300, 550].into_iter())
+                .unwrap(),
+            12
+        );
     }
 
     #[test]

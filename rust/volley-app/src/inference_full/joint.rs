@@ -584,7 +584,7 @@ pub(crate) fn run_joint_pair(
             court.as_ref().and_then(|c| c.transform.as_ref()),
             dimensions,
             cancelled,
-            |count| report(0.3999995, 0, 0, Some(JointProgressData::TouchCount(count))),
+            |_| Ok(()),
         )?;
         let trajectory_sha =
             crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
@@ -639,13 +639,18 @@ pub(crate) fn run_joint_pair(
         report(0.39999975, 0, 0, None)?;
         let impacts = match impacts {
             Some(impacts) => impacts,
-            None => crate::cpu_touches::trajectory_breaks_report(
-                &trajectory,
-                dimensions,
-                cancelled,
-                |count| report(0.39999975, 0, 0, Some(JointProgressData::TouchCount(count))),
-            )?,
+            None => crate::cpu_touches::trajectory_breaks(&trajectory, dimensions, cancelled)?,
         };
+        let touch_count = crate::cpu_touches::confirmed_rally_touch_count(
+            &mask_value,
+            impacts.iter().map(|impact| impact.frame),
+        )?;
+        report(
+            0.39999975,
+            0,
+            0,
+            Some(JointProgressData::TouchCount(touch_count)),
+        )?;
 
         let player_total = mask.sampled_frames(person_stride);
         player_target = player_total;
