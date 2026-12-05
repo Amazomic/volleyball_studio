@@ -18,7 +18,7 @@ assert.match(stage,/aspect-ratio:var\(--frame-ratio/);
 assert.doesNotMatch(css,/\.analysis-editor-media\{[^}]*width:min\(/g);
 for (const id of ["studio-analysis-player","studio-analysis-court","studio-analysis-seek"])
   assert.ok(html.includes('id="'+id+'"'));
-assert.match(html,/id="studio-analysis-player"[\s\S]*class="analysis-editor-timeline"[\s\S]*id="studio-analysis-set-end"[\s\S]*class="analysis-editor-controls"[\s\S]*class="analysis-editor-actions"/);
+assert.match(html,/id="studio-analysis-player"[\s\S]*class="analysis-editor-timeline"[\s\S]*class="analysis-editor-controls"[\s\S]*class="analysis-editor-actions"/);
 assert.match(css,/\.analysis-editor-timeline\{[^}]*grid-column:1\/-1/);
 assert.match(css,/\.analysis-flow-dialog-body :is\(input:not\(\[type="checkbox"\]\):not\(\[type="range"\]\),select\)/);
 assert.match(css,/\.analysis-editor-selected-range\{[^}]*background:#efb84a/);
@@ -38,4 +38,12 @@ assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-media\{[^}]*grid
 assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-viewport\{[^}]*container-type:size/);
 assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-stage\{[^}]*width:min\(100cqw,calc\(100cqh \* var\(--frame-ratio,1\.77778\)\)\)/);
 assert.doesNotMatch(css,/100dvh - 320px/);
+assert.doesNotMatch(html,/analysis-editor-timeline-actions/);
+assert.doesNotMatch(css,/analysis-editor-timeline-actions/);
+const toolbar=html.match(/<div class="analysis-editor-actions">([\s\S]*?)<\/div>/)?.[1];
+assert.ok(toolbar,"A shared action bar must exist");
+for(const id of ["studio-analysis-toggle-play","studio-analysis-set-start","studio-analysis-set-end","studio-analysis-court-auto","studio-analysis-court-mode","studio-analysis-net-mode","studio-analysis-court-undo","studio-analysis-court-clear","studio-analysis-edit-save"])
+  assert.ok(toolbar.includes('id="'+id+'"'),id+" belongs in the shared action bar");
+assert.match(css,/\.analysis-editor-actions\{[^}]*display:flex[^}]*flex-wrap:wrap/);
+assert.match(css,/\.analysis-editor-actions button\{[^}]*min-height:32px[^}]*font-size:12px/);
 console.log("PASS: primary-analysis video fills container width with preserved aspect and aligned timeline/overlay");

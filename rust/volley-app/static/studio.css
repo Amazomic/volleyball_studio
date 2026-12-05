@@ -398,12 +398,10 @@ body{min-width:0}
 .analysis-editor-ruler input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:11px;height:19px;margin-top:2.5px;background:#fff;border:2px solid #1e314a;border-radius:5px}
 .analysis-editor-ruler input[type=range]::-moz-range-thumb{width:9px;height:17px;background:#fff;border:2px solid #1e314a;border-radius:5px}
 .analysis-editor-time{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;font-size:11px;font-variant-numeric:tabular-nums;color:#b9cce5}
-.analysis-editor-timeline-actions{display:flex;flex-wrap:wrap;gap:6px}
-.analysis-editor-timeline-actions button{min-height:32px;padding:6px 8px;font-size:11px;white-space:normal}
 .analysis-editor-controls{min-width:0;display:grid;gap:9px}
 .analysis-editor-controls p{margin:0;line-height:1.35}
-.analysis-editor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
-.analysis-editor-actions button{padding:7px 10px;min-height:34px}
+.analysis-editor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.analysis-editor-actions button{padding:6px 8px;min-height:32px;font-size:12px;white-space:normal}
 .analysis-editor-actions .primary{margin-left:auto}
 .analysis-flow-dialog-panel.is-editor #studio-analysis-edit-save{display:none}
 .analysis-editor button[hidden]{display:none}
