@@ -222,7 +222,7 @@
     });
   }
 
-  window.addEventListener?.("volley:pipeline-complete",event=>{
+  const switchToPrimary=event=>{
     const {project_id:project,video:name}=event.detail||{};
     if(!project||!name||!window.VolleyballPlayback?.primary)return;
     for(const video of document.querySelectorAll("video")){
@@ -230,13 +230,15 @@
       const source=sessions.get(video)?.source||current;
       if(!source)continue;
       const url=new URL(source,location.href);
-      if(url.searchParams.get("project_id")!==project||url.searchParams.get("video")!==name)continue;
+      if(url.pathname==="/api/video-primary-preview"||url.searchParams.get("project_id")!==project||url.searchParams.get("video")!==name)continue;
       window.VolleyballPlayback.primary(project,name).then(ready=>{
         if(ready&&video.getAttribute("src")===current)
           load(video,project,name,{seek:video.currentTime||0,autoplay:!video.paused}).catch(console.warn);
       }).catch(console.warn);
     }
-  });
+  };
+  window.addEventListener?.("volley:pipeline-complete",switchToPrimary);
+  window.addEventListener?.("volley:primary-preview-ready",switchToPrimary);
 
   function check(video){
     const source=video.getAttribute("src");

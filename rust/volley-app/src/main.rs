@@ -232,6 +232,10 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             "/api/video-primary-preview",
             get(preparation::primary_preview::get),
         )
+        .route(
+            "/api/video-primary-preview/tasks",
+            get(preparation::primary_preview::tasks),
+        )
         .route("/api/video-view", get(playback::video_view))
         .route("/api/video-media", get(playback::video_media))
         .route(

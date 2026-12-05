@@ -110,7 +110,7 @@ async fn cancel_active(state: &AppState) {
     state.quick_reel.cancel_for_shutdown().await;
     state.montage.cancel_for_shutdown().await;
     state.preparation.cancel_for_shutdown().await;
-    crate::preparation::primary_preview::cancel_for_shutdown();
+    crate::preparation::primary_preview::cancel_for_shutdown(state);
 }
 
 pub(crate) async fn watch(

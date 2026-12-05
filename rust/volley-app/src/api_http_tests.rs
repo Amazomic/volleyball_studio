@@ -629,6 +629,90 @@ async fn unknown_api_route_returns_404() {
 }
 
 #[tokio::test]
+async fn project_creation_and_video_addition_prepare_preview_without_inference_slot() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let server = TestServer::spawn(true).await;
+    let folder = server.root.join("original/project");
+    fs::create_dir_all(&folder).unwrap();
+    for video in ["first.mp4", "second.mp4"] {
+        assert!(std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=30:duration=2",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-y"
+            ])
+            .arg(folder.join(video))
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    let inference = server.state.inference_limit.try_acquire().unwrap();
+    let (code, body) = server
+        .request(
+            "POST",
+            "/api/project-create",
+            Some(r#"{"name":"Preview test","videos":["first.mp4"]}"#),
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let project: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = project["project"]["id"].as_str().unwrap();
+    async fn await_preview(server: &TestServer, id: &str, video: &str) -> String {
+        for _ in 0..200 {
+            let (code, body) = server
+                .request(
+                    "GET",
+                    &format!("/api/video-primary-preview?project_id={id}&video={video}"),
+                    None,
+                )
+                .await;
+            assert_eq!(code, 200, "{body}");
+            let status: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let (_, body) = server
+                .request("GET", "/api/video-primary-preview/tasks", None)
+                .await;
+            let tasks: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let active = tasks["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|task| task["project_id"] == id && task["video"] == video);
+            if status["state"] == "ready" && !active {
+                return status["media_url"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("Preview must become ready without waiting for inference: {video}");
+    }
+    let first = await_preview(&server, id, "first.mp4").await;
+    let body = serde_json::json!({"id":id,"videos":["first.mp4","second.mp4"]}).to_string();
+    let (code, body) = server
+        .request("POST", "/api/project-update", Some(&body))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let second = await_preview(&server, id, "second.mp4").await;
+    assert_ne!(first, second);
+    assert_eq!(await_preview(&server, id, "first.mp4").await, first);
+    drop(inference);
+    server.close().await;
+}
+
+#[tokio::test]
 async fn primary_preview_discovery_is_per_video_and_does_not_prepare() {
     let server = TestServer::spawn(true).await;
     server.seed_project("123456abcdef");
@@ -776,9 +860,9 @@ async fn detached_primary_preview_publishes_without_holding_gpu_or_http() {
         server.state.clone(),
         project.to_owned(),
         "match.mp4".to_owned(),
-        proof,
+        Some(proof),
     );
-    assert!(preparation::primary_preview::has_active());
+    assert!(preparation::primary_preview::has_active(&server.state));
     let (code, body) = server
         .request("GET", "/internal/rewrite-status", None)
         .await;
@@ -808,7 +892,7 @@ async fn detached_primary_preview_publishes_without_holding_gpu_or_http() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(ready, "Independent preview must publish a playable cache");
-    assert!(!preparation::primary_preview::has_active());
+    assert!(!preparation::primary_preview::has_active(&server.state));
     server.close().await;
 }
 

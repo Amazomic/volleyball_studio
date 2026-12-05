@@ -65,6 +65,8 @@ let failMontage=false;
 let failQuick=false;
 let preparation={project_id:"project-a",videos:[]};
 let failPreparation=false;
+let previews={schema:"volley-primary-preview-tasks/1",tasks:[]};
+let failPreviews=false;
 let quickGate=null;
 const hits=[];
 const doc={hidden:false,getElementById:id=>nodes.get(id),createElement:()=>new Node(),
@@ -83,6 +85,10 @@ const win={addEventListener:(name,fn)=>listeners.set(name,fn),VolleyballStudioAc
       if(quickGate)await quickGate;
       if(failQuick)throw Error("network");
       return {ok:true,json:async()=>reel};
+    }
+    if(url==="/api/video-primary-preview/tasks"){
+      if(failPreviews)throw Error("network");
+      return {ok:true,json:async()=>previews};
     }
     if(url.startsWith("/api/project-preparation")){
       if(failPreparation)throw Error("network");
@@ -167,6 +173,22 @@ preparation.videos[0].state="ready";
 preparation.videos[1].state="cancelled";
 await win.VolleyballTasks.refresh();
 assert.ok(container.classList.contains("hidden"),"completed and cancelled preparation disappears");
+previews.tasks=[{project_id:"project-a",video:"match.mp4",stage:"gpu",progress:42.5}];
+await win.VolleyballTasks.refresh();
+assert.equal(list.children.length,1,"GPU preview preparation must appear even without selected project");
+assert.equal(list.children[0].children[0].children[0].textContent,"Подготовка предпросмотра · GPU");
+assert.equal(list.children[0].children[0].children[1].textContent,"43%");
+failPreviews=true;
+await win.VolleyballTasks.refresh();
+assert.equal(list.children.length,1,"status errors must not clear preview preparation");
+failPreviews=false;
+previews.tasks[0].stage="cpu";
+previews.tasks[0].progress=12;
+await win.VolleyballTasks.refresh();
+assert.equal(list.children[0].children[0].children[0].textContent,"Подготовка предпросмотра · CPU");
+previews.tasks=[];
+await win.VolleyballTasks.refresh();
+assert.ok(container.classList.contains("hidden"),"completed preview disappears");
 let releaseQuick;
 quickGate=new Promise(resolve=>{releaseQuick=resolve;});
 const polling=win.VolleyballTasks.refresh();
