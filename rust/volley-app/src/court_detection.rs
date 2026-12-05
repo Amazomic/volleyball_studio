@@ -106,10 +106,13 @@ pub(crate) async fn detect(
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(35), command.output())
-        .await
-        .map_err(|_| storage::bad_request("Court frame extraction timed out"))?
-        .map_err(|e| storage::bad_request(format!("FFmpeg unavailable: {e}")))?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(35),
+        volley_media::ffmpeg_gpu::preferred_video_output(&mut command),
+    )
+    .await
+    .map_err(|_| storage::bad_request("Court frame extraction timed out"))?
+    .map_err(|e| storage::bad_request(format!("FFmpeg unavailable: {e}")))?;
     if !output.status.success() {
         return Err(storage::bad_request("Unable to decode calibration frame"));
     }

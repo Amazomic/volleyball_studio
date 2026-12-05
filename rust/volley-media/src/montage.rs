@@ -178,7 +178,15 @@ impl OriginalClip {
         ];
         if hardware {
             let input = args.iter().position(|arg| arg == "-i").unwrap_or(0);
-            args.splice(input..input, ["-hwaccel".into(), "auto".into()]);
+            args.splice(
+                input..input,
+                [
+                    "-hwaccel".into(),
+                    "cuda".into(),
+                    "-hwaccel_device".into(),
+                    "0".into(),
+                ],
+            );
         }
         args.extend(encode_flags(hardware));
         args.extend([
@@ -427,7 +435,12 @@ pub fn compose_args_for_layout(
     } else {
         for clip in clips {
             if hardware {
-                args.extend(["-hwaccel".into(), "auto".into()]);
+                args.extend([
+                    "-hwaccel".into(),
+                    "cuda".into(),
+                    "-hwaccel_device".into(),
+                    "0".into(),
+                ]);
             }
             args.extend(["-i".into(), clip.to_string_lossy().into_owned()]);
         }
@@ -567,7 +580,12 @@ pub fn compose_follow_args(
     ];
     for path in clips {
         if hardware {
-            args.extend(["-hwaccel".into(), "auto".into()]);
+            args.extend([
+                "-hwaccel".into(),
+                "cuda".into(),
+                "-hwaccel_device".into(),
+                "0".into(),
+            ]);
         }
         args.extend(["-i".into(), path.to_string_lossy().into_owned()]);
     }

@@ -56,19 +56,20 @@ async fn transcode(source: &Path, output: &Path, index: u64) -> Result<(), ApiEr
     let part = output.with_extension(format!("{}.partial.mp4", Uuid::new_v4()));
     let start = (index * FRAGMENT_SECONDS).to_string();
     let duration = FRAGMENT_SECONDS.to_string();
-    let mut command = Command::new("ffmpeg");
-    command
-        .args([
+    let build_command = |hardware: bool| {
+        let mut command = Command::new("ffmpeg");
+        command.args([
             "-nostdin",
             "-hide_banner",
             "-loglevel",
             "error",
             "-ss",
             &start,
-            "-i",
-        ])
-        .arg(source)
-        .args([
+        ]);
+        if hardware {
+            command.args(["-hwaccel", "cuda", "-hwaccel_device", "0"]);
+        }
+        command.arg("-i").arg(source).args([
             "-t",
             &duration,
             "-map",
@@ -79,33 +80,60 @@ async fn transcode(source: &Path, output: &Path, index: u64) -> Result<(), ApiEr
             "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
             "-r",
             "30",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "26",
-            "-profile:v",
-            "baseline",
-            "-level:v",
-            "3.1",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            "60",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
-            "-f",
-            "mp4",
-            "-y",
-        ])
-        .arg(&part)
-        .kill_on_drop(true);
-    let result = tokio::time::timeout(Duration::from_secs(120), command.output()).await;
+        ]);
+        if hardware {
+            command.args([
+                "-c:v",
+                "h264_nvenc",
+                "-gpu",
+                "0",
+                "-preset",
+                "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                "26",
+                "-b:v",
+                "0",
+            ]);
+        } else {
+            command.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "26"]);
+        }
+        command
+            .args([
+                "-profile:v",
+                "baseline",
+                "-level:v",
+                "3.1",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                "60",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "-y",
+            ])
+            .arg(&part)
+            .kill_on_drop(true);
+        command
+    };
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        let gpu = build_command(true).output().await;
+        match gpu {
+            Ok(output) if output.status.success() => Ok(output),
+            _ => {
+                let _ = fs::remove_file(&part).await;
+                build_command(false).output().await
+            }
+        }
+    })
+    .await;
     let success = match result {
         Ok(Ok(output)) if output.status.success() => true,
         Ok(Ok(output)) => {

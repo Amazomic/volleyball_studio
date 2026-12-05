@@ -60,10 +60,13 @@ async fn decode_track_crop(
             "pipe:1",
         ]);
     command.kill_on_drop(true);
-    let result = tokio::time::timeout(std::time::Duration::from_secs(35), command.output())
-        .await
-        .map_err(|_| storage::bad_request("ReID video crop timed out"))?
-        .map_err(|e| storage::bad_request(format!("FFmpeg ReID crop: {e}")))?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        volley_media::ffmpeg_gpu::preferred_video_output(&mut command),
+    )
+    .await
+    .map_err(|_| storage::bad_request("ReID video crop timed out"))?
+    .map_err(|e| storage::bad_request(format!("FFmpeg ReID crop: {e}")))?;
     if !result.status.success()
         || result.stdout.len() != volley_inference::reid_openvino::PIXELS * 3
     {

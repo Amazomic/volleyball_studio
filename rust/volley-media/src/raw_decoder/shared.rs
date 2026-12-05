@@ -473,7 +473,6 @@ pub(super) fn auto_decode_input(
     Ok(decode_input_command(source, &decision, 0, None))
 }
 
-#[cfg(unix)]
 pub(super) fn auto_decode_input_in_range(
     source: &Path,
     cancelled: &AtomicBool,
@@ -513,6 +512,8 @@ fn decode_input_command(
             "0",
             "-hwaccel",
             "cuda",
+            "-hwaccel_device",
+            "0",
             "-hwaccel_output_format",
             "cuda",
         ]);

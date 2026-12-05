@@ -199,32 +199,7 @@ fn auto_decode_input_in_range(
     cancelled: &AtomicBool,
     range: Option<AnalysisRange>,
 ) -> Result<(Command, String), String> {
-    #[cfg(unix)]
-    {
-        shared::auto_decode_input_in_range(source, cancelled, range)
-    }
-    #[cfg(not(unix))]
-    {
-        if cancelled.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
-        let mut command = Command::new("ffmpeg");
-        command.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-threads",
-            "0",
-            "-hwaccel",
-            "auto",
-        ]);
-        if let Some(range) = range {
-            range.seek_input(&mut command);
-        }
-        command.arg("-i").arg(source);
-        Ok((command, String::new()))
-    }
+    shared::auto_decode_input_in_range(source, cancelled, range)
 }
 
 /// The callback is invoked synchronously per 9-frame window, allowing one
@@ -1004,6 +979,47 @@ fn decode_original_rgb_stream(
 mod tests {
     use super::*;
     use std::{fs, process::Command};
+
+    #[test]
+    fn automatic_raw_decode_uses_verified_backend_not_ffmpeg_auto() {
+        let cancelled = AtomicBool::new(false);
+        let source =
+            std::env::temp_dir().join(format!("volley-discrete-gpu-{}.mp4", std::process::id()));
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=30:duration=0.3",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-y"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+        let selection = select_decode_backend(&source, DecodePreference::Auto, &cancelled).unwrap();
+        let (command, _) = auto_decode_input(&source, &cancelled).unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        fs::remove_file(source).unwrap();
+        assert!(!args.windows(2).any(|pair| pair == ["-hwaccel", "auto"]));
+        match selection.backend {
+            DecodeBackend::Nvdec => {
+                assert!(args.windows(2).any(|pair| pair == ["-hwaccel", "cuda"]))
+            }
+            DecodeBackend::Software => assert!(!args.iter().any(|arg| arg == "-hwaccel")),
+        }
+    }
 
     #[test]
     fn bounded_source_decode_reads_only_saved_interval_and_keeps_local_indices() {

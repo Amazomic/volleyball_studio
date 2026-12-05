@@ -223,6 +223,8 @@ pub fn encode_with_progress(
             command.args([
                 "-hwaccel",
                 "cuda",
+                "-hwaccel_device",
+                "0",
                 "-hwaccel_output_format",
                 "cuda",
                 "-display_rotation:v:0",

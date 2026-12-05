@@ -176,6 +176,8 @@ fn preflight_nvdec(
         "-noautorotate",
         "-hwaccel",
         "cuda",
+        "-hwaccel_device",
+        "0",
         "-hwaccel_output_format",
         "cuda",
         "-i",

@@ -97,10 +97,13 @@ pub async fn photo(
         "pipe:1",
     ]);
     cmd.kill_on_drop(true);
-    let bytes = tokio::time::timeout(std::time::Duration::from_secs(35), cmd.output())
-        .await
-        .map_err(|_| storage::bad_request("Player preview extraction timed out"))?
-        .map_err(|e| storage::bad_request(format!("FFmpeg player crop: {e}")))?;
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        volley_media::ffmpeg_gpu::preferred_video_output(&mut cmd),
+    )
+    .await
+    .map_err(|_| storage::bad_request("Player preview extraction timed out"))?
+    .map_err(|e| storage::bad_request(format!("FFmpeg player crop: {e}")))?;
     if !bytes.status.success()
         || bytes.stdout.len() < 100
         || bytes.stdout.len() > 3_000_000

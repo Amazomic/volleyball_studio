@@ -675,7 +675,12 @@ impl PreparationPlan {
             .map(String::from)
             .collect();
         if hardware {
-            args.extend(["-hwaccel".into(), "auto".into()]);
+            args.extend([
+                "-hwaccel".into(),
+                "cuda".into(),
+                "-hwaccel_device".into(),
+                "0".into(),
+            ]);
         }
         args.extend([
             "-i".into(),
