@@ -25,7 +25,7 @@
   const state={
     tab:"preview",analysisGeneration:0,playerGeneration:0,formProject:"",
     pipelineId:"",pipelineProject:"",pipelineQueue:"",pipelineTimer:null,
-    starting:false,stopRequested:false,polling:false,pollErrors:0,completedId:"",
+    starting:false,stopRequested:false,polling:false,pollErrors:0,completedId:"",completionNotice:null,
     logKey:"",logOffset:0,logBusy:false,logLastCall:"",logPending:null,
     historyRows:[],historyFilter:"all",historyEpoch:0,historyOffset:0,historyProject:"",latestPipeline:null,lastPipelineStatusAt:null,
     revision:"absent",players:[],mutating:false,playersLoaded:false,
@@ -1518,6 +1518,16 @@
       renderHistory();
     });
   }
+  const syncCompletionNotice=()=>{
+    const notice=state.completionNotice;
+    if(!notice||notice.status.project_id!==projectId())return;
+    const status=notice.status;
+    const gpu=window.VolleyballStudioSelectedFusion?.(status.video)||"";
+    const cpu=$("studio-run")?.value||"";
+    const matches=Boolean(gpu&&gpu===status.analysis_id&&cpu===(status.postprocessing_id||""));
+    ui.progress.value=matches?notice.percent:0;
+    saveMessage(matches?notice.message:"Готово к новому запуску.",matches&&notice.error);
+  };
   const displayPipeline=(status,notifyCompletion=false)=>{
     if(!status||status.schema!=="volley-studio-pipeline/1")return;
     const percent=Number(status.progress_percent);
@@ -1533,6 +1543,7 @@
     const runLabel=mode==="gpu"?"1 фаза · GPU":
       mode==="post"?"2 фаза · CPU":"Полный анализ · GPU/CPU";
     if(active){
+      if(selectedProject)state.completionNotice=null;
       window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:status}));
       window.VolleyballTasks?.set("analysis",{label:status.project_queue?"Анализ проекта":runLabel,
         projectId:project,stage,progress:status.project_queue?.progress_percent??percent});
@@ -1543,7 +1554,7 @@
       if(status.status!=="idle")window.VolleyballTasks?.clear("analysis");
       const identityFailed=status.completion_quality==="identity_failed";
       const identityReview=status.completion_quality==="identity_review_required";
-      if(selectedProject)saveMessage(status.status==="complete"?
+      const message=status.status==="complete"?
         (identityFailed?
           "Анализ сохранён, но автопривязка игроков не выполнена: "+
             String(status.automatic_identity_error||"не удалось вычислить совпадения")+
@@ -1560,9 +1571,15 @@
         status.status==="cancelled"?"Анализ отменён. Частичные версии не выбраны.":
         status.status==="failed"||status.status==="interrupted"?
           "Ошибка анализа: "+String(status.error||stage):
-          "Готово к новому запуску.",
-        status.status==="failed"||status.status==="interrupted"||
-          identityFailed||identityReview);
+          "Готово к новому запуску.";
+      const error=status.status==="failed"||status.status==="interrupted"||
+        identityFailed||identityReview;
+      if(selectedProject){
+        state.completionNotice=status.status==="complete"?{status,message,error,
+          percent:Number.isFinite(percent)?Math.max(0,Math.min(percent,100)):0}:null;
+        if(state.completionNotice)syncCompletionNotice();
+        else saveMessage(message,error);
+      }
     }
     if(notifyCompletion&&["failed","cancelled","interrupted"].includes(status.status))
       window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:status}));
@@ -1745,7 +1762,7 @@
       state.pipelineId=response.id;state.pipelineProject=project;state.pipelineQueue=String(response.queue_id||"");
       if(["queued","running","cancelling"].includes(response.status))
         window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:response}));
-      resetLog();ui.logPanel.open=true;
+      state.completionNotice=null;resetLog();ui.logPanel.open=true;
       state.latestPipeline=response;state.lastPipelineStatusAt=Date.now();state.pollErrors=0;
       renderHistory();
       loadHistory();
@@ -1962,6 +1979,9 @@
     renderGraphSummary();
   });
   updateProfile();
+  window.addEventListener("volley:postprocessing-change",event=>{
+    if(event.detail?.project_id===projectId())syncCompletionNotice();
+  });
   window.addEventListener("volley:chain-change",event=>{
     const detail=event.detail||{};
     if(detail.project_id!==projectId()||state.tab!=="analysis")return;
@@ -2016,6 +2036,7 @@
       state.historyRows=[];
       state.historyOffset=0;
       ui.historyMore.classList.add("hidden");
+      state.completionNotice=null;
       ui.progress.value=0;
       saveMessage("Готово к новому запуску.");
       state.lastPipelineStatusAt=null;
