@@ -523,18 +523,18 @@ impl RosterSlot {
         }
         Some(dx + 2.0 * dy + 0.15 * (ah / bh).ln().abs())
     }
-    fn score(&self, observation: RosterObservation, frame: usize) -> Option<f64> {
+    fn score(&self, observation: RosterObservation, frame: usize) -> Result<f64, &'static str> {
         let gap = self.frame.abs_diff(frame);
         let same_source = self.source_id == observation.id;
         if gap > 120 && !same_source {
-            return None;
+            return Err("different_source_gap_exceeds_120");
         }
         let a = self.predict(frame);
         let b = observation.bbox;
         let [aw, ah] = box_size(a);
         let [bw, bh] = box_size(b);
         if aw.min(bw) < 0.003 || ah.min(bh) < 0.015 {
-            return None;
+            return Err("invalid_box_size");
         }
         let dx = (box_center_x(a) - box_center_x(b)).abs();
         let bottom = (a[3] - b[3]).abs();
@@ -551,8 +551,11 @@ impl RosterSlot {
         let ty = (0.35 * ah.max(bh) + spread).clamp(0.018, 0.16);
         let distance = (dx / tx).hypot(dy / ty);
         let size_cost = ((aw / bw).ln().abs() + (ah / bh).ln().abs()) * 0.09;
-        if distance > 1.25 || (!same_source && aw.max(bw) > 2.5 * aw.min(bw)) {
-            return None;
+        if distance > 1.25 {
+            return Err("predicted_distance_exceeds_limit");
+        }
+        if !same_source && aw.max(bw) > 2.5 * aw.min(bw) {
+            return Err("different_source_box_width_ratio_exceeds_limit");
         }
         let continuity = if same_source {
             0.24
@@ -562,7 +565,9 @@ impl RosterSlot {
             0.0
         };
         let score = 0.95 - 0.55 * distance - size_cost + continuity + 0.06 * observation.score;
-        (score > 0.20).then_some(score.min(1.0))
+        (score > 0.20)
+            .then_some(score.min(1.0))
+            .ok_or("association_score_too_low")
     }
 
     fn update(&mut self, observation: RosterObservation, frame: usize) {
@@ -624,6 +629,7 @@ fn assign_roster_frame(
     observations: &[RosterObservation],
     slots: &mut [RosterSlot],
     frame: usize,
+    diagnostics: &mut Vec<Value>,
 ) -> Vec<Option<u64>> {
     let costs = observations
         .iter()
@@ -680,7 +686,7 @@ fn assign_roster_frame(
                     if result[i].is_some() || reserved[j] {
                         None
                     } else {
-                        slot.score(o, frame)
+                        slot.score(o, frame).ok()
                     }
                 })
                 .collect::<Vec<_>>()
@@ -708,6 +714,46 @@ fn assign_roster_frame(
             }
         }
     }
+    for (index, observation) in observations.iter().enumerate() {
+        if result[index].is_some() {
+            continue;
+        }
+        let candidates = slots
+            .iter()
+            .enumerate()
+            .map(|(slot_index, slot)| {
+                let association = slot.score(*observation, frame);
+                let occupied = matched.iter().find(|&&(_, j)| j == slot_index);
+                let continuation = costs[index][slot_index];
+                let reason = match (occupied, association) {
+                    (Some(_), _) => "slot_already_assigned",
+                    (None, Err(reason)) => reason,
+                    (None, Ok(_)) => "assignment_not_selected",
+                };
+                json!({
+                    "candidate_track_id": slot.id,
+                    "candidate_source_track_id": slot.source_id,
+                    "last_matched_offset": slot.frame,
+                    "gap_frames": slot.frame.abs_diff(frame),
+                    "predicted_bbox_xyxy_norm": slot.predict(frame),
+                    "reason": reason,
+                    "association_rejection": association.err(),
+                    "association_score": association.ok(),
+                    "continuation_cost": continuation,
+                    "occupied_by_source_track_id": occupied.map(|&(i, _)| observations[i].id)
+                })
+            })
+            .collect::<Vec<_>>();
+        diagnostics.push(json!({
+            "stage": "rally_roster",
+            "reason": "no_roster_assignment",
+            "observation_index": index,
+            "source_track_id": observation.id,
+            "score": observation.score,
+            "bbox_xyxy_norm": observation.bbox,
+            "candidates": candidates
+        }));
+    }
     for (index, slot) in matched {
         let mut observation = observations[index];
         for (i, &owner) in result.iter().enumerate() {
@@ -732,6 +778,7 @@ fn roster_plan(
     start: usize,
     end: usize,
     court: Option<(&CourtTransform, u64)>,
+    diagnostics: &mut Vec<Vec<Value>>,
 ) -> Option<Vec<Vec<Option<u64>>>> {
     let sample = frames.get(start..=end)?;
     let counts = sample.iter().map(|row| row.len() as u8).collect::<Vec<_>>();
@@ -781,6 +828,7 @@ fn roster_plan(
         .map(|o| RosterSlot::new(o, seed))
         .collect::<Vec<_>>();
     let mut plan = vec![Vec::new(); frames.len()];
+    diagnostics.resize_with(frames.len(), Vec::new);
     plan[seed] = frames[seed]
         .iter()
         .map(|o| {
@@ -790,13 +838,28 @@ fn roster_plan(
                 .map(|slot| slot.id)
         })
         .collect();
+    for (index, observation) in frames[seed].iter().enumerate() {
+        if plan[seed][index].is_none() {
+            diagnostics[seed].push(json!({
+                "stage": "rally_roster",
+                "reason": "not_in_seed_roster",
+                "observation_index": index,
+                "source_track_id": observation.id,
+                "score": observation.score,
+                "bbox_xyxy_norm": observation.bbox,
+                "seed_track_ids": seed_slots.iter().map(|slot| slot.id).collect::<Vec<_>>()
+            }));
+        }
+    }
     let mut slots = seed_slots.clone();
     for frame in seed + 1..frames.len() {
-        plan[frame] = assign_roster_frame(&frames[frame], &mut slots, frame);
+        plan[frame] =
+            assign_roster_frame(&frames[frame], &mut slots, frame, &mut diagnostics[frame]);
     }
     let mut slots = seed_slots;
     for frame in (0..seed).rev() {
-        plan[frame] = assign_roster_frame(&frames[frame], &mut slots, frame);
+        plan[frame] =
+            assign_roster_frame(&frames[frame], &mut slots, frame, &mut diagnostics[frame]);
     }
     if let Some((court, minimum)) = court {
         retain_independent_court_tracks(
@@ -808,6 +871,19 @@ fn roster_plan(
             minimum,
             seed_observations.len(),
         );
+    }
+    for (frame, row) in diagnostics.iter_mut().enumerate() {
+        row.retain(|d| plan[frame][d["observation_index"].as_u64().unwrap() as usize].is_none());
+        for record in row {
+            record["seed_offset"] = json!(seed);
+            record["direction"] = json!(if frame < seed {
+                "backward"
+            } else if frame > seed {
+                "forward"
+            } else {
+                "seed"
+            });
+        }
     }
     Some(plan)
 }
@@ -948,7 +1024,18 @@ fn retain_independent_court_tracks(
     }
 }
 
-type RosterPlan = (u64, u64, Vec<Vec<Option<u64>>>);
+pub(super) fn append_filtered_diagnostics(row: &mut Value, diagnostics: Vec<Value>) {
+    if diagnostics.is_empty() {
+        return;
+    }
+    if let Some(existing) = row["filtered_track_diagnostics"].as_array_mut() {
+        existing.extend(diagnostics);
+    } else {
+        row["filtered_track_diagnostics"] = json!(diagnostics);
+    }
+}
+
+type RosterPlan = (u64, u64, Vec<Vec<Option<u64>>>, Vec<Vec<Value>>);
 
 pub(super) struct RosterResult {
     pub sha: String,
@@ -987,7 +1074,7 @@ pub(super) fn reconcile_rally_rosters(
             if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
                 return Err("cancelled".into());
             }
-            if plan.as_ref().is_some_and(|(_, end, _)| frame > *end) {
+            if plan.as_ref().is_some_and(|(_, end, _, _)| frame > *end) {
                 plan = None;
             }
             if windows.get(index).is_some_and(|w| w.left == frame) {
@@ -1023,11 +1110,13 @@ pub(super) fn reconcile_rally_rosters(
                             .collect::<Vec<_>>(),
                     );
                 }
+                let mut diagnostics = Vec::new();
                 let owners = roster_plan(
                     &observations,
                     (start - left) as usize,
                     (end - left) as usize,
                     court,
+                    &mut diagnostics,
                 )
                 .unwrap_or_else(|| {
                     observations
@@ -1035,7 +1124,8 @@ pub(super) fn reconcile_rally_rosters(
                         .map(|r| r.iter().map(|o| Some(o.id)).collect())
                         .collect()
                 });
-                plan = Some((left, right, owners));
+                diagnostics.resize_with(owners.len(), Vec::new);
+                plan = Some((left, right, owners, diagnostics));
             } else if plan.is_none() {
                 observed_row(&mut compact, frame)?;
             }
@@ -1045,13 +1135,13 @@ pub(super) fn reconcile_rally_rosters(
             if row["frame_index"].as_u64() != Some(frame) {
                 return Err("Roster frame order mismatch".into());
             }
-            if let Some((left, _, _)) = plan.as_ref() {
+            if let Some((left, _, _, _)) = plan.as_ref() {
                 row["rally_roster_window"] = json!(left);
             }
             let players = row["tracked_players"]
                 .as_array_mut()
                 .ok_or("Missing roster observations")?;
-            if let Some((left, _, ref owners)) = plan {
+            if let Some((left, _, ref owners, ref diagnostics)) = plan {
                 let owners = &owners[(frame - left) as usize];
                 if owners.len() != players.len() {
                     return Err("Roster observations changed".into());
@@ -1059,17 +1149,27 @@ pub(super) fn reconcile_rally_rosters(
                 let mut canonical = BTreeMap::<u64, Value>::new();
                 let mut dropped = 0;
                 let mut rewritten = false;
+                let mut merged_diagnostics = Vec::new();
                 for (mut player, &owner) in std::mem::take(players).into_iter().zip(owners) {
                     let Some(id) = owner else {
                         unmatched_boxes += 1;
                         dropped += 1;
                         continue;
                     };
-                    rewritten |= player["track_id"].as_u64() != Some(id);
+                    let source_id = player["track_id"].as_u64();
+                    rewritten |= source_id != Some(id);
                     player["track_id"] = json!(id);
                     match canonical.get_mut(&id) {
                         Some(previous) => {
                             merged_boxes += 1;
+                            merged_diagnostics.push(json!({
+                                "stage": "rally_roster",
+                                "reason": "merged_as_roster_fragment",
+                                "source_track_id": source_id,
+                                "candidate_track_id": id,
+                                "bbox_xyxy_norm": player["detection"]["bbox_xyxy_norm"],
+                                "score": player["detection"]["score"]
+                            }));
                             let a: [f64; 4] = serde_json::from_value(
                                 previous["detection"]["bbox_xyxy_norm"].clone(),
                             )
@@ -1108,7 +1208,12 @@ pub(super) fn reconcile_rally_rosters(
                 tracks.extend(players.iter().filter_map(|p| p["track_id"].as_u64()));
                 if dropped > 0 {
                     row["unassigned_rally_boxes"] = json!(dropped);
+                    append_filtered_diagnostics(
+                        &mut row,
+                        diagnostics[(frame - left) as usize].clone(),
+                    );
                 }
+                append_filtered_diagnostics(&mut row, merged_diagnostics);
                 if rewritten || dropped > 0 {
                     row["new_track_diagnostics"] = json!([]);
                 }
@@ -1372,12 +1477,38 @@ pub(super) fn prune_unreliable(
                 .as_array_mut()
                 .ok_or("Missing stitched players")?;
             let before = players.len();
+            let diagnostics = players
+                .iter()
+                .filter_map(|p| {
+                    let id = p["track_id"].as_u64()?;
+                    let reason = if short.contains(&id) {
+                        "insufficient_track_observations"
+                    } else if stationary.contains(&id) {
+                        "stationary_net_post"
+                    } else if outside.contains(&id) {
+                        "never_inside_court"
+                    } else {
+                        return None;
+                    };
+                    Some(json!({
+                        "stage": "track_pruning",
+                        "reason": reason,
+                        "source_track_id": id,
+                        "observation_count": counts[&id].count,
+                        "minimum_observations": minimum,
+                        "court_observations": counts[&id].court_observations,
+                        "bbox_xyxy_norm": p["detection"]["bbox_xyxy_norm"],
+                        "score": p["detection"]["score"]
+                    }))
+                })
+                .collect::<Vec<_>>();
             players.retain(|p| {
                 p["track_id"]
                     .as_u64()
                     .is_some_and(|id| !rejected.contains(&id))
             });
             removed += (before - players.len()) as u64;
+            append_filtered_diagnostics(&mut row, diagnostics);
             if let Some(diagnostics) = row["new_track_diagnostics"].as_array_mut() {
                 diagnostics.retain(|p| {
                     p["track_id"]
@@ -1450,10 +1581,12 @@ pub(super) fn stitch(
                 .as_array_mut()
                 .ok_or("Missing confirmed Track ID array")?;
             let mut canonical = BTreeMap::<u64, Value>::new();
+            let mut filtered_diagnostics = Vec::new();
             for mut player in std::mem::take(players) {
                 let id = player["track_id"]
                     .as_u64()
                     .ok_or("Missing Track ID in stitching")?;
+                let source_id = id;
                 let id = aliases.get(&id).copied().unwrap_or(id);
                 if interpolate_players
                     && player["detection"]["score"]
@@ -1465,6 +1598,14 @@ pub(super) fn stitch(
                             .any(|bridge| bridge.left < frame_index && frame_index < bridge.right)
                     })
                 {
+                    filtered_diagnostics.push(json!({
+                        "stage": "track_stitch",
+                        "reason": "low_confidence_inside_occlusion_bridge",
+                        "source_track_id": source_id,
+                        "candidate_track_id": id,
+                        "bbox_xyxy_norm": player["detection"]["bbox_xyxy_norm"],
+                        "score": player["detection"]["score"]
+                    }));
                     continue;
                 }
                 if interpolate_players {
@@ -1487,6 +1628,14 @@ pub(super) fn stitch(
                 match canonical.get_mut(&id) {
                     Some(previous) => {
                         removed += 1;
+                        filtered_diagnostics.push(json!({
+                            "stage": "track_stitch",
+                            "reason": "merged_duplicate_track_box",
+                            "source_track_id": source_id,
+                            "candidate_track_id": id,
+                            "bbox_xyxy_norm": player["detection"]["bbox_xyxy_norm"],
+                            "score": player["detection"]["score"]
+                        }));
                         let bounds = serde_json::from_value::<[f64; 4]>(
                             previous["detection"]["bbox_xyxy_norm"].clone(),
                         )
@@ -1516,6 +1665,7 @@ pub(super) fn stitch(
                 }
             }
             *players = canonical.into_values().collect();
+            append_filtered_diagnostics(&mut row, filtered_diagnostics);
             if let Some(diagnostics) = row["new_track_diagnostics"].as_array_mut() {
                 diagnostics.retain(|record| {
                     !record["track_id"]
@@ -1736,7 +1886,7 @@ mod tests {
                     score: 0.61,
                 },
             ];
-            let assigned = assign_roster_frame(&observations, &mut slots, at);
+            let assigned = assign_roster_frame(&observations, &mut slots, at, &mut Vec::new());
             assert_eq!(
                 assigned[0],
                 Some(4),
@@ -1767,7 +1917,8 @@ mod tests {
                     (early, late, 0, gap)
                 };
                 let mut slots = [RosterSlot::new(anchor, start)];
-                let assigned = assign_roster_frame(&[observation], &mut slots, end);
+                let assigned =
+                    assign_roster_frame(&[observation], &mut slots, end, &mut Vec::new());
                 assert_eq!(
                     assigned,
                     vec![(gap <= 120).then_some(anchor.id)],
@@ -1780,7 +1931,53 @@ mod tests {
             bbox: [0.15, 0.29, 0.18, 0.345],
             ..early
         };
-        assert_eq!(assign_roster_frame(&[far], &mut slots, 0), vec![None]);
+        assert_eq!(
+            assign_roster_frame(&[far], &mut slots, 0, &mut Vec::new()),
+            vec![None]
+        );
+    }
+
+    #[test]
+    fn roster_diagnostics_distinguish_gap_geometry_and_occupied_slots() {
+        let anchor = RosterObservation {
+            id: 2,
+            bbox: [0.64, 0.31, 0.68, 0.37],
+            score: 0.85,
+        };
+        let early = RosterObservation { id: 1, ..anchor };
+        let mut slots = [RosterSlot::new(anchor, 121)];
+        let mut diagnostics = Vec::new();
+        assert_eq!(
+            assign_roster_frame(&[early], &mut slots, 0, &mut diagnostics),
+            vec![None]
+        );
+        assert_eq!(
+            diagnostics[0]["candidates"][0]["association_rejection"],
+            "different_source_gap_exceeds_120"
+        );
+        assert_eq!(diagnostics[0]["candidates"][0]["gap_frames"], 121);
+        let mut slots = [RosterSlot::new(anchor, 120)];
+        let mut diagnostics = Vec::new();
+        let far = RosterObservation {
+            bbox: [0.15, 0.29, 0.18, 0.345],
+            ..early
+        };
+        assert_eq!(
+            assign_roster_frame(&[far], &mut slots, 0, &mut diagnostics),
+            vec![None]
+        );
+        assert_eq!(
+            diagnostics[0]["candidates"][0]["association_rejection"],
+            "predicted_distance_exceeds_limit"
+        );
+        let mut slots = [RosterSlot::new(anchor, 120)];
+        let mut diagnostics = Vec::new();
+        let result = assign_roster_frame(&[anchor, far], &mut slots, 119, &mut diagnostics);
+        assert_eq!(result, vec![Some(2), None]);
+        assert_eq!(
+            diagnostics[0]["candidates"][0]["reason"],
+            "slot_already_assigned"
+        );
     }
 
     #[test]
@@ -1809,7 +2006,7 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, 0, 69, None).unwrap();
+        let owners = roster_plan(&frames, 0, 69, None, &mut Vec::new()).unwrap();
         for (frame, assigned) in owners.iter().enumerate() {
             assert_eq!(assigned[0], Some(1));
             assert_eq!(assigned[1], Some(2));
@@ -1839,7 +2036,7 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, 0, 99, Some((&court, 12))).unwrap();
+        let owners = roster_plan(&frames, 0, 99, Some((&court, 12)), &mut Vec::new()).unwrap();
         let mut sixth = None;
         for (frame, assigned) in owners.iter().enumerate() {
             for (id, owner) in (1..=5).zip(assigned) {
@@ -1881,7 +2078,7 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, 0, 99, Some((&court, 12))).unwrap();
+        let owners = roster_plan(&frames, 0, 99, Some((&court, 12)), &mut Vec::new()).unwrap();
         for (frame, assigned) in owners.iter().enumerate() {
             assert_eq!(assigned[0], Some(1));
             assert_eq!(assigned[1], Some(2));

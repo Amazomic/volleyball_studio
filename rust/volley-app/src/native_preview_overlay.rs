@@ -569,7 +569,9 @@ fn raw_frame(
             touches.push(json!({"box":b}));
         }
     }
-    json!({"balls":balls,"players":players,"touches":touches})
+    json!({"balls":balls,"players":players,"touches":touches,
+        "rally_roster_window":frame["rally_roster_window"],
+        "filtered_track_diagnostics":frame["filtered_track_diagnostics"]})
 }
 
 #[cfg(test)]

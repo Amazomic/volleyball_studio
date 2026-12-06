@@ -35,7 +35,7 @@ use volley_core::{
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
-pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v31";
+pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v32_diagnostics";
 pub(crate) mod ball_track;
 mod gap_interpolation;
 mod occlusion;
@@ -718,6 +718,22 @@ fn replay_frames_verified(
             .as_array_mut()
             .ok_or("Unconfirmed CPU tracks array missing")?;
         let before = players.len();
+        let diagnostics = players
+            .iter()
+            .filter_map(|player| {
+                let id = player["track_id"].as_u64()?;
+                (!confirmations.confirmed(id, minimum)).then(|| {
+                    json!({
+                        "stage": "track_confirmation",
+                        "reason": "insufficient_track_observations",
+                        "source_track_id": id,
+                        "minimum_observations": minimum,
+                        "bbox_xyxy_norm": player["detection"]["bbox_xyxy_norm"],
+                        "score": player["detection"]["score"]
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
         players.retain(|player| {
             player["track_id"]
                 .as_u64()
@@ -725,6 +741,7 @@ fn replay_frames_verified(
         });
         retained += players.len() as u64;
         discarded += (before - players.len()) as u64;
+        track_stitch::append_filtered_diagnostics(&mut frame, diagnostics);
         let mut bytes = serde_json::to_vec(&frame)
             .map_err(|e| format!("Serialize filtered CPU tracking frame: {e}"))?;
         bytes.push(b'\n');

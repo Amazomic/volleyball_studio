@@ -383,8 +383,12 @@ fn rebase(value: &mut Value, frame_offset: u64, id_offset: u64) -> Result<(), St
                     "track_id"
                     | "closest_previous_track_id"
                     | "occluding_track_id"
+                    | "source_track_id"
+                    | "candidate_track_id"
+                    | "candidate_source_track_id"
+                    | "occupied_by_source_track_id"
                     | "occluder" => bump(child, id_offset)?,
-                    "interpolated_track_ids" | "occluding_track_ids" => {
+                    "interpolated_track_ids" | "occluding_track_ids" | "seed_track_ids" => {
                         for id in child.as_array_mut().ok_or("Invalid rally ID list")? {
                             bump(id, id_offset)?;
                         }
@@ -1260,7 +1264,23 @@ mod tests {
         let mut row = json!({"frame_index":3,"rally_roster_window":0,"tracked_players":[
             {"track_id":1,"detection":{"frame_index":3,"query_index":5,"bbox_xyxy_norm":[0.1,0.2,0.3,0.4]},
             "occluding_track_ids":[2],"occlusion_bridge":{"left":1,"occluder":2}}]});
+        row["filtered_track_diagnostics"] = json!([{
+            "source_track_id":5, "seed_offset":3, "seed_track_ids":[1,2],
+            "candidates":[{"candidate_track_id":2,"candidate_source_track_id":4,
+                "occupied_by_source_track_id":null,"gap_frames":121,"last_matched_offset":2}]
+        }]);
         rebase(&mut row, 100, 20).unwrap();
+        let diagnostics = &row["filtered_track_diagnostics"][0];
+        assert_eq!(diagnostics["source_track_id"], 25);
+        assert_eq!(diagnostics["seed_track_ids"], json!([21, 22]));
+        assert_eq!(diagnostics["seed_offset"], 3);
+        assert_eq!(diagnostics["candidates"][0]["candidate_track_id"], 22);
+        assert_eq!(
+            diagnostics["candidates"][0]["candidate_source_track_id"],
+            24
+        );
+        assert_eq!(diagnostics["candidates"][0]["gap_frames"], 121);
+        assert_eq!(diagnostics["candidates"][0]["last_matched_offset"], 2);
         assert_eq!(row["frame_index"], 103);
         assert_eq!(row["rally_roster_window"], 100);
         assert_eq!(row["tracked_players"][0]["track_id"], 21);
