@@ -2017,7 +2017,7 @@ fn cpu_lineage_valid(
     track["schema"] == "volley-native-cpu-tracking/1"
         && track["state"] == "provisional_tracklets_rebuilt"
         && track["interpolated_positions_version"] == (if request.post.interpolate_players {
-            "bounded_same_track_3s_v2"
+            cpu_retrack::PLAYER_INTERPOLATION_VERSION
         } else {
             "disabled_v1"
         })
@@ -6799,7 +6799,10 @@ mod tests {
             }))
             .is_err());
         }
-        assert_eq!(profile.post.tracking.max_gap_frames, 90);
+        assert_eq!(
+            profile.post.tracking.max_gap_frames,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES
+        );
         assert_eq!(profile.post.touches.threshold, 0.48);
         assert_eq!(
             profile.post.touches.algorithm,
@@ -6904,7 +6907,7 @@ mod branching_tests {
                 "schema":"volley-native-cpu-tracking/1","state":"provisional_tracklets_rebuilt","replay_id":replay,
                 "project_id":request.project_id,"video":request.video,
                 "source_fusion_id":analysis,"ball_selection_policy":"vballnet_only_v1",
-                 "interpolated_positions_version":"bounded_same_track_3s_v2",
+                 "interpolated_positions_version":cpu_retrack::PLAYER_INTERPOLATION_VERSION,
                 "track_association_version":cpu_retrack::TRACK_ASSOCIATION_VERSION,"sha256":sha
             }),
         );

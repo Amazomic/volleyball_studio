@@ -1476,7 +1476,15 @@ mod tests {
         fs::write(&path, &raw).unwrap();
         let sha = format!("{:x}", Sha256::digest(&raw));
         let repaired = restore_partial_crops(&path, &sha, 5, None, None).unwrap();
-        super::super::fill_confirmed_track_gaps(&path, &repaired, 5, None, None).unwrap();
+        super::super::fill_confirmed_track_gaps(
+            &path,
+            &repaired,
+            5,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            None,
+            None,
+        )
+        .unwrap();
         for (frame, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
             let row: Value = serde_json::from_str(line).unwrap();
             let crops = proposals(row["tracked_players"].as_array().unwrap());

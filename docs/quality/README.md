@@ -65,7 +65,7 @@ stationary_net_post, never_inside_court; также фиксируются об�
 candidates с candidate_track_id, candidate_source_track_id, gap_frames,
 last_matched_offset, predicted_bbox_xyxy_norm, association_score,
 association_rejection, continuation_cost и occupied_by_source_track_id.
-Коды причины включают different_source_gap_exceeds_120,
+Коды причины включают player_gap_exceeds_limit (previously different_source_gap_exceeds_120),
 predicted_distance_exceeds_limit, different_source_box_width_ratio_exceeds_limit,
 invalid_box_size, association_score_too_low, slot_already_assigned,
 assignment_not_selected. Оба offset прибавляются к rally_roster_window
@@ -79,3 +79,5 @@ assignment_not_selected. Оба offset прибавляются к rally_roster_
 short_observation_overlaps_assigned_box и short_observation_not_in_seed_roster.
 Количество отброшенных коротких рамок не включает восстановленные наблюдения;
 число удалённых самостоятельных коротких ID включает их исходные ID.
+
+Начиная с v34_shared_gap, причина player_gap_exceeds_limit содержит gap_frames и max_gap_frames. Восстановление ID и интерполяция используют один проверенный параметр settings.max_gap_frames; см. TRK-002 в ANALYSIS_ALGORITHM_POLICY.md.

@@ -12,13 +12,15 @@ mod pose_matching;
 pub use confirmation::{TrackConfirmation, TrackConfirmationSummary};
 pub use pose_matching::PoseEvidence;
 
+pub const DEFAULT_PLAYER_MAX_GAP_FRAMES: u64 = 120;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrackingOptions {
     /// Score threshold for observed detector/pose boxes, replayable on CPU.
     pub min_player_score: f64,
     pub nms_iou: f64,
-    /// Maximum disappearance in frames (90 frames = 3 seconds at the 30 FPS CPU replay rate).
+    /// Maximum disappearance in frames (120 frames = 4 seconds at the 30 FPS CPU replay rate).
     pub max_gap_frames: u64,
     #[serde(default = "default_lost_low_confidence_max_gap_frames")]
     pub lost_low_confidence_max_gap_frames: u64,
@@ -47,7 +49,7 @@ impl Default for TrackingOptions {
         Self {
             min_player_score: 0.28,
             nms_iou: 0.72,
-            max_gap_frames: 90,
+            max_gap_frames: DEFAULT_PLAYER_MAX_GAP_FRAMES,
             lost_low_confidence_max_gap_frames: default_lost_low_confidence_max_gap_frames(),
             lost_low_confidence_min_iou: default_lost_low_confidence_min_iou(),
             min_assignment_score: 0.43,
@@ -75,8 +77,8 @@ impl TrackingOptions {
             return Err("Invalid CPU tracker options".into());
         }
         // Accept older saved profiles, but never expire a provisional track
-        // before the minimum three-second grace period after its last detection.
-        self.max_gap_frames = self.max_gap_frames.max(90);
+        // before the minimum four-second grace period after its last detection.
+        self.max_gap_frames = self.max_gap_frames.max(DEFAULT_PLAYER_MAX_GAP_FRAMES);
         Ok(self)
     }
 }
@@ -182,7 +184,7 @@ mod tests {
         });
         let settings: TrackingOptions = serde_json::from_value(legacy).unwrap();
         let settings = settings.validate().unwrap();
-        assert_eq!(settings.max_gap_frames, 90);
+        assert_eq!(settings.max_gap_frames, DEFAULT_PLAYER_MAX_GAP_FRAMES);
         assert_eq!(settings.min_track_observations, 12);
         assert_eq!(settings.lost_low_confidence_max_gap_frames, 30);
         assert_eq!(settings.lost_low_confidence_min_iou, 0.30);

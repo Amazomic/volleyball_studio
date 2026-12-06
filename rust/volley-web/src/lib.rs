@@ -165,8 +165,8 @@ const TEXT: &[(&str, &str)] = &[
     ),
     ("▶ Начать анализ", "▶ Start analysis"),
     (
-        "Восстановление Track ID, кадров (90 = 3 сек)",
-        "Track ID recovery, frames (90 = 3 sec)",
+        "Восстановление и интерполяция Track ID, кадров (120 = 4 сек)",
+        "Track ID recovery and interpolation, frames (120 = 4 sec)",
     ),
     (
         "Запустить только GPU и создать отдельную версию первичного анализа",

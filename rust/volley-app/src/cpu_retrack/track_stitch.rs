@@ -9,6 +9,8 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(test)]
+use volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES;
 use volley_core::{
     court_geometry::{
         CourtTransform, COURT_LENGTH_M, COURT_WIDTH_M, ON_COURT_LENGTH_MARGIN_M,
@@ -132,11 +134,11 @@ fn compatible_boxes(a: [f64; 4], b: [f64; 4]) -> bool {
         && (a[1] - b[1]).abs().min((a[3] - b[3]).abs()) <= (0.12 * height).max(0.005)
 }
 
-fn motion_handoff(old: &Track, new: &Track, start: u64) -> Option<f64> {
+fn motion_handoff(old: &Track, new: &Track, start: u64, max_gap_frames: u64) -> Option<f64> {
     let a = old.last_boxes.iter().copied().collect::<Vec<_>>();
     let b = &new.first_boxes;
     let gap = start.saturating_sub(old.end);
-    if gap > 90
+    if gap > max_gap_frames
         || old.end.saturating_sub(a.last()?.0) > 10
         || b.first()?.0.saturating_sub(start) > 10
     {
@@ -307,13 +309,21 @@ fn find_handoffs(
     frames: u64,
     scope: Option<&PlayerFrameScope>,
 ) -> Result<BTreeMap<u64, u64>, String> {
-    find_links(source, expected_sha, frames, scope).map(|links| links.aliases)
+    find_links(
+        source,
+        expected_sha,
+        frames,
+        DEFAULT_PLAYER_MAX_GAP_FRAMES,
+        scope,
+    )
+    .map(|links| links.aliases)
 }
 
 fn find_links(
     source: &Path,
     expected_sha: &str,
     frames: u64,
+    max_gap_frames: u64,
     scope: Option<&PlayerFrameScope>,
 ) -> Result<Handoffs, String> {
     let mut tracks = BTreeMap::<u64, Track>::new();
@@ -388,7 +398,7 @@ fn find_links(
             continue;
         }
         for &new_id in starts
-            .range(old.end.saturating_sub(7)..=old.end.saturating_add(90))
+            .range(old.end.saturating_sub(7)..=old.end.saturating_add(max_gap_frames))
             .flat_map(|(_, ids)| ids)
         {
             let new = &tracks[&new_id];
@@ -415,7 +425,7 @@ fn find_links(
                     continue;
                 }
             }
-            if let Some(distance) = motion_handoff(old, new, start) {
+            if let Some(distance) = motion_handoff(old, new, start, max_gap_frames) {
                 gap_candidates.push((distance, old_id, new_id, None));
             } else if start > old.end {
                 if let Some((distance, bridge)) =
@@ -485,16 +495,18 @@ struct RosterSlot {
     id: u64,
     source_id: u64,
     frame: usize,
+    max_gap_frames: usize,
     bbox: [f64; 4],
     velocity: [f64; 2],
 }
 
 impl RosterSlot {
-    fn new(observation: RosterObservation, frame: usize) -> Self {
+    fn new(observation: RosterObservation, frame: usize, max_gap_frames: u64) -> Self {
         Self {
             id: observation.id,
             source_id: observation.id,
             frame,
+            max_gap_frames: max_gap_frames as usize,
             bbox: observation.bbox,
             velocity: [0.0; 2],
         }
@@ -530,8 +542,8 @@ impl RosterSlot {
     fn score(&self, observation: RosterObservation, frame: usize) -> Result<f64, &'static str> {
         let gap = self.frame.abs_diff(frame);
         let same_source = self.source_id == observation.id;
-        if gap > 120 && !same_source {
-            return Err("different_source_gap_exceeds_120");
+        if gap > self.max_gap_frames {
+            return Err("player_gap_exceeds_limit");
         }
         let a = self.predict(frame);
         let b = observation.bbox;
@@ -739,6 +751,7 @@ fn assign_roster_frame(
                     "candidate_source_track_id": slot.source_id,
                     "last_matched_offset": slot.frame,
                     "gap_frames": slot.frame.abs_diff(frame),
+                    "max_gap_frames": slot.max_gap_frames,
                     "predicted_bbox_xyxy_norm": slot.predict(frame),
                     "reason": reason,
                     "association_rejection": association.err(),
@@ -806,7 +819,9 @@ fn assign_roster_frame_with_short(
             slots
                 .iter()
                 .map(|slot| {
-                    if overlap[i] || occupied.contains(&slot.id) || slot.frame.abs_diff(frame) > 120
+                    if overlap[i]
+                        || occupied.contains(&slot.id)
+                        || slot.frame.abs_diff(frame) > slot.max_gap_frames
                     {
                         None
                     } else {
@@ -860,8 +875,8 @@ fn assign_roster_frame_with_short(
                     Some("overlaps_assigned_box")
                 } else if occupied.contains(&slot.id) {
                     Some("slot_already_assigned")
-                } else if slot.frame.abs_diff(frame)>120 {
-                    Some("short_observation_gap_exceeds_120")
+                } else if slot.frame.abs_diff(frame)>slot.max_gap_frames {
+                    Some("player_gap_exceeds_limit")
                 } else {
                     association.err()
                 };
@@ -869,6 +884,7 @@ fn assign_roster_frame_with_short(
                     "candidate_track_id":slot.id,
                     "candidate_source_track_id":slot.source_id,
                     "gap_frames":slot.frame.abs_diff(frame),
+                    "max_gap_frames":slot.max_gap_frames,
                     "last_matched_offset":slot.frame,
                     "predicted_bbox_xyxy_norm":slot.predict(frame),
                     "association_rejection":rejection,
@@ -887,6 +903,7 @@ fn assign_roster_frame_with_short(
 fn roster_plan(
     frames: &[Vec<RosterObservation>],
     short_frames: &[Vec<RosterObservation>],
+    max_gap_frames: u64,
     start: usize,
     end: usize,
     court: Option<(&CourtTransform, u64)>,
@@ -938,7 +955,7 @@ fn roster_plan(
     let seed_slots = seed_observations
         .iter()
         .copied()
-        .map(|o| RosterSlot::new(o, seed))
+        .map(|o| RosterSlot::new(o, seed, max_gap_frames))
         .collect::<Vec<_>>();
     let mut plan = vec![Vec::new(); frames.len()];
     diagnostics.resize_with(frames.len(), Vec::new);
@@ -1180,6 +1197,7 @@ pub(super) fn reconcile_rally_rosters(
     source: &Path,
     expected_sha: &str,
     frames: u64,
+    max_gap_frames: u64,
     scope: &PlayerFrameScope,
     court: Option<(&CourtTransform, u64)>,
     cancel: Option<&AtomicBool>,
@@ -1258,6 +1276,7 @@ pub(super) fn reconcile_rally_rosters(
                 let owners = roster_plan(
                     &observations,
                     &short_observations,
+                    max_gap_frames,
                     (start - left) as usize,
                     (end - left) as usize,
                     court,
@@ -1742,13 +1761,14 @@ pub(super) fn stitch(
     source: &Path,
     expected_sha: &str,
     frames: u64,
+    max_gap_frames: u64,
     scope: Option<&PlayerFrameScope>,
     interpolate_players: bool,
 ) -> Result<(String, u64, u64), String> {
     let Handoffs {
         aliases,
         occlusions,
-    } = find_links(source, expected_sha, frames, scope)?;
+    } = find_links(source, expected_sha, frames, max_gap_frames, scope)?;
     if aliases.is_empty() {
         return Ok((expected_sha.to_owned(), 0, 0));
     }
@@ -1940,7 +1960,10 @@ mod tests {
         };
         let b = RosterObservation { id: 2, ..a };
         let short = RosterObservation { id: 3, ..a };
-        let mut slots = [RosterSlot::new(a, 0), RosterSlot::new(b, 0)];
+        let mut slots = [
+            RosterSlot::new(a, 0, DEFAULT_PLAYER_MAX_GAP_FRAMES),
+            RosterSlot::new(b, 0, DEFAULT_PLAYER_MAX_GAP_FRAMES),
+        ];
         let mut diagnostics = Vec::new();
         assert_eq!(
             assign_roster_frame_with_short(&[], &[short], &mut slots, 1, &mut diagnostics),
@@ -1950,7 +1973,7 @@ mod tests {
             diagnostics[0]["reason"],
             "short_observation_ambiguous_assignment"
         );
-        let mut slots = [RosterSlot::new(a, 0)];
+        let mut slots = [RosterSlot::new(a, 0, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let mut diagnostics = Vec::new();
         assert_eq!(
             assign_roster_frame_with_short(&[a], &[short], &mut slots, 1, &mut diagnostics),
@@ -1960,7 +1983,7 @@ mod tests {
             diagnostics[0]["reason"],
             "short_observation_overlaps_assigned_box"
         );
-        let mut slots = [RosterSlot::new(a, 0)];
+        let mut slots = [RosterSlot::new(a, 0, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let mut diagnostics = Vec::new();
         assert_eq!(
             assign_roster_frame_with_short(&[], &[short, b], &mut slots, 1, &mut diagnostics),
@@ -2020,7 +2043,16 @@ mod tests {
             None,
         )
         .unwrap();
-        let roster = reconcile_rally_rosters(&path, &pruned.sha, 280, &scope, None, None).unwrap();
+        let roster = reconcile_rally_rosters(
+            &path,
+            &pruned.sha,
+            280,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            &scope,
+            None,
+            None,
+        )
+        .unwrap();
         let rows: Vec<Value> = fs::read_to_string(&path)
             .unwrap()
             .lines()
@@ -2049,9 +2081,15 @@ mod tests {
         assert_eq!(mid["detection"]["bbox_xyxy_norm"][0], 0.64);
         assert_eq!(roster.recovered_short_boxes, 1);
         assert_eq!(roster.tracks, 2);
-        let (sha, inferred) =
-            super::super::fill_confirmed_track_gaps(&path, &roster.sha, 280, Some(&scope), None)
-                .unwrap();
+        let (sha, inferred) = super::super::fill_confirmed_track_gaps(
+            &path,
+            &roster.sha,
+            280,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&scope),
+            None,
+        )
+        .unwrap();
         assert!(!sha.is_empty());
         assert_eq!(inferred, 127);
         fs::remove_dir_all(root).unwrap();
@@ -2195,7 +2233,10 @@ mod tests {
                 bbox: [0.468, 0.44, 0.49, 0.52],
                 score: 0.8,
             };
-            let mut slots = [RosterSlot::new(near, prior), RosterSlot::new(far, missing)];
+            let mut slots = [
+                RosterSlot::new(near, prior, DEFAULT_PLAYER_MAX_GAP_FRAMES),
+                RosterSlot::new(far, missing, DEFAULT_PLAYER_MAX_GAP_FRAMES),
+            ];
             slots[1].velocity = [if reverse { -0.001 } else { 0.001 }, 0.0];
             let observations = [
                 RosterObservation {
@@ -2232,24 +2273,24 @@ mod tests {
             bbox: [0.65, 0.29, 0.675, 0.345],
             score: 0.83,
         };
-        for gap in [105, 120, 121] {
+        for (limit, gap) in [(120, 105), (120, 120), (120, 121), (150, 150), (150, 151)] {
             for reverse in [false, true] {
                 let (anchor, observation, start, end) = if reverse {
                     (late, early, gap, 0)
                 } else {
                     (early, late, 0, gap)
                 };
-                let mut slots = [RosterSlot::new(anchor, start)];
+                let mut slots = [RosterSlot::new(anchor, start, limit)];
                 let assigned =
                     assign_roster_frame(&[observation], &mut slots, end, &mut Vec::new());
                 assert_eq!(
                     assigned,
-                    vec![(gap <= 120).then_some(anchor.id)],
+                    vec![((gap as u64) <= limit).then_some(anchor.id)],
                     "gap={gap}, reverse={reverse}"
                 );
             }
         }
-        let mut slots = [RosterSlot::new(late, 120)];
+        let mut slots = [RosterSlot::new(late, 120, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let far = RosterObservation {
             bbox: [0.15, 0.29, 0.18, 0.345],
             ..early
@@ -2268,7 +2309,7 @@ mod tests {
             score: 0.85,
         };
         let early = RosterObservation { id: 1, ..anchor };
-        let mut slots = [RosterSlot::new(anchor, 121)];
+        let mut slots = [RosterSlot::new(anchor, 121, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let mut diagnostics = Vec::new();
         assert_eq!(
             assign_roster_frame(&[early], &mut slots, 0, &mut diagnostics),
@@ -2276,10 +2317,10 @@ mod tests {
         );
         assert_eq!(
             diagnostics[0]["candidates"][0]["association_rejection"],
-            "different_source_gap_exceeds_120"
+            "player_gap_exceeds_limit"
         );
         assert_eq!(diagnostics[0]["candidates"][0]["gap_frames"], 121);
-        let mut slots = [RosterSlot::new(anchor, 120)];
+        let mut slots = [RosterSlot::new(anchor, 120, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let mut diagnostics = Vec::new();
         let far = RosterObservation {
             bbox: [0.15, 0.29, 0.18, 0.345],
@@ -2293,7 +2334,7 @@ mod tests {
             diagnostics[0]["candidates"][0]["association_rejection"],
             "predicted_distance_exceeds_limit"
         );
-        let mut slots = [RosterSlot::new(anchor, 120)];
+        let mut slots = [RosterSlot::new(anchor, 120, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let mut diagnostics = Vec::new();
         let result = assign_roster_frame(&[anchor, far], &mut slots, 119, &mut diagnostics);
         assert_eq!(result, vec![Some(2), None]);
@@ -2329,7 +2370,16 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, &[], 0, 69, None, &mut Vec::new()).unwrap();
+        let owners = roster_plan(
+            &frames,
+            &[],
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            0,
+            69,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
         for (frame, assigned) in owners.iter().enumerate() {
             assert_eq!(assigned[0], Some(1));
             assert_eq!(assigned[1], Some(2));
@@ -2359,7 +2409,16 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, &[], 0, 99, Some((&court, 12)), &mut Vec::new()).unwrap();
+        let owners = roster_plan(
+            &frames,
+            &[],
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            0,
+            99,
+            Some((&court, 12)),
+            &mut Vec::new(),
+        )
+        .unwrap();
         let mut sixth = None;
         for (frame, assigned) in owners.iter().enumerate() {
             for (id, owner) in (1..=5).zip(assigned) {
@@ -2401,7 +2460,16 @@ mod tests {
                 row
             })
             .collect::<Vec<_>>();
-        let owners = roster_plan(&frames, &[], 0, 99, Some((&court, 12)), &mut Vec::new()).unwrap();
+        let owners = roster_plan(
+            &frames,
+            &[],
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            0,
+            99,
+            Some((&court, 12)),
+            &mut Vec::new(),
+        )
+        .unwrap();
         for (frame, assigned) in owners.iter().enumerate() {
             assert_eq!(assigned[0], Some(1));
             assert_eq!(assigned[1], Some(2));
@@ -2435,8 +2503,15 @@ mod tests {
         }
         fs::write(&path, &raw).unwrap();
         let sha = format!("{:x}", Sha256::digest(&raw));
-        let (_, filled) =
-            super::super::fill_confirmed_track_gaps(&path, &sha, 20, None, None).unwrap();
+        let (_, filled) = super::super::fill_confirmed_track_gaps(
+            &path,
+            &sha,
+            20,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(filled, 0);
         fs::remove_file(path).unwrap();
     }
@@ -2465,11 +2540,35 @@ mod tests {
         fs::write(&path, &raw).unwrap();
         let sha = format!("{:x}", Sha256::digest(&raw));
         let scope = rally_scope(vec![(0, 99)]);
-        let (sha, _, _) = stitch(&path, &sha, 100, Some(&scope), true).unwrap();
-        let result = reconcile_rally_rosters(&path, &sha, 100, &scope, None, None).unwrap();
+        let (sha, _, _) = stitch(
+            &path,
+            &sha,
+            100,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&scope),
+            true,
+        )
+        .unwrap();
+        let result = reconcile_rally_rosters(
+            &path,
+            &sha,
+            100,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            &scope,
+            None,
+            None,
+        )
+        .unwrap();
         let sha = result.sha;
-        let (_, _) =
-            super::super::fill_confirmed_track_gaps(&path, &sha, 100, Some(&scope), None).unwrap();
+        let (_, _) = super::super::fill_confirmed_track_gaps(
+            &path,
+            &sha,
+            100,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&scope),
+            None,
+        )
+        .unwrap();
         let rows = fs::read_to_string(&path).unwrap();
         let mut ids = BTreeSet::new();
         for line in rows.lines() {
@@ -2514,7 +2613,15 @@ mod tests {
             fs::write(&path, &raw).unwrap();
             let sha = format!("{:x}", Sha256::digest(&raw));
             let scope = rally_scope(vec![(0, 49), (60, 89)]);
-            let (_, merged, removed) = stitch(&path, &sha, 90, Some(&scope), true).unwrap();
+            let (_, merged, removed) = stitch(
+                &path,
+                &sha,
+                90,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                Some(&scope),
+                true,
+            )
+            .unwrap();
             assert_eq!((merged, removed), if distinct { (0, 0) } else { (1, 1) });
             if !distinct {
                 let rows = fs::read_to_string(&path).unwrap();
@@ -2610,10 +2717,25 @@ mod tests {
         fs::write(&path, &raw).unwrap();
         let sha = format!("{:x}", Sha256::digest(&raw));
         let scope = rally_scope(vec![(0, 84)]);
-        let (sha, merged, removed) = stitch(&path, &sha, 85, Some(&scope), true).unwrap();
+        let (sha, merged, removed) = stitch(
+            &path,
+            &sha,
+            85,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&scope),
+            true,
+        )
+        .unwrap();
         assert_eq!((merged, removed), (1, 0));
-        let (_, filled) =
-            super::super::fill_confirmed_track_gaps(&path, &sha, 85, Some(&scope), None).unwrap();
+        let (_, filled) = super::super::fill_confirmed_track_gaps(
+            &path,
+            &sha,
+            85,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&scope),
+            None,
+        )
+        .unwrap();
         assert_eq!(filled, 30);
         let rows = fs::read_to_string(&path).unwrap();
         for line in rows.lines() {
@@ -2669,7 +2791,15 @@ mod tests {
             fs::write(&path, &raw).unwrap();
             let sha = format!("{:x}", Sha256::digest(&raw));
             let rally = rally_scope(vec![(0, 79)]);
-            let (_, merged, dropped) = stitch(&path, &sha, 80, Some(&rally), true).unwrap();
+            let (_, merged, dropped) = stitch(
+                &path,
+                &sha,
+                80,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                Some(&rally),
+                true,
+            )
+            .unwrap();
             assert_eq!((merged, dropped), (0, 0));
             fs::remove_file(path).unwrap();
         }
@@ -2733,10 +2863,25 @@ mod tests {
                 .is_empty()
         );
         fs::remove_file(no_blocker).unwrap();
-        let (stitched, count, _) = stitch(&path, &sha, frames, Some(&rally), true).unwrap();
+        let (stitched, count, _) = stitch(
+            &path,
+            &sha,
+            frames,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&rally),
+            true,
+        )
+        .unwrap();
         assert_eq!(count, 1);
-        super::super::fill_confirmed_track_gaps(&path, &stitched, frames, Some(&rally), None)
-            .unwrap();
+        super::super::fill_confirmed_track_gaps(
+            &path,
+            &stitched,
+            frames,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&rally),
+            None,
+        )
+        .unwrap();
         for line in fs::read_to_string(&path).unwrap().lines() {
             let row: Value = serde_json::from_str(line).unwrap();
             let frame = row["frame_index"].as_u64().unwrap();
@@ -2844,6 +2989,7 @@ mod tests {
             &path,
             &sha,
             count,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
             Some(&rally_scope(vec![(0, count - 1)])),
             true,
         )
@@ -2877,7 +3023,15 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(
-            stitch(&path, &sha, frames, Some(&scope), true).unwrap(),
+            stitch(
+                &path,
+                &sha,
+                frames,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                Some(&scope),
+                true
+            )
+            .unwrap(),
             (sha, 0, 0)
         );
         fs::remove_file(path).unwrap();
@@ -2888,7 +3042,15 @@ mod tests {
         let (path, sha, frames) = fixture(false, true, false);
         assert!(find_handoffs(&path, &sha, frames, None).unwrap().is_empty());
         assert_eq!(
-            stitch(&path, &sha, frames, None, true).unwrap(),
+            stitch(
+                &path,
+                &sha,
+                frames,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                None,
+                true
+            )
+            .unwrap(),
             (sha, 0, 0)
         );
         fs::remove_file(path).unwrap();
@@ -2899,7 +3061,15 @@ mod tests {
         let (path, sha, frames) = fixture(false, false, true);
         assert!(find_handoffs(&path, &sha, frames, None).unwrap().is_empty());
         assert_eq!(
-            stitch(&path, &sha, frames, None, true).unwrap(),
+            stitch(
+                &path,
+                &sha,
+                frames,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                None,
+                true
+            )
+            .unwrap(),
             (sha, 0, 0)
         );
         fs::remove_file(path).unwrap();
@@ -2941,11 +3111,27 @@ mod tests {
         let sha = format!("{:x}", Sha256::digest(&raw));
         let separated = rally_scope(vec![(0, 17), (23, 47)]);
         assert_eq!(
-            stitch(&path, &sha, 48, Some(&separated), true).unwrap(),
+            stitch(
+                &path,
+                &sha,
+                48,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                Some(&separated),
+                true
+            )
+            .unwrap(),
             (sha.clone(), 0, 0)
         );
         let rally = rally_scope(vec![(0, 47)]);
-        let (updated, merged, removed) = stitch(&path, &sha, 48, Some(&rally), true).unwrap();
+        let (updated, merged, removed) = stitch(
+            &path,
+            &sha,
+            48,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&rally),
+            true,
+        )
+        .unwrap();
         assert_eq!((merged, removed), (1, 0));
         assert_ne!(updated, sha);
         for line in fs::read_to_string(&path).unwrap().lines() {
@@ -3034,7 +3220,15 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(
-            stitch(&path, &sha, 48, Some(&rally), true).unwrap(),
+            stitch(
+                &path,
+                &sha,
+                48,
+                DEFAULT_PLAYER_MAX_GAP_FRAMES,
+                Some(&rally),
+                true
+            )
+            .unwrap(),
             (sha, 0, 0)
         );
         fs::remove_file(path).unwrap();
@@ -3071,7 +3265,15 @@ mod tests {
         fs::write(&path, &raw).unwrap();
         let sha = format!("{:x}", Sha256::digest(&raw));
         let rally = rally_scope(vec![(0, 79)]);
-        let (updated, merged, removed) = stitch(&path, &sha, 80, Some(&rally), true).unwrap();
+        let (updated, merged, removed) = stitch(
+            &path,
+            &sha,
+            80,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            Some(&rally),
+            true,
+        )
+        .unwrap();
         assert_eq!((merged, removed), (3, 0));
         assert_ne!(updated, sha);
         for line in fs::read_to_string(&path).unwrap().lines() {
@@ -3087,7 +3289,15 @@ mod tests {
     fn hash_mismatch_never_modifies_source() {
         let (path, sha, frames) = fixture(false, false, false);
         let actual = fs::read(&path).unwrap();
-        assert!(stitch(&path, &"0".repeat(64), frames, None, true).is_err());
+        assert!(stitch(
+            &path,
+            &"0".repeat(64),
+            frames,
+            DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            None,
+            true
+        )
+        .is_err());
         assert_eq!(actual, fs::read(&path).unwrap());
         fs::remove_file(path).unwrap();
         assert_eq!(sha.len(), 64);

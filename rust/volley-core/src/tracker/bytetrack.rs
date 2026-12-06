@@ -1345,6 +1345,36 @@ mod tests {
     }
 
     #[test]
+    fn player_gap_policy_bytetrack_uses_the_configured_inclusive_limit() {
+        for limit in [120_u64, 150] {
+            for gap in [limit, limit + 1] {
+                let mut tr = ByteTracker::new(TrackingOptions {
+                    max_gap_frames: limit,
+                    ..TrackingOptions::default()
+                })
+                .unwrap();
+                let id = tr
+                    .process_frame_with_poses(0, &[person(0, 0, 0.2, 0.95)], &[])
+                    .unwrap()
+                    .tracks[0]
+                    .track_id;
+                tr.process_frame_with_poses(1, &[person(1, 0, 0.2, 0.95)], &[])
+                    .unwrap();
+                for frame in 2..=gap {
+                    tr.process_frame_with_poses(frame, &[], &[]).unwrap();
+                }
+                let frame = gap + 1;
+                let next = tr
+                    .process_frame_with_poses(frame, &[person(frame, 0, 0.2, 0.95)], &[])
+                    .unwrap()
+                    .tracks[0]
+                    .track_id;
+                assert_eq!(id == next, gap <= limit, "limit={limit}, gap={gap}");
+            }
+        }
+    }
+
+    #[test]
     fn weak_false_positive_does_not_spawn_track_and_lost_track_expires() {
         let mut tr = tracker();
         assert!(tr
@@ -1357,11 +1387,12 @@ mod tests {
             .unwrap()
             .tracks[0]
             .track_id;
-        for frame in 2..=96 {
+        let expired_at = 1 + TrackingOptions::default().max_gap_frames + 1;
+        for frame in 2..expired_at {
             tr.process_frame_with_poses(frame, &[], &[]).unwrap();
         }
         let new = tr
-            .process_frame_with_poses(97, &[person(97, 0, 0.2, 0.91)], &[])
+            .process_frame_with_poses(expired_at, &[person(expired_at, 0, 0.2, 0.91)], &[])
             .unwrap()
             .tracks[0]
             .track_id;

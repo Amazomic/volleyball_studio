@@ -407,7 +407,7 @@ assert.equal(postOnly.source_analysis_id,"b".repeat(32));
 assert.equal(postOnly.gpu,undefined,"CPU-only must not request a new GPU run");
 assert.equal(postOnly.post.interpolate_players,false);
 assert.equal(postOnly.post.interpolate_pose,false);
-assert.equal(postOnly.post.tracking.max_gap_frames,90);
+assert.equal(postOnly.post.tracking.max_gap_frames,120);
 assert.equal(postOnly.post.tracking.lost_low_confidence_max_gap_frames,30);
 assert.equal(postOnly.post.tracking.lost_low_confidence_min_iou,0.30);
 assert.equal(postOnly.post.tracking.min_track_observations,12);

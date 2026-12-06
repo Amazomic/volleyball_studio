@@ -129,7 +129,12 @@ struct Fragment {
     detection: Candidate,
 }
 
-fn track_frame(row: &mut Value, anchors: &mut BTreeMap<u64, Anchor>, frame: u64) -> u64 {
+fn track_frame(
+    row: &mut Value,
+    anchors: &mut BTreeMap<u64, Anchor>,
+    frame: u64,
+    max_gap_frames: u64,
+) -> u64 {
     let raw: Vec<Candidate> =
         serde_json::from_value(row["raw_player_candidates"].clone()).unwrap_or_default();
     let observed: BTreeMap<_, _> = row["tracked_players"]
@@ -153,7 +158,7 @@ fn track_frame(row: &mut Value, anchors: &mut BTreeMap<u64, Anchor>, frame: u64)
         .flatten()
         .filter_map(observation)
         .collect();
-    anchors.retain(|_, a| frame.saturating_sub(a.confirmed) <= 90);
+    anchors.retain(|_, a| frame.saturating_sub(a.confirmed) <= max_gap_frames);
     let mut additions = Vec::new();
     let mut metadata = BTreeMap::new();
     let mut updates = BTreeMap::new();
@@ -417,6 +422,7 @@ pub(super) fn apply(
     source: &Path,
     expected_sha: &str,
     frames: u64,
+    max_gap_frames: u64,
     cancel: Option<&AtomicBool>,
 ) -> Result<(String, u64), String> {
     let temp = source.with_extension("occlusion.partial");
@@ -449,7 +455,7 @@ pub(super) fn apply(
                 roster = next;
             }
             if roster.is_some() {
-                inferred += track_frame(&mut row, &mut anchors, frame);
+                inferred += track_frame(&mut row, &mut anchors, frame, max_gap_frames);
             }
             let mut bytes = serde_json::to_vec(&row).map_err(|e| e.to_string())?;
             bytes.push(b'\n');
@@ -535,7 +541,15 @@ mod tests {
             detection(11,front,0.9),detection(11,neighbor,0.9),
             detection(11,[0.472,0.443,0.488,0.569],0.35)
         ]});
-        assert_eq!(track_frame(&mut row, &mut anchors, 11), 1);
+        assert_eq!(
+            track_frame(
+                &mut row,
+                &mut anchors,
+                11,
+                volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES
+            ),
+            1
+        );
         let player = &row["tracked_players"][2];
         assert_eq!(player["track_id"], 7);
         let visible: Vec<BBox> = serde_json::from_value(player["visible_regions"].clone()).unwrap();
@@ -574,11 +588,21 @@ mod tests {
         ]);
         let mut row = json!({"tracked_players":[{"track_id":4,"measurement_source":"detector_bbox","detection":detection(11,front,0.9)}],
             "raw_player_candidates":[detection(11,front,0.9),detection(11,[0.46,0.433,0.48,0.55],0.30)]});
-        track_frame(&mut row, &mut anchors, 11);
+        track_frame(
+            &mut row,
+            &mut anchors,
+            11,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES,
+        );
         assert!(anchors[&7].detection.bbox_xyxy_norm[1] <= 0.405);
         let mut row = json!({"tracked_players":[{"track_id":4,"measurement_source":"detector_bbox","detection":detection(12,front,0.9)}],
             "raw_player_candidates":[detection(12,front,0.9),detection(12,[0.46,0.433,0.48,0.55],0.30),detection(12,[0.46,0.39,0.48,0.465],0.22)]});
-        track_frame(&mut row, &mut anchors, 12);
+        track_frame(
+            &mut row,
+            &mut anchors,
+            12,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES,
+        );
         let rear = row["tracked_players"]
             .as_array()
             .unwrap()
@@ -625,7 +649,15 @@ mod tests {
         let mut row = json!({"tracked_players":[{
             "track_id":4,"measurement_source":"detector_bbox","detection":detection(11,front,0.9)
         }],"raw_player_candidates":[detection(11,front,0.9),detection(11,[0.47,0.39,0.50,0.48],0.22)]});
-        assert_eq!(track_frame(&mut row, &mut anchors, 11), 1);
+        assert_eq!(
+            track_frame(
+                &mut row,
+                &mut anchors,
+                11,
+                volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES
+            ),
+            1
+        );
         let hidden = &row["tracked_players"][1];
         assert_eq!(hidden["track_id"], 7);
         assert_eq!(hidden["occluding_track_id"], 4);
@@ -636,7 +668,15 @@ mod tests {
         row["tracked_players"].as_array_mut().unwrap().truncate(1);
         row["raw_player_candidates"] = json!([detection(12, front, 0.9)]);
         row["interpolated_track_ids"] = json!([]);
-        assert_eq!(track_frame(&mut row, &mut anchors, 12), 1);
+        assert_eq!(
+            track_frame(
+                &mut row,
+                &mut anchors,
+                12,
+                volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES
+            ),
+            1
+        );
         assert_eq!(row["tracked_players"][1]["visible_regions"], json!([]));
         let search: Vec<BBox> =
             serde_json::from_value(row["tracked_players"][1]["pose_visible_regions"].clone())
