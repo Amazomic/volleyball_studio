@@ -468,6 +468,13 @@ fn finalize_model_output(
                     "rfdetr_large_da7f1bc1_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v4",
             })
         } else { None },
+        "person_preprocessing":if context.config.model == ModelKind::Players {
+            Some(if backend == Some("nvdec_zero_copy") {
+                "original_nv12_direct_model_tensor_v1"
+            } else {
+                "legacy_rgb640_model_tensor_v1"
+            })
+        } else { None },
         "person_batch_size":if context.config.model == ModelKind::Players {Some(context.person_batch_size)} else {None},
         "person_tf32":if context.config.model == ModelKind::Players && context.config.device == Device::Cuda {Some(context.person_tf32)} else {None},
         "person_sampling_period_frames":if context.config.model == ModelKind::Players {
