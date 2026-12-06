@@ -80,4 +80,4 @@ short_observation_overlaps_assigned_box и short_observation_not_in_seed_roster.
 Количество отброшенных коротких рамок не включает восстановленные наблюдения;
 число удалённых самостоятельных коротких ID включает их исходные ID.
 
-Начиная с v34_shared_gap, причина player_gap_exceeds_limit содержит gap_frames и max_gap_frames. Восстановление ID и интерполяция используют один проверенный параметр settings.max_gap_frames; см. TRK-002 в ANALYSIS_ALGORITHM_POLICY.md.
+Начиная с v34_shared_gap, причина player_gap_exceeds_limit содержит gap_frames и max_gap_frames. Восстановление ID и интерполяция используют один проверенный параметр settings.max_gap_frames.
