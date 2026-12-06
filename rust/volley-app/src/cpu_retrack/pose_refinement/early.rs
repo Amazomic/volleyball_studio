@@ -383,6 +383,7 @@ fn rebase(value: &mut Value, frame_offset: u64, id_offset: u64) -> Result<(), St
                     "track_id"
                     | "closest_previous_track_id"
                     | "occluding_track_id"
+                    | "recovered_short_track_id"
                     | "source_track_id"
                     | "candidate_track_id"
                     | "candidate_source_track_id"

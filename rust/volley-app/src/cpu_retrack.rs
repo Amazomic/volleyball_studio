@@ -35,7 +35,7 @@ use volley_core::{
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
-pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v32_diagnostics";
+pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v33_short_anchors";
 pub(crate) mod ball_track;
 mod gap_interpolation;
 mod occlusion;
@@ -787,6 +787,7 @@ fn replay_frames_verified(
             count,
             config.min_track_observations,
             court_filter.as_ref(),
+            scope.is_some_and(|s| !s.rallies.is_empty()),
             cancel,
         )?;
         totals.unconfirmed_tracks += pruned.short_tracks;
@@ -820,6 +821,11 @@ fn replay_frames_verified(
             )?;
             roster_track_count = Some(roster.tracks);
             totals.unassigned_rally_boxes = roster.unmatched_boxes;
+            totals.short_track_detections = totals
+                .short_track_detections
+                .checked_sub(roster.recovered_short_boxes)
+                .ok_or("Too many recovered short observations")?;
+            totals.detections += roster.recovered_short_boxes;
             totals.combined_pose_crops += roster.merged_boxes;
             totals.detections = totals
                 .detections
