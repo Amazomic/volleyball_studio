@@ -4671,24 +4671,38 @@
       if(follow)void followSequenceRally();
     }
   };
+  const nextListedRally=()=>{
+    const entries=s.projectRallies?.size?
+      projectRallyEntries(s.projectRallies.values(),s.run,s.items,
+        s.marksLoaded?s.gold:null,ui.filter.value):
+      s.items.map(item=>({item}));
+    if(!s.current){
+      const active=entries.filter(entry=>!entry.source||entry.source.run===s.run);
+      const index=window.VolleyStudioChain.call(5,{
+        rows:active.map(({item})=>({id:item.candidate_id,start:Number(item.detected_start_frame??item.start_frame??item.manual_clip?.start_frame??Infinity)})),
+        offset:Number(s.analysisOffset)||0,fps:fps(),boundary:s.clipEnd??ui.video.currentTime
+      });
+      return index===null?null:active[index]||null;
+    }
+    const position=entries.findIndex(entry=>
+      (!entry.source||entry.source.run===s.run)&&entry.item.candidate_id===s.current);
+    return position<0?null:entries[position+1]||null;
+  };
   const advanceProjectRally=async()=>{
     const project=s.project,analysis=s.analysis,run=s.run,current=s.current,generation=s.generation;
     const valid=()=>s.project===project&&s.analysis===analysis&&s.run===run&&
       s.current===current&&s.generation===generation&&s.playbackMode==="sequence";
-    const sources=[...s.projectRallies.values()];
-    const index=sources.findIndex(source=>source.run===run);
-    if(index<0)return;
-    for(let source of sources.slice(index+1)){
-      if(!valid())return;
-      if(!source.rows){
-        source=await loadProjectRallySource(project,source);
-        if(!valid()||s.projectRallies.get(source.run)?.analysis!==analysis)return;
-        s.projectRallies.set(source.run,source);
-      }
-      const index=window.VolleyStudioChain.call(5,{rows:source.rows.map(row=>({start:row.start_frame})),first:true});
-      const first=index===null?null:source.rows[index];
-      if(first){await openProjectRally(source,first,true);return;}
+    let next=nextListedRally();
+    while(!next&&s.canLoadMore&&!s.projectRallies?.get(run)?.rows&&
+      s.items.some(item=>item.candidate_id===current)){
+      const count=s.items.length;
+      await loadMore();
+      if(!valid()||s.items.length<=count)return;
+      next=nextListedRally();
     }
+    if(!next||!valid())return;
+    if(next.source)await openProjectRally(next.source,next.item,true);
+    else{view(next.item);void followSequenceRally();}
   };
   const refreshProjectCardNames=()=>{
     const project=s.project;
@@ -5470,6 +5484,7 @@
   });
   ui.filter.addEventListener("change",()=>{
     ui.list.scrollTop=0;
+    releaseRallyWarm();
     cards();void loadPage().catch(failed);
   });
   ui.list.addEventListener("scroll",()=>{
@@ -5498,7 +5513,10 @@
     drawTimeline();updateRallyCardProgress();
   });
   const nextRally=()=>{
-    // The full CPU timeline is authoritative; filtered/paginated cards are only a fallback.
+    if(!training.active){
+      const next=nextListedRally();
+      return next&&(!next.source||next.source.run===s.run)?next.item:null;
+    }
     const rows=timeline.data?.project_id===s.project&&
       timeline.data?.rally_run_id===s.run?timeline.data.rallies:
       s.projectRallies?.get(s.run)?.rows||s.items;
@@ -5522,7 +5540,7 @@
     if(s.playbackMode==="sequence"){
       const next=nextRally();
       if(next){view(next);void followSequenceRally();return;}
-      if(s.projectRallies?.size&&!training.active){
+      if(!training.active&&(s.projectRallies?.size||s.canLoadMore)){
         s.stopAt=null;ui.video.pause();void advanceProjectRally().catch(failed);return;
       }
     }
@@ -5544,10 +5562,10 @@
     if(s.playbackMode!=="sequence"||training.active||!previewIsVisible()||
        ui.video.paused||ui.video.seeking||s.stopAt===null||
        s.stopAt-ui.video.currentTime>5||s.stopAt<=ui.video.currentTime)return;
-    const key=JSON.stringify([s.project,s.run,s.videoKey,s.current,s.stopAt]);
-    if(warmRallyKey===key)return;
     const next=nextRally();
-    if(!next)return;
+    if(!next){if(warmRallyKey!==null)releaseRallyWarm();return;}
+    const key=JSON.stringify([s.project,s.run,s.videoKey,s.current,s.stopAt,next.candidate_id]);
+    if(warmRallyKey===key)return;
     warmRallyKey=key;
     const {start}=rallyClipFrames(next);
     window.VolleyballPlayback?.warm?.(ui.video,(Number(s.analysisOffset)||0)+start/fps());

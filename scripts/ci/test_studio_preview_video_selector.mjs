@@ -19,7 +19,7 @@ const chain={byAnalysis:new Map([
 ])};
 const s={project:"project",projectVideos:["a.mp4","b.mp4","unprocessed.mp4"],chain,analysis:"launch-a",
   run:"run-a",projectRallies:new Map(),playbackMode:"sequence",current:itemA.candidate_id,generation:1};
-const ui={analysis:{value:"launch-a"},list:{scrollTop:24},video:{currentTime:20,paused:false,pause(){this.paused=true;}}};
+const ui={filter:{value:"all"},analysis:{value:"launch-a"},list:{scrollTop:24},video:{currentTime:20,paused:false,pause(){this.paused=true;}}};
 const opened=[],requests=[],messages=[],followed=[];
 const context={window:previewWasmWindow(),s,ui,cards(){},valid:id=>/^[a-f0-9]{24}$/.test(id),message:value=>messages.push(value),
   rallyClipFrames:row=>({start:row.start_frame,end:row.end_frame}),
@@ -44,7 +44,7 @@ const context={window:previewWasmWindow(),s,ui,cards(){},valid:id=>/^[a-f0-9]{24
 };
 const projection=js.slice(js.indexOf("  const previewTouchTimeline=raw=>{"),js.indexOf("  const floorContactColor="));
 const api=runInNewContext(projection+js.slice(from,to)+
-  "\n({projectRallyRuns,refreshProjectRallies,projectRallyEntries,openProjectRally,advanceProjectRally})",context);
+  "\n({projectRallyRuns,refreshProjectRallies,projectRallyEntries,openProjectRally,advanceProjectRally,nextListedRally})",context);
 await api.refreshProjectRallies();
 assert.deepEqual([...s.projectRallies.keys()],["run-a","run-b"]);
 assert.equal(requests.length,6);
@@ -61,6 +61,14 @@ assert.ok(entries().every(row=>row.detail));
 assert.deepEqual(entries("marked").map(row=>row.item.candidate_id),[itemA.candidate_id]);
 assert.deepEqual(entries("unmarked").map(row=>row.item.candidate_id),[itemB.candidate_id]);
 assert.deepEqual(entries("touches_desc").map(row=>row.item.candidate_id),[itemB.candidate_id,itemA.candidate_id]);
+s.items=[itemB];s.run="run-b";s.current=itemB.candidate_id;ui.filter.value="touches_desc";
+await api.advanceProjectRally();
+assert.equal(s.run,"run-a","Next card in descending touches can belong to the previous video");
+assert.equal(s.current,itemA.candidate_id);
+ui.filter.value="marked";
+await api.advanceProjectRally();
+assert.equal(s.run,"run-a","Filtered-out cards must not be played");
+ui.filter.value="all";s.items=[];opened.length=0;followed.length=0;
 await api.openProjectRally(entries()[1].source,itemB,false,81.5);
 assert.equal(opened[0].run,"run-b");
 assert.equal(opened[0].video,"b.mp4");
@@ -89,7 +97,7 @@ s.run="run-a";s.video="a.mp4";s.current=itemA.candidate_id;s.analysisOffset=17;s
 const boundaryFrom=js.indexOf("  const nextRally=()=>{");
 const boundaryTo=js.indexOf('  ui.video.addEventListener("timeupdate"',boundaryFrom);
 const boundary=runInNewContext(js.slice(boundaryFrom,boundaryTo)+"\n({onRallyBoundary})",{
-  window:previewWasmWindow(),s,ui,timeline:{data:{project_id:"project",rally_run_id:"run-a",rallies:[itemA]}},
+  window:previewWasmWindow(),s,ui,nextListedRally:()=>api.nextListedRally(),timeline:{data:{project_id:"project",rally_run_id:"run-a",rallies:[itemA]}},
   fps:()=>30,training:{active:false},advanceProjectRally:api.advanceProjectRally,
   failed:error=>{throw error;},view(){throw Error("Unexpected same-video rally");},
   followSequenceRally(){}
@@ -111,11 +119,11 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
   ]);
   const state={project:"project",projectVideos:["a.mp4","b.mp4"],analysis:group,run:"run-a",
     video:"a.mp4",videoKey:"project:a.mp4",current:itemA.candidate_id,playbackMode:"sequence",
-    generation:1,analysisOffset:17,fps:30,selected:new Map(),projectRallies:sources,
+    generation:1,items:[itemA],analysisOffset:17,fps:30,selected:new Map(),projectRallies:sources,
     chain:{choices:[{value:group,kind:"launch",video:"a.mp4",members:[{video:"a.mp4"},{video:"b.mp4"}]}],
       byAnalysis:new Map([[group,[run("a.mp4","run-a",10),run("b.mp4","run-b",20)]]])}};
   const rail={scrollTop:24},media={currentTime:20,readyState:2};
-  const controls={analysis:{value:group},run:{value:"run-a"},video:media,list:rail,
+  const controls={filter:{value:"all"},analysis:{value:group},run:{value:"run-a"},video:media,list:rail,
     job:{},cancel:{classList:{add(){}}},download:{classList:{add(){}}},
     viewTitle:{},viewDescription:{},videoTime:{},emptyVideo:{classList:{add(){}}}};
   const data={epoch:1,data:{video:"a.mp4",rally_run_id:"run-a",video_duration_sec:120},status:{},middle:{},end:{}};
@@ -154,7 +162,7 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
     block("  const view=(item,requestedTime=null)=>{","  const renderReferenceCards=")+
     block("  const previewTouchTimeline=raw=>{","  const floorContactColor=")+
     block("  const loadTimeline=async()=>{","  const rallyAtTimelineTime=")+
-    block("  const openProjectRally=async(","  const refreshProjectCardNames=")+
+    block("  const projectRallyEntries=","  const refreshProjectCardNames=")+
     "\n({advanceProjectRally})",runtime);
   await entry.advanceProjectRally();
   await new Promise(resolve=>setImmediate(resolve));
