@@ -526,7 +526,7 @@ impl RosterSlot {
     fn score(&self, observation: RosterObservation, frame: usize) -> Option<f64> {
         let gap = self.frame.abs_diff(frame);
         let same_source = self.source_id == observation.id;
-        if gap > 90 && !same_source {
+        if gap > 120 && !same_source {
             return None;
         }
         let a = self.predict(frame);
@@ -1747,6 +1747,42 @@ mod tests {
             assert!(slots[0].bbox[3] > 0.60);
         }
     }
+    #[test]
+    fn rally_roster_reconnects_different_sources_within_four_seconds() {
+        let late = RosterObservation {
+            id: 2,
+            bbox: [0.64, 0.31, 0.68, 0.37],
+            score: 0.85,
+        };
+        let early = RosterObservation {
+            id: 1,
+            bbox: [0.65, 0.29, 0.675, 0.345],
+            score: 0.83,
+        };
+        for gap in [105, 120, 121] {
+            for reverse in [false, true] {
+                let (anchor, observation, start, end) = if reverse {
+                    (late, early, gap, 0)
+                } else {
+                    (early, late, 0, gap)
+                };
+                let mut slots = [RosterSlot::new(anchor, start)];
+                let assigned = assign_roster_frame(&[observation], &mut slots, end);
+                assert_eq!(
+                    assigned,
+                    vec![(gap <= 120).then_some(anchor.id)],
+                    "gap={gap}, reverse={reverse}"
+                );
+            }
+        }
+        let mut slots = [RosterSlot::new(late, 120)];
+        let far = RosterObservation {
+            bbox: [0.15, 0.29, 0.18, 0.345],
+            ..early
+        };
+        assert_eq!(assign_roster_frame(&[far], &mut slots, 0), vec![None]);
+    }
+
     #[test]
     fn rally_roster_does_not_force_an_independent_far_box_into_existing_id() {
         let frames = (0..70)
