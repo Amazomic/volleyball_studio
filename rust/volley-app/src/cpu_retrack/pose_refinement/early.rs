@@ -377,9 +377,11 @@ fn rebase(value: &mut Value, frame_offset: u64, id_offset: u64) -> Result<(), St
         Value::Object(fields) => {
             for (key, child) in fields {
                 match key.as_str() {
-                    "frame" | "frame_index" | "rally_roster_window" | "left" => {
-                        bump(child, frame_offset)?
-                    }
+                    "frame"
+                    | "frame_index"
+                    | "rally_roster_window"
+                    | "rally_roster_seed_frame"
+                    | "left" => bump(child, frame_offset)?,
                     "track_id"
                     | "closest_previous_track_id"
                     | "occluding_track_id"

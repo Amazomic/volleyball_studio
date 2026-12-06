@@ -470,7 +470,7 @@ VBallNet + RTMPose: контакты и изломы ±0,1 с	VBallNet + RTMPose
 Касания для коррекции	Touches to correct
 Сохранённые розыгрыши	Saved rallies
 Параметры постобработки	Post-processing parameters
-Строгость сопоставления ID ByteTrack	ByteTrack ID matching strictness
+Строгость сопоставления ID	ID matching strictness
 Порог отклонения спорных ID	Ambiguous ID rejection threshold
 Экспериментальная TCN Volley3D (нужен обученный ONNX)	Experimental Volley3D TCN (trained ONNX required)
 Новый пример	New example

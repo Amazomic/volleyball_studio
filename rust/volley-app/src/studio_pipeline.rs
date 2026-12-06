@@ -3205,7 +3205,7 @@ async fn pipeline(
     drop(pose_permit);
     let replay_id = require_id(&replay, "replay_id")?;
     if replay["court_revision"] != status["court_revision"] {
-        return Err("Court calibration changed during ByteTrack".into());
+        return Err("Court calibration changed during player tracking".into());
     }
     if replay["player_frame_scope_version"] != "primary_gpu_selected_intervals_v1"
         || replay["player_frame_scope_sha256"] != status["gpu_rally_mask_sha256"]
@@ -3241,6 +3241,7 @@ async fn pipeline(
         )?;
     }
     status["player_tracking_stats"] = json!({
+        "association": replay["player_association"],
         "raw_detections": replay["raw_player_detections"],
         "total_track_ids": replay["tentative_track_count"],
         "short_track_ids": replay["discarded_short_track_ids"],

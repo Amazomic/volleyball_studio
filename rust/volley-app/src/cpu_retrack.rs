@@ -36,7 +36,7 @@ const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
 pub(crate) const PLAYER_INTERPOLATION_VERSION: &str = "bounded_same_track_shared_gap_v3";
-pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v34_shared_gap";
+pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "direct_rally_roster_v35";
 pub(crate) mod ball_track;
 mod gap_interpolation;
 mod occlusion;
@@ -535,9 +535,14 @@ fn replay_frames_verified(
         .map_err(|e| format!("Create unconfirmed CPU tracking snapshot: {e}"))?;
     let mut writer = BufWriter::new(file);
     let mut tentative_sha = Sha256::new();
-    let mut tracker = ByteTracker::new(config)?;
+    let direct = phase == ReplayPhase::StablePlan && scope.is_some_and(|s| !s.rallies.is_empty());
+    let mut tracker = if direct {
+        None
+    } else {
+        Some(ByteTracker::new(config)?)
+    };
     let mut rally_starts = std::collections::BTreeSet::new();
-    if phase == ReplayPhase::StablePlan {
+    if phase == ReplayPhase::StablePlan && !direct {
         if let Some(scope) = scope {
             rally_starts.extend(scope.selected.iter().map(|&(start, _)| start));
             rally_starts.extend(
@@ -585,9 +590,12 @@ fn replay_frames_verified(
             (boxes, Vec::new(), 0)
         };
         if rally_starts.contains(&expected_frame) {
-            tracker.reset_rally();
+            if let Some(tracker) = tracker.as_mut() {
+                tracker.reset_rally();
+            }
         }
-        let tracking = if player_frame {
+        let tracking = if player_frame && !direct {
+            let tracker = tracker.as_mut().ok_or("Missing autonomous tracker")?;
             let tracking = if phase == ReplayPhase::StablePlan {
                 tracker.process_crop_frame(expected_frame, &proposals)?
             } else {
@@ -599,6 +607,9 @@ fn replay_frames_verified(
             totals.ambiguous += tracking.ambiguous_detections as u64;
             Some(tracking)
         } else {
+            if direct && player_frame {
+                totals.processed_player_frames += 1;
+            }
             None
         };
         totals.pose_detections += pose_count;
@@ -679,6 +690,75 @@ fn replay_frames_verified(
         .map_err(|e| format!("Sync tentative tracking: {e}"))?;
     drop(writer);
     let expected_tentative_sha = format!("{:x}", tentative_sha.finalize());
+    if direct {
+        let scope = scope.ok_or("Missing rally scope")?;
+        let roster = track_stitch::direct_rally_rosters(
+            (tentative, output),
+            &expected_tentative_sha,
+            count,
+            config,
+            court_filter.as_ref(),
+            scope,
+            cancel,
+        )?;
+        totals.tentative_tracks = roster.allocated;
+        totals.detections = roster.detections;
+        totals.rejected = roster.rejected + roster.unmatched + roster.merged;
+        totals.unassigned_rally_boxes = roster.unmatched;
+        totals.combined_pose_crops = roster.merged;
+        totals.ambiguous = roster.ambiguous;
+        let pruned = track_stitch::prune_unreliable(
+            output,
+            &roster.sha,
+            count,
+            config.min_track_observations,
+            court_filter.as_ref(),
+            cancel,
+        )?;
+        totals.unconfirmed_tracks = pruned.short_tracks;
+        totals.short_track_detections = pruned.short_detections;
+        totals.static_tracks = pruned.static_tracks;
+        totals.static_track_detections = pruned.static_detections;
+        totals.outside_tracks = pruned.outside_tracks;
+        totals.outside_track_detections = pruned.outside_detections;
+        totals.detections = totals
+            .detections
+            .checked_sub(
+                pruned.short_detections + pruned.static_detections + pruned.outside_detections,
+            )
+            .ok_or("Too many pruned roster detections")?;
+        let sha = pose_refinement::restore_partial_crops(
+            output,
+            &pruned.sha,
+            count,
+            Some(scope),
+            cancel,
+        )?;
+        let (sha, interpolated) = if interpolate_players {
+            fill_confirmed_track_gaps(
+                output,
+                &sha,
+                count,
+                config.max_gap_frames,
+                Some(scope),
+                cancel,
+            )?
+        } else {
+            (sha, 0)
+        };
+        let (sha, occluded) = if interpolate_players {
+            occlusion::apply(output, &sha, count, config.max_gap_frames, cancel)?
+        } else {
+            (sha, 0)
+        };
+        totals.interpolated_player_boxes = interpolated + occluded;
+        let tracks = roster
+            .allocated
+            .checked_sub(pruned.short_tracks + pruned.static_tracks + pruned.outside_tracks)
+            .ok_or("Too many pruned roster IDs")?;
+        return Ok((sha, totals, tracks));
+    }
+    let tracker = tracker.ok_or("Missing autonomous tracker")?;
     let summary = confirmations.summary(minimum);
     totals.detections = summary.confirmed_detections;
     totals.unconfirmed_tracks = summary.discarded_tracks;
@@ -795,7 +875,6 @@ fn replay_frames_verified(
             count,
             config.min_track_observations,
             court_filter.as_ref(),
-            scope.is_some_and(|s| !s.rallies.is_empty()),
             cancel,
         )?;
         totals.unconfirmed_tracks += pruned.short_tracks;
@@ -811,39 +890,6 @@ fn replay_frames_verified(
             )
             .ok_or("Too many pruned detections")?;
         pruned.sha
-    } else {
-        stitched_sha
-    };
-    let mut roster_track_count = None;
-    let stitched_sha = if phase == ReplayPhase::StablePlan {
-        if let Some(scope) = scope.filter(|s| !s.rallies.is_empty()) {
-            let roster = track_stitch::reconcile_rally_rosters(
-                output,
-                &stitched_sha,
-                count,
-                config.max_gap_frames,
-                scope,
-                court_filter
-                    .as_ref()
-                    .map(|filter| (filter.court, config.min_track_observations)),
-                cancel,
-            )?;
-            roster_track_count = Some(roster.tracks);
-            totals.unassigned_rally_boxes = roster.unmatched_boxes;
-            totals.short_track_detections = totals
-                .short_track_detections
-                .checked_sub(roster.recovered_short_boxes)
-                .ok_or("Too many recovered short observations")?;
-            totals.detections += roster.recovered_short_boxes;
-            totals.combined_pose_crops += roster.merged_boxes;
-            totals.detections = totals
-                .detections
-                .checked_sub(roster.merged_boxes + roster.unmatched_boxes)
-                .ok_or("Roster removed too many boxes")?;
-            roster.sha
-        } else {
-            stitched_sha
-        }
     } else {
         stitched_sha
     };
@@ -889,11 +935,7 @@ fn replay_frames_verified(
                 },
         )
         .ok_or("More Track IDs stitched or discarded than confirmed")?;
-    Ok((
-        continuous_sha,
-        totals,
-        roster_track_count.unwrap_or(track_count),
-    ))
+    Ok((continuous_sha, totals, track_count))
 }
 
 pub(crate) fn confirmation_threshold(requested: u64, sample_period: Option<u64>) -> u64 {
@@ -1380,7 +1422,7 @@ fn process_inner(
             "discarded_short_track_ids":totals.unconfirmed_tracks,
             "tentative_track_count":totals.tentative_tracks,
             "duplicate_track_ids_merged":totals.duplicate_track_ids_merged,
-            "identity_turnover_version":"disabled_bytetrack_v1",
+            "identity_turnover_version":"disabled_v1",
             "identity_turnover_splits":totals.identity_turnover_splits,
             "identity_handoff_splits":totals.identity_handoff_splits,
             "ambiguous_detections":totals.ambiguous,
@@ -1392,6 +1434,14 @@ fn process_inner(
             "athlete_identities_confirmed":false,
             "touches_confirmed":false,
             "cpu_processing_complete":false,
+        });
+        record["player_association"] = json!(if player_scope
+            .as_ref()
+            .is_some_and(|s| !s.rallies.is_empty())
+        {
+            "direct_rally_roster_v1"
+        } else {
+            "autonomous_bytetrack"
         });
         if let Some(stable_plan_totals) = stable_plan_totals {
             record["stable_plan_file"] = json!("stable_frames.jsonl");
@@ -1893,6 +1943,79 @@ mod tests {
         assert!(!root.join("bad.unconfirmed").exists());
         fs::remove_dir_all(&root).unwrap();
     }
+    #[test]
+    fn rally_assigns_raw_observations_once_without_preliminary_ids() {
+        let root = std::env::temp_dir().join(format!("volley-direct-roster-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.jsonl");
+        let output = root.join("tracked.jsonl");
+        let mut bytes = Vec::new();
+        for frame in 0..280_u64 {
+            let mut players = vec![example(frame, 0.15 + frame as f64 * 0.00005, 0)];
+            if frame < 20 || frame == 85 || frame >= 148 {
+                let mut player = example(frame, 0.62, (frame % 2 + 1) as usize);
+                player.score = 0.85;
+                players.push(player);
+            }
+            serde_json::to_writer(&mut bytes,&json!({
+                "frame_index":frame,"player_candidates":players,"ball_candidates":[],
+                "selected_ball":null,"player_track_ids_confirmed":false,"touches_confirmed":false
+            })).unwrap();
+            bytes.push(b'\n');
+        }
+        fs::write(&source, &bytes).unwrap();
+        let scope = PlayerFrameScope {
+            selected: vec![(0, 279)],
+            rallies: vec![(0, 279)],
+            ball_job_id: "fixture".into(),
+            mask_sha256: "a".repeat(64),
+        };
+        let (_, totals, ids) = replay_frames_with_pose_options(
+            &source,
+            &output,
+            280,
+            TrackingOptions::default(),
+            &format!("{:x}", Sha256::digest(&bytes)),
+            None,
+            ReplayOptions {
+                phase: ReplayPhase::StablePlan,
+                scope: Some(&scope),
+                court_filter: None,
+                interpolate_players: true,
+                cancel: None,
+            },
+        )
+        .unwrap();
+        let rows: Vec<Value> = fs::read_to_string(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(ids, 2);
+        assert_eq!(totals.tentative_tracks, 2);
+        assert_eq!(totals.duplicate_track_ids_merged, 0);
+        let id = rows[0]["tracked_players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["detection"]["bbox_xyxy_norm"][0].as_f64().unwrap() > 0.5)
+            .unwrap()["track_id"]
+            .clone();
+        for row in &rows {
+            let player = row["tracked_players"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["track_id"] == id)
+                .unwrap();
+            if row["frame_index"] == 85 {
+                assert_eq!(player["measurement_source"], "detector_bbox");
+            }
+            assert_eq!(row["player_association"], "direct_rally_roster_v1");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn player_gap_policy_replay_uses_the_validated_profile() {
         let root = std::env::temp_dir().join(format!("volley-gap-profile-{}", Uuid::new_v4()));

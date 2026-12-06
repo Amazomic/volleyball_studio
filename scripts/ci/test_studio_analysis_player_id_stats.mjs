@@ -18,6 +18,7 @@ assert.equal(context.summary(run,"boxes").text,"301 Track ID");
 assert.equal(context.summary({player_tracking_stats:{total_track_ids:0}},"boxes").text,"0 Track ID");
 assert.equal(context.summary({player_tracking_stats:{raw_detections:5}},"boxes"),null);
 assert.match(tracking.text,/280 ID после ByteTrack/);
+assert.match(context.summary({player_tracking_stats:{...stats,association:"direct_rally_roster_v1"}},"tracking").text,/280 ID после Rally Roster/);
 assert.match(tracking.title,/301 Track ID/);
 assert.match(tracking.title,/21 коротких ID/);
 assert.match(tracking.title,/не подтверждённые личности/);

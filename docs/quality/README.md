@@ -81,3 +81,7 @@ short_observation_overlaps_assigned_box и short_observation_not_in_seed_roster.
 число удалённых самостоятельных коротких ID включает их исходные ID.
 
 Начиная с v34_shared_gap, причина player_gap_exceeds_limit содержит gap_frames и max_gap_frames. Восстановление ID и интерполяция используют один проверенный параметр settings.max_gap_frames.
+
+### Direct rally association (v35)
+
+For `player_association: direct_rally_roster_v1`, raw detector observations have no preliminary track ID. Roster diagnostics identify them by `observation_key` and `query_index`; candidate entries use `candidate_track_id`, `last_observation_key` and `occupied_by_observation_key`. The chosen anchor is `rally_roster_seed_frame`; relative offsets refer to `rally_roster_window`. Legacy source-track fields remain readable in older results and autonomous replay. The `short_observation_*` diagnostics now describe weak raw observations, not a separately created short track.

@@ -478,13 +478,14 @@
   pipelineNames.set("cache","Кэш GPU");
   pipelineNames.set("material","Результат");
   const pipelineModelMeta=(id,run)=>{
+    const legacy=run?.player_tracking_stats?.association==="autonomous_bytetrack"||(run?.status==="complete"&&!run?.player_tracking_stats?.association);
     const known={
       ball:["VballNetV4c","model"],
       ball_stabilizer:["Ball Stabilizer","algorithm"],
       players:[(run?run.profile?.gpu?.person_detector:$("studio-gpu-person-detector")?.value)==="rfdetr-large"?"RF-DETR Large":"RF-DETR Medium","model"],
       pose:["RTMPose-M Body7","model"],
-      boxes:["ByteTrack · BBox","algorithm"],
-      tracking:["ByteTrack · Track ID","algorithm"],
+      boxes:[legacy?"ByteTrack · BBox":"Rally Roster","algorithm"],
+      tracking:[legacy?"ByteTrack · Track ID":"Track ID · Finalize","algorithm"],
       touch_detector:["Touch Detector","algorithm"],
       rallies:["Rally Detector","algorithm"],
       touches:["Touch Attribution","algorithm"],
@@ -530,19 +531,20 @@
   const pipelineLabel=entry=>window.VolleyballUi.translate(pipelineNames.get(pipelineId(entry))||String(entry?.name||"Стадия"));
   const playerTrackingSummary=(run,id)=>{
     const stats=run?.player_tracking_stats;
+    const engine=stats?.association==="direct_rally_roster_v1"?"Rally Roster":"ByteTrack";
     const fmt=n=>n.toLocaleString("ru-RU");
     if(id==="boxes"){
       const total=stats?.total_track_ids;
       if(!Number.isSafeInteger(total)||total<0)return null;
-      return {text:fmt(total)+" Track ID",title:"ByteTrack создал "+fmt(total)+" предварительных Track ID до фильтрации."};
+      return {text:fmt(total)+" Track ID",title:engine+" создал "+fmt(total)+" предварительных Track ID до фильтрации."};
     }
     if(id==="tracking"){
       const total=stats?.total_track_ids,short=stats?.short_track_ids,final=stats?.track_ids;
       if(![total,short,final].every(n=>Number.isSafeInteger(n)&&n>=0)||
         total<final||total<short)return null;
       return {
-        text:fmt(final)+" ID после ByteTrack",
-        title:"ByteTrack создал "+fmt(total)+" Track ID, отбросил "+
+        text:fmt(final)+" ID после "+engine,
+        title:engine+" создал "+fmt(total)+" Track ID, отбросил "+
           fmt(short)+" коротких ID; осталось "+fmt(final)+
           " ID. Это треки, а не подтверждённые личности игроков."
       };
@@ -693,9 +695,9 @@
     ball_stabilizer:"Отбрасывает ложные точки и интерполирует короткие пропуски. Одна сохранённая траектория используется для поиска розыгрышей, касаний и предпросмотра.",
     rallies:"Определяет предварительные интервалы по стабилизированной траектории. Внутренний Ground Detector проверяет касания пола и уточняет конец розыгрыша. При наличии геометрии сетки после восстановления траектории требуется минимум три игровых касания: подача и два кандидата касания после перелёта сетки. Пол и сетка не засчитываются. Кандидаты пола передаются в Touch Attribution.",
     players:"RF-DETR ищет игроков только внутри найденных игровых интервалов.",
-    boxes:"ByteTrack связывает рамки детектора по движению в игровых интервалах, объединяет фрагменты одного трека и при включённой интерполяции восстанавливает пропуски между наблюдениями. Суставы на этой стадии не сравниваются.",
+    boxes:"Rally Roster назначает ID непосредственно детекциям RF-DETR внутри розыгрыша, от опорного кадра в обе стороны. При включённой интерполяции восстанавливает пропуски между наблюдениями.",
     pose:"RTMPose-M Body7 измеряет точки тела в исходных кадрах. Рядом с кандидатом касания позы измеряются в каждом кадре окна ±8 кадров. Между измерениями позы одного Track ID интерполируются, если включена интерполяция.",
-    tracking:"Сохраняет устойчивые Track ID, определённые по движению рамок до RTMPose. При наличии измеренных поз прикрепляет их к готовым трекам, не меняя ID и рамки.",
+    tracking:"Публикует готовые Track ID и прикрепляет измеренные позы RTMPose. Повторного сопоставления ID нет.",
     touch_detector:"По стабилизированной траектории мяча находит кандидаты касаний.",
     touches:"По траектории мяча, стабилизированным рамкам и точкам RTMPose уточняет контакт, привязывает событие к Track ID и определяет тип касания. Если признаков недостаточно, тип остаётся unknown_touch. Достоверный контакт тела может опровергнуть кандидата пола. ReID выполняется позднее.",
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
@@ -1774,7 +1776,7 @@
       renderHistory();
       loadHistory();
       ui.progress.value=0;state.stopRequested=false;
-      saveMessage(mode==="gpu"?"Запущена 1 фаза: VBallNet → Rally Detector → Touch Detector → детектор игроков → ByteTrack BBox → RTMPose.":
+      saveMessage(mode==="gpu"?"Запущена 1 фаза: VBallNet → Rally Detector → Touch Detector → детектор игроков → Rally Roster → RTMPose.":
         mode==="post"?"Запущена 2 фаза для выбранного результата 1 фазы.":
         "Запущен полный анализ: VBallNet → "+(window.VolleyballPersonDetector?.label||"детектор игроков + RTMPose")+" → CPU.");
       stopPipelinePolling();
