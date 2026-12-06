@@ -494,6 +494,7 @@ struct RosterSlot {
     frame: usize,
     max_gap_frames: usize,
     bbox: [f64; 4],
+    measured_bbox: [f64; 4],
     velocity: [f64; 2],
     config: TrackingOptions,
 }
@@ -506,6 +507,7 @@ impl RosterSlot {
             frame,
             max_gap_frames: config.max_gap_frames as usize,
             bbox: observation.bbox,
+            measured_bbox: observation.bbox,
             velocity: [0.0; 2],
             config,
         }
@@ -520,8 +522,16 @@ impl RosterSlot {
         if self.frame.abs_diff(frame) > 2 {
             return None;
         }
-        let a = self.predict(frame);
         let b = observation.bbox;
+        Self::continuation_box_cost(self.predict(frame), b).or_else(|| {
+            Self::continuation_box_cost(self.measured_bbox, b).or_else(|| {
+                let overlap = volley_core::bbox_iou(self.measured_bbox, b);
+                (overlap >= 0.5).then_some(1.0 - overlap)
+            })
+        })
+    }
+
+    fn continuation_box_cost(a: [f64; 4], b: [f64; 4]) -> Option<f64> {
         let [aw, ah] = box_size(a);
         let [bw, bh] = box_size(b);
         if aw.min(bw) < 0.003
@@ -543,7 +553,25 @@ impl RosterSlot {
         if gap > self.max_gap_frames {
             return Err("player_gap_exceeds_limit");
         }
-        let a = self.predict(frame);
+        let predicted = self.score_box(self.predict(frame), observation, gap);
+        if predicted.is_ok() {
+            return predicted;
+        }
+        let measured = self.score_box(self.measured_bbox, observation, gap);
+        let minimum = (0.20 + (self.config.min_assignment_score - 0.43)).clamp(0.03, 0.95);
+        match measured {
+            Ok(score) if gap <= 2 => Ok(score),
+            Ok(score) if score - 0.12 > minimum => Ok(score - 0.12),
+            _ => predicted,
+        }
+    }
+
+    fn score_box(
+        &self,
+        a: [f64; 4],
+        observation: RosterObservation,
+        gap: usize,
+    ) -> Result<f64, &'static str> {
         let b = observation.bbox;
         let config = self.config;
         if observation.score < volley_core::tracker::bytetrack::HIGH_DETECTION_SCORE {
@@ -630,6 +658,7 @@ impl RosterSlot {
             ];
         }
         self.bbox = bbox;
+        self.measured_bbox = observation.bbox;
         self.frame = frame;
         self.source_id = observation.id;
     }
@@ -706,7 +735,17 @@ fn assign_roster_frame(
                 .iter()
                 .enumerate()
                 .map(|(j, slot)| {
-                    if result[i].is_some() || reserved[j] {
+                    let occupied_fragment = slot.frame.abs_diff(frame) > 2
+                        && matched.iter().any(|&(other, _)| {
+                            let owner = observations[other];
+                            let [ow, oh] = box_size(owner.bbox);
+                            let [w, h] = box_size(o.bbox);
+                            owner.score >= o.score
+                                && ow * oh > w * h
+                                && roster_fragment(owner.bbox, o.bbox)
+                                && volley_core::bbox_iou(slot.measured_bbox, o.bbox) < 0.5
+                        });
+                    if result[i].is_some() || reserved[j] || occupied_fragment {
                         None
                     } else {
                         slot.score(o, frame).ok()
@@ -2209,6 +2248,84 @@ mod tests {
             assert!(slots[0].bbox[3] > 0.60);
         }
     }
+    #[test]
+    fn rally_roster_uses_measured_box_after_partial_prediction() {
+        let config = TrackingOptions::default();
+        let full = RosterObservation {
+            id: 1,
+            bbox: [0.50, 0.30, 0.60, 0.45],
+            score: 0.9,
+        };
+        let partial = RosterObservation {
+            id: 2,
+            bbox: [0.53, 0.30, 0.57, 0.36],
+            score: 0.9,
+        };
+        let next = RosterObservation {
+            id: 3,
+            bbox: [0.535, 0.30, 0.565, 0.36],
+            score: 0.9,
+        };
+        for reverse in [false, true] {
+            let (a, b, c) = if reverse { (2, 1, 0) } else { (0, 1, 2) };
+            let mut slots = [RosterSlot::new(full, a, 1, config)];
+            slots[0].update(partial, b);
+            assert_eq!(
+                assign_roster_frame(&[next], &mut slots, c, &mut Vec::new()),
+                vec![Some(1)]
+            );
+        }
+    }
+
+    #[test]
+    fn rally_roster_recovers_from_short_extrapolation_drift() {
+        let config = TrackingOptions::default();
+        let a = RosterObservation {
+            id: 1,
+            bbox: [0.40, 0.40, 0.45, 0.46],
+            score: 0.9,
+        };
+        let b = RosterObservation {
+            id: 2,
+            bbox: [0.435, 0.39, 0.48, 0.46],
+            score: 0.9,
+        };
+        let mut slots = [RosterSlot::new(a, 20, 1, config)];
+        slots[0].velocity = [0.0, -0.009];
+        assert_eq!(
+            assign_roster_frame(&[b], &mut slots, 39, &mut Vec::new()),
+            vec![Some(1)]
+        );
+    }
+
+    #[test]
+    fn rally_roster_does_not_refresh_missing_slot_from_occupied_fragment() {
+        let config = TrackingOptions::default();
+        let active = RosterObservation {
+            id: 1,
+            bbox: [0.55, 0.32, 0.60, 0.44],
+            score: 0.9,
+        };
+        let missing = RosterObservation {
+            id: 2,
+            bbox: [0.48, 0.34, 0.53, 0.40],
+            score: 0.9,
+        };
+        let fragment = RosterObservation {
+            id: 3,
+            bbox: [0.55, 0.32, 0.60, 0.40],
+            score: 0.38,
+        };
+        let mut slots = [
+            RosterSlot::new(active, 19, 1, config),
+            RosterSlot::new(missing, 3, 2, config),
+        ];
+        let owners = assign_roster_frame(&[active, fragment], &mut slots, 20, &mut Vec::new());
+        assert_eq!(owners[0], Some(1));
+        assert_ne!(owners[1], Some(2));
+        assert_eq!(slots[1].frame, 3);
+    }
+
     #[test]
     fn rally_roster_keeps_adjacent_contained_width_change() {
         let narrow = RosterObservation {
