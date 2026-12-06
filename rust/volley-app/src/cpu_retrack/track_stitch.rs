@@ -770,13 +770,26 @@ fn roster_plan(
             };
             quality(a).cmp(&quality(b))
         })?;
-    let seed_slots = frames[seed]
+    let (seed, seed_observations) = court
+        .and_then(|(court, minimum)| {
+            supported_court_roster_seed(frames, start, end, target, court, minimum, &support)
+        })
+        .unwrap_or_else(|| (seed, frames[seed].clone()));
+    let seed_slots = seed_observations
         .iter()
         .copied()
         .map(|o| RosterSlot::new(o, seed))
         .collect::<Vec<_>>();
     let mut plan = vec![Vec::new(); frames.len()];
-    plan[seed] = seed_slots.iter().map(|slot| Some(slot.id)).collect();
+    plan[seed] = frames[seed]
+        .iter()
+        .map(|o| {
+            seed_slots
+                .iter()
+                .find(|slot| slot.id == o.id)
+                .map(|slot| slot.id)
+        })
+        .collect();
     let mut slots = seed_slots.clone();
     for frame in seed + 1..frames.len() {
         plan[frame] = assign_roster_frame(&frames[frame], &mut slots, frame);
@@ -786,9 +799,89 @@ fn roster_plan(
         plan[frame] = assign_roster_frame(&frames[frame], &mut slots, frame);
     }
     if let Some((court, minimum)) = court {
-        retain_independent_court_tracks(frames, &mut plan, start, end, court, minimum);
+        retain_independent_court_tracks(
+            frames,
+            &mut plan,
+            start,
+            end,
+            court,
+            minimum,
+            seed_observations.len(),
+        );
     }
     Some(plan)
+}
+
+fn supported_court_roster_seed(
+    frames: &[Vec<RosterObservation>],
+    start: usize,
+    end: usize,
+    baseline: usize,
+    court: &CourtTransform,
+    minimum: u64,
+    support: &BTreeMap<u64, usize>,
+) -> Option<(usize, Vec<RosterObservation>)> {
+    let minimum = minimum.max(3) as usize;
+    let mut court_support = BTreeMap::<u64, usize>::new();
+    for row in &frames[start..=end] {
+        for observation in row {
+            if court
+                .to_court([box_center_x(observation.bbox), observation.bbox[3]])
+                .is_some_and(inside_court_lines)
+            {
+                *court_support.entry(observation.id).or_default() += 1;
+            }
+        }
+    }
+    let mut counts = BTreeMap::<usize, usize>::new();
+    let mut seeds = BTreeMap::<usize, (usize, Vec<RosterObservation>)>::new();
+    let mid = (start + end) / 2;
+    let quality = |frame: usize, row: &[RosterObservation]| {
+        (
+            row.iter().map(|o| support[&o.id]).sum::<usize>(),
+            std::cmp::Reverse(frame.abs_diff(mid)),
+        )
+    };
+    for (offset, row) in frames[start..=end].iter().enumerate() {
+        let frame = start + offset;
+        let mut eligible = row
+            .iter()
+            .copied()
+            .filter(|o| court_support.get(&o.id).is_some_and(|&n| n >= minimum))
+            .collect::<Vec<_>>();
+        eligible.sort_by(|a, b| {
+            support[&b.id]
+                .cmp(&support[&a.id])
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut independent: Vec<RosterObservation> = Vec::new();
+        for observation in eligible {
+            if independent.iter().all(|other| {
+                observation.id != other.id
+                    && !compatible_boxes(observation.bbox, other.bbox)
+                    && !roster_fragment(observation.bbox, other.bbox)
+            }) {
+                independent.push(observation);
+            }
+        }
+        let count = independent.len();
+        if count <= baseline {
+            continue;
+        }
+        *counts.entry(count).or_default() += 1;
+        if seeds
+            .get(&count)
+            .is_none_or(|(previous, row)| quality(frame, &independent) > quality(*previous, row))
+        {
+            seeds.insert(count, (frame, independent));
+        }
+    }
+    let count = counts
+        .into_iter()
+        .rev()
+        .find_map(|(count, frames)| (frames >= minimum).then_some(count))?;
+    seeds.remove(&count)
 }
 
 fn retain_independent_court_tracks(
@@ -798,6 +891,7 @@ fn retain_independent_court_tracks(
     end: usize,
     court: &CourtTransform,
     minimum: u64,
+    seed_count: usize,
 ) {
     let assigned_sources = frames
         .iter()
@@ -810,7 +904,14 @@ fn retain_independent_court_tracks(
         .collect::<BTreeSet<_>>();
     let mut support = BTreeMap::<u64, u64>::new();
     for (row, owners) in frames[start..=end].iter().zip(&plan[start..=end]) {
-        if !owners.iter().any(Option::is_some) {
+        if owners
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len()
+            < seed_count
+        {
             continue;
         }
         let independent = row
@@ -1682,6 +1783,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rally_roster_preserves_sixth_player_when_five_is_the_mode() {
+        let court = CourtTransform::new([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]).unwrap();
+        let frames = (0..100)
+            .map(|frame| {
+                let observation = |id, x| RosterObservation {
+                    id,
+                    bbox: [x - 0.018, 0.3, x + 0.018, 0.55],
+                    score: 0.9,
+                };
+                let mut row = (1..=5)
+                    .map(|id| observation(id, 0.16 + id as f64 * 0.09))
+                    .collect::<Vec<_>>();
+                if (30..45).contains(&frame) || (60..75).contains(&frame) {
+                    row.push(observation(if frame < 50 { 6 } else { 8 }, 0.79));
+                    row.push(observation(9, 0.96));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let owners = roster_plan(&frames, 0, 99, Some((&court, 12))).unwrap();
+        let mut sixth = None;
+        for (frame, assigned) in owners.iter().enumerate() {
+            for (id, owner) in (1..=5).zip(assigned) {
+                assert_eq!(*owner, Some(id));
+            }
+            if (30..45).contains(&frame) || (60..75).contains(&frame) {
+                let id = assigned[5].expect("independent sixth player must survive");
+                assert_eq!(*sixth.get_or_insert(id), id, "fragmented sixth player");
+                assert_eq!(assigned[6], None, "spectator");
+            }
+        }
+        let ids = owners
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(ids.len(), 6);
+    }
     #[test]
     fn rally_roster_keeps_late_court_entrant_but_not_spectator() {
         let court = CourtTransform::new([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]).unwrap();
