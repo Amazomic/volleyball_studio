@@ -33,13 +33,23 @@ impl RefreshProgress {
     }
 
     pub(super) fn update(&self, stage: &str, counts: Option<(usize, usize)>) {
+        self.update_with_track_work(stage, counts, None);
+    }
+
+    pub(super) fn update_with_track_work(
+        &self,
+        stage: &str,
+        counts: Option<(usize, usize)>,
+        track_work_fraction: Option<f64>,
+    ) {
         if let Some(id) = &self.0 {
             if let Ok(mut jobs) = refresh_progress().lock() {
                 jobs.insert(
                     id.clone(),
                     json!({"active":true,"stage":stage,
                     "completed":counts.map(|(done, _)| done),
-                    "total":counts.map(|(_, total)| total)}),
+                    "total":counts.map(|(_, total)| total),
+                    "track_work_fraction":track_work_fraction}),
                 );
             }
         }

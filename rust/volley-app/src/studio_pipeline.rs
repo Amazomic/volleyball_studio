@@ -1365,8 +1365,33 @@ fn record_reid_progress(status: &mut Value, snapshot: Value, now: u64) -> bool {
         }
         _ => Value::Null,
     };
-    stage["progress_percent"] =
-        json!(counts.map(|(done, total)| 100.0 * done as f64 / total as f64));
+    let fraction = counts.map_or(0.0, |(done, total)| done as f64 / total as f64);
+    let previous = stage["progress_percent"].as_f64().unwrap_or(0.0);
+    let estimate = match snapshot["stage"].as_str() {
+        Some("prepare") => 0.0,
+        Some("track_crops") => {
+            40.0 * snapshot["track_work_fraction"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+        }
+        Some("compare_tracks") => {
+            40.0 * snapshot["track_work_fraction"]
+                .as_f64()
+                .unwrap_or(fraction)
+                .clamp(0.0, 1.0)
+        }
+        Some("compare_photos") => 40.0 + 15.0 * fraction,
+        Some("prepare_samples") => 55.0,
+        Some("sample_crops") => 60.0 + 20.0 * fraction,
+        Some("sample_features") => 80.0 + 15.0 * fraction,
+        Some("cache_features") => 95.0,
+        Some("verify_matches") => 97.0,
+        Some("save_matches") => 99.0,
+        Some("complete") => 100.0,
+        _ => previous,
+    };
+    stage["progress_percent"] = json!(previous.max(estimate));
     stage["reid_progress"] = snapshot;
     true
 }
@@ -1428,7 +1453,7 @@ fn reid_pipeline_remaining(status: &Value, now: u64) -> Option<u64> {
 
 #[cfg(test)]
 #[test]
-fn reid_stage_counts_use_actual_work_and_clear_on_unmeasured_operations() {
+fn reid_stage_counts_preserve_operation_eta_and_aggregate_progress() {
     let mut status = json!({"status":"running","stage_id":"identity","progress_percent":98.0,
         "started_ms":1000,"stages":[{"id":"identity","started_ms":1000}]});
     assert!(record_reid_progress(
@@ -1441,7 +1466,7 @@ fn reid_stage_counts_use_actual_work_and_clear_on_unmeasured_operations() {
         json!({"stage":"sample_crops","completed":32,"total":160}),
         5000
     ));
-    assert_eq!(status["stages"][0]["progress_percent"], 20.0);
+    assert_eq!(status["stages"][0]["progress_percent"], 64.0);
     assert_eq!(status["progress_percent"], 98.0);
     assert_eq!(
         reid_operation_remaining(&status["stages"][0], 5000),
@@ -1462,7 +1487,7 @@ fn reid_stage_counts_use_actual_work_and_clear_on_unmeasured_operations() {
         json!({"stage":"save_matches","completed":null,"total":null}),
         7000
     ));
-    assert!(status["stages"][0]["progress_percent"].is_null());
+    assert_eq!(status["stages"][0]["progress_percent"], 99.0);
     assert!(reid_active(&status));
     assert!(reid_pipeline_remaining(&status, 60000).is_some_and(|ms| ms >= 10_000));
     assert!(reid_operation_remaining(&status["stages"][0], 7000).is_none());
@@ -1475,6 +1500,42 @@ fn reid_stage_counts_use_actual_work_and_clear_on_unmeasured_operations() {
         queue["videos"][0]["reid_stage"]["reid_progress"]["stage"],
         "save_matches"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn reid_stage_progress_spans_batches_and_operations() {
+    let mut status = json!({"stages":[{"id":"identity"}]});
+    let snapshots = [
+        json!({"stage":"prepare"}),
+        json!({"stage":"compare_tracks","completed":0,"total":96}),
+        json!({"stage":"track_crops","completed":48,"total":48,"track_work_fraction":0.25}),
+        json!({"stage":"compare_tracks","completed":48,"total":96}),
+        json!({"stage":"track_crops","completed":0,"total":48,"track_work_fraction":0.5}),
+        json!({"stage":"track_crops","completed":48,"total":48,"track_work_fraction":0.75}),
+        json!({"stage":"compare_tracks","completed":96,"total":96}),
+        json!({"stage":"compare_photos","completed":0,"total":10}),
+        json!({"stage":"compare_photos","completed":10,"total":10}),
+        json!({"stage":"prepare_samples"}),
+        json!({"stage":"sample_crops","completed":0,"total":0}),
+        json!({"stage":"sample_features","completed":5,"total":10}),
+        json!({"stage":"verify_matches"}),
+        json!({"stage":"save_matches"}),
+    ];
+    let mut previous = 0.0;
+    for snapshot in snapshots {
+        record_reid_progress(&mut status, snapshot, 1000);
+        let current = status["stages"][0]["progress_percent"].as_f64().unwrap();
+        assert!(
+            current >= previous && current < 100.0,
+            "{previous} -> {current}"
+        );
+        previous = current;
+    }
+    record_reid_progress(&mut status, json!({"stage":"failed"}), 1000);
+    assert_eq!(status["stages"][0]["progress_percent"], previous);
+    record_reid_progress(&mut status, json!({"stage":"complete"}), 1000);
+    assert_eq!(status["stages"][0]["progress_percent"], 100.0);
 }
 
 fn reid_active(status: &Value) -> bool {
