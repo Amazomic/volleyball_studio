@@ -737,44 +737,225 @@ fn canonical_ball_window(
     Ok(rows)
 }
 
+fn spatial_player_tracks(
+    frames: &[Value],
+    court: &volley_core::court_geometry::CourtTransform,
+) -> Vec<Vec<Value>> {
+    type SpatialPlayerPoint = (usize, [f64; 2], bool);
+    let mut tracks: std::collections::BTreeMap<u64, Vec<SpatialPlayerPoint>> = Default::default();
+    for (i, row) in frames.iter().enumerate() {
+        for player in row["players"].as_array().into_iter().flatten() {
+            let Some(id) = player["id"].as_u64() else {
+                continue;
+            };
+            let Some(bb) = box_norm(&player["box"]) else {
+                continue;
+            };
+            let Some([x, y]) = court.to_court([(bb[0] + bb[2]) * 0.5, bb[3]]) else {
+                continue;
+            };
+            if x.abs() > 30.0 || y.abs() > 20.0 {
+                continue;
+            }
+            tracks
+                .entry(id)
+                .or_default()
+                .push((i, [x, y], player["interpolated"] == true));
+        }
+    }
+    let mut result = vec![Vec::new(); frames.len()];
+    for (id, points) in tracks {
+        let mut next = 0;
+        for (i, players) in result.iter_mut().enumerate() {
+            while next < points.len() && points[next].0 < i {
+                next += 1;
+            }
+            let (position, interpolated, method) = if next < points.len() && points[next].0 == i {
+                (points[next].1, points[next].2, "bbox_foot_projection")
+            } else if next > 0 && next < points.len() {
+                let (a, pa, _) = points[next - 1];
+                let (b, pb, _) = points[next];
+                let u = (i - a) as f64 / (b - a) as f64;
+                (
+                    [pa[0] + u * (pb[0] - pa[0]), pa[1] + u * (pb[1] - pa[1])],
+                    true,
+                    "rally_track_interpolation",
+                )
+            } else {
+                let anchor = if next == 0 {
+                    points[0]
+                } else {
+                    points[points.len() - 1]
+                };
+                let neighbor = if next == 0 {
+                    points.iter().find(|p| p.0 >= anchor.0 + 5)
+                } else {
+                    points.iter().rev().find(|p| p.0 + 5 <= anchor.0)
+                };
+                let position = neighbor.map_or(anchor.1, |p| {
+                    let dt = p.0 as f64 - anchor.0 as f64;
+                    let v = [(p.1[0] - anchor.1[0]) / dt, (p.1[1] - anchor.1[1]) / dt];
+                    let speed = v[0].hypot(v[1]);
+                    let factor = if speed > 8.0 / 30.0 {
+                        (8.0 / 30.0) / speed
+                    } else {
+                        1.0
+                    };
+                    let t = (i as f64 - anchor.0 as f64).clamp(-12.0, 12.0);
+                    let t = t * (1.0 - t.abs() / 24.0);
+                    [
+                        (anchor.1[0] + v[0] * t * factor).clamp(-30.0, 30.0),
+                        (anchor.1[1] + v[1] * t * factor).clamp(-20.0, 20.0),
+                    ]
+                });
+                (position, true, "rally_track_edge_estimate")
+            };
+            players.push(json!({"id":id,"floor_xy_m":position,"position_method":method,"interpolated":interpolated}));
+        }
+    }
+    result
+}
+
+fn spatial_context_bounds(
+    scope: &native_rally_evidence::RallyWindows,
+    start: u64,
+    end: u64,
+    total: u64,
+) -> (u64, u64) {
+    scope
+        .intervals
+        .iter()
+        .filter(|&&(a, b)| a < end && b >= start)
+        .fold((start, end), |(lo, hi), &(a, b)| {
+            (lo.min(a), hi.max(b.saturating_add(1).min(total)))
+        })
+}
+
+fn spatial_context_rows(
+    replay: (&Path, &str, u64),
+    scope: &native_rally_evidence::RallyWindows,
+    bounds: (u64, u64),
+) -> Result<Vec<Value>, String> {
+    extract_frames(replay, bounds, scope, (0, 0), 0.0, (None, None), None)
+}
+fn spatial_clip(context: &[Value], frames: &mut [Value], mut summary: Value) -> Value {
+    let first = context
+        .first()
+        .and_then(|r| r["frame"].as_u64())
+        .unwrap_or(0);
+    for row in frames.iter_mut() {
+        if let Some(saved) = row["frame"]
+            .as_u64()
+            .and_then(|f| f.checked_sub(first))
+            .and_then(|i| context.get(i as usize))
+        {
+            row["spatial"] = saved["spatial"].clone();
+        }
+    }
+    summary["estimated_ball_frames"] = json!(frames
+        .iter()
+        .filter(|r| r["spatial"]["ball_xyz_m"].is_array())
+        .count());
+    summary["interpolated_ball_frames"] = json!(frames
+        .iter()
+        .filter(|r| r["spatial"]["ball_interpolated"] == true)
+        .count());
+    summary["player_frames"] = json!(frames
+        .iter()
+        .filter(|r| r["spatial"]["players"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty()))
+        .count());
+    summary
+}
+
 fn spatial_window(
     frames: &mut [Value],
     canonical: &[cpu_touches::CanonicalBallFrame],
     snapshot: &crate::video_edits::SpatialSnapshot,
+    intervals: &[(u64, u64)],
 ) -> Value {
     use volley_core::{
-        ball_flight::{spatial_link_supported, stabilize_spatial_trajectory},
+        ball_flight::{
+            complete_spatial_preview, spatial_link_supported, stabilize_spatial_trajectory,
+        },
         motion::BallObservation,
     };
     let court = &snapshot.transform;
-    let points: Vec<_> = canonical
-        .iter()
-        .filter(|row| !row.interpolated && !row.rejected)
-        .filter_map(|row| {
-            let [x, y] = row.ball?;
-            Some(BallObservation {
-                frame: i64::try_from(row.frame).ok()?,
-                x,
-                y,
+    let mut estimates = vec![None; frames.len()];
+    let mut reconstructed_players = vec![Vec::new(); frames.len()];
+    let mut cursor = 0;
+    while cursor < frames.len() {
+        if frames[cursor]["in_rally"] != true {
+            cursor += 1;
+            continue;
+        }
+        let start = cursor;
+        let start_frame = frames[start]["frame"].as_u64().unwrap_or(0);
+        let interval = intervals.partition_point(|(a, _)| *a <= start_frame);
+        let end_frame = interval
+            .checked_sub(1)
+            .map(|i| intervals[i].1)
+            .unwrap_or(u64::MAX);
+        cursor += 1;
+        while cursor < frames.len()
+            && frames[cursor]["in_rally"] == true
+            && frames[cursor]["frame"]
+                .as_u64()
+                .is_some_and(|f| f <= end_frame)
+        {
+            cursor += 1;
+        }
+        let group = &frames[start..cursor];
+        let last_frame = group
+            .last()
+            .and_then(|r| r["frame"].as_u64())
+            .unwrap_or(start_frame);
+        let lo = canonical
+            .partition_point(|r| r.frame < start_frame.saturating_sub(SPATIAL_FLIGHT_CONTEXT));
+        let hi = canonical
+            .partition_point(|r| r.frame <= last_frame.saturating_add(SPATIAL_FLIGHT_CONTEXT));
+        let points: Vec<_> = canonical[lo..hi]
+            .iter()
+            .filter(|row| !row.interpolated && !row.rejected)
+            .filter_map(|row| {
+                let [x, y] = row.ball?;
+                Some(BallObservation {
+                    frame: i64::try_from(row.frame).ok()?,
+                    x,
+                    y,
+                })
             })
-        })
-        .collect();
-    let estimates = stabilize_spatial_trajectory(
-        court,
-        &points,
-        frames.iter().map(|row| {
-            if row["in_rally"] == true {
-                row["frame"].as_i64().unwrap_or(-1)
-            } else {
-                -1
-            }
-        }),
-    );
+            .collect();
+        let mut group_estimates = stabilize_spatial_trajectory(
+            court,
+            &points,
+            group.iter().map(|r| r["frame"].as_i64().unwrap_or(-1)),
+        );
+        let image: Vec<_> = group
+            .iter()
+            .map(|row| {
+                let frame = row["frame"].as_u64()?;
+                canonical
+                    .binary_search_by_key(&frame, |p| p.frame)
+                    .ok()
+                    .and_then(|i| canonical[i].ball)
+            })
+            .collect();
+        complete_spatial_preview(court, &image, &mut group_estimates);
+        estimates[start..cursor].copy_from_slice(&group_estimates);
+        for (target, players) in reconstructed_players[start..cursor]
+            .iter_mut()
+            .zip(spatial_player_tracks(group, court))
+        {
+            *target = players;
+        }
+    }
     let mut ball_frames = 0;
     let mut interpolated_frames = 0;
     let mut player_frames = 0;
     let mut previous = None;
-    for (row, sample) in frames.iter_mut().zip(estimates) {
+    for ((row, sample), players) in frames.iter_mut().zip(estimates).zip(reconstructed_players) {
         let ball = sample.map(|sample| sample.position);
         let interpolated = sample.is_some_and(|sample| sample.interpolated);
         if row["in_rally"] != true {
@@ -783,6 +964,12 @@ fn spatial_window(
             continue;
         }
         let frame = row["frame"].as_i64().unwrap_or(-1);
+        if intervals
+            .binary_search_by_key(&(frame as u64), |r| r.0)
+            .is_ok()
+        {
+            previous = None;
+        }
         let link = ball.is_some_and(|p| {
             previous.is_some_and(|(prev_frame, prev)| {
                 frame == prev_frame + 1 && spatial_link_supported(prev, p)
@@ -791,13 +978,6 @@ fn spatial_window(
         previous = ball.map(|p| (frame, p));
         ball_frames += usize::from(ball.is_some());
         interpolated_frames += usize::from(interpolated);
-        let players: Vec<_> = row["players"].as_array().into_iter().flatten().filter_map(|player| {
-            let bb = box_norm(&player["box"])?;
-            let id = player["id"].as_u64()?;
-            let [x,y] = court.to_court([(bb[0]+bb[2])*0.5,bb[3]])?;
-            if x.abs()>30.0 || y.abs()>20.0 {return None;}
-            Some(json!({"id":id,"floor_xy_m":[x,y],"position_method":"bbox_foot_projection","interpolated":player["interpolated"]}))
-        }).collect();
         player_frames += usize::from(!players.is_empty());
         row["spatial"] = json!({"ball_xyz_m":ball,"ball_link_previous":link,"ball_interpolated":interpolated,"players":players});
     }
@@ -815,7 +995,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v6_continuous_flights";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v7_rally_continuity";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -824,6 +1004,7 @@ fn spatial_cache_path(
     snapshot: &crate::video_edits::SpatialSnapshot,
     start: u64,
     end: u64,
+    intervals: &[(u64, u64)],
 ) -> PathBuf {
     let identity = json!([
         SPATIAL_CACHE_VERSION,
@@ -831,7 +1012,8 @@ fn spatial_cache_path(
         canonical,
         snapshot.revision,
         start,
-        end
+        end,
+        intervals
     ]);
     let key = format!(
         "{:x}",
@@ -1019,14 +1201,23 @@ fn populate_spatial_windows(
             return Err("cancelled".into());
         }
         let end = (start + MAX_WINDOW).min(frames);
+        let bounds = spatial_context_bounds(&scope, start, end, frames);
         let canonical = canonical_ball_window(
             ball_path,
             ball_sha,
             source_frames,
-            start.saturating_sub(SPATIAL_FLIGHT_CONTEXT),
-            end.saturating_add(SPATIAL_FLIGHT_CONTEXT).min(frames),
+            bounds.0.saturating_sub(SPATIAL_FLIGHT_CONTEXT),
+            bounds.1.saturating_add(SPATIAL_FLIGHT_CONTEXT).min(frames),
         )?;
-        let path = spatial_cache_path(replay_dir, replay_sha, &canonical, snapshot, start, end);
+        let path = spatial_cache_path(
+            replay_dir,
+            replay_sha,
+            &canonical,
+            snapshot,
+            start,
+            end,
+            &scope.intervals,
+        );
         let mut rows: Vec<_> = (start..end)
             .map(|frame| json!({"frame":frame,"in_rally":scope.contains(frame)}))
             .collect();
@@ -1034,16 +1225,9 @@ fn populate_spatial_windows(
             reused += 1;
             stats
         } else {
-            let mut rows = extract_frames(
-                (replay, replay_sha, frames),
-                (start, end),
-                &scope,
-                (0, 0),
-                0.0,
-                (None, None),
-                Some(&canonical),
-            )?;
-            let stats = spatial_window(&mut rows, &canonical, snapshot);
+            let mut context = spatial_context_rows((replay, replay_sha, frames), &scope, bounds)?;
+            let summary = spatial_window(&mut context, &canonical, snapshot, &scope.intervals);
+            let stats = spatial_clip(&context, &mut rows, summary);
             write_spatial_cache(&path, &rows, &stats)?;
             stats
         };
@@ -1273,15 +1457,15 @@ pub async fn get(
                 &preview_run.video,
             ) {
                 Ok(Some(snapshot)) => {
+                    let bounds =
+                        spatial_context_bounds(&windows, context_start, context_end, total);
                     let spatial_rows = if let Some((path, sha)) = &canonical_source {
                         Some(canonical_ball_window(
                             path,
                             sha,
                             total,
-                            context_start.saturating_sub(SPATIAL_FLIGHT_CONTEXT),
-                            context_end
-                                .saturating_add(SPATIAL_FLIGHT_CONTEXT)
-                                .min(total),
+                            bounds.0.saturating_sub(SPATIAL_FLIGHT_CONTEXT),
+                            bounds.1.saturating_add(SPATIAL_FLIGHT_CONTEXT).min(total),
                         )?)
                     } else {
                         None
@@ -1294,16 +1478,26 @@ pub async fn get(
                             &snapshot,
                             start,
                             end,
+                            &windows.intervals,
                         );
                         read_spatial_cache(&path, &mut frames, &snapshot.revision)
                     });
-                    cached.unwrap_or_else(|| {
-                        spatial_window(
-                            &mut frames,
+                    if let Some(summary) = cached {
+                        summary
+                    } else {
+                        let mut context = spatial_context_rows(
+                            (&replay_path, &replay_sha, total),
+                            &windows,
+                            bounds,
+                        )?;
+                        let summary = spatial_window(
+                            &mut context,
                             spatial_rows.as_deref().unwrap_or_default(),
                             &snapshot,
-                        )
-                    })
+                            &windows.intervals,
+                        );
+                        spatial_clip(&context, &mut frames, summary)
+                    }
                 }
                 Ok(None) => json!({"stage":"Spatial Reconstruction","state":"calibration_missing"}),
                 Err(_) => json!({"stage":"Spatial Reconstruction","state":"calibration_invalid"}),
@@ -1766,6 +1960,75 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn spatial_preview_fills_rally_edges_and_player_gaps_without_rewriting_camera() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let snapshot = crate::video_edits::SpatialSnapshot {
+            transform: volley_core::court_geometry::CourtTransform::new(
+                [
+                    [-9.0, -4.5, 0.0],
+                    [9.0, -4.5, 0.0],
+                    [9.0, 4.5, 0.0],
+                    [-9.0, 4.5, 0.0],
+                ]
+                .map(project),
+            )
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]),
+            revision: "continuity".into(),
+            net_height_m: None,
+            net_marked: false,
+        };
+        let canonical: Vec<_> = (0..70)
+            .map(|frame| {
+                let t = (frame as f64 - 35.0) / 30.0;
+                cpu_touches::CanonicalBallFrame {
+                    frame,
+                    ball: (12..=60)
+                        .contains(&frame)
+                        .then(|| project([1.0 + 2.0 * t, 0.3 + t, 6.0 - 4.905 * t * t])),
+                    interpolated: false,
+                    rejected: false,
+                }
+            })
+            .collect();
+        let original: Vec<_> = (0..70).map(|frame| json!({
+            "frame":frame,"in_rally":(1..69).contains(&frame),
+            "ball":canonical[frame as usize].ball,
+            "players":if frame==20 || frame==45 { vec![json!({"id":53,"box":[0.48,0.3,0.52,0.5],"interpolated":false})] } else {vec![]}
+        })).collect();
+        let mut frames = original.clone();
+        let summary = spatial_window(&mut frames, &canonical, &snapshot, &[(1, 68)]);
+        assert_eq!(summary["estimated_ball_frames"], 68);
+        assert_eq!(summary["player_frames"], 68);
+        assert!(frames[1..69]
+            .iter()
+            .all(|r| r["spatial"]["players"][0]["id"] == 53));
+        assert_eq!(frames[1]["spatial"]["players"][0]["interpolated"], true);
+        assert_eq!(frames[20]["spatial"]["players"][0]["interpolated"], false);
+        assert_eq!(
+            frames[30]["spatial"]["players"][0]["position_method"],
+            "rally_track_interpolation"
+        );
+        assert_eq!(frames[1]["spatial"]["ball_interpolated"], true);
+        assert!(frames[2..69]
+            .iter()
+            .all(|r| r["spatial"]["ball_link_previous"] == true));
+        assert!(frames[0]["spatial"].is_null() && frames[69]["spatial"].is_null());
+        for (row, before) in frames.iter_mut().zip(original) {
+            row.as_object_mut().unwrap().remove("spatial");
+            assert_eq!(*row, before);
+        }
+    }
+
     #[test]
     fn spatial_cache_preserves_original_evidence_and_rejects_wrong_revision() {
         let project = |[x, y, z]: [f64; 3]| {
@@ -1811,7 +2074,7 @@ mod tests {
             json!({"frame":30,"in_rally":true,"ball":canonical[30].ball,"players":[{"id":42,"box":[0.48,0.3,0.52,0.5],"interpolated":false}],"touch":"unchanged"}),
         ];
         let mut frames = original.clone();
-        let summary = spatial_window(&mut frames, &canonical, &snapshot);
+        let summary = spatial_window(&mut frames, &canonical, &snapshot, &[(30, 30)]);
         assert_eq!(summary["estimated_ball_frames"], 1);
         assert_eq!(summary["interpolated_ball_frames"], 1);
         assert_eq!(
@@ -1930,7 +2193,15 @@ mod tests {
         assert!(!root.join("native_cpu_rallies").exists());
         assert!(!root.join("native_cpu_touch_runs").exists());
         let canonical = canonical_ball_window(&ball, &ball_sha, 65, 0, 63).unwrap();
-        let cache = spatial_cache_path(&replay_dir, &replay_sha, &canonical, &snapshot, 0, 63);
+        let cache = spatial_cache_path(
+            &replay_dir,
+            &replay_sha,
+            &canonical,
+            &snapshot,
+            0,
+            63,
+            &[(0, 62)],
+        );
         let mut preview: Vec<_> = (0..63)
             .map(|frame| json!({"frame":frame,"in_rally":frame==30}))
             .collect();
@@ -1953,7 +2224,15 @@ mod tests {
         changed[30].ball = None;
         assert_ne!(
             cache,
-            spatial_cache_path(&replay_dir, &replay_sha, &changed, &snapshot, 0, 63)
+            spatial_cache_path(
+                &replay_dir,
+                &replay_sha,
+                &changed,
+                &snapshot,
+                0,
+                63,
+                &[(0, 62)]
+            )
         );
         fs::remove_dir_all(root).unwrap();
     }

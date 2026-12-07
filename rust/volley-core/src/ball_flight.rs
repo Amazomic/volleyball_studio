@@ -624,6 +624,261 @@ fn append_arc_candidates(
     }
 }
 
+fn spatial_image_at_height(court: &CourtTransform, image: [f64; 2], z: f64) -> Option<[f64; 3]> {
+    let p = court.spatial_projection()?;
+    let a = p[0][0] - image[0] * p[2][0];
+    let b = p[0][1] - image[0] * p[2][1];
+    let c = p[1][0] - image[1] * p[2][0];
+    let d = p[1][1] - image[1] * p[2][1];
+    let e = image[0] * (p[2][2] * z + p[2][3]) - p[0][2] * z - p[0][3];
+    let f = image[1] * (p[2][2] * z + p[2][3]) - p[1][2] * z - p[1][3];
+    let det = a * d - b * c;
+    if det.abs() < 1e-10 {
+        return None;
+    }
+    let position = [(e * d - b * f) / det, (a * f - e * c) / det, z];
+    position.iter().all(|v| v.is_finite()).then_some(position)
+}
+
+fn spatial_inside(position: [f64; 3]) -> bool {
+    position.iter().all(|v| v.is_finite())
+        && position[0].abs() <= 20.0
+        && position[1].abs() <= 10.0
+        && (0.0..=10.0).contains(&position[2])
+}
+
+fn spatial_image_near(
+    court: &CourtTransform,
+    image: [f64; 2],
+    predicted: [f64; 3],
+) -> Option<[f64; 3]> {
+    let a = spatial_image_at_height(court, image, 0.0)?;
+    let b = spatial_image_at_height(court, image, 1.0)?;
+    let d: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+    let numerator: f64 = d
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v * (predicted[i] - a[i]))
+        .sum();
+    let denominator: f64 = d.iter().map(|v| v * v).sum();
+    let z = (numerator / denominator).clamp(0.0, 10.0);
+    let p = std::array::from_fn(|i| a[i] + d[i] * z);
+    spatial_inside(p).then_some(p)
+}
+
+fn spatial_bridge_step(
+    previous: [f64; 3],
+    target: [f64; 3],
+    right: [f64; 3],
+    remaining: usize,
+) -> [f64; 3] {
+    let limit = 35.0 / 30.0 + 0.15;
+    let safe: [f64; 3] =
+        std::array::from_fn(|i| previous[i] + (right[i] - previous[i]) / (remaining + 1) as f64);
+    let valid = |p| {
+        spatial_distance(previous, p) <= limit
+            && spatial_distance(p, right) <= limit * remaining as f64
+    };
+    if valid(target) {
+        return target;
+    }
+    let mut lo = 0.0;
+    let mut hi = 1.0;
+    for _ in 0..20 {
+        let u = (lo + hi) * 0.5;
+        let p = std::array::from_fn(|i| safe[i] + u * (target[i] - safe[i]));
+        if valid(p) {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    std::array::from_fn(|i| safe[i] + lo * (target[i] - safe[i]))
+}
+
+fn spatial_limited_step(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let distance = spatial_distance(from, to);
+    let scale = if distance > 35.0 / 30.0 {
+        (35.0 / 30.0) / distance
+    } else {
+        1.0
+    };
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * scale)
+}
+
+fn spatial_fill_edge(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    result: &mut [Option<SpatialBallSample>],
+    anchor: usize,
+    indices: impl Iterator<Item = usize>,
+    velocity: [f64; 3],
+    direction: f64,
+) {
+    let origin = result[anchor].unwrap().position;
+    let mut previous = origin;
+    for i in indices {
+        let dt = i.abs_diff(anchor) as f64 / 30.0 * direction;
+        let t = dt.clamp(-0.4, 0.4);
+        let predicted = [
+            origin[0] + velocity[0] * t,
+            origin[1] + velocity[1] * t,
+            (origin[2] + velocity[2] * t - GRAVITY_HALF * t * t).clamp(0.0, 10.0),
+        ];
+        let target = image[i]
+            .and_then(|p| {
+                spatial_image_near(court, p, if dt.abs() <= 0.4 { predicted } else { previous })
+            })
+            .unwrap_or(if dt.abs() <= 0.4 {
+                [
+                    predicted[0].clamp(-20.0, 20.0),
+                    predicted[1].clamp(-10.0, 10.0),
+                    predicted[2],
+                ]
+            } else {
+                previous
+            });
+        previous = spatial_limited_step(previous, target);
+        result[i] = Some(SpatialBallSample {
+            position: previous,
+            interpolated: true,
+        });
+    }
+}
+
+pub fn complete_spatial_preview(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    estimates: &mut [Option<SpatialBallSample>],
+) {
+    if image.len() != estimates.len() || court.spatial_projection().is_none() {
+        return;
+    }
+    let anchors: Vec<_> = estimates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, value)| value.map(|sample| (i, sample)))
+        .collect();
+    let mut accepted = Vec::new();
+    if anchors.windows(2).all(|p| {
+        spatial_distance(p[0].1.position, p[1].1.position)
+            <= (p[1].0 - p[0].0) as f64 * (35.0 / 30.0 + 0.15)
+    }) {
+        accepted = anchors;
+    } else {
+        let mut paths = vec![(1usize, None); anchors.len()];
+        for i in 0..anchors.len() {
+            for j in 0..i {
+                let dt = (anchors[i].0 - anchors[j].0) as f64;
+                if paths[j].0 + 1 > paths[i].0
+                    && spatial_distance(anchors[i].1.position, anchors[j].1.position)
+                        <= dt * (35.0 / 30.0 + 0.15)
+                {
+                    paths[i] = (paths[j].0 + 1, Some(j));
+                }
+            }
+        }
+        let mut current = paths
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, p)| p.0)
+            .map(|(i, _)| i);
+        while let Some(i) = current {
+            accepted.push(anchors[i]);
+            current = paths[i].1;
+        }
+        accepted.reverse();
+    }
+    if accepted.is_empty() {
+        let Some((i, position)) = image.iter().enumerate().find_map(|(i, p)| {
+            spatial_image_at_height(court, (*p)?, 1.5)
+                .filter(|p| spatial_inside(*p))
+                .map(|position| (i, position))
+        }) else {
+            return;
+        };
+        accepted.push((
+            i,
+            SpatialBallSample {
+                position,
+                interpolated: true,
+            },
+        ));
+    }
+    estimates.fill(None);
+    for &(i, sample) in &accepted {
+        estimates[i] = Some(sample);
+    }
+    for pair in accepted.windows(2) {
+        let [(a, left), (b, right)] = [pair[0], pair[1]];
+        let n = b - a;
+        if n <= 1 {
+            continue;
+        }
+        let arc = |i: usize| ballistic_between(left.position, right.position, i as i64, n as i64);
+        let supported = (1..=n).all(|i| {
+            let p = arc(i);
+            (0.0..=10.0).contains(&p[2]) && spatial_link_supported(arc(i - 1), p)
+        });
+        let mut previous = left.position;
+        for i in 1..n {
+            let u = i as f64 / n as f64;
+            let base = if supported {
+                arc(i)
+            } else {
+                std::array::from_fn(|k| {
+                    left.position[k] + (right.position[k] - left.position[k]) * u
+                })
+            };
+            let target = image[a + i]
+                .and_then(|p| spatial_image_near(court, p, base))
+                .map_or(base, |p| {
+                    let weight = (i.min(n - i) as f64 / 3.0).min(1.0);
+                    std::array::from_fn(|k| base[k] + weight * (p[k] - base[k]))
+                });
+            let position = spatial_bridge_step(previous, target, right.position, n - i);
+            previous = position;
+            estimates[a + i] = Some(SpatialBallSample {
+                position,
+                interpolated: true,
+            });
+        }
+    }
+    let velocity = |a: (usize, SpatialBallSample), b: (usize, SpatialBallSample)| {
+        let dt = (b.0 - a.0) as f64 / 30.0;
+        if dt > 0.2 {
+            return [0.0; 3];
+        }
+        std::array::from_fn(|k| (b.1.position[k] - a.1.position[k]) / dt)
+    };
+    let first = accepted[0];
+    let last = *accepted.last().unwrap();
+    let initial_velocity = accepted.get(1).map_or([0.0; 3], |b| velocity(first, *b));
+    let final_velocity = accepted
+        .iter()
+        .rev()
+        .nth(1)
+        .map_or([0.0; 3], |a| velocity(*a, last));
+    spatial_fill_edge(
+        court,
+        image,
+        estimates,
+        first.0,
+        (0..first.0).rev(),
+        initial_velocity,
+        -1.0,
+    );
+    spatial_fill_edge(
+        court,
+        image,
+        estimates,
+        last.0,
+        last.0 + 1..image.len(),
+        final_velocity,
+        1.0,
+    );
+}
+
 pub fn stabilize_spatial_trajectory(
     court: &CourtTransform,
     observations: &[BallObservation],
@@ -805,6 +1060,60 @@ mod spatial_tests {
     use super::*;
     use crate::{court_geometry::CourtTransform, motion::BallObservation};
 
+    #[test]
+    fn spatial_preview_replaces_unreachable_anchor_and_keeps_rally_continuous() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9.0, -4.5, 0.0],
+                [9.0, -4.5, 0.0],
+                [9.0, 4.5, 0.0],
+                [-9.0, 4.5, 0.0],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let position = |i: usize| {
+            let t = (i as f64 - 15.0) / 30.0;
+            [t * 2.0, 0.3 + t, 3.0 - GRAVITY_HALF * t * t]
+        };
+        let image: Vec<_> = (0..31).map(|i| Some(project(position(i)))).collect();
+        let mut estimates: Vec<_> = (0..31)
+            .map(|i| {
+                if (5..=25).contains(&i) && !(13..=17).contains(&i) {
+                    Some(SpatialBallSample {
+                        position: position(i),
+                        interpolated: false,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        estimates[15] = Some(SpatialBallSample {
+            position: [18.0, 0.0, 5.0],
+            interpolated: false,
+        });
+        complete_spatial_preview(&court, &image, &mut estimates);
+        assert!(estimates.iter().all(Option::is_some));
+        assert!(estimates
+            .windows(2)
+            .all(|p| spatial_link_supported(p[0].unwrap().position, p[1].unwrap().position)));
+        assert!(estimates[15].unwrap().interpolated);
+        assert!(spatial_distance(estimates[15].unwrap().position, position(15)) < 0.1);
+        assert_eq!(estimates[12].unwrap().position, position(12));
+        let mut unknown = vec![None; 31];
+        complete_spatial_preview(&court, &[None; 31], &mut unknown);
+        assert!(unknown.iter().all(Option::is_none));
+    }
     #[test]
     fn spatial_stabilizer_reconstructs_bounded_occlusion_without_changing_observations() {
         let project = |[x, y, z]: [f64; 3]| {
