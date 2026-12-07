@@ -3,6 +3,7 @@ set -euo pipefail
 out="$1"
 cache_source="$2"
 version="$3"
+previous_deb="${4:-}"
 deb="$out/volleyboll_studio_${version}_online_installer.deb"
 [[ -s "$deb" ]]
 [[ "$(id -u)" == 0 ]] || { echo "Run inside a disposable Linux test container" >&2;exit 1; }
@@ -14,7 +15,7 @@ for file in "$cache_source"/wheels/*.whl "$cache_source/Volleyball-Studio-$versi
   [[ -f "$file" ]]
   name="$(basename "$file")"
   case "$name" in
-    Volleyball-Studio-*-models.zip) ;;
+    Volleyball-Studio-*-models.zip) if [[ -n "$previous_deb" ]];then cp --reflink=auto "$file" "$cache/$name";fi;;
     nvidia_cuda_runtime_cu12-*) head -c 100000 "$file" >"$cache/$name.partial";;
     *) cp --reflink=auto "$file" "$cache/$name";;
   esac
@@ -75,7 +76,7 @@ pid="$(http "$base/internal/rewrite-status"|jq -er .pid)"
 [[ "$(http "$base/internal/rewrite-status"|jq -er .pid)" == "$pid" ]]
 [[ -s "$cache/Volleyball-Studio-$version-models.zip" ]]
 [[ -z "$(find "$cache" -maxdepth 1 -name '*.partial' -print -quit)" ]]
-echo "PASS DEB first launch, actual GitHub model download, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance"
+if [[ -n "$previous_deb" ]];then echo "PASS DEB first launch, pinned local candidate model archive, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance";else echo "PASS DEB first launch, actual GitHub model download, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance";fi
 source="$base_data/data/uploads/project_sources/fixture.mp4"
 mkdir -p "$(dirname "$source")"
 chown -R volley-smoke:volley-smoke "$base_data/data"
@@ -123,4 +124,20 @@ http "$url" >/dev/null
 close_tab
 dpkg -r volleyball-studio
 [[ -s "$source" && "$(sha256sum "$source"|cut -d' ' -f1)" == "$hash" ]]
+if [[ -n "$previous_deb" ]];then
+  old_version="$(dpkg-deb -f "$previous_deb" Version)"
+  dpkg --compare-versions "$old_version" lt "${version#v}-2"
+  dpkg -i "$previous_deb"
+  [[ "$(dpkg-query -W -f='${Version}' volleyball-studio)" == "$old_version" ]]
+  dpkg -i "$deb"
+  [[ "$(dpkg-query -W -f='${Version}' volleyball-studio)" == "${version#v}-2" ]]
+  [[ "$(sha256sum "$source"|cut -d' ' -f1)" == "$hash" ]]
+  url="$(as_user /usr/bin/volleyball-studio --no-browser)"
+  base="${url%/studio}"
+  http "$url" >/dev/null
+  close_tab
+  dpkg -r volleyball-studio
+  [[ "$(sha256sum "$source"|cut -d' ' -f1)" == "$hash" ]]
+  echo "PASS previous DEB $old_version upgraded to ${version#v}-2 with launch and user data retained"
+fi
 echo "PASS DEB install, launch, shutdown, uninstall retains user data"

@@ -65,6 +65,8 @@ foreach ($gate in $gates) {
     Invoke-Gate $gate.Name { node $gate.FullName @gateArgs }
 }
 
+Invoke-Gate "release automation tests" { python -B (Join-Path $root "scripts/ci/test_release_volley.py") }
+
 if ($failures.Count -gt 0) {
     Write-Host ""
     Write-Host "check-all FAILED: $($failures -join ', ')"

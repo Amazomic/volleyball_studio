@@ -1,13 +1,13 @@
-param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$TestRoot)
+param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$TestRoot,[string]$Helper,[ValidatePattern('^v[0-9]+\.[0-9]{2}$')][string]$Version='v1.01')
 $ErrorActionPreference='Stop'
-$helper=Join-Path $PSScriptRoot '..\windows-installer\v1.01\Get-InstallerPayload.ps1'
+if(!$Helper){$Helper=Join-Path $PSScriptRoot '..\windows-installer\v1.01\Get-InstallerPayload.ps1'}
 if(!(Test-Path $helper)){throw 'Resumable installer downloader does not exist'}
 if(Test-Path $TestRoot){throw 'Use a fresh test root'}
 New-Item -ItemType Directory -Force $TestRoot|Out-Null
 $cache=Join-Path $TestRoot 'cache'
 $empty=Join-Path $TestRoot 'empty'
 New-Item -ItemType Directory $cache,$empty|Out-Null
-$names=@('Volleyball-Studio-v1.01-setup-windows-x64.zip','Volleyball-Studio-v1.01-cuda-x64.zip')
+$names=@("Volleyball-Studio-$Version-setup-windows-x64.zip","Volleyball-Studio-$Version-cuda-x64.zip")
 & $helper -SourceDirectory $SourceDirectory -CacheDirectory $cache
 if(!$?){throw 'Local payload verification failed'}
 if(@(Get-ChildItem $cache -File).Count){throw 'Offline installation should not copy verified local payloads'}

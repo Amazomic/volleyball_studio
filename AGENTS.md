@@ -6,6 +6,8 @@ Keep shared rules here and details in linked documents. Follow the requested sco
 
 **Mandatory release tracking:** [docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). Every release must compare the exact candidate with the previous published version, record key user-visible changes in docs/releases/<tag>.md, verify platform artifacts and publish matching GitHub notes. The policy also applies to pre-releases, hotfixes and asset replacements; it does not authorize release publication or master changes.
 
+**Mandatory release entry point:** use scripts/release-volley.ps1 for every authorized release. Run -Plan, review the exact previous-to-develop delta, prepare the English notes bound to the reviewed SHA, then run the same script for the requested version. Do not manually merge/tag/upload or substitute portable/pre-release artifacts; never use GitHub Actions for this workflow.
+
 ## Windows-native execution (mandatory)
 
 - На HOME-PC сборка, тесты, инференс GPU и запуск Volleyball Studio выполняются **нативно в Windows 11**: PowerShell/CMD, Windows Rust target `x86_64-pc-windows-msvc`, Windows FFmpeg, ONNX Runtime/CUDA DLL и пути Windows. Не использовать WSL/Ubuntu, `wsl.exe` или Linux ELF для этих операций без нового прямого разрешения пользователя.
