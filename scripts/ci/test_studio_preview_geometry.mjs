@@ -93,6 +93,32 @@ try{
     compare(before,await snapshot(),width+" short list");
   }
   assert.equal(changes.length,0,changes.join("\n"));
+  const flow=readFileSync(new URL("studio_tabs.js",root),"utf8");
+  const part=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,flow.indexOf(begin)));
+  const graphFixture=[
+    'const $=id=>document.getElementById(id);window.VolleyballUi={translate:x=>x};const openGraphSettings=()=>{};',
+    part("const make=","const api="),
+    part("const pipelineStages=","const pipelineId="),
+    part("const pipelineEdges=","const graphLinkState="),
+    part("const graphHoverDescriptions=","let graphMoved="),
+    part("const graphLabel=","const graphRoutes="),
+    part("const graphSvg=","const pipelineStageActivity="),
+    'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");createPipelineGraph(document.querySelector("#analysis-flow-diagram"),{});'
+  ].join("\n");
+  await evaluate("(()=>{"+graphFixture+"})()");
+  for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
+    assert.equal(result.length,14);
+    assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","spatial_reconstruction","ball"]);
+    assert.equal(result[1].phase,"gpu");
+    assert.ok(result[0].w>0&&result[0].h>0);
+    for(const n of result){
+      assert.ok(Math.abs(n.w-result[0].w)<=1&&Math.abs(n.h-result[0].h)<=1,width+" different stage size "+JSON.stringify(n));
+      assert.ok(n.inside,width+" clipped title "+n.id);
+    }
+  }
+  console.log("Analysis stage geometry: identical card dimensions and early Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
 }finally{
   ws?.close();

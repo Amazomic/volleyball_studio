@@ -13,7 +13,7 @@ assert.doesNotMatch(view,/02 \/ ПОЛНЫЙ ЦИКЛ/);
 assert.doesNotMatch(view,/studio-post-ball-stabilizer-score/);
 assert.match(css,/@property --stage-progress\{syntax:"<percentage>"/);
 assert.match(css,/analysis-stage-pulse 2\.2s ease-in-out infinite/);
-assert.match(css,/analysis-flow-node\{.*padding:19px 12px 19px/);
+assert.match(css,/analysis-flow-node\{.*height:112px;padding:19px 6px 19px/);
 
 // All parameter names have visible hover/focus explanations and a11y descriptions.
 const labels=[...view.matchAll(/<label\b([^>]*data-analysis-hint="([^"]+)"[^>]*)>([\s\S]*?)<\/label>/g)];

@@ -46,13 +46,13 @@ const checkRoute=(from,to,expected)=>{
 checkRoute("a","b",[[120,68],[130,68],[130,80],[140,80]]);
 checkRoute("tracking","touches",[[220,266],[200,266]]);
 checkRoute("pose","tracking",[[360,68],[370,68],[370,266],[360,266]]);
-for(const columns of [8,7,4,3,2,1]){
+for(const columns of [9,8,7,4,3,2,1]){
   const width=columns*140+64;
   const boxes=new Map();
   let top=66;
   for(const phase of [1,2]){
     const cards=stages.filter(stage=>stage[3]===phase);
-    const count=Math.min(columns,cards.length);
+    const count=columns;
     const pitch=(width-64)/count;
     for(const [index,[id]] of cards.entries()){
       const column=phase===2?count-1-index%count:index%count;
@@ -95,7 +95,7 @@ const draw=vm.runInNewContext(
   definition("const pipelineStages=","const pipelineNames=")+
   definition("const graphRoutes=","const graphSvg=")+"drawGraphEdges;");
 const mockNodes=stages.map(([id,,,phase],index)=>{
-  const col=phase===1?index:11-index;
+  const col=phase===1?index:17-index;
   const left=20+col*120,top=phase===1?20:220;
   return {dataset:{stageId:id},getBoundingClientRect:()=>({left,right:left+100,top,bottom:top+76})};
 });
@@ -106,7 +106,7 @@ const mockEdges=links.map(([edgeSource,edgeTarget,condition])=>({
   removeAttribute(name){delete this[name];}
 }));
 const mockSvg={querySelectorAll:()=>mockEdges,setAttribute:()=>{}};
-const mockTarget={dataset:{},clientWidth:980,clientHeight:340,
+const mockTarget={dataset:{},clientWidth:1120,clientHeight:340,
   getBoundingClientRect:()=>({left:0,top:0}),
   querySelector:()=>mockSvg,querySelectorAll:()=>mockNodes};
 const phaseOf=id=>stages.find(stage=>stage[0]===id)[3];

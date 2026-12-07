@@ -2038,8 +2038,8 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-phase-header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 28px}
 .analysis-flow-phase-label{margin:0;color:var(--flow-text);font-size:14px;font-weight:650;line-height:1.35}
 .analysis-flow-cards{display:grid;gap:32px 19px}
-.analysis-flow-phase[data-phase="gpu"] .analysis-flow-cards{grid-template-columns:repeat(8,minmax(0,1fr))}
-.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards{grid-template-columns:repeat(6,minmax(0,1fr));direction:rtl}
+.analysis-flow-phase[data-phase="gpu"] .analysis-flow-cards{grid-template-columns:repeat(9,minmax(0,1fr))}
+.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards{grid-template-columns:repeat(9,minmax(0,1fr));direction:rtl}
 .analysis-flow-phase[data-phase="cpu"] .analysis-flow-cell{direction:ltr}
 @container (max-width:1070px){.analysis-flow-phase[data-phase] .analysis-flow-cards{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @container (max-width:570px){.analysis-flow-phase[data-phase] .analysis-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -2047,7 +2047,7 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-cell{min-width:0;display:flex;flex-direction:column;gap:5px}
 .analysis-flow-node-stats{min-width:0;min-height:2.7em;line-height:1.35;text-align:center;font-size:11px;color:var(--flow-muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .analysis-flow-node-stage-metrics{display:block;text-align:center;white-space:pre-line;line-height:14px;font-size:11px;font-weight:550;color:var(--flow-muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.analysis-flow-node{position:relative;isolation:isolate;min-width:0;width:100%;min-height:76px;padding:19px 12px 19px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;overflow:hidden;text-align:center;color:var(--flow-text);background:var(--flow-card);border:1px solid var(--flow-border);border-radius:8px;box-shadow:none;cursor:pointer;font-family:inherit;font-size:clamp(11px,.95vw,13px);font-weight:650;line-height:1.25;transition:background .18s,border-color .18s,box-shadow .18s}
+.analysis-flow-node{position:relative;isolation:isolate;min-width:0;width:100%;min-height:76px;height:112px;padding:19px 6px 19px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;overflow:hidden;text-align:center;color:var(--flow-text);background:var(--flow-card);border:1px solid var(--flow-border);border-radius:8px;box-shadow:none;cursor:pointer;font-family:inherit;font-size:clamp(11px,.95vw,13px);font-weight:650;line-height:1.25;transition:background .18s,border-color .18s,box-shadow .18s}
 .analysis-flow-node-device{position:absolute;top:5px;left:6px;z-index:2;padding:0 5px;border:1px solid #64748b;border-radius:8px;background:#334155;color:#f1f5f9;font-size:9px;font-weight:650;line-height:14px;pointer-events:none}
 .analysis-flow-node-device[data-device="GPU"]{border-color:#428b79;background:#153d3c;color:#a7f3d0}
 .analysis-flow-node-device[data-device="GPU/CPU"]{border-color:#6583a2;background:#263b51;color:#e1ecfa}
