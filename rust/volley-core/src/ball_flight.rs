@@ -79,6 +79,10 @@ impl<'a> SpatialEstimator<'a> {
     }
 
     fn position(&mut self, frame: i64) -> Option<[f64; 3]> {
+        self.candidate(frame).map(|c| c.position)
+    }
+
+    fn candidate(&mut self, frame: i64) -> Option<FlightCandidate> {
         let measured = self.points[self.points.binary_search_by_key(&frame, |p| p.frame).ok()?];
         let first = (frame - 24).div_euclid(6) * 6;
         let mut anchors: Vec<_> = (0..=8)
@@ -119,19 +123,23 @@ impl<'a> SpatialEstimator<'a> {
                     + 0.0015 * disagreement
                     + 0.2 * residual
                     + 0.0001 * (t.abs() - 0.4).abs();
-                candidates.push((score, b));
+                candidates.push((score, b, flight_velocity(arc.fits[1], t)));
             }
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let &(score, best) = candidates.first()?;
+        let &(score, best, velocity) = candidates.first()?;
         if candidates
             .iter()
             .skip(1)
-            .any(|(s, p)| *s - score <= 0.0005 && spatial_distance(best, *p) > 2.0)
+            .any(|(s, p, _)| *s - score <= 0.0005 && spatial_distance(best, *p) > 2.0)
         {
             return None;
         }
-        Some(best)
+        Some(FlightCandidate {
+            position: best,
+            velocity,
+            cost: 0.9 + score * 100.0,
+        })
     }
 }
 
@@ -185,7 +193,7 @@ fn fit_spatial_arc(
     let start = samples.first()?.frame;
     let end = samples.last()?.frame;
     let span = end - start;
-    if !(18..=30).contains(&span)
+    if !(18..=60).contains(&span)
         || samples.len() * 10 < (span as usize + 1) * 7
         || samples
             .windows(2)
@@ -237,6 +245,385 @@ fn fit_spatial_arc(
     })
 }
 
+#[derive(Clone, Copy)]
+struct FlightCandidate {
+    position: [f64; 3],
+    velocity: [f64; 3],
+    cost: f64,
+}
+
+fn flight_velocity(fit: [f64; 6], t: f64) -> [f64; 3] {
+    [fit[3], fit[4], fit[5] - 2.0 * GRAVITY_HALF * t]
+}
+
+fn measured_at(points: &[BallObservation], frame: i64) -> Option<BallObservation> {
+    points
+        .binary_search_by_key(&frame, |p| p.frame)
+        .ok()
+        .map(|i| points[i])
+}
+
+fn image_supported(
+    court: &CourtTransform,
+    points: &[BallObservation],
+    frame: i64,
+    p: [f64; 3],
+) -> bool {
+    p[0].abs() <= 20.0
+        && p[1].abs() <= 10.0
+        && (0.0..=10.0).contains(&p[2])
+        && court.project_world(p).is_some_and(|image| {
+            measured_at(points, frame)
+                .is_none_or(|m| (image[0] - m.x).hypot(image[1] - m.y) <= 0.012)
+        })
+}
+
+fn ballistic_between(a: [f64; 3], b: [f64; 3], step: i64, n: i64) -> [f64; 3] {
+    let t = step as f64 / 30.0;
+    let duration = n as f64 / 30.0;
+    let u = t / duration;
+    [
+        a[0] + u * (b[0] - a[0]),
+        a[1] + u * (b[1] - a[1]),
+        a[2] + u * (b[2] - a[2]) + GRAVITY_HALF * t * (duration - t),
+    ]
+}
+
+fn contact_image_supported(points: &[BallObservation], frame: i64) -> bool {
+    let Some(p) = measured_at(points, frame) else {
+        return false;
+    };
+    let Some(a) = (2..=4).rev().find_map(|d| measured_at(points, frame - d)) else {
+        return false;
+    };
+    let Some(b) = (2..=4).rev().find_map(|d| measured_at(points, frame + d)) else {
+        return false;
+    };
+    let va = [
+        (p.x - a.x) / (frame - a.frame) as f64,
+        (p.y - a.y) / (frame - a.frame) as f64,
+    ];
+    let vb = [
+        (b.x - p.x) / (b.frame - frame) as f64,
+        (b.y - p.y) / (b.frame - frame) as f64,
+    ];
+    let na = va[0].hypot(va[1]);
+    let nb = vb[0].hypot(vb[1]);
+    na.min(nb) > 0.001
+        && ((va[0] * vb[0] + va[1] * vb[1]) / (na * nb) < 0.6 || na.min(nb) / na.max(nb) < 0.45)
+}
+
+fn flight_transition(
+    court: &CourtTransform,
+    points: &[BallObservation],
+    start: i64,
+    end: i64,
+    a: FlightCandidate,
+    b: FlightCandidate,
+) -> Option<f64> {
+    let n = end - start;
+    let dt = n as f64 / 30.0;
+    let d: [f64; 3] = std::array::from_fn(|i| b.position[i] - a.position[i]);
+    if spatial_distance(a.position, b.position) > 35.0 * dt + 0.12 {
+        return None;
+    }
+    let v0 = [d[0] / dt, d[1] / dt, d[2] / dt + GRAVITY_HALF * dt];
+    let v1 = [v0[0], v0[1], v0[2] - 2.0 * GRAVITY_HALF * dt];
+    let mismatch = spatial_distance(v0, a.velocity).max(spatial_distance(v1, b.velocity));
+    if mismatch <= 5.0
+        && spatial_distance(v0, [0.0; 3]) <= 35.0
+        && spatial_distance(v1, [0.0; 3]) <= 35.0
+        && (1..n).all(|step| {
+            image_supported(
+                court,
+                points,
+                start + step,
+                ballistic_between(a.position, b.position, step, n),
+            )
+        })
+    {
+        return Some(mismatch * 0.25 + 0.2 * (n - 1) as f64);
+    }
+    if n == 1
+        && (contact_image_supported(points, start)
+            || contact_image_supported(points, end)
+            || (a.position[2].min(b.position[2]) < 0.20
+                && a.velocity[2] < 0.0
+                && b.velocity[2] > 0.0))
+    {
+        let v = d.map(|x| x / dt);
+        let dv: [f64; 3] = std::array::from_fn(|i| b.velocity[i] - a.velocity[i]);
+        let denom = dv.iter().map(|x| x * x).sum::<f64>();
+        let mix = if denom > 0.0 {
+            v.iter()
+                .zip(a.velocity)
+                .zip(dv)
+                .map(|((v, a), d)| (v - a) * d)
+                .sum::<f64>()
+                / denom
+        } else {
+            0.0
+        };
+        let expected = std::array::from_fn(|i| a.velocity[i] + mix.clamp(0.0, 1.0) * dv[i]);
+        let error = spatial_distance(v, expected);
+        if error < 5.0 {
+            return Some(1.0 + error * 0.3);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct PathNode {
+    cost: f64,
+    previous: Option<(usize, usize)>,
+    connected: bool,
+}
+
+fn select_flight_path(
+    court: &CourtTransform,
+    observations: &[BallObservation],
+    first: i64,
+    candidates: &[Vec<FlightCandidate>],
+) -> Vec<Option<SpatialBallSample>> {
+    const MISSING_COST: f64 = 3.0;
+    let mut paths: Vec<Vec<PathNode>> = Vec::with_capacity(candidates.len());
+    let mut finish: Option<(f64, usize, usize)> = None;
+    for (i, choices) in candidates.iter().enumerate() {
+        let mut nodes = Vec::with_capacity(choices.len());
+        for (index, &choice) in choices.iter().enumerate() {
+            let mut node = PathNode {
+                cost: MISSING_COST * i as f64 + choice.cost,
+                previous: None,
+                connected: false,
+            };
+            for n in 1..=i {
+                let j = i - n;
+                let gap = (n - 1) as f64;
+                let dt = n as f64 / 30.0;
+                for (k, &previous) in candidates[j].iter().enumerate() {
+                    let prefix = paths[j][k].cost + choice.cost;
+                    if prefix + gap * 1.6 >= node.cost
+                        || spatial_distance(previous.position, choice.position) > 35.0 * dt + 0.12
+                    {
+                        continue;
+                    }
+                    if n <= SPATIAL_MAX_MISSING_FRAMES as usize + 1 {
+                        if let Some(transition) = flight_transition(
+                            court,
+                            observations,
+                            first + j as i64,
+                            first + i as i64,
+                            previous,
+                            choice,
+                        ) {
+                            let cost = prefix + transition + gap * 1.6;
+                            if cost < node.cost {
+                                node = PathNode {
+                                    cost,
+                                    previous: Some((j, k)),
+                                    connected: true,
+                                };
+                            }
+                        }
+                    }
+                    if n >= 2 {
+                        let cost = prefix + gap * MISSING_COST + 6.0;
+                        if cost < node.cost {
+                            node = PathNode {
+                                cost,
+                                previous: Some((j, k)),
+                                connected: false,
+                            };
+                        }
+                    }
+                }
+            }
+            let complete_cost = node.cost + (candidates.len() - 1 - i) as f64 * MISSING_COST;
+            if finish.is_none_or(|(cost, _, _)| complete_cost < cost) {
+                finish = Some((complete_cost, i, index));
+            }
+            nodes.push(node);
+        }
+        paths.push(nodes);
+    }
+    let mut result = vec![None; candidates.len()];
+    let mut current = finish.map(|(_, i, k)| (i, k));
+    while let Some((i, k)) = current {
+        let node = paths[i][k];
+        let choice = candidates[i][k];
+        result[i] = Some(SpatialBallSample {
+            position: choice.position,
+            interpolated: measured_at(observations, first + i as i64).is_none(),
+        });
+        if node.connected {
+            if let Some((j, l)) = node.previous {
+                let previous = candidates[j][l];
+                for (step, sample) in result[j + 1..i].iter_mut().enumerate() {
+                    *sample = Some(SpatialBallSample {
+                        position: ballistic_between(
+                            previous.position,
+                            choice.position,
+                            step as i64 + 1,
+                            (i - j) as i64,
+                        ),
+                        interpolated: measured_at(observations, first + j as i64 + step as i64 + 1)
+                            .is_none(),
+                    });
+                }
+            }
+        }
+        current = node.previous;
+    }
+    result
+}
+
+fn fit_joint_flight(
+    projection: &[[f64; 4]; 3],
+    samples: impl IntoIterator<Item = BallObservation>,
+    contact: i64,
+) -> Option<[f64; 9]> {
+    let mut normal = [[0.0; 10]; 9];
+    for p in samples {
+        let t = (p.frame - contact) as f64 / 30.0;
+        for (axis, coordinate) in [p.x, p.y].into_iter().enumerate() {
+            let q = std::array::from_fn::<_, 4, _>(|j| {
+                projection[axis][j] - coordinate * projection[2][j]
+            });
+            let mut row = [0.0; 9];
+            row[..3].copy_from_slice(&q[..3]);
+            let offset = if t < 0.0 { 3 } else { 6 };
+            for j in 0..3 {
+                row[offset + j] = q[j] * t;
+            }
+            let rhs = -q[3] + q[2] * GRAVITY_HALF * t * t;
+            for (i, &a) in row.iter().enumerate() {
+                for (j, &b) in row.iter().enumerate() {
+                    normal[i][j] += a * b;
+                }
+                normal[i][9] += a * rhs;
+            }
+        }
+    }
+    solve(normal)
+}
+
+fn joint_fit_side(fit: [f64; 9], before: bool) -> [f64; 6] {
+    let offset = if before { 3 } else { 6 };
+    [
+        fit[0],
+        fit[1],
+        fit[2],
+        fit[offset],
+        fit[offset + 1],
+        fit[offset + 2],
+    ]
+}
+
+fn fit_contact_arcs(
+    court: &CourtTransform,
+    projection: &[[f64; 4]; 3],
+    samples: &[BallObservation],
+    contact: i64,
+) -> Option<(StabilizedArc, StabilizedArc)> {
+    let start = samples.first()?.frame;
+    let end = samples.last()?.frame;
+    if !(10..=30).contains(&(contact - start))
+        || !(10..=30).contains(&(end - contact))
+        || samples
+            .windows(2)
+            .any(|p| p[1].frame - p[0].frame > SPATIAL_MAX_MISSING_FRAMES + 1)
+    {
+        return None;
+    }
+    let left = samples.partition_point(|p| p.frame < contact);
+    let right = samples.partition_point(|p| p.frame <= contact);
+    if left * 10 < (contact - start) as usize * 7
+        || (samples.len() - right) * 10 < (end - contact) as usize * 7
+    {
+        return None;
+    }
+    let fit = fit_joint_flight(projection, samples.iter().copied(), contact)?;
+    let even = fit_joint_flight(projection, samples.iter().step_by(2).copied(), contact)?;
+    let odd = fit_joint_flight(
+        projection,
+        samples.iter().skip(1).step_by(2).copied(),
+        contact,
+    )?;
+    if spatial_distance([fit[3], fit[4], fit[5]], [fit[6], fit[7], fit[8]]) < 3.0 {
+        return None;
+    }
+    for frame in [start, contact, end] {
+        let t = (frame - contact) as f64 / 30.0;
+        if spatial_distance(
+            flight_position(joint_fit_side(even, t < 0.0), t),
+            flight_position(joint_fit_side(odd, t < 0.0), t),
+        ) > 1.0
+        {
+            return None;
+        }
+    }
+    let incoming = joint_fit_side(fit, true);
+    let outgoing = joint_fit_side(fit, false);
+    for frame in start..=end {
+        let t = (frame - contact) as f64 / 30.0;
+        let f = if t < 0.0 { incoming } else { outgoing };
+        let p = flight_position(f, t);
+        if !image_supported(court, &[], frame, p)
+            || spatial_distance(flight_velocity(f, t), [0.0; 3]) > 35.0
+        {
+            return None;
+        }
+    }
+    let mut error = 0.0;
+    for sample in samples {
+        let t = (sample.frame - contact) as f64 / 30.0;
+        let p = flight_position(if t < 0.0 { incoming } else { outgoing }, t);
+        let image = court.project_world(p)?;
+        let residual = (image[0] - sample.x).hypot(image[1] - sample.y);
+        if residual > 0.015 {
+            return None;
+        }
+        error += residual * residual;
+    }
+    let rms = (error / samples.len() as f64).sqrt();
+    if rms > 0.0065 {
+        return None;
+    }
+    let t = (start - contact) as f64 / 30.0;
+    let p = flight_position(incoming, t);
+    let v = flight_velocity(incoming, t);
+    Some((
+        StabilizedArc {
+            start,
+            end: contact,
+            fit: [p[0], p[1], p[2], v[0], v[1], v[2]],
+            residual: rms,
+        },
+        StabilizedArc {
+            start: contact,
+            end,
+            fit: outgoing,
+            residual: rms,
+        },
+    ))
+}
+
+fn append_arc_candidates(
+    candidates: &mut BTreeMap<i64, Vec<FlightCandidate>>,
+    arc: StabilizedArc,
+    extra_cost: f64,
+) {
+    for frame in arc.start..=arc.end {
+        let t = (frame - arc.start) as f64 / 30.0;
+        candidates.entry(frame).or_default().push(FlightCandidate {
+            position: arc.at(frame),
+            velocity: flight_velocity(arc.fit, t),
+            cost: 0.1 + arc.residual * 100.0 + 2.0 / (arc.end - arc.start) as f64 + extra_cost,
+        });
+    }
+}
+
 pub fn stabilize_spatial_trajectory(
     court: &CourtTransform,
     observations: &[BallObservation],
@@ -249,12 +636,18 @@ pub fn stabilize_spatial_trajectory(
     };
     if observations
         .iter()
-        .any(|p| p.frame < 0 || !p.x.is_finite() || !p.y.is_finite())
+        .any(|p| !(0..=i32::MAX as i64).contains(&p.frame) || !p.x.is_finite() || !p.y.is_finite())
         || observations.windows(2).any(|p| p[0].frame >= p[1].frame)
     {
         return empty();
     }
-    let mut arcs = Vec::new();
+    let (Some(first), Some(last)) = (
+        observations.first().map(|p| p.frame),
+        observations.last().map(|p| p.frame),
+    ) else {
+        return empty();
+    };
+    let mut candidates: BTreeMap<i64, Vec<FlightCandidate>> = BTreeMap::new();
     for (i, sample) in observations.iter().enumerate() {
         if i > 0
             && sample.frame % 3 != 0
@@ -262,50 +655,95 @@ pub fn stabilize_spatial_trajectory(
         {
             continue;
         }
-        for span in [30, 24, 18] {
+        for span in [60, 48, 36, 30, 24, 18] {
             let end = observations.partition_point(|p| p.frame <= sample.frame + span);
-            if let Some(arc) = fit_spatial_arc(court, &projection, &observations[i..end]) {
-                arcs.push(arc);
+            let Some(arc) = fit_spatial_arc(court, &projection, &observations[i..end]) else {
+                continue;
+            };
+            append_arc_candidates(&mut candidates, arc, 0.0);
+        }
+    }
+    for p in observations {
+        if !contact_image_supported(observations, p.frame) {
+            continue;
+        }
+        for (left, right) in [
+            (30, 30),
+            (24, 24),
+            (18, 18),
+            (15, 15),
+            (12, 12),
+            (30, 18),
+            (18, 30),
+            (24, 12),
+            (12, 24),
+        ] {
+            let lo = observations.partition_point(|v| v.frame < p.frame - left);
+            let hi = observations.partition_point(|v| v.frame <= p.frame + right);
+            if let Some((before, after)) =
+                fit_contact_arcs(court, &projection, &observations[lo..hi], p.frame)
+            {
+                append_arc_candidates(&mut candidates, before, 0.08);
+                append_arc_candidates(&mut candidates, after, 0.08);
             }
         }
     }
-    arcs.sort_by(|a, b| {
-        (b.end - b.start)
-            .cmp(&(a.end - a.start))
-            .then_with(|| a.residual.total_cmp(&b.residual))
-            .then_with(|| a.start.cmp(&b.start))
-    });
-    let mut accepted: BTreeMap<i64, [f64; 3]> = BTreeMap::new();
-    for arc in arcs {
-        if accepted
-            .range(arc.start..=arc.end)
-            .any(|(frame, p)| spatial_distance(*p, arc.at(*frame)) > 0.8)
-        {
-            continue;
-        }
-        for frame in arc.start..=arc.end {
-            accepted.entry(frame).or_insert_with(|| arc.at(frame));
+    let mut estimator = SpatialEstimator::new(court, observations);
+    for p in observations {
+        let choices = candidates.entry(p.frame).or_default();
+        if choices.is_empty() {
+            if let Some(candidate) = estimator.as_mut().and_then(|e| e.candidate(p.frame)) {
+                if image_supported(court, observations, p.frame, candidate.position) {
+                    choices.push(candidate);
+                }
+            }
         }
     }
-    let mut estimator = SpatialEstimator::new(court, observations);
+    for choices in candidates.values_mut() {
+        choices.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        let mut distinct: Vec<FlightCandidate> = Vec::new();
+        for candidate in choices.drain(..) {
+            if distinct.iter().any(|p| {
+                spatial_distance(p.position, candidate.position) < 0.08
+                    && spatial_distance(p.velocity, candidate.velocity) < 0.6
+            }) {
+                continue;
+            }
+            distinct.push(candidate);
+            if distinct.len() == 12 {
+                break;
+            }
+        }
+        *choices = distinct;
+    }
+    let mut result = BTreeMap::new();
+    let mut chunk_start = first;
+    for pair in observations.windows(2) {
+        if pair[1].frame - pair[0].frame > SPATIAL_MAX_MISSING_FRAMES + 1 {
+            let rows: Vec<_> = (chunk_start..=pair[0].frame)
+                .map(|frame| candidates.remove(&frame).unwrap_or_default())
+                .collect();
+            result.extend(
+                select_flight_path(court, observations, chunk_start, &rows)
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| p.map(|p| (chunk_start + i as i64, p))),
+            );
+            chunk_start = pair[1].frame;
+        }
+    }
+    let rows: Vec<_> = (chunk_start..=last)
+        .map(|frame| candidates.remove(&frame).unwrap_or_default())
+        .collect();
+    result.extend(
+        select_flight_path(court, observations, chunk_start, &rows)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.map(|p| (chunk_start + i as i64, p))),
+    );
     frames
         .into_iter()
-        .map(|frame| {
-            let measured = observations
-                .binary_search_by_key(&frame, |p| p.frame)
-                .is_ok();
-            let position = accepted.get(&frame).copied().or_else(|| {
-                if measured {
-                    estimator.as_mut()?.position(frame)
-                } else {
-                    None
-                }
-            })?;
-            Some(SpatialBallSample {
-                position,
-                interpolated: !measured,
-            })
-        })
+        .map(|frame| result.get(&frame).copied())
         .collect()
 }
 
@@ -335,10 +773,10 @@ pub(crate) fn fit_projected_ballistic_flight(
     solve(normal)
 }
 
-fn solve(mut rows: [[f64; 7]; 6]) -> Option<[f64; 6]> {
-    for pivot in 0..6 {
+fn solve<const N: usize, const M: usize>(mut rows: [[f64; M]; N]) -> Option<[f64; N]> {
+    for pivot in 0..N {
         let best =
-            (pivot..6).max_by(|&a, &b| rows[a][pivot].abs().total_cmp(&rows[b][pivot].abs()))?;
+            (pivot..N).max_by(|&a, &b| rows[a][pivot].abs().total_cmp(&rows[b][pivot].abs()))?;
         if rows[best][pivot].abs() < 1e-10 {
             return None;
         }
@@ -353,12 +791,12 @@ fn solve(mut rows: [[f64; 7]; 6]) -> Option<[f64; 6]> {
                 continue;
             }
             let factor = row[pivot];
-            for j in pivot..7 {
+            for j in pivot..M {
                 row[j] -= factor * normalized[j];
             }
         }
     }
-    let result = rows.map(|row| row[6]);
+    let result = rows.map(|row| row[N]);
     result.iter().all(|v| v.is_finite()).then_some(result)
 }
 
@@ -421,6 +859,160 @@ mod spatial_tests {
         assert!(estimate_spatial_position(&court, &points, 30).is_none());
     }
 
+    #[test]
+    fn spatial_stabilizer_keeps_quantized_flight_continuous_across_windows() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let corners = [
+            [-9.0, -4.5, 0.0],
+            [9.0, -4.5, 0.0],
+            [9.0, 4.5, 0.0],
+            [-9.0, 4.5, 0.0],
+        ]
+        .map(project);
+        let court = CourtTransform::new(corners)
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]);
+        let points: Vec<_> = (0..=48)
+            .filter(|frame| !(22..=25).contains(frame))
+            .map(|frame| {
+                let t = (frame - 24) as f64 / 30.0;
+                let [x, y] = project([1.0 + 3.0 * t, 0.3 + t, 5.0 - 4.905 * t * t]);
+                BallObservation {
+                    frame,
+                    x: (x * 512.0).round() / 512.0,
+                    y: (y * 288.0).round() / 288.0,
+                }
+            })
+            .collect();
+        let recovered = stabilize_spatial_trajectory(&court, &points, 0..=48);
+        assert!(
+            recovered[6..43].iter().all(Option::is_some),
+            "quantized flight must remain continuous: {:?}",
+            recovered
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_none())
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        );
+        for triple in recovered[6..43].windows(3) {
+            let [a, b, c] = [
+                triple[0].unwrap().position,
+                triple[1].unwrap().position,
+                triple[2].unwrap().position,
+            ];
+            let error = spatial_distance(
+                std::array::from_fn(|i| a[i] + c[i]),
+                [2.0 * b[0], 2.0 * b[1], 2.0 * b[2] - 9.81 / 900.0],
+            );
+            assert!(error < 0.12, "unphysical kink: {error}");
+        }
+        assert!(recovered[22..=25].iter().all(|p| p.unwrap().interpolated));
+    }
+    #[test]
+    fn spatial_path_does_not_restart_at_unreachable_depth_after_one_missing_frame() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9.0, -4.5, 0.0],
+                [9.0, -4.5, 0.0],
+                [9.0, 4.5, 0.0],
+                [-9.0, 4.5, 0.0],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let candidates: Vec<_> = (0..=20)
+            .map(|frame| {
+                if frame == 10 {
+                    return vec![];
+                }
+                let t = frame as f64 / 30.0;
+                let fit = [if frame > 10 { 12.0 } else { 0.0 }, 0.0, 3.0, 2.0, 0.0, 0.0];
+                vec![FlightCandidate {
+                    position: flight_position(fit, t),
+                    velocity: flight_velocity(fit, t),
+                    cost: 0.1,
+                }]
+            })
+            .collect();
+        let recovered = select_flight_path(&court, &[], 0, &candidates);
+        assert!(recovered.iter().filter(|p| p.is_some()).count() >= 10);
+        let mut previous: Option<(usize, [f64; 3])> = None;
+        for (frame, sample) in recovered.iter().enumerate() {
+            if let Some(sample) = sample {
+                if let Some((before, p)) = previous {
+                    assert!(
+                        spatial_distance(p, sample.position)
+                            <= 35.0 * (frame - before) as f64 / 30.0 + 0.12,
+                        "unreachable restart at {frame}"
+                    );
+                }
+                previous = Some((frame, sample.position));
+            }
+        }
+    }
+    #[test]
+    fn spatial_stabilizer_connects_short_flights_at_observed_impact() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let corners = [
+            [-9.0, -4.5, 0.0],
+            [9.0, -4.5, 0.0],
+            [9.0, 4.5, 0.0],
+            [-9.0, 4.5, 0.0],
+        ]
+        .map(project);
+        let court = CourtTransform::new(corners)
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]);
+        let expected = |frame: i64| {
+            let t = (frame - 15) as f64 / 30.0;
+            let v = if t < 0.0 {
+                [1.0, 0.0, -4.0]
+            } else {
+                [9.0, -2.0, 3.0]
+            };
+            [v[0] * t, v[1] * t, 2.4 + v[2] * t - GRAVITY_HALF * t * t]
+        };
+        let points: Vec<_> = (0..=30)
+            .filter(|frame| *frame != 16)
+            .map(|frame| {
+                let [x, y] = project(expected(frame));
+                BallObservation { frame, x, y }
+            })
+            .collect();
+        let recovered = stabilize_spatial_trajectory(&court, &points, 0..=30);
+        assert!(
+            recovered.iter().all(Option::is_some),
+            "observed contact with short flights must be continuous"
+        );
+        for (frame, sample) in recovered.iter().enumerate() {
+            assert!(spatial_distance(sample.unwrap().position, expected(frame as i64)) < 1e-4);
+        }
+        assert!(recovered[16].unwrap().interpolated);
+    }
     #[test]
     fn spatial_position_uses_court_camera_and_rejects_missing_frame() {
         let project = |[x, y, z]: [f64; 3]| {

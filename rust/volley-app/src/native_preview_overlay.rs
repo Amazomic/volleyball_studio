@@ -30,6 +30,7 @@ pub(crate) mod team_sides;
 const MAX_REPLAY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_LINE_BYTES: u64 = 512 * 1024 + 1;
 const MAX_WINDOW: u64 = 180;
+const SPATIAL_FLIGHT_CONTEXT: u64 = 60;
 const STRIDE: u64 = 90;
 const MAX_OFFSET_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 const OFFSET_INDEX_SCHEMA: &str = "volley-verified-overlay-offsets/1";
@@ -814,7 +815,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v5_ball_stabilizer";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v6_continuous_flights";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -1022,8 +1023,8 @@ fn populate_spatial_windows(
             ball_path,
             ball_sha,
             source_frames,
-            start.saturating_sub(30),
-            end.saturating_add(30).min(frames),
+            start.saturating_sub(SPATIAL_FLIGHT_CONTEXT),
+            end.saturating_add(SPATIAL_FLIGHT_CONTEXT).min(frames),
         )?;
         let path = spatial_cache_path(replay_dir, replay_sha, &canonical, snapshot, start, end);
         let mut rows: Vec<_> = (start..end)
@@ -1272,7 +1273,20 @@ pub async fn get(
                 &preview_run.video,
             ) {
                 Ok(Some(snapshot)) => {
-                    let cached = canonical_rows.as_deref().and_then(|canonical| {
+                    let spatial_rows = if let Some((path, sha)) = &canonical_source {
+                        Some(canonical_ball_window(
+                            path,
+                            sha,
+                            total,
+                            context_start.saturating_sub(SPATIAL_FLIGHT_CONTEXT),
+                            context_end
+                                .saturating_add(SPATIAL_FLIGHT_CONTEXT)
+                                .min(total),
+                        )?)
+                    } else {
+                        None
+                    };
+                    let cached = spatial_rows.as_deref().and_then(|canonical| {
                         let path = spatial_cache_path(
                             &replay_dir,
                             &replay_sha,
@@ -1286,7 +1300,7 @@ pub async fn get(
                     cached.unwrap_or_else(|| {
                         spatial_window(
                             &mut frames,
-                            canonical_rows.as_deref().unwrap_or_default(),
+                            spatial_rows.as_deref().unwrap_or_default(),
                             &snapshot,
                         )
                     })
