@@ -257,7 +257,7 @@ def downloader_test(repo, work, publish, dest, tag):
                           f"http://127.0.0.1:{server.server_port}/")
         helper.write_text(text,encoding="utf-8-sig")
         powershell(repo/"scripts/ci/test_installer_payload.ps1","-SourceDirectory",publish,
-                   "-TestRoot",work/"download-test","-Helper",helper,"-Version",tag)
+                   "-TestRoot",work/"download-test","-Helper",helper,"-Version",tag,"-FreshDownload")
     finally:
         server.shutdown(); server.server_close(); thread.join()
 
@@ -455,9 +455,10 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     names=asset_names(tag)
     if sorted(p.name for p in publish.iterdir())!=sorted(names):
         raise ValueError("Unexpected or missing artifacts")
-    final_notes=notes+f"\n\nSource: master commit {sha}.\n\n"
-    final_notes+=f"Previous release: [{previous}]({URL}/releases/tag/{previous}). [Full changelog]({URL}/compare/{previous}...{tag}).\n\n"
-    final_notes+=("Local full application gate, Windows installer/upgrade/uninstall and range-resume tests, "
+    source_label="local rehearsal candidate (not published)" if rehearse else "master commit"
+    final_notes=notes+f"\n\nSource: {source_label} {sha}.\n\n"
+    final_notes+=f"Previous release: [{previous}]({URL}/releases/tag/{previous}) ({base}). Reviewed develop: {develop}. [Full changelog]({URL}/compare/{previous}...{tag}).\n\n"
+    final_notes+=("Local full application gate, Windows installer/upgrade/uninstall and fresh/range-resume download tests, "
                   "Linux DEB install/CUDA/export/uninstall, Snap packaging and refresh contracts passed. "
                   "GitHub Actions not used. Windows unsigned unless separately signed. Strict native Snap runtime, "
                   "Snap Store promotion and independent real-match accuracy are not certified by these gates.\n")
@@ -467,7 +468,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
                   f"- Local Snap: sudo snap install --dangerous ./{names[2]}. Store channels unchanged.\n")
     final_notes+="\nChecksums: SHA256SUMS-windows.txt, SHA256SUMS-linux.txt and SHA256SUMS-snap.txt.\n"
     final=work/"RELEASE-NOTES.md";final.write_text(final_notes,encoding="utf-8")
-    write_json(work/"evidence.json",{"mode":"rehearsal" if rehearse else "release","source_sha":sha,"previous":previous,"gates":receipts,
+    write_json(work/"evidence.json",{"mode":"rehearsal" if rehearse else "release","source_sha":sha,"previous":previous,"previous_sha":base,"reviewed_develop":develop,"gates":receipts,
                                     "assets":{n:digest(publish/n) for n in names}})
     if rehearse:
         print("REHEARSAL PASS: all local gates and nine artifacts; no GitHub release or tag created.")

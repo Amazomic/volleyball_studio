@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$TestRoot,[string]$Helper,[ValidatePattern('^v[0-9]+\.[0-9]{2}$')][string]$Version='v1.01')
+param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$TestRoot,[string]$Helper,[ValidatePattern('^v[0-9]+\.[0-9]{2}$')][string]$Version='v1.01',[switch]$FreshDownload)
 $ErrorActionPreference='Stop'
 if(!$Helper){$Helper=Join-Path $PSScriptRoot '..\windows-installer\v1.01\Get-InstallerPayload.ps1'}
 if(!(Test-Path $helper)){throw 'Resumable installer downloader does not exist'}
@@ -11,6 +11,17 @@ $names=@("Volleyball-Studio-$Version-setup-windows-x64.zip","Volleyball-Studio-$
 & $helper -SourceDirectory $SourceDirectory -CacheDirectory $cache
 if(!$?){throw 'Local payload verification failed'}
 if(@(Get-ChildItem $cache -File).Count){throw 'Offline installation should not copy verified local payloads'}
+if($FreshDownload){
+    $fresh=Join-Path $TestRoot 'fresh-download'
+    New-Item -ItemType Directory $fresh|Out-Null
+    & $helper -SourceDirectory $empty -CacheDirectory $fresh
+    if(!$?){throw 'Fresh online download failed'}
+    foreach($name in $names){
+        if((Get-FileHash (Join-Path $fresh $name)).Hash -ne (Get-FileHash (Join-Path $SourceDirectory $name)).Hash){throw "Fresh payload differs: $name"}
+    }
+    'PASS: fresh online downloads from byte zero, all chunks and SHA-256'
+    Remove-Item -LiteralPath $fresh -Recurse -Force
+}
 foreach($name in $names){
     $original=Join-Path $SourceDirectory $name
     $partial=Join-Path $cache "$name.partial"

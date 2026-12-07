@@ -16,7 +16,7 @@ workspace `rust/Cargo.toml` (контракт: `AGENTS.md`).
 
 ## Полный локальный прогон (для изменений приложения перед коммитом/PR)
 
-Windows native, требуется Rust (stable, clippy, таргет
+Windows native (Python 3.11+ for release tooling only), требуется Rust (stable, clippy, таргет
 `wasm32-unknown-unknown`), Node.js 22+ и git-lfs (модели `models/`, `ov/` хранятся в LFS; после клона — `git lfs install && git lfs pull`):
 
 ```powershell
@@ -100,3 +100,5 @@ PASS/FAIL/NOT TESTED. Приёмка миграции закрыта на эта
 ### Внешнее медиа для опциональных RF-DETR CUDA-тестов
 
 Укажите `VOLLEY_AB_MODEL_ROOT` (репозиторий с весами моделей) и `VOLLEY_AB_SOURCE` (внешний тестовый клип с видимыми людьми, не менее 11 кадров при 5 fps). Оба ignored-теста в `rust/volley-inference/src/person.rs` требуют эти пути. Бенчмарк `scripts/benchmark_pose_models.py` требует явного `--source <path>`. Исторические отчёты сохраняют исходные пути.
+
+Local release tooling is also checked by python -B scripts/ci/test_release_volley.py. Full release rehearsal is documented in [RELEASE_POLICY.md](RELEASE_POLICY.md).
