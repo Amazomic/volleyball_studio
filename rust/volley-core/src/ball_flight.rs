@@ -885,6 +885,10 @@ pub enum SpatialContactConstraint {
         floor: [f64; 2],
         landmark: Option<[f64; 2]>,
     },
+    Serve {
+        floor: [f64; 2],
+        landmark: Option<[f64; 2]>,
+    },
     Floor,
     Net {
         height: f64,
@@ -923,7 +927,8 @@ fn contact_candidates(court: &CourtTransform, contact: SpatialContact) -> Vec<Co
             return None;
         }
         let cost = match contact.constraint {
-            SpatialContactConstraint::Player { floor, landmark } => {
+            SpatialContactConstraint::Player { floor, landmark }
+            | SpatialContactConstraint::Serve { floor, landmark } => {
                 let reach = (p[0] - floor[0]).hypot(p[1] - floor[1]);
                 if reach > 1.5 {
                     return None;
@@ -951,7 +956,8 @@ fn contact_candidates(court: &CourtTransform, contact: SpatialContact) -> Vec<Co
     };
     match contact.constraint {
         SpatialContactConstraint::Floor => candidate(0.105).into_iter().collect(),
-        SpatialContactConstraint::Player { .. } => (1..=42)
+        SpatialContactConstraint::Player { .. } | SpatialContactConstraint::Serve { .. } => (1
+            ..=42)
             .filter_map(|i| candidate(i as f64 / 10.0))
             .collect(),
         SpatialContactConstraint::Net { height } => {
@@ -1037,6 +1043,186 @@ fn contact_arc_score(
     Some((cost, ballistic && mean <= 0.0009))
 }
 
+fn serve_preparation_ray(
+    court: &CourtTransform,
+    image: [f64; 2],
+    strike: [f64; 3],
+) -> Option<[f64; 3]> {
+    let a = spatial_image_at_height(court, image, 0.0)?;
+    let b = spatial_image_at_height(court, image, 1.0)?;
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let norm = d[0] * d[0] + d[1] * d[1];
+    if norm < 1e-10 {
+        return None;
+    }
+    let z = ((strike[0] - a[0]) * d[0] + (strike[1] - a[1]) * d[1]) / norm;
+    let position = [a[0] + z * d[0], a[1] + z * d[1], z];
+    (spatial_inside(position)
+        && z >= 0.105
+        && (position[0] - strike[0]).hypot(position[1] - strike[1]) <= 2.5
+        && court.project_world(position).is_some())
+    .then_some(position)
+}
+
+fn supported_serve_toss(
+    samples: &[Option<[f64; 3]>],
+    strike: [f64; 3],
+) -> Option<(usize, [f64; 3])> {
+    let end = samples.len().checked_sub(1)?;
+    for start in end.saturating_sub(45)..end.saturating_sub(5) {
+        if samples[start].is_none() {
+            continue;
+        }
+        let mut numerator = [0.0; 3];
+        let mut denominator = 0.0;
+        let mut min_height = strike[2];
+        let mut max_height = strike[2];
+        let mut count = 0;
+        for (i, sample) in samples.iter().enumerate().take(end).skip(start) {
+            let Some(p) = sample else { continue };
+            let t = -((end - i) as f64) / 30.0;
+            let adjusted = [
+                p[0] - strike[0],
+                p[1] - strike[1],
+                p[2] - strike[2] + GRAVITY_HALF * t * t,
+            ];
+            for k in 0..3 {
+                numerator[k] += t * adjusted[k];
+            }
+            denominator += t * t;
+            min_height = min_height.min(p[2]);
+            max_height = max_height.max(p[2]);
+            count += 1;
+        }
+        if count < 6 || count * 2 < end - start || max_height - min_height < 0.30 {
+            continue;
+        }
+        let velocity = numerator.map(|n| n / denominator);
+        let duration = (end - start) as f64 / 30.0;
+        if velocity[0].hypot(velocity[1]) > 4.0
+            || spatial_distance(velocity, [0.0; 3]) > 12.0
+            || spatial_distance(
+                [
+                    velocity[0],
+                    velocity[1],
+                    velocity[2] + 2.0 * GRAVITY_HALF * duration,
+                ],
+                [0.0; 3],
+            ) > 12.0
+        {
+            continue;
+        }
+        let mut error = 0.0;
+        let mut valid = true;
+        for (i, sample) in samples.iter().enumerate().take(end).skip(start) {
+            let t = -((end - i) as f64) / 30.0;
+            let predicted = [
+                strike[0] + velocity[0] * t,
+                strike[1] + velocity[1] * t,
+                strike[2] + velocity[2] * t - GRAVITY_HALF * t * t,
+            ];
+            if !spatial_inside(predicted) || predicted[2] < 0.105 {
+                valid = false;
+                break;
+            }
+            if let Some(p) = sample {
+                let residual = spatial_distance(*p, predicted);
+                if residual > 0.35 {
+                    valid = false;
+                    break;
+                }
+                error += residual * residual;
+            }
+        }
+        if valid && error / count as f64 <= 0.15_f64.powi(2) {
+            return Some((start, velocity));
+        }
+    }
+    None
+}
+
+fn reconstruct_serve_preparation(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    estimates: &mut [Option<SpatialBallSample>],
+    launch: usize,
+) {
+    let Some(strike) = estimates.get(launch).copied().flatten().map(|s| s.position) else {
+        return;
+    };
+    if launch == 0 || !spatial_inside(strike) {
+        return;
+    }
+    let mut samples: Vec<_> = image[..launch]
+        .iter()
+        .map(|p| p.and_then(|p| serve_preparation_ray(court, p, strike)))
+        .collect();
+    samples.push(Some(strike));
+    let toss = supported_serve_toss(&samples, strike);
+    let mut anchors = Vec::new();
+    for (i, sample) in samples.iter().enumerate().take(launch) {
+        let Some(p) = sample else {
+            continue;
+        };
+        let mut smoothed = *p;
+        for (k, value) in smoothed.iter_mut().enumerate() {
+            let mut neighborhood: Vec<_> = samples[i.saturating_sub(2)..(i + 3).min(launch)]
+                .iter()
+                .flatten()
+                .map(|p| p[k])
+                .collect();
+            neighborhood.sort_by(f64::total_cmp);
+            *value = neighborhood[neighborhood.len() / 2];
+        }
+        anchors.push((i, smoothed));
+    }
+    if let Some((start, velocity)) = toss {
+        anchors.retain(|(i, _)| *i < start);
+        for i in start..launch {
+            let t = -((launch - i) as f64) / 30.0;
+            anchors.push((
+                i,
+                [
+                    strike[0] + velocity[0] * t,
+                    strike[1] + velocity[1] * t,
+                    strike[2] + velocity[2] * t - GRAVITY_HALF * t * t,
+                ],
+            ));
+        }
+    }
+    anchors.push((launch, strike));
+    let mut next = 0;
+    for (i, sample) in estimates.iter_mut().enumerate().take(launch) {
+        while anchors[next].0 < i {
+            next += 1;
+        }
+        let (b, p) = anchors[next];
+        let position = if next == 0 || b == i {
+            p
+        } else {
+            let (a, q) = anchors[next - 1];
+            let u = (i - a) as f64 / (b - a) as f64;
+            std::array::from_fn(|k| q[k] + u * (p[k] - q[k]))
+        };
+        *sample = Some(SpatialBallSample {
+            position,
+            interpolated: true,
+        });
+    }
+    let mut previous = strike;
+    for sample in estimates[..launch].iter_mut().rev() {
+        let Some(s) = sample else {
+            continue;
+        };
+        let distance = spatial_distance(previous, s.position);
+        if distance > 12.0 / 30.0 {
+            let u = (12.0 / 30.0) / distance;
+            s.position = std::array::from_fn(|k| previous[k] + u * (s.position[k] - previous[k]));
+        }
+        previous = s.position;
+    }
+}
+
 pub fn apply_spatial_contacts(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
@@ -1069,10 +1255,15 @@ pub fn apply_spatial_contacts(
     }
     let first = nodes[0].frame;
     let last = nodes[nodes.len() - 1].frame;
-    if let Some(frame) = image[..first].iter().position(Option::is_some) {
-        let points = edge_fit_candidates(court, image[frame], estimates[frame]);
-        if !points.is_empty() {
-            nodes.insert(0, ContactFitNode { frame, points });
+    let serve = contacts.iter().any(|c| {
+        c.frame == first && matches!(c.constraint, SpatialContactConstraint::Serve { .. })
+    });
+    if !serve {
+        if let Some(frame) = image[..first].iter().position(Option::is_some) {
+            let points = edge_fit_candidates(court, image[frame], estimates[frame]);
+            if !points.is_empty() {
+                nodes.insert(0, ContactFitNode { frame, points });
+            }
         }
     }
     if let Some(frame) = image[last + 1..]
@@ -1117,6 +1308,9 @@ pub fn apply_spatial_contacts(
         .filter(|(_, p)| p.0.is_finite())
         .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))
     else {
+        if serve {
+            reconstruct_serve_preparation(court, image, estimates, first);
+        }
         return SpatialContactFit::default();
     };
     let mut chosen = Vec::with_capacity(nodes.len());
@@ -1167,10 +1361,14 @@ pub fn apply_spatial_contacts(
     }
     let (a, p) = chosen[0];
     let (b, q) = *chosen.last().unwrap();
-    estimates[..a].fill(Some(SpatialBallSample {
-        position: p.position,
-        interpolated: true,
-    }));
+    if serve {
+        reconstruct_serve_preparation(court, image, estimates, a);
+    } else {
+        estimates[..a].fill(Some(SpatialBallSample {
+            position: p.position,
+            interpolated: true,
+        }));
+    }
     estimates[b + 1..].fill(Some(SpatialBallSample {
         position: q.position,
         interpolated: true,
@@ -1358,6 +1556,160 @@ fn solve<const N: usize, const M: usize>(mut rows: [[f64; M]; N]) -> Option<[f64
 mod spatial_tests {
     use super::*;
     use crate::{court_geometry::CourtTransform, motion::BallObservation};
+
+    #[test]
+    fn spatial_serve_preparation_keeps_a_supported_toss_continuous_into_the_strike() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9.0, -4.5, 0.0],
+                [9.0, -4.5, 0.0],
+                [9.0, 4.5, 0.0],
+                [-9.0, 4.5, 0.0],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let release = 12;
+        let launch = 36;
+        let hold = [9.3, -1.0, 1.3];
+        let strike = [9.3, -1.0, 2.1];
+        let expected = |i: usize| {
+            if i < release {
+                hold
+            } else {
+                ballistic_between(
+                    hold,
+                    strike,
+                    (i - release) as i64,
+                    (launch - release) as i64,
+                )
+            }
+        };
+        let image: Vec<_> = (0..=launch)
+            .map(|i| (i >= 4 && !(23..26).contains(&i)).then(|| project(expected(i))))
+            .collect();
+        let mut estimates = vec![None; image.len()];
+        estimates[launch] = Some(SpatialBallSample {
+            position: strike,
+            interpolated: true,
+        });
+        reconstruct_serve_preparation(&court, &image, &mut estimates, launch);
+        assert!(estimates.iter().all(Option::is_some));
+        assert_eq!(estimates[launch].unwrap().position, strike);
+        for (i, sample) in estimates.iter().enumerate() {
+            assert!(
+                spatial_distance(sample.unwrap().position, expected(i)) < 0.38,
+                "frame {i}: {:?}",
+                sample
+            );
+        }
+        let samples: Vec<_> = image
+            .iter()
+            .map(|p| p.and_then(|p| serve_preparation_ray(&court, p, strike)))
+            .collect();
+        assert!(supported_serve_toss(&samples, strike).is_some());
+        assert!(estimates
+            .windows(2)
+            .all(|p| spatial_link_supported(p[0].unwrap().position, p[1].unwrap().position)));
+    }
+
+    #[test]
+    fn spatial_serve_preparation_does_not_invent_a_free_flight_before_the_strike() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9.0, -4.5, 0.0],
+                [9.0, -4.5, 0.0],
+                [9.0, 4.5, 0.0],
+                [-9.0, 4.5, 0.0],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let launch = 36;
+        let receive = 81;
+        let strike = [9.3, -1.0, 2.0];
+        let target = [-6.0, 1.0, 1.5];
+        let image: Vec<_> = (0..=receive)
+            .map(|i| {
+                if i < 6 || (14..18).contains(&i) {
+                    None
+                } else if i <= launch {
+                    Some(project(strike))
+                } else {
+                    Some(project(ballistic_between(
+                        strike,
+                        target,
+                        (i - launch) as i64,
+                        (receive - launch) as i64,
+                    )))
+                }
+            })
+            .collect();
+        let contacts = [
+            SpatialContact {
+                frame: launch,
+                image: project(strike),
+                constraint: SpatialContactConstraint::Serve {
+                    floor: [strike[0], strike[1]],
+                    landmark: None,
+                },
+            },
+            SpatialContact {
+                frame: receive,
+                image: project(target),
+                constraint: SpatialContactConstraint::Player {
+                    floor: [target[0], target[1]],
+                    landmark: None,
+                },
+            },
+        ];
+        let mut estimates = vec![
+            Some(SpatialBallSample {
+                position: [13.0, -2.0, 3.8],
+                interpolated: true,
+            });
+            image.len()
+        ];
+        let fit = apply_spatial_contacts(&court, &image, &contacts, &mut estimates);
+        assert_eq!(fit.matched_frames, vec![launch, receive]);
+        let strike_est = estimates[launch].unwrap().position;
+        for (i, sample) in estimates[..launch].iter().enumerate() {
+            assert!(
+                spatial_distance(sample.unwrap().position, strike_est) < 0.20,
+                "invented preparation movement at {i}: {:?}",
+                sample
+            );
+        }
+        for i in launch + 1..receive {
+            let a = estimates[i - 1].unwrap().position;
+            let b = estimates[i].unwrap().position;
+            let c = estimates[i + 1].unwrap().position;
+            assert!(
+                spatial_distance(
+                    std::array::from_fn(|k| a[k] + c[k] - 2.0 * b[k]),
+                    [0.0, 0.0, -9.81 / 900.0]
+                ) < 1e-8
+            );
+        }
+    }
 
     #[test]
     fn spatial_contacts_constrain_shared_ballistic_arcs_to_player_positions() {

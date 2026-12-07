@@ -962,11 +962,17 @@ fn spatial_contact_constraints(
             let p = event.image.or(*image.get(frame)?)?;
             let constraint = match event.kind {
                 SpatialEventKind::Player {
-                    track_id, landmark, ..
-                } => SpatialContactConstraint::Player {
-                    floor: spatial_player_floor(players.get(frame)?, track_id)?,
+                    track_id,
                     landmark,
-                },
+                    serve,
+                } => {
+                    let floor = spatial_player_floor(players.get(frame)?, track_id)?;
+                    if serve {
+                        SpatialContactConstraint::Serve { floor, landmark }
+                    } else {
+                        SpatialContactConstraint::Player { floor, landmark }
+                    }
+                }
                 SpatialEventKind::Floor => SpatialContactConstraint::Floor,
                 SpatialEventKind::Net => SpatialContactConstraint::Net {
                     height: net_height?,
@@ -1241,7 +1247,7 @@ fn spatial_window(
     summary
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v8_contact_ballistics";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v9_serve_preparation";
 
 fn spatial_cache_path(
     replay_dir: &Path,
