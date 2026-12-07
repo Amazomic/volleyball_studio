@@ -101,7 +101,7 @@ assert.match(js, /s\.items\.push\(\.\.\.raw\.items\)/,
 assert.match(css, /@media\(min-width:781px\)\{\s*#studio-preview-view:not\(\.training-workspace\) \.rallies-panel\{height:auto;max-height:none;align-self:stretch;contain:size\}/, "Every two-column preview must size the rally rail from the grid row, even on short screens");
 assert.match(css, /#studio-preview-view:not\(\.training-workspace\) \.viewer-layout\{overflow-anchor:none\}/, "Rally list changes must not anchor the outer scroll container");
 assert.match(css, /#studio-preview-view:not\(\.training-workspace\) #studio-video-time\{[^}]*white-space:nowrap;[^}]*text-overflow:ellipsis/, "Changing rally timestamps must not change the header height");
-assert.match(css, /\.viewer-head>strong\{[^}]*flex:1 1 0;[^}]*flex-wrap:wrap/, "Preview header uses the remaining width independent of changing counters");
+assert.match(css, /\.viewer-head>strong\{[^}]*flex:1 1 0;[^}]*flex-wrap:nowrap/, "Preview header uses the remaining width independent of changing counters");
 assert.match(css, /\.studio-preview-total>span:last-child\{[^}]*flex:0 0 8ch;[^}]*font-variant-numeric:tabular-nums/, "Rally duration counters reserve fixed-width digit slots");
 assert.match(css, /#studio-preview-view:not\(\.training-workspace\) #studio-video-time\{[^}]*flex:0 0 19ch;[^}]*max-width:45%/, "Changing playback time must not redistribute header width");
 const railStart=js.indexOf("  const syncPreviewRailHeight=()=>{");

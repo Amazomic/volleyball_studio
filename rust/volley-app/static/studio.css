@@ -760,7 +760,7 @@ body[data-ui-theme="light"] #studio-preview-view .rallies-panel-head select{
 #studio-preview-view .rally-grid{
   display:grid;grid-template-columns:minmax(0,1fr);gap:8px;flex:1 1 auto;min-height:0;
   overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
-  padding:10px;scrollbar-gutter:auto;align-content:start;
+  padding:10px;scrollbar-gutter:stable;align-content:start;
 }
 /* Rally entries: information hierarchy first, restrained selected/gold accents.
    The card has a readable rhythm even in a 290px side rail. */
@@ -2304,14 +2304,28 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
 #studio-preview-view:not(.training-workspace) .video-timeline-playhead{top:-8px;z-index:4;background:#ff7900;box-shadow:0 0 0 1px #17202e,0 0 6px #ff7900}
 #studio-preview-view:not(.training-workspace) .video-timeline-playhead::before{width:14px;height:14px;border:0;background:#ff7900;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%)}
 #studio-preview-view:not(.training-workspace) .viewer-head{align-items:center;gap:12px}
-#studio-preview-view:not(.training-workspace) .viewer-head>strong{display:flex;flex:1 1 0;flex-wrap:wrap;align-items:baseline;gap:3px 10px;min-width:0;white-space:normal}
-#studio-preview-view:not(.training-workspace) .studio-preview-totals{display:inline-flex;flex-wrap:wrap;gap:3px 12px;min-width:0;max-width:100%;font-size:11px;font-weight:400;color:#9ca3af}
+#studio-preview-view:not(.training-workspace) .viewer-head>strong{display:flex;flex:1 1 0;flex-wrap:nowrap;align-items:baseline;gap:3px 10px;min-width:0;white-space:nowrap}
+#studio-preview-view:not(.training-workspace) .studio-preview-totals{display:inline-flex;flex-wrap:nowrap;gap:3px 12px;min-width:0;max-width:100%;font-size:11px;font-weight:400;color:#9ca3af}
 #studio-preview-view:not(.training-workspace) .studio-preview-totals span{color:inherit}
 #studio-preview-view:not(.training-workspace) .studio-preview-total{display:inline-flex;align-items:baseline;gap:4px;min-width:0;max-width:100%;white-space:nowrap}
 #studio-preview-view:not(.training-workspace) .studio-preview-total>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #studio-preview-view:not(.training-workspace) .studio-preview-total>span:last-child{flex:0 0 8ch;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 #studio-preview-view:not(.training-workspace) #studio-video-time{flex:0 0 19ch;min-width:0;max-width:45%;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.content:has(>#studio-preview-view:not(.hidden):not(.training-workspace)){overflow-anchor:none;scrollbar-gutter:stable}
 #studio-preview-view:not(.training-workspace) .viewer-layout{overflow-anchor:none}
+#studio-preview-view:not(.training-workspace) .viewer-head>strong>.studio-preview-caption:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#studio-preview-view:not(.training-workspace) .video-timeline-head{flex-wrap:nowrap}
+#studio-preview-view:not(.training-workspace) .video-timeline-head strong{flex:0 0 auto;white-space:nowrap}
+#studio-preview-view:not(.training-workspace) #studio-timeline-status{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+#studio-preview-view:not(.training-workspace) .video-timeline-legend{height:25px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;align-items:flex-start;scrollbar-width:thin}
+#studio-preview-view:not(.training-workspace) .video-timeline-legend span{flex:0 0 auto;white-space:nowrap}
+@media(max-width:1300px){
+  #studio-preview-view:not(.training-workspace) .viewer-head>strong{display:grid;grid-template-columns:minmax(0,1fr)}
+  #studio-preview-view:not(.training-workspace) .studio-preview-totals{display:grid;grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:780px){
+  #studio-preview-view:not(.training-workspace) .rallies-panel{height:330px;max-height:330px}
+}
 @media(min-width:781px){
   #studio-preview-view:not(.training-workspace) .rallies-panel{height:auto;max-height:none;align-self:stretch;contain:size}
 }

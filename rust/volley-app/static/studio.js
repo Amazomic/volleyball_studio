@@ -2845,9 +2845,9 @@
       if(raw&&s.video){ensurePreviewVideo();prefetchOverlayAtFrame(0);}
       if(raw&&!rawFusion())overlayMessage("У выбранного GPU-источника нет сохранённого объединённого fusion.");
       if(!raw&&!s.run)overlayMessage("Для обработанного режима выберите CPU-постобработку.");
-      if(raw)timeline.status.textContent="Сырые GPU-данные · без CPU-разметки";
-      else if(!s.run)timeline.status.textContent="Выберите CPU-версию";
-      else if(timeline.data)timeline.status.textContent=
+      if(raw)timeline.status.title=timeline.status.textContent="Сырые GPU-данные · без CPU-разметки";
+      else if(!s.run)timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
+      else if(timeline.data)timeline.status.title=timeline.status.textContent=
         timeline.data.rallies.length+" розыгрышей · "+timeline.data.touch_annotations.length+" касаний (CPU)";
       updateReferenceModeUi();
       placeTrainingTimeline();
@@ -2879,9 +2879,9 @@
         ensurePreviewVideo();
         prefetchOverlayAtFrame(0);
       }
-      if(comparison)timeline.status.textContent="Обе траектории · голубая: VBallNet, золотая: Ball Stabilizer";
-      else if(!s.run)timeline.status.textContent="Выберите CPU-версию";
-      else if(timeline.data)timeline.status.textContent=
+      if(comparison)timeline.status.title=timeline.status.textContent="Обе траектории · голубая: VBallNet, золотая: Ball Stabilizer";
+      else if(!s.run)timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
+      else if(timeline.data)timeline.status.title=timeline.status.textContent=
         "Розыгрыши по мячу: "+trainingRallyGroups().ball.length+
         " · пауза < "+trainingGapSeconds()+" с";
       drawTimeline();
@@ -3077,7 +3077,7 @@
       "Розыгрыши ещё не рассчитаны";
     const prediction=annotation.prediction&&annotationSourceValid()?
       annotation.prediction.proposals:null;
-    if(training.active&&timeline.data)timeline.status.textContent=
+    if(training.active&&timeline.data)timeline.status.title=timeline.status.textContent=
       "Розыгрыши по мячу: "+groups.ball.length+
       " · пауза < "+trainingGapSeconds()+" с"+
       (trainingTouchCountSummary()?" · "+trainingTouchCountSummary():"");
@@ -3284,14 +3284,14 @@
     if(training.active&&!annotation.dirty){annotation.epoch++;annotation.data=null;annotation.prediction=null;annotation.typePrediction=null;annotation.touchId=null;
       comparison.epoch++;comparison.data=null;comparison.sourceKey="";
       annotation.rallyId=null;annotation.pendingStart=null;drawAnnotation();}
-    timeline.status.textContent="Выберите CPU-версию";
+    timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
     timeline.middle.textContent="—";timeline.end.textContent="—";
     timeline.track.title="";drawTimeline();refreshRallyCardTouchTicks();
   };
   const loadTimeline=async()=>{
     const project=s.project,run=s.run,epoch=++timeline.epoch;
     if(!project||!run)return;
-    timeline.status.textContent="Загрузка временных меток…";
+    timeline.status.title=timeline.status.textContent="Загрузка временных меток…";
     try{
       const raw=await previewCache.load(url("/api/cpu/native/rallies/timeline",{
         project_id:project,rally_run_id:run
@@ -3319,7 +3319,7 @@
       const actual=timeline.data.touch_annotations;
       const attacks=actual.filter(e=>e.kind==="attack").length;
       const blocks=actual.filter(e=>e.kind==="block").length;
-      timeline.status.textContent=raw.rallies.length+" розыгрышей · "+
+      timeline.status.title=timeline.status.textContent=raw.rallies.length+" розыгрышей · "+
         actual.length+" касаний (CPU) · "+floorContacts(raw).length+" касаний пола · "+
         attacks+" атак · "+blocks+" блоков";
       const duration=timelineDuration();
@@ -3339,7 +3339,7 @@
     }catch(error){
       if(epoch!==timeline.epoch)return;
       timeline.data=null;drawTimeline();refreshRallyCardTouchTicks();
-      timeline.status.textContent="Шкала недоступна: "+String(error?.message||error);
+      timeline.status.title=timeline.status.textContent="Шкала недоступна: "+String(error?.message||error);
     }
   };
   const rallyAtTimelineTime=(()=>{
