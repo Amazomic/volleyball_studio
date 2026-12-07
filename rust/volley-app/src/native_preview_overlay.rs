@@ -885,6 +885,235 @@ fn spatial_player_tracks(
     result
 }
 
+fn smooth_spatial_series<const N: usize>(
+    samples: &[[f64; N]],
+    pins: &[bool],
+    radius: usize,
+) -> Vec<[f64; N]> {
+    let n = samples.len();
+    if n < 3 {
+        return samples.to_vec();
+    }
+    let reflect = |i: isize| {
+        let j = i.unsigned_abs();
+        if j >= n {
+            2 * (n - 1) - j
+        } else {
+            j
+        }
+    };
+    let mut median = samples.to_vec();
+    for i in 0..n {
+        if pins[i] {
+            continue;
+        }
+        for k in 0..N {
+            let mut values = std::array::from_fn::<_, 5, _>(|j| {
+                samples[reflect(i as isize + j as isize - 2)][k]
+            });
+            values.sort_by(f64::total_cmp);
+            median[i][k] = values[2];
+        }
+    }
+    let r = radius.min(n - 1);
+    let norm = ((r + 1) * (r + 1)) as f64;
+    let mut output: Vec<_> = (0..n)
+        .map(|i| {
+            std::array::from_fn(|k| {
+                (-(r as isize)..=r as isize)
+                    .map(|j| (r + 1 - j.unsigned_abs()) as f64 * median[reflect(i as isize + j)][k])
+                    .sum::<f64>()
+                    / norm
+            })
+        })
+        .collect();
+    let corrections: Vec<_> = pins
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p)
+        .map(|(i, _)| {
+            (
+                i,
+                std::array::from_fn::<_, N, _>(|k| samples[i][k] - output[i][k]),
+            )
+        })
+        .collect();
+    for (i, p) in output.iter_mut().enumerate() {
+        if pins[i] {
+            *p = samples[i];
+            continue;
+        }
+        let mut delta = [0.; N];
+        let mut weight = 0.0;
+        for &(j, d) in &corrections {
+            let dist = i.abs_diff(j);
+            if dist > radius * 2 {
+                continue;
+            }
+            let w = 0.5 * (1.0 + (std::f64::consts::PI * dist as f64 / (radius * 2) as f64).cos());
+            for k in 0..N {
+                delta[k] += w * d[k];
+            }
+            weight += w;
+        }
+        for k in 0..N {
+            p[k] += delta[k] / weight.max(1.0);
+        }
+    }
+    output
+}
+
+fn limit_spatial_steps<const N: usize>(points: &mut [[f64; N]], pins: &[bool], max_step: f64) {
+    fn clamp<const N: usize>(a: [f64; N], b: [f64; N], step: f64) -> [f64; N] {
+        let d = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (y - x).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if d <= step {
+            b
+        } else {
+            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * step / d)
+        }
+    }
+    for _ in 0..4 {
+        for i in 1..points.len() {
+            if !pins[i] {
+                points[i] = clamp(points[i - 1], points[i], max_step);
+            }
+        }
+        for i in (0..points.len().saturating_sub(1)).rev() {
+            if !pins[i] {
+                points[i] = clamp(points[i + 1], points[i], max_step);
+            }
+        }
+    }
+}
+
+fn stabilize_spatial_players(
+    players: &mut [Vec<Value>],
+    events: &[SpatialEvent],
+    start_frame: u64,
+) {
+    type Body = [Option<[f64; 3]>; 17];
+    let mut tracks: std::collections::BTreeMap<u64, Vec<(usize, usize)>> = Default::default();
+    for (i, row) in players.iter().enumerate() {
+        for (j, p) in row.iter().enumerate() {
+            if let Some(id) = p["id"].as_u64() {
+                tracks.entry(id).or_default().push((i, j));
+            }
+        }
+    }
+    for (id, indices) in tracks {
+        let original: Vec<[f64; 2]> = indices
+            .iter()
+            .filter_map(|&(i, j)| serde_json::from_value(players[i][j]["floor_xy_m"].clone()).ok())
+            .collect();
+        if original.len() != indices.len() || original.len() < 2 {
+            continue;
+        }
+        let pins: Vec<bool> = indices
+            .iter()
+            .enumerate()
+            .map(|(k, &(i, j))| {
+                events.iter().any(|e| {
+                    e.frame == start_frame + i as u64
+                        && matches!(e.kind,SpatialEventKind::Player{track_id,..} if track_id==id)
+                }) || (k > 0
+                    && players[i][j]["position_method"] == "bbox_foot_projection"
+                    && players[i][j]["interpolated"] == false
+                    && players[indices[k - 1].0][indices[k - 1].1]["position_method"]
+                        == "serve_origin_estimate")
+            })
+            .collect();
+        let mut floor = smooth_spatial_series(&original, &pins, 6);
+        limit_spatial_steps(&mut floor, &pins, 8.0 / 30.0);
+        let mut bodies: Vec<Body> = indices
+            .iter()
+            .zip(&original)
+            .map(|(&(i, j), p)| {
+                let joints: Body =
+                    serde_json::from_value(players[i][j]["body_joints_xyz_m"].clone())
+                        .unwrap_or([None; 17]);
+                joints.map(|v| v.map(|[x, y, z]| [x - p[0], y - p[1], z]))
+            })
+            .collect();
+        let observed_bodies = bodies.clone();
+        for joint in 0..17 {
+            let mut series: Vec<_> = bodies.iter().map(|b| b[joint]).collect();
+            let mut previous: Option<(usize, [f64; 3])> = None;
+            for k in 0..series.len() {
+                if let Some(b) = series[k] {
+                    if let Some((a, p)) = previous {
+                        let gap = k - a;
+                        if gap > 1 && gap <= 13 {
+                            for (i, v) in series.iter_mut().enumerate().take(k).skip(a + 1) {
+                                let u = (i - a) as f64 / gap as f64;
+                                *v = Some(std::array::from_fn(|axis| {
+                                    p[axis] + u * (b[axis] - p[axis])
+                                }));
+                            }
+                        }
+                    }
+                    previous = Some((k, b));
+                }
+            }
+            let mut start = 0;
+            while start < series.len() {
+                if series[start].is_none() {
+                    start += 1;
+                    continue;
+                }
+                let mut end = start + 1;
+                while end < series.len() && series[end].is_some() {
+                    end += 1;
+                }
+                let samples: Vec<_> = series[start..end].iter().flatten().copied().collect();
+                let joint_pins: Vec<_> = (start..end)
+                    .map(|i| pins[i] && observed_bodies[i][joint].is_some())
+                    .collect();
+                let mut smoothed = smooth_spatial_series(&samples, &joint_pins, 4);
+                limit_spatial_steps(&mut smoothed, &joint_pins, 15.0 / 30.0);
+                for (i, p) in smoothed.into_iter().enumerate() {
+                    bodies[start + i][joint] = Some(p);
+                }
+                start = end;
+            }
+        }
+        for (k, &(i, j)) in indices.iter().enumerate() {
+            let p = &mut players[i][j];
+            let moved = (floor[k][0] - original[k][0]).hypot(floor[k][1] - original[k][1]) > 1e-8;
+            if moved {
+                p["floor_xy_before_stabilization_m"] = json!(original[k]);
+                p["floor_xy_m"] = json!(floor[k]);
+                p["position_smoothed"] = json!(true);
+            }
+            let body = bodies[k];
+            let usable = body[0].is_some()
+                && (body[5].is_some() || body[6].is_some())
+                && (body[11].is_some() || body[12].is_some())
+                && body.iter().flatten().count() >= 5;
+            if usable {
+                if p["body_joints_xyz_m"].is_null()
+                    || body
+                        .iter()
+                        .zip(observed_bodies[k])
+                        .any(|(a, b)| a.is_some() && b.is_none())
+                {
+                    p["body_pose_source"] = json!("rtmpose_interpolated_plane_estimate");
+                }
+                p["body_joints_xyz_m"] = json!(body.map(|q| q.map(|[x, y, z]| [
+                    x + floor[k][0],
+                    y + floor[k][1],
+                    z.max(0.0)
+                ])));
+                p["body_smoothed"] = json!(true);
+            }
+        }
+    }
+}
+
 fn spatial_context_bounds(
     scope: &native_rally_evidence::RallyWindows,
     start: u64,
@@ -1323,6 +1552,7 @@ fn spatial_window(
                 &group_estimates,
                 &fit.matched_frames,
             );
+            stabilize_spatial_players(&mut players, events, start_frame);
             unsupported_segments += fit.unsupported_segments;
             let model = if fit.matched_frames.is_empty() {
                 "unconstrained"
@@ -1346,6 +1576,8 @@ fn spatial_window(
                 );
                 reconstructed_contacts[start + i].push(details);
             }
+        } else {
+            stabilize_spatial_players(&mut players, &[], start_frame);
         }
         estimates[start..cursor].copy_from_slice(&group_estimates);
         for (target, players) in reconstructed_players[start..cursor].iter_mut().zip(players) {
@@ -1406,7 +1638,7 @@ fn spatial_window(
     summary
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v11_player_body";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v12_player_motion";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -2388,6 +2620,98 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn spatial_players_smooth_jitter_and_bridge_short_pose_gaps_without_moving_contacts() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let snapshot = crate::video_edits::SpatialSnapshot {
+            transform: volley_core::court_geometry::CourtTransform::new(
+                [
+                    [-9., -4.5, 0.],
+                    [9., -4.5, 0.],
+                    [9., 4.5, 0.],
+                    [-9., 4.5, 0.],
+                ]
+                .map(project),
+            )
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]),
+            revision: "motion".into(),
+            net_height_m: Some(2.43),
+            net_marked: true,
+        };
+        let mut frames:Vec<_>=(0..41_u64).map(|i|{
+            let x=-3.0+0.04*i as f64;
+            let jitter=if i==20{1.4}else if i==10{0.0}else if i%2==0{0.15}else{-0.15};
+            let floor=project([x+jitter,0.,0.]);
+            let mut joints=[[0.,0.,0.];17];
+            for (j,y,z) in [(0,0.,1.7),(5,-0.2,1.4),(6,0.2,1.4),(7,-0.3,1.55),(9,-0.4,1.75),(11,-0.15,0.9),(12,0.15,0.9),(15,-0.15,0.05),(16,0.15,0.05)]{
+                let [u,v]=project([x+jitter,y,z+if j==9{jitter.clamp(-0.15,0.15)}else{0.0}]);
+                joints[j]=[u,v,0.95];
+            }
+            let mut player=json!({"id":42,"box":[floor[0]-0.03,floor[1]-0.12,floor[0]+0.03,floor[1]],"interpolated":false});
+            if !(14..=16).contains(&i){player["pose"]=json!(joints);}
+            json!({"frame":i,"in_rally":true,"players":[player]})
+        }).collect();
+        let original = frames.clone();
+        let events = vec![SpatialEvent {
+            frame: 10,
+            image: Some(project([-2.6, 0., 1.5])),
+            kind: SpatialEventKind::Player {
+                track_id: 42,
+                landmark: None,
+                serve: false,
+            },
+        }];
+        spatial_window(&mut frames, &[], &snapshot, &[(0, 40)], Some(&events));
+        let positions: Vec<[f64; 2]> = frames
+            .iter()
+            .map(|r| {
+                serde_json::from_value(r["spatial"]["players"][0]["floor_xy_m"].clone()).unwrap()
+            })
+            .collect();
+        assert!(
+            (positions[10][0] + 2.6).abs() < 1e-8,
+            "contact anchor moved"
+        );
+        assert!(
+            positions
+                .windows(2)
+                .all(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) <= 8.0 / 30.0 + 1e-8),
+            "unphysical jump"
+        );
+        assert!(
+            (positions[20][0] + 2.2).abs() < 0.12,
+            "outlier not corrected"
+        );
+        let wrists: Vec<f64> = frames
+            .iter()
+            .map(|r| {
+                r["spatial"]["players"][0]["body_joints_xyz_m"][9][2]
+                    .as_f64()
+                    .unwrap()
+            })
+            .collect();
+        assert!(
+            wrists.windows(2).all(|z| (z[1] - z[0]).abs() < 0.12),
+            "wrist jitter"
+        );
+        assert_eq!(
+            frames[15]["spatial"]["players"][0]["body_pose_source"],
+            "rtmpose_interpolated_plane_estimate"
+        );
+        for (row, before) in frames.iter_mut().zip(original) {
+            row.as_object_mut().unwrap().remove("spatial");
+            assert_eq!(*row, before);
+        }
+    }
 
     #[test]
     fn spatial_player_body_uses_pose_and_keeps_floor_anchor() {
