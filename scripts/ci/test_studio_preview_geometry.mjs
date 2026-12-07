@@ -101,7 +101,7 @@ try{
       const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx);
       ctx.stroke=()=>{if(ctx.strokeStyle==="#f1bd51"){links++;if(ctx.getLineDash().length)dashed++;}stroke();};
       ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
-      const make=(frame,p,link,interpolated=false)=>({frame,ball:[.3+frame*.001,.4],ball_interpolated:interpolated,spatial:{ball_xyz_m:p,ball_link_previous:link,players:[]}});
+      const make=(frame,p,link,interpolated=false)=>({frame,ball:[.3+frame*.001,.4],ball_interpolated:!interpolated,spatial:{ball_xyz_m:p,ball_link_previous:link,ball_interpolated:interpolated,players:[]}});
       const frames=[make(26,[0,0,2],false),make(27,[.2,.1,2.1],true,true),make(28,null,false),make(29,[5,0,2],false),make(30,missing?null:[12,0,2],false)];
       drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames},30);
       delete ctx.stroke;delete ctx.fillText;

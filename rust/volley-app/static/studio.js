@@ -1008,11 +1008,11 @@
           if(!valid(p,3)){previous=null;continue;}
           ctx.globalAlpha=.35+.65*(1-(frame-row.frame)/45);
           if(previous&&row.frame===previous.frame+1&&row.spatial.ball_link_previous===true){
-            ctx.setLineDash(row.ball_interpolated||previous.interpolated?[5,4]:[]);
+            ctx.setLineDash(row.spatial.ball_interpolated||previous.interpolated?[5,4]:[]);
             path([previous.p,p],"#f1bd51",2.5);
             ctx.setLineDash([]);
           }else dot(p,"#f1bd51",2);
-          previous={frame:row.frame,p,interpolated:row.ball_interpolated===true};
+          previous={frame:row.frame,p,interpolated:row.spatial.ball_interpolated===true};
         }
         ctx.globalAlpha=1;
       }
