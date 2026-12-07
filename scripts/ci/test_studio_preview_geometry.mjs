@@ -55,6 +55,44 @@ try{
   await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
   const source=readFileSync(new URL("studio.js",root),"utf8");
   const spatialDraw=source.slice(source.indexOf("  const drawSpatialPreview="),source.indexOf("  const drawOverlay="));
+  const contextSource=source.slice(source.indexOf("  const overlayContext="),source.indexOf("  const overlayLabels="));
+  const selectorSource=source.slice(source.indexOf("  const spatialView="),source.indexOf("  const overlayWindowStart="));
+  const drawStart=source.indexOf("  const drawOverlay=");
+  const drawHead=source.slice(drawStart,source.indexOf("    if(!overlay.raw&&overlay.flags.players)",drawStart))+"};";
+  await evaluate(`(()=>{const canvas=document.querySelector("#studio-video-overlay"),selector=document.querySelector("#studio-spatial-view");
+    const overlay={canvas,spatialMode:selector,raw:false,source:{},flags:{players:true,trajectory:true,court:true},cache:new Map(),presentedTime:1};
+    const s={project:"p",video:"v",run:"r",videoKey:"p:v",analysisOffset:0};
+    const ui={video:{src:"fixture",seeking:true,readyState:1,currentTime:1.1,videoWidth:1920,videoHeight:1080,requestVideoFrameCallback(){}}};
+    const timeline={data:null},fps=()=>30,overlaySourceId=()=>"r",overlayWindowStart=()=>0,overlayWindowKey=()=>"key",cachedOverlayForFrame=()=>null,requestOverlayWindow=()=>{},showBallCandidates=()=>false,overlayMessage=()=>{};
+    const record={start_frame:0,end_frame:180,width:1920,height:1080};
+    let painted=[],cameraPaints=0;
+    const drawSpatialPreview=(_box,data,frame)=>{if(data)painted.push(frame);};
+    const drawCourtPreview=()=>cameraPaints++;
+    `+selectorSource+contextSource+drawHead+`
+    window.fixtureProjectionSeek=(mode,hasRecord,seeking=true)=>{selector.value=mode;overlay.cache.clear();if(hasRecord)overlay.cache.set("key",record);
+      ui.video.seeking=seeking;ui.video.readyState=seeking?1:2;overlay.presentedTime=1;
+      painted=[];cameraPaints=0;drawOverlay();
+      const video=document.querySelector("#studio-video"),style=getComputedStyle(video),r=video.getBoundingClientRect();
+      return {opacity:style.opacity,display:style.display,width:r.width,height:r.height,painted,cameraPaints};
+    };})()`);
+  const camera=await evaluate('fixtureProjectionSeek("camera",true)');
+  assert.equal(camera.opacity,"1");
+  assert.deepEqual(camera.painted,[]);
+  for(const mode of ["top","side","3d"]){
+    for(const cached of [true,false]){
+      const result=await evaluate("fixtureProjectionSeek("+JSON.stringify(mode)+","+cached+")");
+      assert.equal(result.opacity,"0",mode+" must hide the source even with a cleared canvas");
+      assert.equal(result.display,camera.display,"Video remains mounted for playback");
+      assert.equal(result.width,camera.width,"No layout shift");
+      assert.equal(result.height,camera.height,"No layout shift");
+      assert.deepEqual(result.painted,cached?[33]:[],mode+" draws requested timeline frame, not last decoded video frame");
+      assert.equal(result.cameraPaints,0);
+    }
+    const after=await evaluate("fixtureProjectionSeek("+JSON.stringify(mode)+",true,false)");
+    assert.deepEqual(after.painted,[33]);
+  }
+  assert.equal((await evaluate('fixtureProjectionSeek("camera",true)')).opacity,"1");
+  console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
   await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
   await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
     window.fixtureTrail=(mode,enabled,missing)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
@@ -75,9 +113,10 @@ try{
     assert.equal(shown.dashed,1,"Interpolated observation keeps a distinct trail");
     assert.equal((await evaluate("fixtureTrail("+JSON.stringify(mode)+",false,false)")).links,0,"Trajectory toggle works in spatial view");
     const missing=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,true)");
-    assert.ok(missing.labels.includes("2D · камера"),"Uncertain height has a separate camera reference");
+    assert.ok(!missing.labels.includes("2D · камера"),"Uncertain height never exposes the camera in a projection");
+    assert.ok(missing.labels.includes("Мяч: недостаточно данных для оценки высоты"));
   }
-  console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and 2D reference: PASS");
+  console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and projection-only missing-data display: PASS");
   const keyboardStart=source.indexOf("  // Left/right arrows scrub the one source-wide timeline");
   const keyboardEnd=source.indexOf('  ui.video.addEventListener("keydown"',keyboardStart);
   const keyboard=source.slice(keyboardStart,keyboardEnd);

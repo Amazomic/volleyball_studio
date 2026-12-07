@@ -497,7 +497,7 @@ const rendered=[];
 runInNewContext(js.slice(loopStart,loopEnd),{
   ui:{video:media},overlay:clockOverlay,
   drawOverlay(){rendered.push(clockOverlay.presentedTime);},
-  updateRallyCardProgress(){},overlayContext(){}
+  updateRallyCardProgress(){},overlayContext(){},spatialView:()=>false
 });
 const emit=name=>handlers.get(name)?.();
 const present=seconds=>{

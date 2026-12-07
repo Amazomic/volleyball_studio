@@ -445,6 +445,7 @@
     if(!ctx)return null;
     ctx.setTransform(dpr,0,0,dpr,0,0);
     ctx.clearRect(0,0,cw,ch);
+    if(spatialView())return {ctx,x:0,y:0,width:cw,height:ch};
     const vw=ui.video.videoWidth,vh=ui.video.videoHeight;
     if(!vw||!vh)return null;
     const scale=Math.min(cw/vw,ch/vh);
@@ -999,7 +1000,7 @@
         else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
       }
       const rows=record.frames.filter(row=>row.frame>=frame-44&&row.frame<=frame);
-      const currentRow=record.frames.find(row=>row.frame===frame),current=currentRow?.spatial;
+      const current=record.frames.find(row=>row.frame===frame)?.spatial;
       if(overlay.flags.trajectory){
         let previous=null;
         for(const row of rows){
@@ -1030,25 +1031,6 @@
         }
         const [x,y]=dot(p,"#f1bd51",5,"#fff0c1");
         ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
-      }else if(overlay.flags.trajectory&&valid(currentRow?.ball,2)&&cw>=320&&ch>=170){
-        const video=box.video,iw=Math.min(140,cw*.24),ratio=video?.videoWidth&&video?.videoHeight?video.videoWidth/video.videoHeight:16/9;
-        const ih=Math.min(ch*.25,iw/ratio),width=ih*ratio,ix=cw-width-9,iy=header+4;
-        ctx.fillStyle="#07111b";ctx.fillRect(ix-2,iy-2,width+4,ih+4);
-        if(video?.readyState>=2)try{ctx.drawImage(video,ix,iy,width,ih);}catch{}
-        let previous=null;
-        for(const row of rows){
-          if(!valid(row.ball,2)){previous=null;continue;}
-          const [x,y]=[ix+row.ball[0]*width,iy+row.ball[1]*ih];
-          if(previous&&row.frame===previous.frame+1){
-            ctx.beginPath();ctx.moveTo(previous.x,previous.y);ctx.lineTo(x,y);
-            ctx.strokeStyle="#47e2ff";ctx.lineWidth=1.5;
-            ctx.setLineDash(row.ball_interpolated||previous.interpolated?[3,3]:[]);ctx.stroke();ctx.setLineDash([]);
-          }
-          previous={frame:row.frame,x,y,interpolated:row.ball_interpolated===true};
-          if(row.frame===frame){ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fillStyle="#47e2ff";ctx.fill();}
-        }
-        ctx.strokeStyle="#67829c";ctx.strokeRect(ix,iy,width,ih);
-        ctx.fillStyle="#c7d9ec";ctx.fillText("2D · камера",ix+width/2,iy+ih+10,Math.max(1,width));
       }
       ctx.fillStyle="#dce8f5";
       const title=top?"Вид сверху · X / Y":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
@@ -1061,25 +1043,25 @@
   };
 
   const drawOverlay=()=>{
-    const box=overlayContext(),source=overlay.source;
-    if(!box||!s.video||!ui.video.src||ui.video.seeking||
-       s.videoKey!==s.project+":"+s.video||
-       (ui.video.readyState!==undefined&&ui.video.readyState<2))return;
-    const spatial=spatialView();
-    if(spatial)drawSpatialPreview(box,null,0);else drawCourtPreview(box);
+    const spatial=spatialView(),box=overlayContext(),source=overlay.source;
+    if(!box)return;
+    if(spatial)drawSpatialPreview(box,null,0);
+    if(!s.video||!ui.video.src||s.videoKey!==s.project+":"+s.video||
+       (!spatial&&(ui.video.seeking||(ui.video.readyState!==undefined&&ui.video.readyState<2))))return;
+    if(!spatial)drawCourtPreview(box);
     if(!source||(!overlay.raw&&!s.run))return;
     // Until the next decoded frame arrives, keep the canvas transparent.
-    if(typeof ui.video.requestVideoFrameCallback==="function"&&
+    if(!spatial&&typeof ui.video.requestVideoFrameCallback==="function"&&
        !Number.isFinite(overlay.presentedTime))return;
     if(!spatial&&!overlay.raw&&!overlay.flags.touches&&!overlay.flags.trajectory&&!overlay.flags.players&&
        !overlay.flags.pose&&!showBallCandidates())return;
     // HTMLVideoElement.currentTime can advance before a frame is decoded.
     // requestVideoFrameCallback.mediaTime is the actual frame on screen.
-    const shown=Number.isFinite(overlay.presentedTime)?
+    const shown=!spatial&&Number.isFinite(overlay.presentedTime)?
       overlay.presentedTime:ui.video.currentTime;
     const localTime=shown-(Number(s.analysisOffset)||0);
     if(localTime<0)return;
-    const frame=Math.max(0,Number.isFinite(overlay.presentedTime)?
+    const frame=Math.max(0,spatial||Number.isFinite(overlay.presentedTime)?
       Math.round(localTime*fps()):Math.floor(localTime*fps()+0.001));
     const project=s.project,run=overlaySourceId(),video=s.video;
     if(!run){if(overlay.raw)overlayMessage("Для просмотра сырых данных выберите объединённый GPU-анализ (fusion).");return;}
@@ -1130,7 +1112,7 @@
       overlayMessage("Размеры видео и наложения несовместимы.");
       return;
     }
-    if(spatial){drawSpatialPreview({...box,video:ui.video},record,frame);return;}
+    if(spatial){drawSpatialPreview(box,record,frame);return;}
     if(!overlay.raw&&overlay.flags.players)
       requestOverlayLabels(project,run,video,record.replay_sha256);
     const {ctx,x,y,width,height}=box;
@@ -3111,7 +3093,7 @@
   ui.video.addEventListener("seeking",()=>{
     updateRallyCardProgress();
     resetOverlayFrameClock();
-    overlayContext(); // Never leave previous-frame boxes on a pending seek.
+    drawOverlay();
     startOverlayFrameLoop();
   });
   ui.video.addEventListener("seeked",()=>{
@@ -3119,7 +3101,7 @@
     startOverlayFrameLoop();
   });
   ui.video.addEventListener("timeupdate",()=>{
-    if(typeof ui.video.requestVideoFrameCallback!=="function"&&!ui.video.seeking)
+    if(spatialView()||(typeof ui.video.requestVideoFrameCallback!=="function"&&!ui.video.seeking))
       drawOverlay();
   });
   ui.video.addEventListener("emptied",()=>{
