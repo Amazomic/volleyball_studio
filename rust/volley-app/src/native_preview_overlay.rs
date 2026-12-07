@@ -737,6 +737,61 @@ fn canonical_ball_window(
     Ok(rows)
 }
 
+fn spatial_body_joints(
+    court: &volley_core::court_geometry::CourtTransform,
+    floor: [f64; 2],
+    player: &Value,
+) -> Option<[Option<[f64; 3]>; 17]> {
+    let pose: [[f64; 3]; 17] = serde_json::from_value(player["pose"].clone()).ok()?;
+    let projection = court.spatial_projection()?;
+    let [dx, dy] = [projection[2][0], projection[2][1]];
+    let norm = dx.hypot(dy);
+    if norm < 1e-10 {
+        return None;
+    }
+    let lateral = [-dy / norm, dx / norm];
+    let base = projection.map(|r| r[0] * floor[0] + r[1] * floor[1] + r[3]);
+    let axis = projection.map(|r| r[0] * lateral[0] + r[1] * lateral[1]);
+    let joints = pose.map(|[u, v, confidence]| {
+        if ![u, v, confidence]
+            .iter()
+            .all(|n| n.is_finite() && (0.0..=1.0).contains(n))
+            || confidence < 0.32
+        {
+            return None;
+        }
+        let a = axis[0] - u * axis[2];
+        let b = projection[0][2] - u * projection[2][2];
+        let c = axis[1] - v * axis[2];
+        let d = projection[1][2] - v * projection[2][2];
+        let e = u * base[2] - base[0];
+        let f = v * base[2] - base[1];
+        let det = a * d - b * c;
+        if det.abs() < 1e-10 {
+            return None;
+        }
+        let l = (e * d - b * f) / det;
+        let z = (a * f - e * c) / det;
+        if !l.is_finite()
+            || l.abs() > 1.5
+            || !(-0.15..=3.5).contains(&z)
+            || base[2] + l * axis[2] + z * projection[2][2] <= 0.0
+        {
+            return None;
+        }
+        Some([
+            floor[0] + l * lateral[0],
+            floor[1] + l * lateral[1],
+            z.max(0.0),
+        ])
+    });
+    (joints[0].is_some()
+        && (joints[5].is_some() || joints[6].is_some())
+        && (joints[11].is_some() || joints[12].is_some())
+        && joints.iter().flatten().count() >= 5)
+        .then_some(joints)
+}
+
 fn spatial_player_tracks(
     frames: &[Value],
     court: &volley_core::court_geometry::CourtTransform,
@@ -810,7 +865,21 @@ fn spatial_player_tracks(
                 });
                 (position, true, "rally_track_edge_estimate")
             };
-            players.push(json!({"id":id,"floor_xy_m":position,"position_method":method,"interpolated":interpolated}));
+            let source = frames[i]["players"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["id"].as_u64() == Some(id));
+            let joints = source.and_then(|p| spatial_body_joints(court, position, p));
+            let pose_source = if joints.is_none() {
+                "schematic"
+            } else if source.is_some_and(|p| p["pose_interpolated"] == true) || interpolated {
+                "rtmpose_interpolated_plane_estimate"
+            } else {
+                "rtmpose_plane_estimate"
+            };
+            players.push(json!({"id":id,"floor_xy_m":position,"position_method":method,"interpolated":interpolated,
+                "body_joints_xyz_m":joints,"body_pose_source":pose_source,"body_height_m":1.8}));
         }
     }
     result
@@ -1015,6 +1084,8 @@ fn reconstruct_hidden_server(
             ];
             player["floor_xy_m"] = json!(position);
             player["position_method"] = json!("serve_origin_estimate");
+            player["body_joints_xyz_m"] = Value::Null;
+            player["body_pose_source"] = json!("schematic");
         }
     }
 }
@@ -1335,7 +1406,7 @@ fn spatial_window(
     summary
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v10_service_origin";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v11_player_body";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -2317,6 +2388,61 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn spatial_player_body_uses_pose_and_keeps_floor_anchor() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = volley_core::court_geometry::CourtTransform::new(
+            [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let floor = [2., -1.];
+        let f = project([floor[0], floor[1], 0.]);
+        let mut joints = [[0., 0., 0.]; 17];
+        for (i, p) in [
+            (0, [2., -1., 1.7]),
+            (5, [2., -1.2, 1.4]),
+            (6, [2., -0.8, 1.4]),
+            (7, [2., -1.35, 1.8]),
+            (9, [2., -1.4, 2.2]),
+            (11, [2., -1.15, 0.9]),
+            (12, [2., -0.85, 0.9]),
+            (15, [2., -1.15, 0.05]),
+            (16, [2., -0.85, 0.05]),
+        ] {
+            let [x, y] = project(p);
+            joints[i] = [x, y, 0.95];
+        }
+        let frames = vec![
+            json!({"players":[{"id":42,"box":[f[0]-0.03,f[1]-0.12,f[0]+0.03,f[1]],"pose":joints,"pose_interpolated":false}]}),
+            json!({"players":[]}),
+        ];
+        let result = spatial_player_tracks(&frames, &court);
+        let observed = &result[0][0];
+        let wrist: [f64; 3] =
+            serde_json::from_value(observed["body_joints_xyz_m"][9].clone()).unwrap();
+        assert!((wrist[2] - 2.2).abs() < 0.05);
+        assert!(observed["body_joints_xyz_m"][10].is_null());
+        assert_eq!(observed["body_pose_source"], "rtmpose_plane_estimate");
+        let p: [f64; 2] = serde_json::from_value(observed["floor_xy_m"].clone()).unwrap();
+        assert!((p[0] - floor[0]).abs() < 1e-8 && (p[1] - floor[1]).abs() < 1e-8);
+        assert_eq!(result[1][0]["body_pose_source"], "schematic");
+        assert!(result[1][0]["body_joints_xyz_m"].is_null());
+    }
 
     #[test]
     fn spatial_hidden_server_reconstructs_only_missing_prefix_from_service_origin() {

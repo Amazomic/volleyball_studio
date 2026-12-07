@@ -1016,14 +1016,51 @@
         }
         ctx.globalAlpha=1;
       }
+
       if(overlay.flags.players){
+        const bones=[[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
+        const midpoint=(a,b)=>a.map((v,i)=>(v+b[i])/2);
         for(const player of current?.players||[]){
           if(!valid(player.floor_xy_m,2))continue;
           const p=[...player.floor_xy_m,0],color=p[0]<0?"#71acff":"#ff626e";
-          const [x,y]=dot(p,player.interpolated?"#9aaabd":color,5,"#101b29");
-          ctx.fillStyle="#e8f3ff";ctx.fillText(String(player.id),x,y-12);
+          const ink=player.interpolated?"#9aaabd":color;
+          let label;
+          if(top){
+            label=dot(p,ink,5,"#101b29");
+          }else{
+            const j=player.body_joints_xyz_m;
+            const hasPose=overlay.flags.pose!==false&&Array.isArray(j)&&j.length===17;
+            const joint=i=>hasPose&&valid(j[i],3)?j[i]:null;
+            const head=joint(0);
+            const shoulders=joint(5)&&joint(6)?midpoint(j[5],j[6]):joint(5)||joint(6);
+            const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
+            const width=Math.max(1.7,scale*.085);
+            if(head&&shoulders&&hips){
+              ctx.globalAlpha=player.body_pose_source==="rtmpose_interpolated_plane_estimate"?.78:1;
+              path([hips,shoulders],ink,Math.max(3,scale*.22));
+              path([shoulders,head],ink,width);
+              for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
+              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+              label=point(head);
+              ctx.globalAlpha=1;
+            }else{
+              const h=Number.isFinite(player.body_height_m)?player.body_height_m:1.8;
+              const at=(l,z)=>side?[p[0]+l,p[1],z*h]:[p[0],p[1]+l,z*h];
+              const neck=at(0,.82),hip=at(0,.51),head=at(0,.94);
+              path([hip,neck],ink,Math.max(3,scale*.22));
+              path([at(-.19,.78),at(-.25,.48)],ink,width);
+              path([at(.19,.78),at(.25,.48)],ink,width);
+              path([at(-.09,.51),at(-.15,0)],ink,width);
+              path([at(.09,.51),at(.15,0)],ink,width);
+              path([at(-.19,.78),at(.19,.78)],ink,width);
+              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+              label=point(head);
+            }
+          }
+          ctx.fillStyle="#e8f3ff";ctx.fillText(String(player.id),label[0],label[1]-10);
         }
       }
+
       if(overlay.flags.trajectory&&valid(current?.ball_xyz_m,3)){
         const p=current.ball_xyz_m;
         if(!top){
@@ -1036,7 +1073,7 @@
       const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
       ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
-      const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?"Оценочная траектория · игроки: проекция стоп":"Мяч: недостаточно данных для оценки высоты";
+      const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
       ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
       if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
     }finally{ctx.restore();}

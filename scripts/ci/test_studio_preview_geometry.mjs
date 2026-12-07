@@ -123,6 +123,42 @@ try{
   assert.ok(farLeft.position[0]<farRight.position[0],"Camera-left remains left in the overhead view");
   assert.ok(farLeft.position[1]<nearLeft.position[1],"Far service zone remains above the near service zone");
   console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and projection-only missing-data display: PASS");
+
+  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
+    window.fixtureBody=(mode,kind,enabled=true,poseEnabled=true)=>{
+      overlay.spatialMode.value=mode;overlay.flags.players=enabled;overlay.flags.pose=poseEnabled;
+      const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
+      let lines=0,dots=[],labels=[];
+      const color="#71acff";
+      const stroke=ctx.stroke.bind(ctx),arc=ctx.arc.bind(ctx),text=ctx.fillText.bind(ctx),fill=ctx.fill.bind(ctx);
+      ctx.stroke=()=>{if(ctx.strokeStyle===color)lines++;stroke();};
+      ctx.arc=(x,y,r,...args)=>{if(r>0)dots.push([x,y,r]);arc(x,y,r,...args);};
+      ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
+      ctx.fill=()=>fill();
+      const p={id:42,floor_xy_m:[-2,0],interpolated:false,body_height_m:1.8,body_pose_source:"schematic"};
+      if(kind==="pose"){
+        const joints=Array(17).fill(null);
+        for(const [i,v] of [[0,[-2,0,1.7]],[5,[-2.2,-.18,1.4]],[6,[-1.8,.18,1.4]],[7,[-2.45,-.22,1.9]],[9,[-2.7,-.24,2.4]],[11,[-2.12,-.12,.9]],[12,[-1.88,.12,.9]],[13,[-2.15,-.12,.45]],[14,[-1.85,.12,.45]],[15,[-2.2,-.12,.05]],[16,[-1.8,.12,.05]]])joints[i]=v;
+        p.body_joints_xyz_m=joints;p.body_pose_source="rtmpose_plane_estimate";
+      }
+      drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames:[{frame:30,spatial:{players:[p]}}]},30);
+      delete ctx.stroke;delete ctx.arc;delete ctx.fillText;delete ctx.fill;
+      return {lines,dots,labels};
+    };})()`);
+  const topBody=await evaluate('fixtureBody("top","pose")');
+  assert.equal(topBody.lines,0,"Overhead still uses a floor dot");
+  assert.equal(topBody.dots.length,1);
+  for(const mode of ["side","3d"]){
+    const generic=await evaluate("fixtureBody("+JSON.stringify(mode)+',"schematic")');
+    const pose=await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose")');
+    assert.ok(generic.lines>=4 && generic.dots.length>=1,"Missing pose must render a figure, not just a dot");
+    assert.ok(pose.lines>=7,"Pose joints must render connected body parts");
+    assert.ok(pose.labels.includes("42"));
+    assert.deepEqual(await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",false)'),{lines:0,dots:[],labels:(await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",false)')).labels});
+    const disabledPose=await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",true,false)');
+    assert.equal(disabledPose.lines,generic.lines,"Pose visibility toggle selects schematic figure");
+  }
+  console.log("Spatial players: top marker, side/3D body, pose limbs, missing-pose silhouette and toggles: PASS");
   const keyboardStart=source.indexOf("  // Left/right arrows scrub the one source-wide timeline");
   const keyboardEnd=source.indexOf('  ui.video.addEventListener("keydown"',keyboardStart);
   const keyboard=source.slice(keyboardStart,keyboardEnd);
