@@ -947,6 +947,78 @@ fn spatial_player_floor(players: &[Value], track_id: u64) -> Option<[f64; 2]> {
     serde_json::from_value(p["floor_xy_m"].clone()).ok()
 }
 
+fn hidden_serve_observation(
+    players: &[Vec<Value>],
+    frame: usize,
+    track_id: u64,
+) -> Option<(usize, [f64; 2])> {
+    let measured = |i: usize| {
+        let p = players
+            .get(i)?
+            .iter()
+            .find(|p| p["id"].as_u64() == Some(track_id) && p["interpolated"] == false)?;
+        serde_json::from_value::<[f64; 2]>(p["floor_xy_m"].clone()).ok()
+    };
+    if (0..=frame).any(|i| measured(i).is_some()) {
+        return None;
+    }
+    (frame + 1..players.len()).find_map(|i| measured(i).map(|p| (i, p)))
+}
+
+fn reconstruct_hidden_server(
+    events: &[SpatialEvent],
+    start_frame: u64,
+    players: &mut [Vec<Value>],
+    ball: &[Option<volley_core::ball_flight::SpatialBallSample>],
+    matched_frames: &[usize],
+) {
+    for event in events {
+        let SpatialEventKind::Player {
+            track_id,
+            serve: true,
+            ..
+        } = event.kind
+        else {
+            continue;
+        };
+        let Some(frame) = event
+            .frame
+            .checked_sub(start_frame)
+            .and_then(|f| usize::try_from(f).ok())
+        else {
+            continue;
+        };
+        if matched_frames.binary_search(&frame).is_err() {
+            continue;
+        }
+        let Some((observed, next)) = hidden_serve_observation(players, frame, track_id) else {
+            continue;
+        };
+        let Some(p) = ball.get(frame).copied().flatten().map(|s| s.position) else {
+            continue;
+        };
+        let origin = [p[0], p[1]];
+        if origin[0] * next[0].signum() < 9.0 {
+            continue;
+        }
+        for (i, row) in players.iter_mut().enumerate().take(observed) {
+            let Some(player) = row
+                .iter_mut()
+                .find(|p| p["id"].as_u64() == Some(track_id) && p["interpolated"] == true)
+            else {
+                continue;
+            };
+            let t = i.saturating_sub(frame) as f64 / (observed - frame) as f64;
+            let position = [
+                origin[0] + t * (next[0] - origin[0]),
+                origin[1] + t * (next[1] - origin[1]),
+            ];
+            player["floor_xy_m"] = json!(position);
+            player["position_method"] = json!("serve_origin_estimate");
+        }
+    }
+}
+
 fn spatial_contact_constraints(
     events: &[SpatialEvent],
     start_frame: u64,
@@ -968,7 +1040,16 @@ fn spatial_contact_constraints(
                 } => {
                     let floor = spatial_player_floor(players.get(frame)?, track_id)?;
                     if serve {
-                        SpatialContactConstraint::Serve { floor, landmark }
+                        if let Some((observed, next_floor)) =
+                            hidden_serve_observation(players, frame, track_id)
+                        {
+                            SpatialContactConstraint::HiddenServe {
+                                next_floor,
+                                frames_to_observation: observed - frame,
+                            }
+                        } else {
+                            SpatialContactConstraint::Serve { floor, landmark }
+                        }
                     } else {
                         SpatialContactConstraint::Player { floor, landmark }
                     }
@@ -1151,7 +1232,7 @@ fn spatial_window(
             })
             .collect();
         complete_spatial_preview(court, &image, &mut group_estimates);
-        let players = spatial_player_tracks(group, court);
+        let mut players = spatial_player_tracks(group, court);
         if let Some(events) = events {
             let lo = events.partition_point(|e| e.frame < start_frame);
             let hi = events.partition_point(|e| e.frame <= last_frame);
@@ -1164,6 +1245,13 @@ fn spatial_window(
                 snapshot.net_height_m,
             );
             let fit = apply_spatial_contacts(court, &image, &constraints, &mut group_estimates);
+            reconstruct_hidden_server(
+                events,
+                start_frame,
+                &mut players,
+                &group_estimates,
+                &fit.matched_frames,
+            );
             unsupported_segments += fit.unsupported_segments;
             let model = if fit.matched_frames.is_empty() {
                 "unconstrained"
@@ -1247,7 +1335,7 @@ fn spatial_window(
     summary
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v9_serve_preparation";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v10_service_origin";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -2229,6 +2317,119 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn spatial_hidden_server_reconstructs_only_missing_prefix_from_service_origin() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let snapshot = crate::video_edits::SpatialSnapshot {
+            transform: volley_core::court_geometry::CourtTransform::new(
+                [
+                    [-9., -4.5, 0.],
+                    [9., -4.5, 0.],
+                    [9., 4.5, 0.],
+                    [-9., 4.5, 0.],
+                ]
+                .map(project),
+            )
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]),
+            revision: "hidden-serve".into(),
+            net_height_m: Some(2.43),
+            net_marked: true,
+        };
+        let strike = [10., -3., 1.1];
+        let receive = [-6., -1., 1.5];
+        let launch = 110_u64;
+        let observed = 160;
+        let end = 170_u64;
+        let canonical: Vec<_> = (100..=end)
+            .map(|frame| {
+                let u = frame.saturating_sub(launch) as f64 / 60.0;
+                let position = [
+                    strike[0] + u * (receive[0] - strike[0]),
+                    strike[1] + u * (receive[1] - strike[1]),
+                    strike[2] + u * (receive[2] - strike[2]) + 4.905 * 4.0 * u * (1.0 - u),
+                ];
+                cpu_touches::CanonicalBallFrame {
+                    frame,
+                    ball: Some(project(position)),
+                    interpolated: false,
+                    rejected: false,
+                }
+            })
+            .collect();
+        let player = |id, p: [f64; 2]| {
+            let [x, y] = project([p[0], p[1], 0.0]);
+            json!({"id":id,"box":[x-0.01,y-0.04,x+0.01,y],"interpolated":false})
+        };
+        let original:Vec<_>=(100..=end).map(|frame|{
+            let mut players=vec![player(21,[receive[0],receive[1]])];
+            if frame>=observed {players.push(player(18,[5.0,-2.0]));}
+            json!({"frame":frame,"in_rally":true,"ball":canonical[(frame-100) as usize].ball,"players":players})
+        }).collect();
+        let events = vec![
+            SpatialEvent {
+                frame: launch,
+                image: Some(project(strike)),
+                kind: SpatialEventKind::Player {
+                    track_id: 18,
+                    landmark: None,
+                    serve: true,
+                },
+            },
+            SpatialEvent {
+                frame: end,
+                image: Some(project(receive)),
+                kind: SpatialEventKind::Player {
+                    track_id: 21,
+                    landmark: None,
+                    serve: false,
+                },
+            },
+        ];
+        let mut rows = original.clone();
+        let summary = spatial_window(
+            &mut rows,
+            &canonical,
+            &snapshot,
+            &[(100, end)],
+            Some(&events),
+        );
+        assert_eq!(summary["contact_constraints_matched"], 2);
+        let at = &rows[(launch - 100) as usize]["spatial"];
+        let ball: [f64; 3] = serde_json::from_value(at["ball_xyz_m"].clone()).unwrap();
+        assert!(ball[0] >= 9.0 && ball[1] < -2.0);
+        let server = at["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == 18)
+            .unwrap();
+        assert_eq!(server["position_method"], "serve_origin_estimate");
+        assert_eq!(server["interpolated"], true);
+        let at_observed = &rows[(observed - 100) as usize]["spatial"]["players"];
+        let actual = at_observed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == 18)
+            .unwrap();
+        assert_eq!(actual["position_method"], "bbox_foot_projection");
+        assert_eq!(actual["interpolated"], false);
+        let floor: [f64; 2] = serde_json::from_value(actual["floor_xy_m"].clone()).unwrap();
+        assert!((floor[0] - 5.0).abs() < 1e-8 && (floor[1] + 2.0).abs() < 1e-8);
+        for (row, before) in rows.iter_mut().zip(original) {
+            row.as_object_mut().unwrap().remove("spatial");
+            assert_eq!(*row, before);
+        }
+    }
 
     #[test]
     fn spatial_saved_contacts_are_bound_to_the_rally_track_and_cache_scope() {

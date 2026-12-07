@@ -889,6 +889,10 @@ pub enum SpatialContactConstraint {
         floor: [f64; 2],
         landmark: Option<[f64; 2]>,
     },
+    HiddenServe {
+        next_floor: [f64; 2],
+        frames_to_observation: usize,
+    },
     Floor,
     Net {
         height: f64,
@@ -940,6 +944,25 @@ fn contact_candidates(court: &CourtTransform, contact: SpatialContact) -> Vec<Co
                     });
                 0.4 * reach * reach + 0.1 * landmark_cost
             }
+            SpatialContactConstraint::HiddenServe {
+                next_floor,
+                frames_to_observation,
+            } => {
+                use crate::court_geometry::{
+                    COURT_LENGTH_M, COURT_WIDTH_M, ON_COURT_LENGTH_MARGIN_M,
+                    ON_COURT_WIDTH_MARGIN_M,
+                };
+                let distance = (p[0] - next_floor[0]).hypot(p[1] - next_floor[1]);
+                if p[0] * next_floor[0].signum() < COURT_LENGTH_M / 2.0
+                    || p[0].abs() > COURT_LENGTH_M / 2.0 + ON_COURT_LENGTH_MARGIN_M
+                    || p[1].abs() > COURT_WIDTH_M / 2.0 + ON_COURT_WIDTH_MARGIN_M
+                    || p[2] < 0.3
+                    || distance > 8.0 * frames_to_observation as f64 / 30.0
+                {
+                    return None;
+                }
+                0.0025 * distance * distance
+            }
             SpatialContactConstraint::Floor => 0.0,
             SpatialContactConstraint::Net { height } => {
                 if p[0].abs() > 0.35 || p[1].abs() > 4.7 || p[2] > height + 0.15 {
@@ -956,8 +979,9 @@ fn contact_candidates(court: &CourtTransform, contact: SpatialContact) -> Vec<Co
     };
     match contact.constraint {
         SpatialContactConstraint::Floor => candidate(0.105).into_iter().collect(),
-        SpatialContactConstraint::Player { .. } | SpatialContactConstraint::Serve { .. } => (1
-            ..=42)
+        SpatialContactConstraint::Player { .. }
+        | SpatialContactConstraint::Serve { .. }
+        | SpatialContactConstraint::HiddenServe { .. } => (1..=42)
             .filter_map(|i| candidate(i as f64 / 10.0))
             .collect(),
         SpatialContactConstraint::Net { height } => {
@@ -1256,7 +1280,12 @@ pub fn apply_spatial_contacts(
     let first = nodes[0].frame;
     let last = nodes[nodes.len() - 1].frame;
     let serve = contacts.iter().any(|c| {
-        c.frame == first && matches!(c.constraint, SpatialContactConstraint::Serve { .. })
+        c.frame == first
+            && matches!(
+                c.constraint,
+                SpatialContactConstraint::Serve { .. }
+                    | SpatialContactConstraint::HiddenServe { .. }
+            )
     });
     if !serve {
         if let Some(frame) = image[..first].iter().position(Option::is_some) {
@@ -1620,6 +1649,67 @@ mod spatial_tests {
         assert!(estimates
             .windows(2)
             .all(|p| spatial_link_supported(p[0].unwrap().position, p[1].unwrap().position)));
+    }
+
+    #[test]
+    fn spatial_hidden_server_uses_service_zone_not_later_in_court_position() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        for side in [-1.0, 1.0] {
+            let strike = [side * 10.0, -3.0, 1.1];
+            let receive = [-side * 6.0, -1.0, 1.5];
+            let image: Vec<_> = (0..=60)
+                .map(|i| Some(project(ballistic_between(strike, receive, i, 60))))
+                .collect();
+            let contacts = [
+                SpatialContact {
+                    frame: 0,
+                    image: project(strike),
+                    constraint: SpatialContactConstraint::HiddenServe {
+                        next_floor: [side * 5.0, -2.0],
+                        frames_to_observation: 60,
+                    },
+                },
+                SpatialContact {
+                    frame: 60,
+                    image: project(receive),
+                    constraint: SpatialContactConstraint::Player {
+                        floor: [receive[0], receive[1]],
+                        landmark: None,
+                    },
+                },
+            ];
+            let mut estimates = vec![
+                Some(SpatialBallSample {
+                    position: [side * 5., -2., 2.],
+                    interpolated: true
+                });
+                61
+            ];
+            let fit = apply_spatial_contacts(&court, &image, &contacts, &mut estimates);
+            let p = estimates[0].unwrap().position;
+            assert!(p[0] * side >= 9.0 && p[1] < -2.0, "wrong origin: {p:?}");
+            assert!(spatial_distance(p, strike) < 0.6, "wrong depth: {p:?}");
+            assert_eq!(fit.matched_frames, vec![0, 60]);
+            assert_eq!(fit.unsupported_segments, 0);
+        }
     }
 
     #[test]

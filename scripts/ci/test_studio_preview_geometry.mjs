@@ -95,17 +95,18 @@ try{
   console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
   await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
   await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
-    window.fixtureTrail=(mode,enabled,missing)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
+    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2])=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
-      let links=0,dashed=0,labels=[];
-      const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx);
+      let links=0,dashed=0,labels=[],position=null;
+      const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx),arc=ctx.arc.bind(ctx);
+      ctx.arc=(x,y,r,...args)=>{if(r===5)position=[x,y];arc(x,y,r,...args);};
       ctx.stroke=()=>{if(ctx.strokeStyle==="#f1bd51"){links++;if(ctx.getLineDash().length)dashed++;}stroke();};
       ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
       const make=(frame,p,link,interpolated=false)=>({frame,ball:[.3+frame*.001,.4],ball_interpolated:!interpolated,spatial:{ball_xyz_m:p,ball_link_previous:link,ball_interpolated:interpolated,players:[]}});
-      const frames=[make(26,[0,0,2],false),make(27,[.2,.1,2.1],true,true),make(28,null,false),make(29,[5,0,2],false),make(30,missing?null:[12,0,2],false)];
+      const frames=[make(26,[0,0,2],false),make(27,[.2,.1,2.1],true,true),make(28,null,false),make(29,[5,0,2],false),make(30,missing?null:lastPoint,false)];
       drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames},30);
-      delete ctx.stroke;delete ctx.fillText;
-      return {links,dashed,labels};
+      delete ctx.stroke;delete ctx.fillText;delete ctx.arc;
+      return {links,dashed,labels,position};
     };})()`);
   for(const mode of ["top","side","3d"]){
     const shown=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false)");
@@ -116,6 +117,11 @@ try{
     assert.ok(!missing.labels.includes("2D · камера"),"Uncertain height never exposes the camera in a projection");
     assert.ok(missing.labels.includes("Мяч: недостаточно данных для оценки высоты"));
   }
+  const farLeft=await evaluate('fixtureTrail("top",true,false,[10,-3,1])');
+  const farRight=await evaluate('fixtureTrail("top",true,false,[10,3,1])');
+  const nearLeft=await evaluate('fixtureTrail("top",true,false,[-10,-3,1])');
+  assert.ok(farLeft.position[0]<farRight.position[0],"Camera-left remains left in the overhead view");
+  assert.ok(farLeft.position[1]<nearLeft.position[1],"Far service zone remains above the near service zone");
   console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and projection-only missing-data display: PASS");
   const keyboardStart=source.indexOf("  // Left/right arrows scrub the one source-wide timeline");
   const keyboardEnd=source.indexOf('  ui.video.addEventListener("keydown"',keyboardStart);

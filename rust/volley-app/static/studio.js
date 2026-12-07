@@ -957,7 +957,7 @@
       const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
       const bounds=valid(stage.trajectory_space_bounds_m,3)?stage.trajectory_space_bounds_m:[20,10,10];
       const X=Math.max(L/2+2,bounds[0]),Y=Math.max(W/2+2,bounds[1]),H=Math.max(8,bounds[2]);
-      const transform=([x,y,z])=>top?[x,-y]:side?[x,-z]:[x+0.55*y,0.40*y-z];
+      const transform=([x,y,z])=>top?[y,-x]:side?[x,-z]:[x+0.55*y,0.40*y-z];
       const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
       const extent=[[-X,-Y,0],[X,-Y,0],[X,Y,0],[-X,Y,0]];
       const projected=(top?extent:[...extent,...extent.map(([x,y])=>[x,y,H])]).map(transform);
@@ -1033,7 +1033,7 @@
         ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
       }
       ctx.fillStyle="#dce8f5";
-      const title=top?"Вид сверху · X / Y":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
+      const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
       ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
       const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?"Оценочная траектория · игроки: проекция стоп":"Мяч: недостаточно данных для оценки высоты";
