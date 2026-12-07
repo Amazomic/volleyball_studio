@@ -879,6 +879,305 @@ pub fn complete_spatial_preview(
     );
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum SpatialContactConstraint {
+    Player {
+        floor: [f64; 2],
+        landmark: Option<[f64; 2]>,
+    },
+    Floor,
+    Net {
+        height: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SpatialContact {
+    pub frame: usize,
+    pub image: [f64; 2],
+    pub constraint: SpatialContactConstraint,
+}
+
+#[derive(Default, Debug)]
+pub struct SpatialContactFit {
+    pub matched_frames: Vec<usize>,
+    pub unsupported_segments: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ContactFitPoint {
+    position: [f64; 3],
+    cost: f64,
+    matched: bool,
+}
+
+struct ContactFitNode {
+    frame: usize,
+    points: Vec<ContactFitPoint>,
+}
+
+fn contact_candidates(court: &CourtTransform, contact: SpatialContact) -> Vec<ContactFitPoint> {
+    let candidate = |z: f64| {
+        let p = spatial_image_at_height(court, contact.image, z)?;
+        if !spatial_inside(p) {
+            return None;
+        }
+        let cost = match contact.constraint {
+            SpatialContactConstraint::Player { floor, landmark } => {
+                let reach = (p[0] - floor[0]).hypot(p[1] - floor[1]);
+                if reach > 1.5 {
+                    return None;
+                }
+                let landmark_cost = landmark
+                    .and_then(|image| spatial_image_at_height(court, image, z))
+                    .map_or(0.0, |hand| {
+                        (spatial_distance(p, hand) - 0.25).max(0.0).powi(2)
+                    });
+                0.4 * reach * reach + 0.1 * landmark_cost
+            }
+            SpatialContactConstraint::Floor => 0.0,
+            SpatialContactConstraint::Net { height } => {
+                if p[0].abs() > 0.35 || p[1].abs() > 4.7 || p[2] > height + 0.15 {
+                    return None;
+                }
+                p[0] * p[0]
+            }
+        };
+        Some(ContactFitPoint {
+            position: p,
+            cost,
+            matched: true,
+        })
+    };
+    match contact.constraint {
+        SpatialContactConstraint::Floor => candidate(0.105).into_iter().collect(),
+        SpatialContactConstraint::Player { .. } => (1..=42)
+            .filter_map(|i| candidate(i as f64 / 10.0))
+            .collect(),
+        SpatialContactConstraint::Net { height } => {
+            if !height.is_finite() || !(1.0..=4.0).contains(&height) {
+                return vec![];
+            }
+            (0..=42)
+                .filter_map(|i| candidate(i as f64 / 10.0))
+                .collect()
+        }
+    }
+}
+
+fn edge_fit_candidates(
+    court: &CourtTransform,
+    image: Option<[f64; 2]>,
+    prior: Option<SpatialBallSample>,
+) -> Vec<ContactFitPoint> {
+    let mut points: Vec<_> = (0..=40)
+        .filter_map(|i| {
+            let p = spatial_image_at_height(court, image?, i as f64 * 0.25)?;
+            spatial_inside(p).then_some(ContactFitPoint {
+                position: p,
+                cost: prior.map_or(0.0, |s| 0.025 * spatial_distance(s.position, p).powi(2)),
+                matched: false,
+            })
+        })
+        .collect();
+    if let Some(sample) = prior.filter(|s| spatial_inside(s.position)) {
+        points.push(ContactFitPoint {
+            position: sample.position,
+            cost: 0.0,
+            matched: false,
+        });
+    }
+    points
+}
+
+fn contact_arc_score(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    a: [f64; 3],
+    b: [f64; 3],
+    start: usize,
+    end: usize,
+) -> Option<(f64, bool)> {
+    let n = end - start;
+    let dt = n as f64 / 30.0;
+    let v: [f64; 3] = std::array::from_fn(|i| (b[i] - a[i]) / dt);
+    if spatial_distance(v, [0.0; 3]) > 35.0 {
+        return None;
+    }
+    let v0 = [v[0], v[1], v[2] + GRAVITY_HALF * dt];
+    let v1 = [v[0], v[1], v[2] - GRAVITY_HALF * dt];
+    let apex = (v0[2] / (2.0 * GRAVITY_HALF)).clamp(0.0, dt);
+    let ballistic = spatial_distance(v0, [0.0; 3]) <= 35.0
+        && spatial_distance(v1, [0.0; 3]) <= 35.0
+        && a[2] + v0[2] * apex - GRAVITY_HALF * apex * apex <= 10.0;
+    let position = |i: usize| {
+        if ballistic {
+            ballistic_between(a, b, i as i64, n as i64)
+        } else {
+            let u = i as f64 / n as f64;
+            std::array::from_fn(|k| a[k] + u * (b[k] - a[k]))
+        }
+    };
+    let mut residual = 0.0;
+    let mut count = 0;
+    let step = (n / 40).max(1);
+    for i in (0..=n).step_by(step) {
+        let Some(p) = image[start + i] else { continue };
+        let projected = court.project_world(position(i))?;
+        let e = (p[0] - projected[0]).hypot(p[1] - projected[1]);
+        residual += if e <= 0.03 {
+            e * e
+        } else {
+            0.0009 + 0.06 * (e - 0.03)
+        };
+        count += 1;
+    }
+    let mean = residual / count.max(1) as f64;
+    let cost = mean * 20000.0 + if ballistic { 0.0 } else { 1000.0 };
+    Some((cost, ballistic && mean <= 0.0009))
+}
+
+pub fn apply_spatial_contacts(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    contacts: &[SpatialContact],
+    estimates: &mut [Option<SpatialBallSample>],
+) -> SpatialContactFit {
+    if contacts.is_empty() || image.len() != estimates.len() || court.spatial_projection().is_none()
+    {
+        return SpatialContactFit::default();
+    }
+    let mut nodes: Vec<_> = contacts
+        .iter()
+        .copied()
+        .filter(|c| c.frame < image.len())
+        .filter_map(|c| {
+            let mut points = contact_candidates(court, c);
+            if points.is_empty() {
+                points = edge_fit_candidates(court, Some(c.image), estimates[c.frame]);
+            }
+            (!points.is_empty()).then_some(ContactFitNode {
+                frame: c.frame,
+                points,
+            })
+        })
+        .collect();
+    nodes.sort_by_key(|n| n.frame);
+    nodes.dedup_by_key(|n| n.frame);
+    if nodes.is_empty() || !nodes.iter().any(|n| n.points.iter().any(|p| p.matched)) {
+        return SpatialContactFit::default();
+    }
+    let first = nodes[0].frame;
+    let last = nodes[nodes.len() - 1].frame;
+    if let Some(frame) = image[..first].iter().position(Option::is_some) {
+        let points = edge_fit_candidates(court, image[frame], estimates[frame]);
+        if !points.is_empty() {
+            nodes.insert(0, ContactFitNode { frame, points });
+        }
+    }
+    if let Some(frame) = image[last + 1..]
+        .iter()
+        .rposition(Option::is_some)
+        .map(|i| i + last + 1)
+    {
+        let points = edge_fit_candidates(court, image[frame], estimates[frame]);
+        if !points.is_empty() {
+            nodes.push(ContactFitNode { frame, points });
+        }
+    }
+    let mut costs: Vec<Vec<(f64, usize)>> =
+        vec![nodes[0].points.iter().map(|p| (p.cost, 0)).collect()];
+    for (i, pair) in nodes.windows(2).enumerate() {
+        let [a, b] = pair else { unreachable!() };
+        let mut next = vec![(f64::INFINITY, 0); b.points.len()];
+        for (j, p) in b.points.iter().enumerate() {
+            for (k, q) in a.points.iter().enumerate() {
+                let prefix = costs[i][k].0;
+                if !prefix.is_finite() {
+                    continue;
+                }
+                let Some((cost, _)) =
+                    contact_arc_score(court, image, q.position, p.position, a.frame, b.frame)
+                else {
+                    continue;
+                };
+                let cost = prefix + cost + p.cost;
+                if cost < next[j].0 {
+                    next[j] = (cost, k);
+                }
+            }
+        }
+        costs.push(next);
+    }
+    let Some((mut index, _)) = costs
+        .last()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.0.is_finite())
+        .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0))
+    else {
+        return SpatialContactFit::default();
+    };
+    let mut chosen = Vec::with_capacity(nodes.len());
+    for i in (0..nodes.len()).rev() {
+        chosen.push((nodes[i].frame, nodes[i].points[index]));
+        index = costs[i][index].1;
+    }
+    chosen.reverse();
+    let mut fit = SpatialContactFit::default();
+    for &(frame, point) in &chosen {
+        if point.matched {
+            fit.matched_frames.push(frame);
+        }
+        estimates[frame] = Some(SpatialBallSample {
+            position: point.position,
+            interpolated: true,
+        });
+    }
+    for pair in chosen.windows(2) {
+        let [(a, p), (b, q)] = [pair[0], pair[1]];
+        let n = b - a;
+        let dt = n as f64 / 30.0;
+        let v: [f64; 3] = std::array::from_fn(|i| (q.position[i] - p.position[i]) / dt);
+        let v0 = [v[0], v[1], v[2] + GRAVITY_HALF * dt];
+        let v1 = [v[0], v[1], v[2] - GRAVITY_HALF * dt];
+        let apex = (v0[2] / (2.0 * GRAVITY_HALF)).clamp(0.0, dt);
+        let ballistic = spatial_distance(v0, [0.0; 3]) <= 35.0
+            && spatial_distance(v1, [0.0; 3]) <= 35.0
+            && p.position[2] + v0[2] * apex - GRAVITY_HALF * apex * apex <= 10.0;
+        if !contact_arc_score(court, image, p.position, q.position, a, b)
+            .is_some_and(|(_, supported)| supported)
+        {
+            fit.unsupported_segments += 1;
+        }
+        for (offset, sample) in estimates[a + 1..b].iter_mut().enumerate() {
+            let i = offset + 1;
+            let position = if ballistic {
+                ballistic_between(p.position, q.position, i as i64, n as i64)
+            } else {
+                let u = i as f64 / n as f64;
+                std::array::from_fn(|k| p.position[k] + u * (q.position[k] - p.position[k]))
+            };
+            *sample = Some(SpatialBallSample {
+                position,
+                interpolated: true,
+            });
+        }
+    }
+    let (a, p) = chosen[0];
+    let (b, q) = *chosen.last().unwrap();
+    estimates[..a].fill(Some(SpatialBallSample {
+        position: p.position,
+        interpolated: true,
+    }));
+    estimates[b + 1..].fill(Some(SpatialBallSample {
+        position: q.position,
+        interpolated: true,
+    }));
+    fit
+}
+
 pub fn stabilize_spatial_trajectory(
     court: &CourtTransform,
     observations: &[BallObservation],
@@ -1059,6 +1358,86 @@ fn solve<const N: usize, const M: usize>(mut rows: [[f64; M]; N]) -> Option<[f64
 mod spatial_tests {
     use super::*;
     use crate::{court_geometry::CourtTransform, motion::BallObservation};
+
+    #[test]
+    fn spatial_contacts_constrain_shared_ballistic_arcs_to_player_positions() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9.0, -4.5, 0.0],
+                [9.0, -4.5, 0.0],
+                [9.0, 4.5, 0.0],
+                [-9.0, 4.5, 0.0],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let anchors = [[-3.0, 0.0, 1.5], [1.0, 1.0, 1.8], [-1.0, 0.0, 2.0]];
+        let expected = |i: usize| {
+            if i <= 30 {
+                ballistic_between(anchors[0], anchors[1], i as i64, 30)
+            } else {
+                ballistic_between(anchors[1], anchors[2], i as i64 - 30, 30)
+            }
+        };
+        let image: Vec<_> = (0..61)
+            .map(|i| (i != 21 && i != 22).then(|| project(expected(i))))
+            .collect();
+        let contacts: Vec<_> = anchors
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| SpatialContact {
+                frame: i * 30,
+                image: project(p),
+                constraint: SpatialContactConstraint::Player {
+                    floor: [p[0], p[1]],
+                    landmark: Some(project(p)),
+                },
+            })
+            .collect();
+        let mut estimates = vec![
+            Some(SpatialBallSample {
+                position: [8.0, 0.0, 3.0],
+                interpolated: true
+            });
+            61
+        ];
+        let fit = apply_spatial_contacts(&court, &image, &contacts, &mut estimates);
+        assert_eq!(fit.matched_frames, vec![0, 30, 60]);
+        assert_eq!(fit.unsupported_segments, 0);
+        for (i, sample) in estimates.iter().enumerate() {
+            assert!(
+                spatial_distance(sample.unwrap().position, expected(i)) < 0.25,
+                "frame {i}: {:?}",
+                sample
+            );
+        }
+        for i in 1..60 {
+            if i == 30 {
+                continue;
+            }
+            let a = estimates[i - 1].unwrap().position;
+            let b = estimates[i].unwrap().position;
+            let c = estimates[i + 1].unwrap().position;
+            assert!(
+                spatial_distance(
+                    std::array::from_fn(|k| a[k] + c[k] - 2.0 * b[k]),
+                    [0.0, 0.0, -9.81 / 900.0]
+                ) < 1e-8
+            );
+        }
+        assert!(estimates
+            .windows(2)
+            .all(|p| spatial_link_supported(p[0].unwrap().position, p[1].unwrap().position)));
+    }
 
     #[test]
     fn spatial_preview_replaces_unreachable_anchor_and_keeps_rally_continuous() {
