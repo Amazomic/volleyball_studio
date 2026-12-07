@@ -44,6 +44,7 @@ pub struct OverlayQuery {
     raw: Option<bool>,
     pose: Option<bool>,
     team_sides: Option<bool>,
+    spatial: Option<bool>,
     ball_confidence: Option<u8>,
     player_confidence: Option<u8>,
     touch_confidence: Option<u8>,
@@ -735,6 +736,248 @@ fn canonical_ball_window(
     Ok(rows)
 }
 
+fn spatial_window(
+    frames: &mut [Value],
+    canonical: &[cpu_touches::CanonicalBallFrame],
+    snapshot: &crate::video_edits::SpatialSnapshot,
+) -> Value {
+    use volley_core::{ball_flight::estimate_spatial_position, motion::BallObservation};
+    let court = &snapshot.transform;
+    let points: Vec<_> = canonical
+        .iter()
+        .filter_map(|row| {
+            let [x, y] = row.ball?;
+            Some(BallObservation {
+                frame: i64::try_from(row.frame).ok()?,
+                x,
+                y,
+            })
+        })
+        .collect();
+    let mut ball_frames = 0;
+    let mut player_frames = 0;
+    for row in frames {
+        if row["in_rally"] != true {
+            row["spatial"] = Value::Null;
+            continue;
+        }
+        let ball = row["frame"]
+            .as_i64()
+            .and_then(|frame| estimate_spatial_position(court, &points, frame));
+        ball_frames += usize::from(ball.is_some());
+        let players: Vec<_> = row["players"].as_array().into_iter().flatten().filter_map(|player| {
+            let bb = box_norm(&player["box"])?;
+            let id = player["id"].as_u64()?;
+            let [x,y] = court.to_court([(bb[0]+bb[2])*0.5,bb[3]])?;
+            if x.abs()>30.0 || y.abs()>20.0 {return None;}
+            Some(json!({"id":id,"floor_xy_m":[x,y],"position_method":"bbox_foot_projection","interpolated":player["interpolated"]}))
+        }).collect();
+        player_frames += usize::from(!players.is_empty());
+        row["spatial"] = json!({"ball_xyz_m":ball,"players":players});
+    }
+    json!({
+        "stage":"Spatial Reconstruction","state":"complete","version":SPATIAL_CACHE_VERSION,
+        "calibration_revision":snapshot.revision,"net_height_m":snapshot.net_height_m,
+        "net_check":if !snapshot.net_marked {"unmarked"} else if snapshot.net_height_m.is_some() {"consistent"} else {"unconfirmed"},
+        "court_length_m":volley_core::court_geometry::COURT_LENGTH_M,
+        "court_width_m":volley_core::court_geometry::COURT_WIDTH_M,
+        "vertical_calibrated":court.spatial_projection().is_some(),
+        "estimated_ball_frames":ball_frames,"player_frames":player_frames,
+        "authoritative":false
+    })
+}
+
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v2_court_camera";
+
+fn spatial_cache_path(
+    state: &AppState,
+    run: &native_rally_evidence::ValidatedRun,
+    trajectory_sha: &str,
+    snapshot: &crate::video_edits::SpatialSnapshot,
+    start: u64,
+    end: u64,
+) -> PathBuf {
+    let identity = json!([
+        SPATIAL_CACHE_VERSION,
+        run.run_id,
+        run.replay_sha,
+        run.rally_sha,
+        trajectory_sha,
+        snapshot.revision,
+        start,
+        end
+    ]);
+    let key = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&identity).unwrap_or_default())
+    );
+    projects::project_root(state)
+        .join(&run.project_id)
+        .join("native_cpu_rallies")
+        .join(&run.run_id)
+        .join(".spatial-reconstruction")
+        .join(format!("{key}.json"))
+}
+
+fn read_spatial_cache(path: &Path, frames: &mut [Value], revision: &str) -> Option<Value> {
+    let value = storage::read_json(path).ok()??;
+    let summary = value.get("summary")?;
+    let payload = value["rows_json"].as_str()?;
+    if value["rows_sha256"] != format!("{:x}", Sha256::digest(payload.as_bytes()))
+        || value["key"].as_str()? != path.file_stem()?.to_str()?
+    {
+        return None;
+    }
+    let rows: Vec<Value> = serde_json::from_str(payload).ok()?;
+    if summary["calibration_revision"] != revision
+        || summary["version"] != SPATIAL_CACHE_VERSION
+        || summary["state"] != "complete"
+        || rows.len() != frames.len()
+        || rows
+            .iter()
+            .zip(frames.iter())
+            .any(|(a, b)| a["frame"] != b["frame"] || a.get("spatial").is_none())
+    {
+        return None;
+    }
+    for (row, saved) in frames.iter_mut().zip(rows) {
+        row["spatial"] = saved["spatial"].clone();
+    }
+    Some(summary.clone())
+}
+
+fn write_spatial_cache(path: &Path, frames: &[Value], summary: &Value) -> Result<(), String> {
+    let rows: Vec<_> = frames
+        .iter()
+        .map(|row| json!({"frame":row["frame"],"spatial":row["spatial"]}))
+        .collect();
+    let payload = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
+    let key = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .ok_or("Invalid spatial cache key")?;
+    storage::write_json_atomic(
+        path,
+        &json!({"summary":summary,"key":key,"rows_json":payload,"rows_sha256":format!("{:x}",Sha256::digest(payload.as_bytes()))}),
+    )
+    .map_err(|e| e.1 .0.to_string())
+}
+
+pub(crate) fn prepare_spatial_stage(
+    state: &AppState,
+    project_id: &str,
+    rally_run_id: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut report: impl FnMut(u64, u64) -> Result<(), String>,
+) -> Result<Value, String> {
+    use std::sync::atomic::Ordering;
+    let run = native_rally_evidence::inspect_project(state, project_id, rally_run_id)
+        .map_err(|e| e.1 .0.to_string())?;
+    let Some(snapshot) = crate::video_edits::spatial_snapshot(state, project_id, &run.video)
+        .map_err(|e| e.1 .0.to_string())?
+    else {
+        return Ok(json!({"stage":"Spatial Reconstruction","state":"calibration_missing"}));
+    };
+    let project_root = projects::project_root(state).join(project_id);
+    let touch_manifest = storage::read_json(
+        &project_root
+            .join("native_cpu_touch_runs")
+            .join(&run.touch_id)
+            .join("manifest.json"),
+    )
+    .map_err(|e| e.1 .0.to_string())?
+    .ok_or("Missing saved touches")?;
+    let (ball_path, ball_sha) = cpu_touches::verified_ball_trajectory(
+        &project_root,
+        &touch_manifest["ball_stabilizer"],
+        project_id,
+        &run.video,
+        &run.replay_id,
+        &run.replay_sha,
+        run.frames,
+    )?;
+    let replay_dir = project_root.join("native_cpu_replays").join(&run.replay_id);
+    safe_folder(&replay_dir)?;
+    let replay = safe_file(&replay_dir, "tracked_frames.jsonl", MAX_REPLAY_BYTES)?;
+    let timeline =
+        native_rally_evidence::generate_saved(&run, native_rally_evidence::Choice::Timeline)?.value;
+    let intervals = timeline["rallies"]
+        .as_array()
+        .ok_or("Missing saved rallies")?
+        .iter()
+        .map(|row| {
+            Ok((
+                row["start_frame"].as_u64().ok_or("Invalid saved start")?,
+                row["end_frame"].as_u64().ok_or("Invalid saved end")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let scope = native_rally_evidence::RallyWindows {
+        intervals,
+        contexts: Default::default(),
+    };
+    let starts: std::collections::BTreeSet<_> = scope
+        .intervals
+        .iter()
+        .flat_map(|&(a, b)| (a / 90..=b / 90).map(|i| (i * 90).saturating_sub(60)))
+        .collect();
+    let total = starts.len() as u64;
+    let mut reused = 0;
+    let mut estimated = 0_u64;
+    let mut player_frames = 0_u64;
+    for (i, start) in starts.into_iter().enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let end = (start + MAX_WINDOW).min(run.frames);
+        let path = spatial_cache_path(state, &run, &ball_sha, &snapshot, start, end);
+        let mut frames: Vec<_> = (start..end).map(|frame| json!({"frame":frame})).collect();
+        let summary =
+            if let Some(summary) = read_spatial_cache(&path, &mut frames, &snapshot.revision) {
+                reused += 1;
+                summary
+            } else {
+                let canonical = canonical_ball_window(
+                    &ball_path,
+                    &ball_sha,
+                    run.frames,
+                    start.saturating_sub(30),
+                    end.saturating_add(30).min(run.frames),
+                )?;
+                let mut frames = extract_frames(
+                    (&replay, &run.replay_sha, run.frames),
+                    (start, end),
+                    &scope,
+                    (run.width, run.height),
+                    run.min_ball_score,
+                    (None, None),
+                    Some(&canonical),
+                )?;
+                let summary = spatial_window(&mut frames, &canonical, &snapshot);
+                write_spatial_cache(&path, &frames, &summary)?;
+                summary
+            };
+        estimated += summary["estimated_ball_frames"].as_u64().unwrap_or(0);
+        player_frames += summary["player_frames"].as_u64().unwrap_or(0);
+        if (i + 1) % 10 == 0 || i as u64 + 1 == total {
+            report(i as u64 + 1, total)?;
+        }
+    }
+    if crate::video_edits::spatial_snapshot(state, project_id, &run.video)
+        .ok()
+        .flatten()
+        .is_none_or(|current| current.revision != snapshot.revision)
+    {
+        return Ok(json!({"stage":"Spatial Reconstruction","state":"calibration_changed"}));
+    }
+    Ok(
+        json!({"stage":"Spatial Reconstruction","state":"complete","calibration_revision":snapshot.revision,
+        "windows":total,"cached_windows":reused,"estimated_ball_window_frames":estimated,"player_window_frames":player_frames,
+        "vertical_calibrated":snapshot.transform.spatial_projection().is_some(),"net_height_m":snapshot.net_height_m,
+        "net_check":if !snapshot.net_marked {"unmarked"} else if snapshot.net_height_m.is_some() {"consistent"} else {"unconfirmed"},"authoritative":false}),
+    )
+}
+
 pub async fn get(
     State(state): State<Arc<AppState>>,
     Query(query): Query<OverlayQuery>,
@@ -833,9 +1076,10 @@ pub async fn get(
     let preview_run = run.clone();
     let include_pose = query.pose.unwrap_or(false);
     let include_teams = query.team_sides.unwrap_or(false);
+    let include_spatial = query.spatial.unwrap_or(false);
     let identity_state = state.clone();
     let has_canonical_ball = canonical_source.is_some();
-    let (frames, poses_available, ball_policy) = tokio::task::spawn_blocking(move || {
+    let (frames, poses_available, ball_policy, spatial) = tokio::task::spawn_blocking(move || {
         let timeline = native_rally_evidence::generate_saved(
             &preview_run,
             native_rally_evidence::Choice::Timeline,
@@ -939,7 +1183,39 @@ pub async fn get(
                 }
             }
         }
-        Ok::<_, String>((frames, poses_available, ball_policy))
+        let spatial = if include_spatial {
+            match crate::video_edits::spatial_snapshot(
+                &identity_state,
+                &preview_run.project_id,
+                &preview_run.video,
+            ) {
+                Ok(Some(snapshot)) => {
+                    let cached = canonical_source.as_ref().and_then(|(_, sha)| {
+                        let path = spatial_cache_path(
+                            &identity_state,
+                            &preview_run,
+                            sha,
+                            &snapshot,
+                            start,
+                            end,
+                        );
+                        read_spatial_cache(&path, &mut frames, &snapshot.revision)
+                    });
+                    cached.unwrap_or_else(|| {
+                        spatial_window(
+                            &mut frames,
+                            canonical_rows.as_deref().unwrap_or_default(),
+                            &snapshot,
+                        )
+                    })
+                }
+                Ok(None) => json!({"stage":"Spatial Reconstruction","state":"calibration_missing"}),
+                Err(_) => json!({"stage":"Spatial Reconstruction","state":"calibration_invalid"}),
+            }
+        } else {
+            Value::Null
+        };
+        Ok::<_, String>((frames, poses_available, ball_policy, spatial))
     })
     .await
     .map_err(|e| storage::internal(format!("Overlay task failure: {e}")))?
@@ -956,6 +1232,7 @@ pub async fn get(
         "width":run.width,"height":run.height,
         "start_frame":start,"end_frame":end,
         "frames":frames,
+        "spatial_reconstruction":spatial,
         "poses_available":poses_available,
         "touches_verified":false,"athlete_identities_verified":false,
     })))
@@ -979,6 +1256,7 @@ pub(crate) async fn training_frame(
             raw: None,
             pose: Some(true),
             team_sides: None,
+            spatial: None,
             ball_confidence: None,
             player_confidence: None,
             touch_confidence: None,
@@ -1392,6 +1670,79 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spatial_cache_preserves_original_evidence_and_rejects_wrong_revision() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let corners = [
+            [-9.0, -4.5, 0.0],
+            [9.0, -4.5, 0.0],
+            [9.0, 4.5, 0.0],
+            [-9.0, 4.5, 0.0],
+        ]
+        .map(project);
+        let transform = volley_core::court_geometry::CourtTransform::new(corners)
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]);
+        let snapshot = crate::video_edits::SpatialSnapshot {
+            transform,
+            revision: "calibration-a".into(),
+            net_height_m: None,
+            net_marked: false,
+        };
+        let canonical: Vec<_> = (0..=60)
+            .map(|frame| {
+                let t = (frame as f64 - 30.0) / 30.0;
+                cpu_touches::CanonicalBallFrame {
+                    frame,
+                    ball: Some(project([1.0 + 2.0 * t, 0.3 + t, 6.0 - 4.905 * t * t])),
+                    interpolated: false,
+                    rejected: false,
+                }
+            })
+            .collect();
+        let original = vec![
+            json!({"frame":29,"in_rally":false,"ball":canonical[29].ball,"players":[]}),
+            json!({"frame":30,"in_rally":true,"ball":canonical[30].ball,"players":[{"id":42,"box":[0.48,0.3,0.52,0.5],"interpolated":false}],"touch":"unchanged"}),
+        ];
+        let mut frames = original.clone();
+        let summary = spatial_window(&mut frames, &canonical, &snapshot);
+        assert_eq!(summary["estimated_ball_frames"], 1);
+        assert_eq!(summary["net_check"], "unmarked");
+        assert_eq!(frames[0]["spatial"], Value::Null);
+        let z = frames[1]["spatial"]["ball_xyz_m"][2].as_f64().unwrap();
+        assert!((z - 6.0).abs() < 1e-6);
+        assert_eq!(frames[1]["spatial"]["players"][0]["id"], 42);
+        for (frame, before) in frames.iter().zip(&original) {
+            let mut copy = frame.clone();
+            copy.as_object_mut().unwrap().remove("spatial");
+            assert_eq!(&copy, before);
+        }
+        let root =
+            std::env::temp_dir().join(format!("volley-spatial-cache-{}", uuid::Uuid::new_v4()));
+        let path = root.join("key.json");
+        write_spatial_cache(&path, &frames, &summary).unwrap();
+        let mut restored = original.clone();
+        assert_eq!(
+            read_spatial_cache(&path, &mut restored, "calibration-a"),
+            Some(summary)
+        );
+        assert_eq!(restored[1]["spatial"]["players"][0]["id"], 42);
+        assert!((restored[1]["spatial"]["ball_xyz_m"][2].as_f64().unwrap() - z).abs() < 1e-12);
+        assert!(read_spatial_cache(&path, &mut original.clone(), "calibration-b").is_none());
+        let mut corrupted = storage::read_json(&path).unwrap().unwrap();
+        corrupted["rows_json"] = json!("[]");
+        storage::write_json_atomic(&path, &corrupted).unwrap();
+        assert!(read_spatial_cache(&path, &mut original.clone(), "calibration-a").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn preview_keeps_an_interpolated_track_behind_its_recorded_occluder() {
         let observed = |id| {

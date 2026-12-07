@@ -55,6 +55,19 @@ pub enum CourtSide {
 pub struct CourtTransform {
     matrix: [f64; 9],
     net: Option<[[f64; 2]; 2]>,
+    projection: Option<[[f64; 4]; 3]>,
+    camera_dimensions: Option<[u32; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraCalibration {
+    version: u32,
+    matrix_bits: [u64; 9],
+    projection_bits: Option<[[u64; 4]; 3]>,
+    court_length_m: f64,
+    court_width_m: f64,
+    camera_dimensions: Option<[u32; 2]>,
 }
 
 pub fn valid_net(net: Option<[[f64; 2]; 2]>) -> bool {
@@ -230,17 +243,7 @@ impl CourtTransform {
         Ok(self)
     }
 
-    pub fn supports_net_contact(&self, point: [f64; 2]) -> bool {
-        observed_net_contact(self.net, point)
-    }
-
-    /// Map four ordered normalized pixels to the 18 x 9 meter playing plane.
-    /// The same four targets are used by Python CourtTransformer.
-    ///
-    /// Reject self-intersections, collinear corners, badly conditioned
-    /// quadrilaterals and non-finite inputs rather than using a fake identity
-    /// transform. Coordinates outside the image are allowed to +/-0.5.
-    pub fn new(corners: [[f64; 2]; 4]) -> Result<Self, String> {
+    fn validate_corners(corners: [[f64; 2]; 4]) -> Result<(), String> {
         if corners
             .iter()
             .flatten()
@@ -271,6 +274,226 @@ impl CourtTransform {
         if area < 1e-3 {
             return Err("Court area is too small for reliable calibration".into());
         }
+        Ok(())
+    }
+
+    pub fn with_camera_dimensions(mut self, dimensions: [u32; 2]) -> Self {
+        self.camera_dimensions = Some(dimensions);
+        self.projection = self.estimate_camera_projection(dimensions);
+        self
+    }
+
+    fn estimate_camera_projection(&self, [width, height]: [u32; 2]) -> Option<[[f64; 4]; 3]> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let m = &self.matrix;
+        let mut h = [
+            m[4] * m[8] - m[5] * m[7],
+            m[2] * m[7] - m[1] * m[8],
+            m[1] * m[5] - m[2] * m[4],
+            m[5] * m[6] - m[3] * m[8],
+            m[0] * m[8] - m[2] * m[6],
+            m[2] * m[3] - m[0] * m[5],
+            m[3] * m[7] - m[4] * m[6],
+            m[1] * m[6] - m[0] * m[7],
+            m[0] * m[4] - m[1] * m[3],
+        ];
+        let scale = h[8];
+        if !scale.is_finite() || scale.abs() < 1e-10 {
+            return None;
+        }
+        for item in &mut h {
+            *item /= scale;
+        }
+        let aspect = f64::from(width) / f64::from(height);
+        let a = [aspect * (h[0] - 0.5 * h[6]), h[3] - 0.5 * h[6]];
+        let b = [aspect * (h[1] - 0.5 * h[7]), h[4] - 0.5 * h[7]];
+        let d = h[6];
+        let e = h[7];
+        let coefficients = [2.0 * d * e, d * d - e * e];
+        let offsets = [
+            2.0 * (a[0] * b[0] + a[1] * b[1]),
+            a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1],
+        ];
+        let denominator = coefficients.iter().map(|x| x * x).sum::<f64>();
+        if denominator < 1e-12 {
+            return None;
+        }
+        let f2 = -coefficients
+            .iter()
+            .zip(offsets)
+            .map(|(x, y)| x * y)
+            .sum::<f64>()
+            / denominator;
+        if !f2.is_finite() || !(0.04..=25.0).contains(&f2) {
+            return None;
+        }
+        let f = f2.sqrt();
+        let u = [a[0] / f, a[1] / f, d];
+        let v = [b[0] / f, b[1] / f, e];
+        let norm = |p: [f64; 3]| p[0].hypot(p[1]).hypot(p[2]);
+        let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let nu = norm(u);
+        let nv = norm(v);
+        if nu < 1e-9
+            || nv < 1e-9
+            || dot(u, v).abs() / (nu * nv) > 0.12
+            || (nu - nv).abs() / nu.max(nv) > 0.12
+        {
+            return None;
+        }
+        let cross = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let n = norm(cross);
+        if n < 1e-12 {
+            return None;
+        }
+        let translation = [aspect * (h[2] - 0.5) / f, (h[5] - 0.5) / f, 1.0];
+        let direction = dot(cross, translation);
+        if direction.abs() / n < 0.02 {
+            return None;
+        }
+        let z = cross.map(|value| -direction.signum() * value * (nu + nv) * 0.5 / n);
+        let projection = [
+            [h[0], h[1], f * z[0] / aspect + 0.5 * z[2], h[2]],
+            [h[3], h[4], f * z[1] + 0.5 * z[2], h[5]],
+            [h[6], h[7], z[2], 1.0],
+        ];
+        if !projection.iter().flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        for x in [-COURT_LENGTH_M / 2.0, COURT_LENGTH_M / 2.0] {
+            for y in [-COURT_WIDTH_M / 2.0, COURT_WIDTH_M / 2.0] {
+                if 1.0 + d * x + e * y <= 0.0 {
+                    return None;
+                }
+            }
+        }
+        Some(projection)
+    }
+
+    pub fn estimated_net_height(&self) -> Option<f64> {
+        let p = self.projection?;
+        let [a, b] = self.net?;
+        let l = [a[1] - b[1], b[0] - a[0], a[0] * b[1] - a[1] * b[0]];
+        let dot_column = |j: usize| (0..3).map(|i| l[i] * p[i][j]).sum::<f64>();
+        let dz = dot_column(2);
+        if dz.abs() < 1e-10 {
+            return None;
+        }
+        let height = -dot_column(3) / dz;
+        if !height.is_finite() || !(0.5..=5.0).contains(&height) {
+            return None;
+        }
+        let length = l[0].hypot(l[1]);
+        for y in [-COURT_WIDTH_M / 2.0, COURT_WIDTH_M / 2.0] {
+            let [x, v] = self.project_world([0.0, y, height])?;
+            if (l[0] * x + l[1] * v + l[2]).abs() / length > 0.015 {
+                return None;
+            }
+        }
+        Some(height)
+    }
+
+    pub fn spatial_projection(&self) -> Option<[[f64; 4]; 3]> {
+        self.projection
+    }
+
+    pub fn calibration(&self) -> CameraCalibration {
+        CameraCalibration {
+            version: 2,
+            matrix_bits: self.matrix.map(f64::to_bits),
+            projection_bits: self.projection.map(|p| p.map(|row| row.map(f64::to_bits))),
+            court_length_m: COURT_LENGTH_M,
+            court_width_m: COURT_WIDTH_M,
+            camera_dimensions: self.camera_dimensions,
+        }
+    }
+
+    pub fn from_calibration(
+        corners: [[f64; 2]; 4],
+        net: Option<[[f64; 2]; 2]>,
+        calibration: CameraCalibration,
+    ) -> Option<Self> {
+        Self::validate_corners(corners).ok()?;
+        let matrix = calibration.matrix_bits.map(f64::from_bits);
+        let projection = calibration
+            .projection_bits
+            .map(|p| p.map(|row| row.map(f64::from_bits)));
+        if !valid_net(net)
+            || calibration.version != 2
+            || calibration.court_length_m != COURT_LENGTH_M
+            || calibration.court_width_m != COURT_WIDTH_M
+            || matrix[8] != 1.0
+            || !matrix.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let transform = Self {
+            matrix,
+            net,
+            projection,
+            camera_dimensions: calibration.camera_dimensions,
+        };
+        let targets = [
+            [-COURT_LENGTH_M / 2.0, -COURT_WIDTH_M / 2.0],
+            [COURT_LENGTH_M / 2.0, -COURT_WIDTH_M / 2.0],
+            [COURT_LENGTH_M / 2.0, COURT_WIDTH_M / 2.0],
+            [-COURT_LENGTH_M / 2.0, COURT_WIDTH_M / 2.0],
+        ];
+        for (corner, target) in corners.into_iter().zip(targets) {
+            let actual = transform.to_court(corner)?;
+            if (actual[0] - target[0]).hypot(actual[1] - target[1]) > 1e-5 {
+                return None;
+            }
+        }
+        match (
+            transform.projection,
+            calibration
+                .camera_dimensions
+                .and_then(|dimensions| transform.estimate_camera_projection(dimensions)),
+        ) {
+            (None, None) => {}
+            (Some(saved), Some(expected))
+                if saved
+                    .iter()
+                    .flatten()
+                    .zip(expected.iter().flatten())
+                    .all(|(a, b)| a.is_finite() && (a - b).abs() <= 1e-9 * (1.0 + b.abs())) => {}
+            _ => return None,
+        }
+        Some(transform)
+    }
+
+    pub fn project_world(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 2]> {
+        if z == 0.0 {
+            return self.floor_to_image([x, y]);
+        }
+        let p = self.projection?;
+        let point = [x, y, z, 1.0];
+        let image = p.map(|row| row.iter().zip(point).map(|(a, b)| a * b).sum::<f64>());
+        if image[2] <= 0.0 || !image.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some([image[0] / image[2], image[1] / image[2]])
+    }
+
+    pub fn supports_net_contact(&self, point: [f64; 2]) -> bool {
+        observed_net_contact(self.net, point)
+    }
+
+    /// Map four ordered normalized pixels to the 18 x 9 meter playing plane.
+    /// The same four targets are used by Python CourtTransformer.
+    ///
+    /// Reject self-intersections, collinear corners, badly conditioned
+    /// quadrilaterals and non-finite inputs rather than using a fake identity
+    /// transform. Coordinates outside the image are allowed to +/-0.5.
+    pub fn new(corners: [[f64; 2]; 4]) -> Result<Self, String> {
+        Self::validate_corners(corners)?;
         let targets = [
             [-COURT_LENGTH_M / 2.0, -COURT_WIDTH_M / 2.0],
             [COURT_LENGTH_M / 2.0, -COURT_WIDTH_M / 2.0],
@@ -312,7 +535,12 @@ impl CourtTransform {
             rows[0][8], rows[1][8], rows[2][8], rows[3][8], rows[4][8], rows[5][8], rows[6][8],
             rows[7][8], 1.0,
         ];
-        let transform = Self { matrix, net: None };
+        let transform = Self {
+            matrix,
+            net: None,
+            projection: None,
+            camera_dimensions: None,
+        };
         for (point, target) in corners.iter().zip(targets) {
             let got = transform
                 .to_court(*point)
@@ -711,6 +939,73 @@ mod tests {
             assert!((found[0] - expected[0]).abs() < 1e-7);
             assert!((found[1] - expected[1]).abs() < 1e-7);
         }
+    }
+
+    #[test]
+    fn auto_camera_from_court_without_net_and_net_validation() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let corners = [
+            [-9.0, -4.5, 0.0],
+            [9.0, -4.5, 0.0],
+            [9.0, 4.5, 0.0],
+            [-9.0, 4.5, 0.0],
+        ]
+        .map(project);
+        let floor = CourtTransform::new(corners).unwrap();
+        let camera = floor.clone().with_camera_dimensions([1920, 1080]);
+        let actual = camera.project_world([2.0, -1.0, 1.3]).unwrap();
+        let expected = project([2.0, -1.0, 1.3]);
+        assert!((actual[0] - expected[0]).hypot(actual[1] - expected[1]) < 1e-8);
+        assert!(camera.estimated_net_height().is_none());
+        let net = Some([[0.0, -5.0, 2.1], [0.0, 5.0, 2.1]].map(project));
+        let with_net = floor
+            .clone()
+            .with_net(net)
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]);
+        assert_eq!(camera.spatial_projection(), with_net.spatial_projection());
+        assert!((with_net.estimated_net_height().unwrap() - 2.1).abs() < 1e-8);
+        let bad_net = Some([[0.2, 0.1], [0.6, 0.9]]);
+        let bad = floor
+            .clone()
+            .with_net(bad_net)
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]);
+        assert_eq!(camera.spatial_projection(), bad.spatial_projection());
+        assert!(bad.estimated_net_height().is_none());
+        assert_eq!(
+            with_net.flight_projection(2.43),
+            floor.with_net(net).unwrap().flight_projection(2.43)
+        );
+        let stored = serde_json::to_string(&with_net.calibration()).unwrap();
+        let restored =
+            CourtTransform::from_calibration(corners, net, serde_json::from_str(&stored).unwrap())
+                .unwrap();
+        assert_eq!(restored.calibration(), with_net.calibration());
+        let mut changed = corners;
+        changed[0][0] += 0.02;
+        assert!(CourtTransform::from_calibration(changed, net, with_net.calibration()).is_none());
+        let mut corrupted = with_net.calibration();
+        corrupted.projection_bits.as_mut().unwrap()[0][2] = 0.5_f64.to_bits();
+        assert!(CourtTransform::from_calibration(corners, net, corrupted).is_none());
+    }
+
+    #[test]
+    fn fronto_parallel_court_keeps_floor_projection_without_inventing_height() {
+        let floor = CourtTransform::new(QUAD)
+            .unwrap()
+            .with_camera_dimensions([1920, 1080]);
+        assert!(floor.spatial_projection().is_none());
+        assert!(floor.project_world([0.0, 0.0, 2.0]).is_none());
+        let restored = CourtTransform::from_calibration(QUAD, None, floor.calibration()).unwrap();
+        assert_eq!(restored.to_court([0.5, 0.5]), floor.to_court([0.5, 0.5]));
     }
 
     #[test]

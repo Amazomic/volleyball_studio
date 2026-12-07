@@ -948,6 +948,9 @@ body[data-ui-theme="light"] #studio-preview-view .rallies-panel-head span{color:
 #studio-preview-view .video-overlay-toggle:focus-visible{outline:2px solid #fff;outline-offset:2px}
 #studio-preview-view .video-overlay-trajectory-switch{display:flex;align-items:center;flex-wrap:wrap;gap:5px;width:max-content;max-width:100%;padding:4px 5px;border:1px solid #667d98;border-radius:9px;background:rgba(11,21,37,.93);pointer-events:auto}
 #studio-preview-view .video-overlay-trajectory-switch.hidden{display:none}
+#studio-preview-view .spatial-view-control{align-self:flex-end;font-size:11px}
+#studio-preview-view .spatial-view-control select{max-width:100%;font-size:12px;padding:4px 6px;background:#0c1727;color:#e8f3ff;border:1px solid #668ebc;border-radius:6px}
+#studio-preview-view .video-overlay-controls:has(.raw-selected) .spatial-view-control,#studio-preview-view.training-workspace .spatial-view-control{display:none}
 #studio-preview-view .video-overlay-trajectory-switch>span:first-child{padding:0 5px;color:#b5c7db;font-size:11px}
 #studio-preview-view .video-overlay-trajectory-switch button{padding:6px 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:#b5c7db;font-size:11px;font-weight:700}
 #studio-preview-view #studio-debug-trajectory-before[aria-pressed="true"]{border-color:#47e2ff;color:#47e2ff;background:#16364c}
@@ -2036,7 +2039,7 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-phase-label{margin:0;color:var(--flow-text);font-size:14px;font-weight:650;line-height:1.35}
 .analysis-flow-cards{display:grid;gap:32px 19px}
 .analysis-flow-phase[data-phase="gpu"] .analysis-flow-cards{grid-template-columns:repeat(8,minmax(0,1fr))}
-.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards{grid-template-columns:repeat(5,minmax(0,1fr));direction:rtl}
+.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards{grid-template-columns:repeat(6,minmax(0,1fr));direction:rtl}
 .analysis-flow-phase[data-phase="cpu"] .analysis-flow-cell{direction:ltr}
 @container (max-width:1070px){.analysis-flow-phase[data-phase] .analysis-flow-cards{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @container (max-width:570px){.analysis-flow-phase[data-phase] .analysis-flow-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}

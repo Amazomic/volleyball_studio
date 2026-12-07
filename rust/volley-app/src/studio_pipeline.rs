@@ -415,6 +415,7 @@ fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         "rally_stage_progress":status["rally_stage_progress"],
         "player_tracking_stats":status["player_tracking_stats"],
         "ball_stabilizer":status["ball_stabilizer"],
+        "spatial_reconstruction":status["spatial_reconstruction"],
         "completion_quality":status["completion_quality"],
         "automatic_identity_available":status["automatic_identity"].is_object(),
         "profile":{"gpu":{
@@ -1232,6 +1233,8 @@ fn pipeline_stage_id(name: &str) -> &'static str {
         || name.contains("физические касания")
     {
         "touches"
+    } else if name == "Spatial Reconstruction" {
+        "spatial_reconstruction"
     } else if name == "Rally Score" {
         "rally_score"
     } else if name.contains("Публикация розыгрышей") {
@@ -2826,6 +2829,36 @@ async fn pipeline(
             99.9,
         )?;
         begin_publication(turn, cancel).await?;
+        if let Some(rally_id) = status["cpu_runs"]["rallies"].as_str().map(str::to_owned) {
+            progress(path, status, "Spatial Reconstruction", 99.9)?;
+            let spatial = tokio::task::block_in_place(|| {
+                crate::native_preview_overlay::prepare_spatial_stage(
+                    app,
+                    &request.project_id,
+                    &rally_id,
+                    cancel,
+                    |done, total| {
+                        progress_with_frames(
+                            path,
+                            status,
+                            "Spatial Reconstruction",
+                            99.9,
+                            Some((done, total)),
+                        )
+                    },
+                )
+            });
+            status["spatial_reconstruction"] = match spatial {
+                Ok(value) => value,
+                Err(error) => {
+                    json!({"stage":"Spatial Reconstruction","state":"failed","error":error})
+                }
+            };
+            save(path, status)?;
+            if cancel.load(Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+        }
         return Ok(());
     }
     if request.mode.allows_gpu_execution() {
@@ -3454,6 +3487,32 @@ async fn pipeline(
         "success",
         &format!("Розыгрыши VBallNet доступны в предпросмотре: rally_run_id={rally_id}"),
     )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    progress(path, status, "Spatial Reconstruction", 97.1)?;
+    let spatial = tokio::task::block_in_place(|| {
+        crate::native_preview_overlay::prepare_spatial_stage(
+            app,
+            &request.project_id,
+            &rally_id,
+            cancel,
+            |done, total| {
+                progress_with_frames(
+                    path,
+                    status,
+                    "Spatial Reconstruction",
+                    97.1 + 0.8 * done as f64 / total.max(1) as f64,
+                    Some((done, total)),
+                )
+            },
+        )
+    });
+    status["spatial_reconstruction"] = match spatial {
+        Ok(value) => value,
+        Err(error) => json!({"stage":"Spatial Reconstruction","state":"failed","error":error}),
+    };
+    save(path, status)?;
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }

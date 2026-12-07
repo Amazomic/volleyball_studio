@@ -2,7 +2,7 @@
 //! velocity after subtracting gravity.  This mirrors _ball_motion_change
 //! in scripts/volleyball_studio/reprocess.py and never performs inference.
 
-mod ground_detector;
+pub(crate) mod ground_detector;
 mod touch_detector;
 pub use ground_detector::{
     classify_ground_contact, classify_ground_contact_with_context,

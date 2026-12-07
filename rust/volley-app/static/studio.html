@@ -346,7 +346,8 @@
                     <button type="button" id="studio-overlay-raw" role="tab" aria-selected="false">Сырые</button>
                   </div>
                 </div>
-                <div id="studio-debug-trajectory-switch" class="video-overlay-trajectory-switch hidden" role="group" aria-label="Источник траектории мяча в дебаге">
+                <div class="video-overlay-trajectory-switch spatial-view-control" role="group" aria-label="Spatial Reconstruction"><label for="studio-spatial-view">Spatial Reconstruction</label><select id="studio-spatial-view" aria-label="Вид пространственной реконструкции"><option value="camera">Камера</option><option value="top">Сверху</option><option value="side">Сбоку</option><option value="3d">3D</option></select></div>
+                  <div id="studio-debug-trajectory-switch" class="video-overlay-trajectory-switch hidden" role="group" aria-label="Источник траектории мяча в дебаге">
                   <span>Траектория мяча</span>
                   <button type="button" id="studio-debug-trajectory-before" aria-pressed="false" title="Исходные положения мяча до Ball Stabilizer">Сырые</button>
                   <button type="button" id="studio-debug-trajectory-after" aria-pressed="true" title="Единый сохранённый файл Ball Stabilizer, используемый при поиске касаний">После Ball Stabilizer</button>

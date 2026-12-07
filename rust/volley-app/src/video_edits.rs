@@ -235,10 +235,22 @@ pub async fn set(
             ));
         }
     }
-    let record = json!({"schema":"volley-video-edit/1","project_id":edit.project_id,
+    let mut record = json!({"schema":"volley-video-edit/1","project_id":edit.project_id,
         "video":edit.video,"trim_start_sec":edit.trim_start_sec,
         "trim_end_sec":edit.trim_end_sec,"court":edit.court,"net":edit.net,
         "geometry_source":if edit.court.is_empty() && edit.net.is_none() {None} else {Some(edit.geometry_source)}});
+    let source_revision = with_revision(&state, record.clone())?["source_revision"]
+        .as_str()
+        .ok_or_else(|| storage::internal("Missing source revision"))?
+        .to_owned();
+    let dimensions = if edit.court.is_empty() {
+        [0, 0]
+    } else {
+        let source = projects::canonical_source(&state, &edit.video)?;
+        let info = volley_media::probe(&source).map_err(storage::bad_request)?;
+        [info.width, info.height]
+    };
+    save_camera_calibration(&mut record, &source_revision, dimensions)?;
     storage::write_json_atomic(&path, &record)?;
     Ok(Json(with_revision(&state, record)?))
 }
@@ -268,6 +280,71 @@ mod tests {
         assert!(net_only.transform.is_none());
         assert!(net_only.net.is_some());
     }
+    #[test]
+    fn saved_camera_calibration_is_source_and_geometry_bound() {
+        let mut record = json!({
+            "court":[[0.1,0.2],[0.9,0.2],[0.9,0.8],[0.1,0.8]],
+            "net":[[0.5,0.10],[0.5,0.70]], "geometry_source":"manual"
+        });
+        let initial = geometry_snapshot(&record).unwrap().unwrap();
+        save_camera_calibration(&mut record, "source-a", [1920, 1080]).unwrap();
+        let data = serde_json::to_vec(&record).unwrap();
+        let mut record: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(record["camera_calibration"]["source_revision"], "source-a");
+        assert_eq!(
+            record["camera_calibration"]["geometry_revision"],
+            initial.revision
+        );
+        assert!(calibration_source_matches(&record, "source-a"));
+        assert!(!calibration_source_matches(&record, "source-b"));
+        let restored = spatial_from_record(&record, "source-a", [1920, 1080])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            geometry_snapshot(&record).unwrap().unwrap().revision,
+            initial.revision
+        );
+        assert_eq!(
+            restored.transform.calibration(),
+            initial
+                .transform
+                .unwrap()
+                .with_camera_dimensions([1920, 1080])
+                .calibration()
+        );
+        assert!(spatial_from_record(&record, "source-b", [1920, 1080])
+            .unwrap()
+            .is_none());
+        assert!(spatial_from_record(&record, "source-a", [1080, 1920])
+            .unwrap()
+            .is_none());
+        record["court"][0][0] = json!(0.12);
+        let changed = geometry_snapshot(&record).unwrap().unwrap();
+        assert_ne!(
+            changed.revision,
+            record["camera_calibration"]["geometry_revision"]
+        );
+        assert!(changed.transform.is_some());
+        assert!(spatial_from_record(&record, "source-a", [1920, 1080])
+            .unwrap()
+            .is_none());
+        record["court"] = json!([]);
+        record["net"] = Value::Null;
+        save_camera_calibration(&mut record, "source-b", [1920, 1080]).unwrap();
+        assert!(record.get("camera_calibration").is_none());
+    }
+
+    #[test]
+    fn legacy_camera_marking_remains_readable_without_calibration() {
+        let record = json!({"court":[[0.1,0.2],[0.9,0.2],[0.9,0.8],[0.1,0.8]],"net":null});
+        assert!(calibration_source_matches(&record, "source-b"));
+        assert!(geometry_snapshot(&record)
+            .unwrap()
+            .unwrap()
+            .transform
+            .is_some());
+    }
+
     #[test]
     fn value_is_constrained() {
         let edit: VideoEdit = serde_json::from_value(json!({
@@ -388,6 +465,132 @@ pub(crate) fn require_court_revision(
             ))
         })
 }
+fn calibration_source_matches(record: &Value, source_revision: &str) -> bool {
+    record
+        .get("camera_calibration")
+        .is_none_or(|value| value["source_revision"].as_str() == Some(source_revision))
+}
+
+fn save_camera_calibration(
+    record: &mut Value,
+    source_revision: &str,
+    dimensions: [u32; 2],
+) -> Result<(), storage::ApiError> {
+    let Some(snapshot) = geometry_snapshot(record)? else {
+        record
+            .as_object_mut()
+            .ok_or_else(|| storage::bad_request("Invalid video edit"))?
+            .remove("camera_calibration");
+        return Ok(());
+    };
+    let Some(transform) = snapshot.transform else {
+        record
+            .as_object_mut()
+            .ok_or_else(|| storage::bad_request("Invalid video edit"))?
+            .remove("camera_calibration");
+        return Ok(());
+    };
+    let transform = transform.with_camera_dimensions(dimensions);
+    record["camera_calibration"] = json!({
+        "source_revision":source_revision,
+        "geometry_revision":snapshot.revision,
+        "transform":transform.calibration()
+    });
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SpatialSnapshot {
+    pub(crate) transform: volley_core::court_geometry::CourtTransform,
+    pub(crate) revision: String,
+    pub(crate) net_height_m: Option<f64>,
+    pub(crate) net_marked: bool,
+}
+
+fn spatial_from_record(
+    record: &Value,
+    source_revision: &str,
+    dimensions: [u32; 2],
+) -> Result<Option<SpatialSnapshot>, storage::ApiError> {
+    let Some(snapshot) = geometry_snapshot(record)? else {
+        return Ok(None);
+    };
+    let Some(transform) = snapshot.transform else {
+        return Ok(None);
+    };
+    if !calibration_source_matches(record, source_revision) {
+        return Ok(None);
+    }
+    let transform = if let Some(saved) = record.get("camera_calibration") {
+        if saved["geometry_revision"].as_str() != Some(snapshot.revision.as_str())
+            || saved["transform"]["camera_dimensions"] != json!(dimensions)
+        {
+            return Ok(None);
+        }
+        let corners = serde_json::from_value(record["court"].clone())
+            .map_err(|_| storage::bad_request("Invalid saved court"))?;
+        let calibration = serde_json::from_value(saved["transform"].clone())
+            .map_err(|_| storage::bad_request("Invalid saved camera calibration"))?;
+        let Some(restored) = volley_core::court_geometry::CourtTransform::from_calibration(
+            corners,
+            snapshot.net,
+            calibration,
+        ) else {
+            return Ok(None);
+        };
+        restored
+    } else {
+        transform.with_camera_dimensions(dimensions)
+    };
+    let bytes = serde_json::to_vec(&json!({"version":1,"source_revision":source_revision,"geometry_revision":snapshot.revision,"calibration":transform.calibration()}))
+        .map_err(|e| storage::internal(format!("Spatial revision: {e}")))?;
+    let net_height_m = transform.estimated_net_height();
+    Ok(Some(SpatialSnapshot {
+        transform,
+        revision: crate::versioned_store::revision(Some(&bytes)),
+        net_height_m,
+        net_marked: snapshot.net.is_some(),
+    }))
+}
+
+pub(crate) fn spatial_snapshot(
+    state: &AppState,
+    project_id: &str,
+    video: &str,
+) -> Result<Option<SpatialSnapshot>, storage::ApiError> {
+    let path = edit_path(state, project_id, video)?;
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+        return Err(storage::bad_request("Unsafe spatial calibration file"));
+    }
+    let Some(record) = storage::read_json(&path)? else {
+        return Ok(None);
+    };
+    if record["schema"] != "volley-video-edit/1"
+        || record["project_id"] != project_id
+        || record["video"] != video
+    {
+        return Err(storage::bad_request(
+            "Spatial calibration belongs to another source",
+        ));
+    }
+    let revision = with_revision(state, record.clone())?;
+    let dimensions = if let Some(saved) = record.get("camera_calibration") {
+        serde_json::from_value(saved["transform"]["camera_dimensions"].clone())
+            .map_err(|_| storage::bad_request("Invalid saved camera dimensions"))?
+    } else {
+        let source = projects::canonical_source(state, video)?;
+        let info = volley_media::probe(&source).map_err(storage::bad_request)?;
+        [info.width, info.height]
+    };
+    spatial_from_record(
+        &record,
+        revision["source_revision"]
+            .as_str()
+            .ok_or_else(|| storage::internal("Missing source revision"))?,
+        dimensions,
+    )
+}
+
 fn geometry_snapshot(record: &Value) -> Result<Option<CourtSnapshot>, storage::ApiError> {
     let points: Vec<[f64; 2]> = serde_json::from_value(record["court"].clone())
         .map_err(|_| storage::bad_request("Invalid saved court coordinates"))?;

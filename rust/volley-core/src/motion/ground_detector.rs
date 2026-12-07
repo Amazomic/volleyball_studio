@@ -579,7 +579,7 @@ fn contact_flight_fit(
     ((squared_error / samples.len() as f64).sqrt() <= 0.015).then_some(fit)
 }
 
-fn consistent_contact_fits(
+pub(crate) fn consistent_contact_fits(
     points: &[BallObservation],
     frame: i64,
     before: bool,

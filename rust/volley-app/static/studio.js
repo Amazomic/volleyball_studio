@@ -395,6 +395,7 @@
   // Canvas uses saved CPU frame evidence; toggles are local viewing preferences.
   const overlay = {
     canvas:$("studio-video-overlay"),status:$("studio-overlay-status"),
+    spatialMode:$("studio-spatial-view"),
     rallies:$("studio-overlay-rallies"),touches:$("studio-overlay-touches"),
     trajectory:$("studio-overlay-trajectory"),players:$("studio-overlay-players"),
     pose:$("studio-overlay-pose"),court:$("studio-overlay-court"),teams:$("studio-overlay-teams"),
@@ -544,9 +545,10 @@
     input.disabled=!fusion;
     $("studio-raw-player-interpolated-option")?.classList.toggle("hidden",!["rfdetr-medium","rfdetr-large"].includes(variant));
   };
+  const spatialView=()=>!overlay.raw&&(overlay.spatialMode?.value||"camera")!=="camera";
   const overlayWindowStart=frame=>Math.max(0,Math.floor(frame/90)*90-60);
   const overlayWindowKey=(project,run,video,start)=>
-    [project,overlay.raw?(overlay.stabilizerView?"gpu-stabilizer":"gpu"):"cpu",run,video,start,...(!overlay.raw&&overlay.flags.pose?["pose"]:[]),...(!overlay.raw&&overlay.flags.teams?["teams"]:[])].join(":");
+    [project,overlay.raw?(overlay.stabilizerView?"gpu-stabilizer":"gpu"):"cpu",run,video,start,...(!overlay.raw&&overlay.flags.pose?["pose"]:[]),...(!overlay.raw&&overlay.flags.teams?["teams"]:[]),...(spatialView()?["spatial"]:[])].join(":");
   const rawFrameLimit=(project,run,video)=>overlay.rawFrames.get([project,run,video].join(":"));
   // The API returns overlapping 180-frame windows every 90 frames.
   // Keep drawing from a previous window while the next one loads.
@@ -599,7 +601,7 @@
       ...(overlay.stabilizerView?{stabilizer:true}:{})
     }):url("/api/cpu/native/rallies/overlays",{
       project_id:project,rally_run_id:run,start_frame:start,count:180,
-      ...(overlay.flags.pose?{pose:true}:{}),...(overlay.flags.teams?{team_sides:true}:{})
+      ...(overlay.flags.pose?{pose:true}:{}),...(overlay.flags.teams?{team_sides:true}:{}),...(spatialView()?{spatial:true}:{})
     });
     request(path,controller?{signal:controller.signal}:{}).then(value=>{
       if(controller?.signal.aborted)return;
@@ -936,17 +938,87 @@
     ctx.fillStyle="#ffdb8f";ctx.fillText(message,tx,ty);
     ctx.restore();
   };
+  const drawSpatialPreview=(box,record,frame)=>{
+    const {ctx}=box,cw=overlay.canvas.clientWidth,ch=overlay.canvas.clientHeight;
+    ctx.save();
+    try{
+    ctx.fillStyle="#101b29";ctx.fillRect(0,0,cw,ch);
+    ctx.font="12px Inter, sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
+    const stage=record?.spatial_reconstruction;
+    if(stage?.state!=="complete"){
+      ctx.fillStyle="#dce8f5";
+      ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
+      return;
+    }
+    const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
+    if(!Number.isFinite(L)||!Number.isFinite(W)||L<=0||W<=0)return;
+    const top=mode==="top",side=mode==="side",H=8;
+    const transform=([x,y,z])=>top?[x,-y]:side?[x,-z]:[x+0.55*y,0.40*y-z];
+    const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
+    const extent=top?corners:[...corners,...corners.map(([x,y])=>[x,y,H])];
+    const projected=extent.map(transform);
+    const loX=Math.min(...projected.map(p=>p[0]))-2,hiX=Math.max(...projected.map(p=>p[0]))+2;
+    const loY=Math.min(...projected.map(p=>p[1]))-1,hiY=Math.max(...projected.map(p=>p[1]))+1;
+    const scale=Math.min((cw-24)/Math.max(1,hiX-loX),(ch-94)/Math.max(1,hiY-loY));
+    if(scale<=0)return;
+    const point=p=>{const [x,y]=transform(p);return [cw/2+(x-(loX+hiX)/2)*scale,ch/2+14+(y-(loY+hiY)/2)*scale];};
+    const path=(points,color,width=1,close=false)=>{ctx.beginPath();points.forEach((p,i)=>{const [x,y]=point(p);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});if(close)ctx.closePath();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();};
+    const dot=(p,color,r=4)=>{const [x,y]=point(p);ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();return [x,y];};
+    if(side){
+      path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
+      for(let z=1;z<=H;z++){path([[-L/2,0,z],[L/2,0,z]],"#263c54");const [x,y]=point([-L/2,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x-14,y);}
+    }else{
+      path(corners,"#d9b786",2,true);
+      path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
+    }
+    if(!top&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
+      const h=stage.net_height_m;
+      if(side)path([[0,0,0],[0,0,h]],"#53c5df",3);
+      else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
+    }
+    const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
+    let previous=null;
+    for(const row of record.frames){
+      if(row.frame<frame-30||row.frame>frame)continue;
+      const p=row.spatial?.ball_xyz_m;
+      if(!valid(p,3)){previous=null;continue;}
+      if(previous&&row.frame===previous.frame+1)path([previous.p,p],"#f1bd51",2);
+      previous={frame:row.frame,p};
+    }
+    const current=record.frames.find(row=>row.frame===frame)?.spatial;
+    for(const player of current?.players||[]){
+      if(!valid(player.floor_xy_m,2))continue;
+      const p=[...player.floor_xy_m,0],color=p[0]<0?"#71acff":"#ff626e";
+      const [x,y]=dot(p,player.interpolated?"#9aaabd":color,5);
+      ctx.fillStyle="#e8f3ff";ctx.fillText(String(player.id),x,y-12);
+    }
+    if(valid(current?.ball_xyz_m,3)){
+      const p=current.ball_xyz_m;
+      if(!top)path([[p[0],p[1],0],p],"#567385");
+      const [x,y]=dot(p,"#f1bd51",5);
+      ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-12);
+    }
+    ctx.fillStyle="#dce8f5";
+    const title=top?"Вид сверху · X / Y":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
+    ctx.fillText(title,cw/2,55,Math.max(1,cw-16));
+    ctx.fillStyle="#b6c8dc";
+    const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":current?.ball_xyz_m?"Оценочная траектория · игроки: проекция стоп":"Мяч: недостаточно данных для оценки высоты";
+    ctx.fillText(note,cw/2,ch-18,Math.max(1,cw-16));
+    if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-34,Math.max(1,cw-16));
+    }finally{ctx.restore();}
+  };
   const drawOverlay=()=>{
     const box=overlayContext(),source=overlay.source;
     if(!box||!s.video||!ui.video.src||ui.video.seeking||
        s.videoKey!==s.project+":"+s.video||
        (ui.video.readyState!==undefined&&ui.video.readyState<2))return;
-    drawCourtPreview(box);
+    const spatial=spatialView();
+    if(spatial)drawSpatialPreview(box,null,0);else drawCourtPreview(box);
     if(!source||(!overlay.raw&&!s.run))return;
     // Until the next decoded frame arrives, keep the canvas transparent.
     if(typeof ui.video.requestVideoFrameCallback==="function"&&
        !Number.isFinite(overlay.presentedTime))return;
-    if(!overlay.raw&&!overlay.flags.touches&&!overlay.flags.trajectory&&!overlay.flags.players&&
+    if(!spatial&&!overlay.raw&&!overlay.flags.touches&&!overlay.flags.trajectory&&!overlay.flags.players&&
        !overlay.flags.pose&&!showBallCandidates())return;
     // HTMLVideoElement.currentTime can advance before a frame is decoded.
     // requestVideoFrameCallback.mediaTime is the actual frame on screen.
@@ -973,6 +1045,7 @@
       if(nextStart!==start&&(!Number.isSafeInteger(total)||nextStart<total))
         requestOverlayWindow(project,run,video,nextStart);
     }
+    if(spatial&&!record)return;
     if(!record){
       // Saved CPU Touch positions already belong to the validated timeline.
       // Don't make them wait for the much larger, SHA-indexed player replay.
@@ -1004,6 +1077,7 @@
       overlayMessage("Размеры видео и наложения несовместимы.");
       return;
     }
+    if(spatial){drawSpatialPreview(box,record,frame);return;}
     if(!overlay.raw&&overlay.flags.players)
       requestOverlayLabels(project,run,video,record.replay_sha256);
     const {ctx,x,y,width,height}=box;
@@ -1257,6 +1331,7 @@
     }
     drawOverlay();
   };
+  overlay.spatialMode?.addEventListener("change",()=>{drawOverlay();});
   window.addEventListener("volley:court-calibration-updated",event=>{
     if(s.project===event.detail?.project_id&&s.video===event.detail?.video){
       courtPreview.data=null;courtPreview.failed=false;
@@ -1533,6 +1608,7 @@
       return;
     }
     ui.video.pause();
+    if(overlay.spatialMode)overlay.spatialMode.value="camera";
     reference.active=true;
     updateReferenceModeUi();
     updateTrainingRallyLayers();
@@ -2857,7 +2933,7 @@
       drawOverlay();
     };
     overlay.mode.addEventListener("click",()=>selectMode(false));
-    overlay.rawMode.addEventListener("click",()=>selectMode(true));
+    overlay.rawMode.addEventListener("click",()=>{if(overlay.spatialMode)overlay.spatialMode.value="camera";selectMode(true);});
     const selectDebugComparison=comparison=>{
       if(!training.active)return;
       if(comparison&&!rawFusion()){
@@ -2904,6 +2980,7 @@
     overlay.debugAfter.addEventListener("click",()=>selectTrajectoryVariant("after"));
     const selectTrainingMode=()=>{
       if(training.active)return;
+      if(overlay.spatialMode)overlay.spatialMode.value="camera";
       ui.video.pause();
       overlay.raw=false;overlay.stabilizerView=false;training.active=true;training.track=null;training.frame=null;
       reference.active=false;reference.epoch++;reference.entries=[];

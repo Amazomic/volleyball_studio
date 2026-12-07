@@ -53,6 +53,9 @@ try{
   await evaluate("("+setup+")()");
   await evaluate("window.VolleyballStudioActivity={fetch:async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,80));return {ok:true,json:async()=>({state:\"pending\"})}}};window.fixtureWarmRequests=0");
   await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
+  const source=readFileSync(new URL("studio.js",root),"utf8");
+  const spatialDraw=source.slice(source.indexOf("  const drawSpatialPreview="),source.indexOf("  const drawOverlay="));
+  await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\")};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
   const measure=()=>Object.fromEntries([".viewer-layout",".viewer-panel",".viewer-head",".video-wrap",".video-timeline",".rallies-panel"].map(s=>{const {x,y,width,height}=document.querySelector("#studio-preview-view "+s).getBoundingClientRect();return [s,[x,y,width,height]];}));
   const snapshot=()=>evaluate("("+measure+")()");
   const changes=[];
@@ -80,6 +83,10 @@ try{
       compare(hoverBefore,await snapshot(),width+" active/focus");
     }
     const before=await snapshot();
+    for(const mode of ["top","side","3d","camera"]){
+      await evaluate("drawFixtureSpatial("+JSON.stringify(mode)+")");
+      compare(before,await snapshot(),width+" spatial "+mode);
+    }
     await evaluate(`document.querySelector("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";document.querySelector("#studio-rally-total").textContent="12:34:56";document.querySelector("#studio-rally-favorite-total").textContent="01:23:45";document.querySelector("#studio-timeline-status").textContent="Шкала недоступна: "+"длинное сообщение об ошибке ".repeat(20);document.querySelector("#studio-timeline-touch-key").hidden=true;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
     compare(before,await snapshot(),width+" data/status");
     await evaluate('document.querySelector("#studio-rallies").innerHTML=fixtureCard');
