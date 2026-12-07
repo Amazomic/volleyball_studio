@@ -741,7 +741,10 @@ fn spatial_window(
     canonical: &[cpu_touches::CanonicalBallFrame],
     snapshot: &crate::video_edits::SpatialSnapshot,
 ) -> Value {
-    use volley_core::{ball_flight::estimate_spatial_position, motion::BallObservation};
+    use volley_core::{
+        ball_flight::{estimate_spatial_trajectory, spatial_link_supported},
+        motion::BallObservation,
+    };
     let court = &snapshot.transform;
     let points: Vec<_> = canonical
         .iter()
@@ -754,16 +757,33 @@ fn spatial_window(
             })
         })
         .collect();
+    let estimates = estimate_spatial_trajectory(
+        court,
+        &points,
+        frames.iter().map(|row| {
+            if row["in_rally"] == true {
+                row["frame"].as_i64().unwrap_or(-1)
+            } else {
+                -1
+            }
+        }),
+    );
     let mut ball_frames = 0;
     let mut player_frames = 0;
-    for row in frames {
+    let mut previous = None;
+    for (row, ball) in frames.iter_mut().zip(estimates) {
         if row["in_rally"] != true {
             row["spatial"] = Value::Null;
+            previous = None;
             continue;
         }
-        let ball = row["frame"]
-            .as_i64()
-            .and_then(|frame| estimate_spatial_position(court, &points, frame));
+        let frame = row["frame"].as_i64().unwrap_or(-1);
+        let link = ball.is_some_and(|p| {
+            previous.is_some_and(|(prev_frame, prev)| {
+                frame == prev_frame + 1 && spatial_link_supported(prev, p)
+            })
+        });
+        previous = ball.map(|p| (frame, p));
         ball_frames += usize::from(ball.is_some());
         let players: Vec<_> = row["players"].as_array().into_iter().flatten().filter_map(|player| {
             let bb = box_norm(&player["box"])?;
@@ -773,7 +793,7 @@ fn spatial_window(
             Some(json!({"id":id,"floor_xy_m":[x,y],"position_method":"bbox_foot_projection","interpolated":player["interpolated"]}))
         }).collect();
         player_frames += usize::from(!players.is_empty());
-        row["spatial"] = json!({"ball_xyz_m":ball,"players":players});
+        row["spatial"] = json!({"ball_xyz_m":ball,"ball_link_previous":link,"players":players});
     }
     json!({
         "stage":"Spatial Reconstruction","state":"complete","version":SPATIAL_CACHE_VERSION,
@@ -782,12 +802,13 @@ fn spatial_window(
         "court_length_m":volley_core::court_geometry::COURT_LENGTH_M,
         "court_width_m":volley_core::court_geometry::COURT_WIDTH_M,
         "vertical_calibrated":court.spatial_projection().is_some(),
+        "trajectory_space_bounds_m":[20.0,10.0,10.0],
         "estimated_ball_frames":ball_frames,"player_frames":player_frames,
         "authoritative":false
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v3_primary_replay";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v4_flight_arcs";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -1767,6 +1788,7 @@ mod tests {
         assert_eq!(summary["estimated_ball_frames"], 1);
         assert_eq!(summary["net_check"], "unmarked");
         assert_eq!(frames[0]["spatial"], Value::Null);
+        assert_eq!(frames[1]["spatial"]["ball_link_previous"], false);
         let z = frames[1]["spatial"]["ball_xyz_m"][2].as_f64().unwrap();
         assert!((z - 6.0).abs() < 1e-6);
         assert_eq!(frames[1]["spatial"]["players"][0]["id"], 42);
@@ -1881,6 +1903,7 @@ mod tests {
         let stats = read_spatial_cache(&cache, &mut preview, &snapshot.revision).unwrap();
         assert_eq!(stats["estimated_ball_frames"], 1);
         assert_eq!(preview[30]["spatial"]["players"][0]["id"], 42);
+        assert_eq!(preview[30]["spatial"]["ball_link_previous"], true);
         assert!((preview[30]["spatial"]["ball_xyz_m"][2].as_f64().unwrap() - 6.0).abs() < 1e-6);
         let repeat = populate_spatial_windows(
             (&replay, &replay_sha, 63),

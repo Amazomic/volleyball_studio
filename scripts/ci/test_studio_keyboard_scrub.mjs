@@ -52,7 +52,7 @@ const context={overlay:{presentedTime:null},
   previewIsVisible:()=>visible&&!document.hidden,
   timelineDuration:()=>duration,previewLoad:{sourceFps:60},fps:()=>30,
   loadMore:async()=>{mountedIds.push("d");s.canLoadMore=false;},
-  isTypingSpaceTarget:target=>target?.isContentEditable||["TEXTAREA","SELECT"].includes(target?.tagName)||(target?.tagName==="INPUT"&&target.type!=="range"),
+
   seekTimeline:(position,keyboard)=>{
     assert.equal(keyboard,true,"Keyboard must use source-wide paused seek");
     s.seekAt=Math.min(duration,Math.max(0,position));
@@ -66,7 +66,17 @@ const context={overlay:{presentedTime:null},
   },
   cancelAnimationFrame:id=>queued.delete(id)
 };
-runInNewContext(js.slice(start,end)+"\nthis.arrowScrub=arrowScrub;",context);
+let playbackToggles=0;
+context.toggleVideoPlayback=()=>{playbackToggles++;};
+const spaceEnd=js.indexOf('  ui.video.addEventListener("keydown"',end);
+const handlers=[];
+document.addEventListener=(name,handler,capture)=>{
+  const key=name+":"+!!capture;
+  if(key==="keydown:true")handlers.push(handler);
+  else documentHandlers.set(key,handler);
+};
+runInNewContext(js.slice(start,spaceEnd)+"\nthis.arrowScrub=arrowScrub;",context);
+documentHandlers.set("keydown:true",event=>{for(const handler of handlers)handler(event);});
 const down=documentHandlers.get("keydown:true");
 const up=documentHandlers.get("keyup:true");
 assert.equal(typeof down,"function");
@@ -138,6 +148,27 @@ for(const target of [
   assert.equal(ignored.prevented,0,"Editable fields keep native arrow behavior");
 }
 assert.equal(s.seekAt,beforeIgnored);
+for(const mode of ["camera","top","side","3d"]){
+  const target={tagName:"SELECT",id:"studio-spatial-view",value:mode,
+    closest:selector=>selector==="#studio-preview-view"?{}:null};
+  const before=s.seekAt;
+  const toggles=playbackToggles;
+  assert.equal(key(" ",{code:"Space",target}).prevented,1,"Space must play/pause after choosing "+mode);
+  assert.equal(key(" ",{code:"Space",target,repeat:true}).prevented,1);
+  assert.equal(playbackToggles,toggles+1);
+  assert.equal(key("ArrowRight",{target}).prevented,1);
+  near(s.seekAt,before+0.1);
+  release("ArrowRight");
+  assert.equal(key("ArrowLeft",{target}).prevented,1);
+  release("ArrowLeft");
+  near(s.seekAt,before);
+  assert.equal(key("ArrowDown",{target}).prevented,1);
+  assert.equal(visited.at(-1),"c");
+  assert.equal(key("ArrowUp",{target}).prevented,1);
+  assert.equal(visited.at(-1),"a");
+  assert.equal(target.value,mode,"Keyboard never switches the spatial view");
+}
+visited.length=0;aligned.length=0;
 
 for(const target of [
   {tagName:"INPUT",type:"range"},

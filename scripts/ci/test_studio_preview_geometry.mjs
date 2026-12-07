@@ -55,7 +55,44 @@ try{
   await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
   const source=readFileSync(new URL("studio.js",root),"utf8");
   const spatialDraw=source.slice(source.indexOf("  const drawSpatialPreview="),source.indexOf("  const drawOverlay="));
-  await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\")};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
+  await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
+  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
+    window.fixtureTrail=(mode,enabled,missing)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
+      const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
+      let links=0,dashed=0,labels=[];
+      const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx);
+      ctx.stroke=()=>{if(ctx.strokeStyle==="#f1bd51"){links++;if(ctx.getLineDash().length)dashed++;}stroke();};
+      ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
+      const make=(frame,p,link,interpolated=false)=>({frame,ball:[.3+frame*.001,.4],ball_interpolated:interpolated,spatial:{ball_xyz_m:p,ball_link_previous:link,players:[]}});
+      const frames=[make(26,[0,0,2],false),make(27,[.2,.1,2.1],true,true),make(28,null,false),make(29,[5,0,2],false),make(30,missing?null:[12,0,2],false)];
+      drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames},30);
+      delete ctx.stroke;delete ctx.fillText;
+      return {links,dashed,labels};
+    };})()`);
+  for(const mode of ["top","side","3d"]){
+    const shown=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false)");
+    assert.equal(shown.links,1,"Only physically linked consecutive points are connected");
+    assert.equal(shown.dashed,1,"Interpolated observation keeps a distinct trail");
+    assert.equal((await evaluate("fixtureTrail("+JSON.stringify(mode)+",false,false)")).links,0,"Trajectory toggle works in spatial view");
+    const missing=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,true)");
+    assert.ok(missing.labels.includes("2D · камера"),"Uncertain height has a separate camera reference");
+  }
+  console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and 2D reference: PASS");
+  const keyboardStart=source.indexOf("  // Left/right arrows scrub the one source-wide timeline");
+  const keyboardEnd=source.indexOf('  ui.video.addEventListener("keydown"',keyboardStart);
+  const keyboard=source.slice(keyboardStart,keyboardEnd);
+  await evaluate(`(()=>{const s={project:"p",video:"v",videoKey:"p:v",current:"a",generation:1,seekAt:100};const ui={video:{readyState:2,currentTime:100,paused:true,pause(){this.paused=true;}},list:document.querySelector("#studio-rallies")};const overlay={presentedTime:null};const timeline={data:null},training={active:false};const previewIsVisible=()=>true,timelineDuration=()=>200,alignActiveRally=()=>{};window.fixtureKeyActions=[];const toggleVideoPlayback=()=>fixtureKeyActions.push("space");const seekTimeline=(t)=>{fixtureKeyActions.push(t>ui.video.currentTime?"right":"left");s.seekAt=t;ui.video.currentTime=t;};window.VolleyballUi={engine:{volley_preview_seek_step:(t,d)=>t+d*.1,volley_preview_seek_hold_delta:()=>0}};window.resetFixtureKeys=()=>{fixtureKeyActions.length=0;s.current="a";ui.list.innerHTML='<article class="rally-card" data-rally-id="a"></article><article class="rally-card" data-rally-id="b"></article>';for(const c of ui.list.children)c.addEventListener("click",()=>{s.current=c.dataset.rallyId;fixtureKeyActions.push(s.current);});};`+keyboard+"})()");
+  for(const mode of ["camera","top","side","3d"]){
+    await evaluate("resetFixtureKeys();document.querySelector('#studio-spatial-view').value="+JSON.stringify(mode)+";document.querySelector('#studio-spatial-view').focus()");
+    for(const [key,code,vk] of [[" ","Space",32],["ArrowRight","ArrowRight",39],["ArrowLeft","ArrowLeft",37],["ArrowDown","ArrowDown",40],["ArrowUp","ArrowUp",38]]){
+      await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode:vk});
+      await call("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode:vk});
+    }
+    const result=await evaluate("({actions:fixtureKeyActions,mode:document.querySelector('#studio-spatial-view').value})");
+    assert.deepEqual(result.actions,["space","right","left","b","a"],mode+" keyboard focus");
+    assert.equal(result.mode,mode,"Keyboard never changes the spatial selection");
+  }
+  console.log("Preview keyboard: real browser focus on spatial selector in all four views: PASS");
   const measure=()=>Object.fromEntries([".viewer-layout",".viewer-panel",".viewer-head",".video-wrap",".video-timeline",".rallies-panel"].map(s=>{const {x,y,width,height}=document.querySelector("#studio-preview-view "+s).getBoundingClientRect();return [s,[x,y,width,height]];}));
   const snapshot=()=>evaluate("("+measure+")()");
   const changes=[];

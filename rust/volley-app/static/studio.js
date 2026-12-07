@@ -942,71 +942,124 @@
     const {ctx}=box,cw=overlay.canvas.clientWidth,ch=overlay.canvas.clientHeight;
     ctx.save();
     try{
-    ctx.fillStyle="#101b29";ctx.fillRect(0,0,cw,ch);
-    ctx.font="12px Inter, sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
-    const stage=record?.spatial_reconstruction;
-    if(stage?.state!=="complete"){
+      ctx.fillStyle="#101b29";ctx.fillRect(0,0,cw,ch);
+      ctx.font="12px Inter, sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
+      const stage=record?.spatial_reconstruction;
+      if(stage?.state!=="complete"){
+        ctx.fillStyle="#dce8f5";
+        ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
+        return;
+      }
+      const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
+      if(!Number.isFinite(L)||!Number.isFinite(W)||L<=0||W<=0)return;
+      const top=mode==="top",side=mode==="side";
+      const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
+      const bounds=valid(stage.trajectory_space_bounds_m,3)?stage.trajectory_space_bounds_m:[20,10,10];
+      const X=Math.max(L/2+2,bounds[0]),Y=Math.max(W/2+2,bounds[1]),H=Math.max(8,bounds[2]);
+      const transform=([x,y,z])=>top?[x,-y]:side?[x,-z]:[x+0.55*y,0.40*y-z];
+      const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
+      const extent=[[-X,-Y,0],[X,-Y,0],[X,Y,0],[-X,Y,0]];
+      const projected=(top?extent:[...extent,...extent.map(([x,y])=>[x,y,H])]).map(transform);
+      const loX=Math.min(...projected.map(p=>p[0]))-0.8,hiX=Math.max(...projected.map(p=>p[0]))+0.8;
+      const loY=Math.min(...projected.map(p=>p[1]))-0.7,hiY=Math.max(...projected.map(p=>p[1]))+0.7;
+      const header=Math.min(65,ch*.23),footer=Math.min(42,ch*.18);
+      const scale=Math.min((cw-24)/(hiX-loX),(ch-header-footer)/(hiY-loY));
+      if(scale<=0)return;
+      const point=p=>{const [x,y]=transform(p);return [cw/2+(x-(loX+hiX)/2)*scale,(header+ch-footer)/2+(y-(loY+hiY)/2)*scale];};
+      const path=(points,color,width=1,close=false,fill=null)=>{
+        ctx.beginPath();points.forEach((p,i)=>{const [x,y]=point(p);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+        if(close)ctx.closePath();
+        if(fill){ctx.fillStyle=fill;ctx.fill();}
+        ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+      };
+      const dot=(p,color,r=4,outline=null)=>{
+        const [x,y]=point(p);ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);
+        ctx.fillStyle=color;ctx.fill();
+        if(outline){ctx.strokeStyle=outline;ctx.lineWidth=1.5;ctx.stroke();}
+        return [x,y];
+      };
+      ctx.lineJoin="round";ctx.lineCap="round";
+      if(side){
+        for(let z=0;z<=H;z+=2){
+          path([[-X,0,z],[X,0,z]],"#263c54");
+          const [x,y]=point([-X,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x+16,y-8);
+        }
+        if(overlay.flags.court)path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
+      }else{
+        for(let x=Math.ceil(-X/2)*2;x<=X;x+=2)path([[x,-Y,0],[x,Y,0]],"#263c54");
+        for(let y=Math.ceil(-Y/2)*2;y<=Y;y+=2)path([[-X,y,0],[X,y,0]],"#263c54");
+        if(overlay.flags.court){
+          path(corners,"#e3c18d",2,true,"rgba(184,143,84,.18)");
+          path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
+        }
+      }
+      if(overlay.flags.court&&!top&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
+        const h=stage.net_height_m;
+        if(side)path([[0,0,0],[0,0,h]],"#53c5df",3);
+        else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
+      }
+      const rows=record.frames.filter(row=>row.frame>=frame-44&&row.frame<=frame);
+      const currentRow=record.frames.find(row=>row.frame===frame),current=currentRow?.spatial;
+      if(overlay.flags.trajectory){
+        let previous=null;
+        for(const row of rows){
+          const p=row.spatial?.ball_xyz_m;
+          if(!valid(p,3)){previous=null;continue;}
+          ctx.globalAlpha=.35+.65*(1-(frame-row.frame)/45);
+          if(previous&&row.frame===previous.frame+1&&row.spatial.ball_link_previous===true){
+            ctx.setLineDash(row.ball_interpolated||previous.interpolated?[5,4]:[]);
+            path([previous.p,p],"#f1bd51",2.5);
+            ctx.setLineDash([]);
+          }else dot(p,"#f1bd51",2);
+          previous={frame:row.frame,p,interpolated:row.ball_interpolated===true};
+        }
+        ctx.globalAlpha=1;
+      }
+      if(overlay.flags.players){
+        for(const player of current?.players||[]){
+          if(!valid(player.floor_xy_m,2))continue;
+          const p=[...player.floor_xy_m,0],color=p[0]<0?"#71acff":"#ff626e";
+          const [x,y]=dot(p,player.interpolated?"#9aaabd":color,5,"#101b29");
+          ctx.fillStyle="#e8f3ff";ctx.fillText(String(player.id),x,y-12);
+        }
+      }
+      if(overlay.flags.trajectory&&valid(current?.ball_xyz_m,3)){
+        const p=current.ball_xyz_m;
+        if(!top){
+          ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
+        }
+        const [x,y]=dot(p,"#f1bd51",5,"#fff0c1");
+        ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
+      }else if(overlay.flags.trajectory&&valid(currentRow?.ball,2)&&cw>=320&&ch>=170){
+        const video=box.video,iw=Math.min(140,cw*.24),ratio=video?.videoWidth&&video?.videoHeight?video.videoWidth/video.videoHeight:16/9;
+        const ih=Math.min(ch*.25,iw/ratio),width=ih*ratio,ix=cw-width-9,iy=header+4;
+        ctx.fillStyle="#07111b";ctx.fillRect(ix-2,iy-2,width+4,ih+4);
+        if(video?.readyState>=2)try{ctx.drawImage(video,ix,iy,width,ih);}catch{}
+        let previous=null;
+        for(const row of rows){
+          if(!valid(row.ball,2)){previous=null;continue;}
+          const [x,y]=[ix+row.ball[0]*width,iy+row.ball[1]*ih];
+          if(previous&&row.frame===previous.frame+1){
+            ctx.beginPath();ctx.moveTo(previous.x,previous.y);ctx.lineTo(x,y);
+            ctx.strokeStyle="#47e2ff";ctx.lineWidth=1.5;
+            ctx.setLineDash(row.ball_interpolated||previous.interpolated?[3,3]:[]);ctx.stroke();ctx.setLineDash([]);
+          }
+          previous={frame:row.frame,x,y,interpolated:row.ball_interpolated===true};
+          if(row.frame===frame){ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fillStyle="#47e2ff";ctx.fill();}
+        }
+        ctx.strokeStyle="#67829c";ctx.strokeRect(ix,iy,width,ih);
+        ctx.fillStyle="#c7d9ec";ctx.fillText("2D · камера",ix+width/2,iy+ih+10,Math.max(1,width));
+      }
       ctx.fillStyle="#dce8f5";
-      ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
-      return;
-    }
-    const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
-    if(!Number.isFinite(L)||!Number.isFinite(W)||L<=0||W<=0)return;
-    const top=mode==="top",side=mode==="side",H=8;
-    const transform=([x,y,z])=>top?[x,-y]:side?[x,-z]:[x+0.55*y,0.40*y-z];
-    const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
-    const extent=top?corners:[...corners,...corners.map(([x,y])=>[x,y,H])];
-    const projected=extent.map(transform);
-    const loX=Math.min(...projected.map(p=>p[0]))-2,hiX=Math.max(...projected.map(p=>p[0]))+2;
-    const loY=Math.min(...projected.map(p=>p[1]))-1,hiY=Math.max(...projected.map(p=>p[1]))+1;
-    const scale=Math.min((cw-24)/Math.max(1,hiX-loX),(ch-94)/Math.max(1,hiY-loY));
-    if(scale<=0)return;
-    const point=p=>{const [x,y]=transform(p);return [cw/2+(x-(loX+hiX)/2)*scale,ch/2+14+(y-(loY+hiY)/2)*scale];};
-    const path=(points,color,width=1,close=false)=>{ctx.beginPath();points.forEach((p,i)=>{const [x,y]=point(p);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});if(close)ctx.closePath();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();};
-    const dot=(p,color,r=4)=>{const [x,y]=point(p);ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();return [x,y];};
-    if(side){
-      path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
-      for(let z=1;z<=H;z++){path([[-L/2,0,z],[L/2,0,z]],"#263c54");const [x,y]=point([-L/2,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x-14,y);}
-    }else{
-      path(corners,"#d9b786",2,true);
-      path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
-    }
-    if(!top&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
-      const h=stage.net_height_m;
-      if(side)path([[0,0,0],[0,0,h]],"#53c5df",3);
-      else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
-    }
-    const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
-    let previous=null;
-    for(const row of record.frames){
-      if(row.frame<frame-30||row.frame>frame)continue;
-      const p=row.spatial?.ball_xyz_m;
-      if(!valid(p,3)){previous=null;continue;}
-      if(previous&&row.frame===previous.frame+1)path([previous.p,p],"#f1bd51",2);
-      previous={frame:row.frame,p};
-    }
-    const current=record.frames.find(row=>row.frame===frame)?.spatial;
-    for(const player of current?.players||[]){
-      if(!valid(player.floor_xy_m,2))continue;
-      const p=[...player.floor_xy_m,0],color=p[0]<0?"#71acff":"#ff626e";
-      const [x,y]=dot(p,player.interpolated?"#9aaabd":color,5);
-      ctx.fillStyle="#e8f3ff";ctx.fillText(String(player.id),x,y-12);
-    }
-    if(valid(current?.ball_xyz_m,3)){
-      const p=current.ball_xyz_m;
-      if(!top)path([[p[0],p[1],0],p],"#567385");
-      const [x,y]=dot(p,"#f1bd51",5);
-      ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-12);
-    }
-    ctx.fillStyle="#dce8f5";
-    const title=top?"Вид сверху · X / Y":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
-    ctx.fillText(title,cw/2,55,Math.max(1,cw-16));
-    ctx.fillStyle="#b6c8dc";
-    const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":current?.ball_xyz_m?"Оценочная траектория · игроки: проекция стоп":"Мяч: недостаточно данных для оценки высоты";
-    ctx.fillText(note,cw/2,ch-18,Math.max(1,cw-16));
-    if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-34,Math.max(1,cw-16));
+      const title=top?"Вид сверху · X / Y":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
+      ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
+      ctx.fillStyle="#b6c8dc";
+      const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?"Оценочная траектория · игроки: проекция стоп":"Мяч: недостаточно данных для оценки высоты";
+      ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
+      if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
     }finally{ctx.restore();}
   };
+
   const drawOverlay=()=>{
     const box=overlayContext(),source=overlay.source;
     if(!box||!s.video||!ui.video.src||ui.video.seeking||
@@ -1077,7 +1130,7 @@
       overlayMessage("Размеры видео и наложения несовместимы.");
       return;
     }
-    if(spatial){drawSpatialPreview(box,record,frame);return;}
+    if(spatial){drawSpatialPreview({...box,video:ui.video},record,frame);return;}
     if(!overlay.raw&&overlay.flags.players)
       requestOverlayLabels(project,run,video,record.replay_sha256);
     const {ctx,x,y,width,height}=box;
@@ -5855,7 +5908,7 @@
     const tag=target?.tagName?.toUpperCase();
     return target?.isContentEditable||
       !!target?.closest?.('[contenteditable], [role="textbox"]')||
-      tag==="TEXTAREA"||tag==="SELECT"||
+      tag==="TEXTAREA"||(tag==="SELECT"&&!target.closest?.("#studio-preview-view"))||
       (tag==="INPUT"&&!["button","submit","reset","checkbox","radio",
         "range","color","file"].includes(target.type?.toLowerCase()||"text"));
   };
