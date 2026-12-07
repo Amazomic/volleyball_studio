@@ -41,3 +41,47 @@ node scripts/ci/benchmark_rust_parity_84.mjs --evidence /private/parity-evidence
 При оценке сравнивать одинаковые размеченные эпизоды до/после: ошибки касаний, ID switches/ложные объединения, границы розыгрышей и попадание нужного спортсмена в монтаж. Совпадение общего числа касаний не доказывает правильность каждого контакта. Для типов действий и монтажа фиксировать отдельно неизвестные/непроверенные показатели.
 
 Полная матрица требований: [AGENT_IMPROVEMENT_CHECKLIST.md](../AGENT_IMPROVEMENT_CHECKLIST.md). Локальные регрессии: [TESTING.md](../TESTING.md). Просмотр итогового видео дополняет численные проверки, особенно при окклюзиях, смене ID и полёте мяча рядом с игроком без контакта.
+
+## Диагностика отфильтрованных Track ID
+
+Начиная с версии bytetrack_rally_pose_gap_v32_diagnostics, в stable_frames.jsonl
+и tracked_frames.jsonl сохраняется массив filtered_track_diagnostics.
+Старые результаты не дополняются задним числом.
+
+Быстрое чтение конкретного кадра через существующий локальный API:
+
+```text
+GET /api/cpu/native/rallies/overlays?project_id=<project>&rally_run_id=<run>&start_frame=<frame>&count=1&raw=true
+```
+
+Смотри frames[0].raw.filtered_track_diagnostics. null означает отсутствие
+сохранённых записей на кадре (для старых версий детализация недоступна).
+Записи содержат stage, reason, source_track_id, score, bbox_xyxy_norm.
+Причины: insufficient_track_observations (число наблюдений и минимум),
+stationary_net_post, never_inside_court; также фиксируются объединения рамок
+и подавление низкоуверенных наблюдений внутри окклюзии.
+
+При no_roster_assignment сохраняются направление прохода, seed_offset,
+candidates с candidate_track_id, candidate_source_track_id, gap_frames,
+last_matched_offset, predicted_bbox_xyxy_norm, association_score,
+association_rejection, continuation_cost и occupied_by_source_track_id.
+Коды причины включают player_gap_exceeds_limit (previously different_source_gap_exceeds_120),
+predicted_distance_exceeds_limit, different_source_box_width_ratio_exceeds_limit,
+invalid_box_size, association_score_too_low, slot_already_assigned,
+assignment_not_selected. Оба offset прибавляются к rally_roster_window
+для получения индекса кадра анализа.
+
+С версии bytetrack_rally_pose_gap_v33_short_anchors короткие треки сохраняются
+до сопоставления с составом розыгрыша. Восстановленная рамка сохраняет
+реальные координаты и measurement_source, а recovered_short_track_id
+указывает исходный ID. Непривязанные рамки по-прежнему диагностируются;
+причины short_observation_not_associated, short_observation_ambiguous_assignment,
+short_observation_overlaps_assigned_box и short_observation_not_in_seed_roster.
+Количество отброшенных коротких рамок не включает восстановленные наблюдения;
+число удалённых самостоятельных коротких ID включает их исходные ID.
+
+Начиная с v34_shared_gap, причина player_gap_exceeds_limit содержит gap_frames и max_gap_frames. Восстановление ID и интерполяция используют один проверенный параметр settings.max_gap_frames.
+
+### Direct rally association (v35)
+
+For `player_association: direct_rally_roster_v1`, raw detector observations have no preliminary track ID. Roster diagnostics identify them by `observation_key` and `query_index`; candidate entries use `candidate_track_id`, `last_observation_key` and `occupied_by_observation_key`. The chosen anchor is `rally_roster_seed_frame`; relative offsets refer to `rally_roster_window`. Legacy source-track fields remain readable in older results and autonomous replay. The `short_observation_*` diagnostics now describe weak raw observations, not a separately created short track.

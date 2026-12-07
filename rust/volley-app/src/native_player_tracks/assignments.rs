@@ -70,10 +70,6 @@ pub(super) fn measured_conflict_frame(ctx: &Inputs, a: u64, b: u64) -> Option<u6
         .flatten()
 }
 
-/// Check the newly requested manual links against **both** confirmed and
-/// existing automatic owners, before changing a single saved link. Otherwise
-/// manually assigning one ID silently evicts another automatic ID with that
-/// owner and makes a different gallery card appear unexpectedly.
 pub(super) fn new_manual_owner_conflict(
     ctx: &Inputs,
     reviewed: &BTreeMap<u64, String>,
@@ -800,6 +796,17 @@ pub(super) fn gallery_photo_hints(doc: &Value) -> Value {
     Value::Object(hints)
 }
 
+fn suppressed_track_ids(doc: &Value) -> Vec<u64> {
+    let mut seen = BTreeSet::new();
+    doc["automatic_suppressed_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .filter(|id| seen.insert(*id))
+        .collect()
+}
+
 pub(super) fn page(
     ctx: &Inputs,
     doc: &Value,
@@ -879,6 +886,12 @@ pub(super) fn filtered_page(
         Some("player") => owners.get(id).map(String::as_str) == player_id,
         _ => true,
     };
+    let deferred = suppressed_track_ids(doc)
+        .into_iter()
+        .filter(|id| {
+            ctx.tracks.contains_key(id) && !owners.contains_key(id) && !excluded.contains(id)
+        })
+        .collect::<Vec<_>>();
     let photo_hints = gallery_photo_hints(doc);
     let mut filtered_ids = ctx
         .tracks
@@ -901,9 +914,17 @@ pub(super) fn filtered_page(
                 .filter(|score| score.is_finite() && *score > 0.0 && *score <= 1.0)
                 .fold(-1.0_f64, f64::max)
         };
+        let returned: BTreeMap<_, _> = deferred
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
         filtered_ids.sort_by(|left, right| {
-            score(*right)
-                .total_cmp(&score(*left))
+            returned
+                .get(left)
+                .cmp(&returned.get(right))
+                .then_with(|| score(*right).total_cmp(&score(*left)))
                 .then_with(|| left.cmp(right))
         });
     }
@@ -999,6 +1020,7 @@ pub(super) fn filtered_page(
         "player_track_counts":player_track_counts,
         "unassigned_track_ids":ctx.tracks.keys().filter(|id| !owners.contains_key(id) && !excluded.contains(id)).copied().collect::<Vec<_>>(),
         "automatic_unassigned_reasons":unassigned_reasons,
+        "deferred_track_ids":deferred,
         "excluded_track_ids":ctx.tracks.keys().filter(|id| excluded.contains(id)).copied().collect::<Vec<_>>(),
         "comparison_track_ids":ctx.tracks.keys().filter(|id| !owners.contains_key(id) && !excluded.contains(id)).copied().collect::<Vec<_>>(),
         "rally_track_ids":ctx.tracks.keys().copied().collect::<Vec<_>>(),
@@ -1339,19 +1361,16 @@ pub(super) fn change(state: &AppState, req: &TrackEdit) -> Result<Value, ApiErro
         .map(|(id, player)| (id.to_string(), player.clone()))
         .collect::<BTreeMap<_, _>>());
     doc["excluded_ids"] = json!(review.excluded);
-    let mut suppressed: BTreeSet<u64> = doc["automatic_suppressed_ids"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
-        .collect();
-    for id in &req.track_ids {
-        if req.action == "unassign" {
-            suppressed.insert(*id);
+    let mut suppressed = suppressed_track_ids(&doc);
+    if req.action == "unassign" {
+        for id in &req.track_ids {
+            if !suppressed.contains(id) {
+                suppressed.push(*id);
+            }
         }
-        if req.action == "assign" || req.action == "restore" {
-            suppressed.remove(id);
-        }
+    }
+    if req.action == "assign" || req.action == "restore" {
+        suppressed.retain(|id| !req.track_ids.contains(id));
     }
     doc["automatic_suppressed_ids"] = json!(suppressed);
     // The gallery uses rally-scoped measured positions. Keep conflict
@@ -1361,16 +1380,30 @@ pub(super) fn change(state: &AppState, req: &TrackEdit) -> Result<Value, ApiErro
     let saved_scope = automatic_assignment_scope(state, &whole_source, &doc)?;
     let conflict_tracks = saved_scope.as_ref().unwrap_or(&ctx);
     let previous_automatic = doc["automatic_assignments"].clone();
-    let manual_overlap = if req.action == "assign" {
-        new_manual_owner_conflict(
-            conflict_tracks,
+    let mut manual_overlap = None;
+    let mut displaced_manual = BTreeSet::new();
+    if req.action == "assign" {
+        while let Some((id, other, frame)) = new_manual_owner_conflict(
+            &ctx,
             &review.assignments,
             &previous_automatic,
             &req.track_ids,
-        )
-    } else {
-        None
-    };
+        ) {
+            if req.track_ids.contains(&other) {
+                return Err(storage::conflict(format!(
+                    "Selected Track IDs {id} and {other} conflict at frame {frame}; assign them separately"
+                )));
+            }
+            manual_overlap.get_or_insert((id, other, frame));
+            review.assignments.remove(&other);
+            displaced_manual.insert(other);
+        }
+        doc["assignments"] = json!(review
+            .assignments
+            .iter()
+            .map(|(id, player)| (id.to_string(), player.clone()))
+            .collect::<BTreeMap<_, _>>());
+    }
     let mut displaced_automatic = if req.action == "assign" {
         conflicting_automatic_links(conflict_tracks, &review.assignments, &previous_automatic)
     } else {
@@ -1384,7 +1417,14 @@ pub(super) fn change(state: &AppState, req: &TrackEdit) -> Result<Value, ApiErro
             automatic.remove(&id.to_string());
         }
     }
-    suppressed.extend(displaced_automatic.iter().copied());
+    let mut seen: BTreeSet<_> = suppressed.iter().copied().collect();
+    suppressed.extend(
+        displaced_manual
+            .iter()
+            .chain(&displaced_automatic)
+            .copied()
+            .filter(|id| seen.insert(*id)),
+    );
     doc["automatic_suppressed_ids"] = json!(suppressed);
     // Legacy sidecars contain only whole-album revisions. Capture the exact
     // reference hashes before a manual assignment enrolls a new photo; that
@@ -1434,6 +1474,7 @@ pub(super) fn change(state: &AppState, req: &TrackEdit) -> Result<Value, ApiErro
     )
     .map_err(storage::bad_request)?;
     result["displaced_automatic_track_ids"] = json!(displaced_automatic);
+    result["displaced_manual_track_ids"] = json!(displaced_manual);
     result["manual_overlap"] = json!(manual_overlap
         .map(|(id, other, frame)| { json!({"track_id":id,"other_track_id":other,"frame":frame}) }));
     Ok(result)

@@ -50,11 +50,13 @@ const context={
 runInNewContext(js.slice(animationStart,animationEnd)+js.slice(localStart,localEnd)+
   "\nthis.update=applyLocalTrackEdit;",context);
 context.update("assign",[7],"player",{
-  assigned_count:1,excluded_count:0,unassigned_track_ids:[8,9],
+  assigned_count:1,excluded_count:0,unassigned_track_ids:[8,9],deferred_track_ids:[9],automatic_unassigned_reasons:{"9":"manually_suppressed"},
   comparison_track_ids:[8,9]
 });
 assert.deepEqual(state.rows.map(row=>row.track_id),[8,9],"Confirmed card must disappear immediately");
 assert.equal(state.filteredTotal,2);
+assert.deepEqual(Array.from(state.deferredIds),[9]);
+assert.equal(state.unassignedReasons["9"],"manually_suppressed","server reason reaches the gallery before repaint");
 assert.equal(ghosts.includes(7),true,"Departing card fades out in a detached overlay");
 assert.ok(moves.some(item=>item.id===8&&
   item.frames[0].transform==="translate(232px, 0px)"),

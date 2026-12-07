@@ -31,10 +31,10 @@ assert.match(js,/isTypingSpaceTarget\(event\.target\)/);
 const start=js.indexOf('  const nextRally=()=>{');
 const end=js.indexOf('  ui.video.addEventListener("timeupdate"',start);
 assert.ok(start>=0&&end>start,"Rally boundary logic must be present");
-const advanceStart=js.indexOf("  const advanceProjectRally=async()=>");
+const advanceStart=js.indexOf("  const projectRallyEntries=");
 const advanceEnd=js.indexOf("  const refreshProjectCardNames=",advanceStart);
 assert.ok(advanceStart>=0&&advanceEnd>advanceStart);
-const script=js.slice(advanceStart,advanceEnd)+js.slice(start,end)+"\nthis.nextRally=nextRally;this.onRallyBoundary=onRallyBoundary;";
+const script=js.slice(advanceStart,js.indexOf("  const openProjectRally=",advanceStart))+js.slice(js.indexOf("  const nextListedRally=",advanceStart),advanceEnd)+js.slice(start,end)+"\nthis.nextRally=nextRally;this.onRallyBoundary=onRallyBoundary;";
 const rallies=[
   {candidate_id:"a",start_frame:0,end_frame:299},
   {candidate_id:"b",start_frame:450,end_frame:749},
@@ -42,15 +42,15 @@ const rallies=[
 ];
 const s={project:"p",run:"r",current:"a",clipStart:0,clipEnd:10,
   stopAt:10,seekAt:0,playbackMode:"sequence",
-  items:[{candidate_id:"a",detected_start_frame:0,detected_end_frame:299}]};
+  items:rallies};
 let paused=0;const played=[],followed=[];
-const ui={video:{currentTime:10,paused:false,play:()=>Promise.resolve(),
+const ui={filter:{value:"all"},video:{currentTime:10,paused:false,play:()=>Promise.resolve(),
   pause:()=>{paused++;}}};
 const timeline={data:{project_id:"p",rally_run_id:"r",rallies}};
-const ctx={window:previewWasmWindow(),fps:()=>30,s,ui,timeline,view:item=>{played.push(item.candidate_id);s.current=item.candidate_id;},followSequenceRally:()=>followed.push(s.current),message:()=>{}};
+const ctx={window:previewWasmWindow(),fps:()=>30,s,ui,timeline,training:{active:false},view:item=>{played.push(item.candidate_id);s.current=item.candidate_id;},followSequenceRally:()=>followed.push(s.current),message:()=>{}};
 runInNewContext(script,ctx,{filename:"studio-rally-boundary.js"});
 ctx.onRallyBoundary();
-assert.deepEqual(played,["b"],"Sequence must use full timeline, not paginated cards");
+assert.deepEqual(played,["b"],"Sequence must follow the displayed card order");
 assert.deepEqual(followed,["b"],"Only an automatic sequence transition follows the next card");
 s.current="c";s.clipEnd=40;ctx.onRallyBoundary();
 assert.equal(paused,1,"Sequence must stop after last rally");
@@ -79,6 +79,24 @@ ctx.failed=error=>{throw error;};
 ctx.onRallyBoundary();
 assert.deepEqual(played.at(-1),["second","d"],"Sequence crosses into the next video at its first rally");
 assert.equal(paused,3);
+ctx.rallyClipFrames=row=>({start:row.start_frame,end:row.end_frame});
+s.run="r";s.projectRallies=new Map([["r",{run:"r",rows:[
+  {...rallies[0],end_frame:99,motion_event_count:1},
+  {...rallies[1],end_frame:749,motion_event_count:5},
+  {...rallies[2],end_frame:1099,motion_event_count:3}
+],fps:30}]]);
+s.items=[];s.current="b";ui.filter.value="duration_desc";
+assert.equal(ctx.nextRally().candidate_id,"c","Duration order follows the next card");
+s.current="c";
+assert.equal(ctx.nextRally().candidate_id,"a","Duration order can move backwards in time");
+s.current="b";ui.filter.value="touches_desc";
+assert.equal(ctx.nextRally().candidate_id,"c");
+s.current="c";assert.equal(ctx.nextRally().candidate_id,"a");
+s.current="a";assert.equal(ctx.nextRally(),null,"Do not wrap after the last sorted card");
+s.marksLoaded=true;s.gold=new Set(["a","c"]);s.current="a";ui.filter.value="marked";
+assert.equal(ctx.nextRally().candidate_id,"c","Skip non-favorite cards");
+s.current="b";assert.equal(ctx.nextRally(),null,"Do not jump from an excluded card");
+ui.filter.value="unmarked";assert.equal(ctx.nextRally(),null);
 console.log("Studio playback modes and controls: OK");
 
 

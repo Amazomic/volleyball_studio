@@ -36,7 +36,7 @@ powershell -ExecutionPolicy Bypass -File scripts\check-all.ps1
 5. все не-GPU `scripts/ci/*.mjs`: упаковка и CRLF-контракты, ownership и
    roadmap self-tests, WASM-мост, браузерные DOM/UI-контракты, включая
    статическую проверку «каждый id из JS существует в studio.html»
-   (`test_studio_dom_ids.mjs`).
+   (`test_studio_dom_ids.mjs`). Браузерный регрессионный тест геометрии предпросмотра (`node scripts/ci/test_studio_preview_geometry.mjs`) использует установленный Edge/Chrome/Chromium без пользовательских данных. При нестандартном пути к браузеру задайте `VOLLEY_TEST_BROWSER`.
 
 Эквивалент в WSL (bash):
 

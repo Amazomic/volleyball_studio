@@ -704,7 +704,7 @@
     const linked=event=>Number.isSafeInteger(event.provisional_track_id)&&event.provisional_track_id>0;
     const touch_annotations=(raw.touch_annotations||[]).filter(linked);
     return {...raw,touch_annotations,touch_frames:touch_annotations.map(event=>event.frame_index),
-      serve_proposals:(raw.serve_proposals||[]).filter(linked)};
+      serve_proposals:(raw.serve_proposals||[]).filter(event=>event.kind==="serve"&&Number.isSafeInteger(event.trajectory_start_frame??event.rally_start_frame))};
   };
   const floorContactColor="#e8b84e";
   const floorContactLabel=outcome=>"Касание пола · "+({
@@ -2845,9 +2845,9 @@
       if(raw&&s.video){ensurePreviewVideo();prefetchOverlayAtFrame(0);}
       if(raw&&!rawFusion())overlayMessage("У выбранного GPU-источника нет сохранённого объединённого fusion.");
       if(!raw&&!s.run)overlayMessage("Для обработанного режима выберите CPU-постобработку.");
-      if(raw)timeline.status.textContent="Сырые GPU-данные · без CPU-разметки";
-      else if(!s.run)timeline.status.textContent="Выберите CPU-версию";
-      else if(timeline.data)timeline.status.textContent=
+      if(raw)timeline.status.title=timeline.status.textContent="Сырые GPU-данные · без CPU-разметки";
+      else if(!s.run)timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
+      else if(timeline.data)timeline.status.title=timeline.status.textContent=
         timeline.data.rallies.length+" розыгрышей · "+timeline.data.touch_annotations.length+" касаний (CPU)";
       updateReferenceModeUi();
       placeTrainingTimeline();
@@ -2879,9 +2879,9 @@
         ensurePreviewVideo();
         prefetchOverlayAtFrame(0);
       }
-      if(comparison)timeline.status.textContent="Обе траектории · голубая: VBallNet, золотая: Ball Stabilizer";
-      else if(!s.run)timeline.status.textContent="Выберите CPU-версию";
-      else if(timeline.data)timeline.status.textContent=
+      if(comparison)timeline.status.title=timeline.status.textContent="Обе траектории · голубая: VBallNet, золотая: Ball Stabilizer";
+      else if(!s.run)timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
+      else if(timeline.data)timeline.status.title=timeline.status.textContent=
         "Розыгрыши по мячу: "+trainingRallyGroups().ball.length+
         " · пауза < "+trainingGapSeconds()+" с";
       drawTimeline();
@@ -3077,7 +3077,7 @@
       "Розыгрыши ещё не рассчитаны";
     const prediction=annotation.prediction&&annotationSourceValid()?
       annotation.prediction.proposals:null;
-    if(training.active&&timeline.data)timeline.status.textContent=
+    if(training.active&&timeline.data)timeline.status.title=timeline.status.textContent=
       "Розыгрыши по мячу: "+groups.ball.length+
       " · пауза < "+trainingGapSeconds()+" с"+
       (trainingTouchCountSummary()?" · "+trainingTouchCountSummary():"");
@@ -3284,14 +3284,14 @@
     if(training.active&&!annotation.dirty){annotation.epoch++;annotation.data=null;annotation.prediction=null;annotation.typePrediction=null;annotation.touchId=null;
       comparison.epoch++;comparison.data=null;comparison.sourceKey="";
       annotation.rallyId=null;annotation.pendingStart=null;drawAnnotation();}
-    timeline.status.textContent="Выберите CPU-версию";
+    timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
     timeline.middle.textContent="—";timeline.end.textContent="—";
     timeline.track.title="";drawTimeline();refreshRallyCardTouchTicks();
   };
   const loadTimeline=async()=>{
     const project=s.project,run=s.run,epoch=++timeline.epoch;
     if(!project||!run)return;
-    timeline.status.textContent="Загрузка временных меток…";
+    timeline.status.title=timeline.status.textContent="Загрузка временных меток…";
     try{
       const raw=await previewCache.load(url("/api/cpu/native/rallies/timeline",{
         project_id:project,rally_run_id:run
@@ -3319,7 +3319,7 @@
       const actual=timeline.data.touch_annotations;
       const attacks=actual.filter(e=>e.kind==="attack").length;
       const blocks=actual.filter(e=>e.kind==="block").length;
-      timeline.status.textContent=raw.rallies.length+" розыгрышей · "+
+      timeline.status.title=timeline.status.textContent=raw.rallies.length+" розыгрышей · "+
         actual.length+" касаний (CPU) · "+floorContacts(raw).length+" касаний пола · "+
         attacks+" атак · "+blocks+" блоков";
       const duration=timelineDuration();
@@ -3339,7 +3339,7 @@
     }catch(error){
       if(epoch!==timeline.epoch)return;
       timeline.data=null;drawTimeline();refreshRallyCardTouchTicks();
-      timeline.status.textContent="Шкала недоступна: "+String(error?.message||error);
+      timeline.status.title=timeline.status.textContent="Шкала недоступна: "+String(error?.message||error);
     }
   };
   const rallyAtTimelineTime=(()=>{
@@ -4286,6 +4286,7 @@
             " · Track ID "+serve.provisional_track_id:" · игрок пока не определён");
         tick.setAttribute("aria-hidden","true");
         markers.append(tick);
+        count++;
       }
       progress.setAttribute("aria-label",
         "Выбрать момент воспроизведения · "+count+" касаний из CPU-постобработки");
@@ -4338,13 +4339,14 @@
       const kind=cpuTouchKind(touch.kind);
       counts.set(kind,(counts.get(kind)||0)+1);
     }
+    if(serves.length)counts.set("serve",(counts.get("serve")||0)+serves.length);
     const breakdown=Object.entries(labels)
       .filter(([kind])=>counts.has(kind))
       .map(([kind,label])=>label+" ×"+counts.get(kind));
     if(counts.has("unknown_touch"))
       breakdown.push("Касание ×"+counts.get("unknown_touch"));
     ui.viewDescription.textContent="Фрагмент "+clock(start)+" – "+clock(end)+
-      ". Касаний из CPU-постобработки: "+touches.length+
+      ". Касаний из CPU-постобработки: "+(touches.length+serves.length)+
       ". Касаний пола: "+ground.filter(event=>event.surface==="floor").length+
       ". Касаний сетки: "+ground.filter(event=>event.surface==="net").length+
       ". Оценка типов: "+(breakdown.join(" · ")||"нет данных")+
@@ -4669,24 +4671,38 @@
       if(follow)void followSequenceRally();
     }
   };
+  const nextListedRally=()=>{
+    const entries=s.projectRallies?.size?
+      projectRallyEntries(s.projectRallies.values(),s.run,s.items,
+        s.marksLoaded?s.gold:null,ui.filter.value):
+      s.items.map(item=>({item}));
+    if(!s.current){
+      const active=entries.filter(entry=>!entry.source||entry.source.run===s.run);
+      const index=window.VolleyStudioChain.call(5,{
+        rows:active.map(({item})=>({id:item.candidate_id,start:Number(item.detected_start_frame??item.start_frame??item.manual_clip?.start_frame??Infinity)})),
+        offset:Number(s.analysisOffset)||0,fps:fps(),boundary:s.clipEnd??ui.video.currentTime
+      });
+      return index===null?null:active[index]||null;
+    }
+    const position=entries.findIndex(entry=>
+      (!entry.source||entry.source.run===s.run)&&entry.item.candidate_id===s.current);
+    return position<0?null:entries[position+1]||null;
+  };
   const advanceProjectRally=async()=>{
     const project=s.project,analysis=s.analysis,run=s.run,current=s.current,generation=s.generation;
     const valid=()=>s.project===project&&s.analysis===analysis&&s.run===run&&
       s.current===current&&s.generation===generation&&s.playbackMode==="sequence";
-    const sources=[...s.projectRallies.values()];
-    const index=sources.findIndex(source=>source.run===run);
-    if(index<0)return;
-    for(let source of sources.slice(index+1)){
-      if(!valid())return;
-      if(!source.rows){
-        source=await loadProjectRallySource(project,source);
-        if(!valid()||s.projectRallies.get(source.run)?.analysis!==analysis)return;
-        s.projectRallies.set(source.run,source);
-      }
-      const index=window.VolleyStudioChain.call(5,{rows:source.rows.map(row=>({start:row.start_frame})),first:true});
-      const first=index===null?null:source.rows[index];
-      if(first){await openProjectRally(source,first,true);return;}
+    let next=nextListedRally();
+    while(!next&&s.canLoadMore&&!s.projectRallies?.get(run)?.rows&&
+      s.items.some(item=>item.candidate_id===current)){
+      const count=s.items.length;
+      await loadMore();
+      if(!valid()||s.items.length<=count)return;
+      next=nextListedRally();
     }
+    if(!next||!valid())return;
+    if(next.source)await openProjectRally(next.source,next.item,true);
+    else{view(next.item);void followSequenceRally();}
   };
   const refreshProjectCardNames=()=>{
     const project=s.project;
@@ -5468,6 +5484,7 @@
   });
   ui.filter.addEventListener("change",()=>{
     ui.list.scrollTop=0;
+    releaseRallyWarm();
     cards();void loadPage().catch(failed);
   });
   ui.list.addEventListener("scroll",()=>{
@@ -5496,7 +5513,10 @@
     drawTimeline();updateRallyCardProgress();
   });
   const nextRally=()=>{
-    // The full CPU timeline is authoritative; filtered/paginated cards are only a fallback.
+    if(!training.active){
+      const next=nextListedRally();
+      return next&&(!next.source||next.source.run===s.run)?next.item:null;
+    }
     const rows=timeline.data?.project_id===s.project&&
       timeline.data?.rally_run_id===s.run?timeline.data.rallies:
       s.projectRallies?.get(s.run)?.rows||s.items;
@@ -5520,7 +5540,7 @@
     if(s.playbackMode==="sequence"){
       const next=nextRally();
       if(next){view(next);void followSequenceRally();return;}
-      if(s.projectRallies?.size&&!training.active){
+      if(!training.active&&(s.projectRallies?.size||s.canLoadMore)){
         s.stopAt=null;ui.video.pause();void advanceProjectRally().catch(failed);return;
       }
     }
@@ -5542,10 +5562,10 @@
     if(s.playbackMode!=="sequence"||training.active||!previewIsVisible()||
        ui.video.paused||ui.video.seeking||s.stopAt===null||
        s.stopAt-ui.video.currentTime>5||s.stopAt<=ui.video.currentTime)return;
-    const key=JSON.stringify([s.project,s.run,s.videoKey,s.current,s.stopAt]);
-    if(warmRallyKey===key)return;
     const next=nextRally();
-    if(!next)return;
+    if(!next){if(warmRallyKey!==null)releaseRallyWarm();return;}
+    const key=JSON.stringify([s.project,s.run,s.videoKey,s.current,s.stopAt,next.candidate_id]);
+    if(warmRallyKey===key)return;
     warmRallyKey=key;
     const {start}=rallyClipFrames(next);
     window.VolleyballPlayback?.warm?.(ui.video,(Number(s.analysisOffset)||0)+start/fps());

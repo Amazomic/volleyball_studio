@@ -199,6 +199,29 @@
       else preparationProjects.delete(project);
     }));
   }
+  const previewTasks=new Map();
+  async function readPreviews(){
+    const data=await api("/api/video-primary-preview/tasks");
+    if(data.schema!=="volley-primary-preview-tasks/1"||!Array.isArray(data.tasks))return;
+    const active=new Map();
+    for(const job of data.tasks){
+      if(typeof job.project_id!=="string"||typeof job.video!=="string")continue;
+      const key="primary-preview:"+JSON.stringify([job.project_id,job.video]);
+      active.set(key,job);
+      const mode=job.stage==="gpu"?" · GPU":job.stage==="cpu"?" · CPU":"";
+      const stage={checking:"Проверка источника",gpu:"NVDEC · CUDA · NVENC",cpu:"Резервное кодирование",verifying:"Проверка MP4"}[job.stage]||"Подготовка";
+      set(key,{label:"Подготовка предпросмотра"+mode,stage:job.video+" · "+stage,
+        progress:Number.isFinite(job.progress)?job.progress:null});
+    }
+    for(const [key,job] of previewTasks){
+      if(!active.has(key)){
+        clear(key);
+        window.dispatchEvent?.(new CustomEvent("volley:primary-preview-ready",{detail:{project_id:job.project_id,video:job.video}}));
+      }
+    }
+    previewTasks.clear();
+    for(const [key,job] of active)previewTasks.set(key,job);
+  }
   async function readQuick(){
     const data=await api("/api/quick-reel/native/status");
     if(data.status!=="queued"&&data.status!=="running"){clear("quick");return;}
@@ -228,7 +251,7 @@
     try{
       // A failing status request never hides a still-running task.
       await readPipeline().catch(()=>{});
-      await Promise.allSettled([readGpu(),readQuick(),readPreparation(),readMontage()]);
+      await Promise.allSettled([readGpu(),readQuick(),readPreparation(),readMontage(),readPreviews()]);
     }finally{
       polling=false;
       if(refreshPending){refreshPending=false;void refresh();}

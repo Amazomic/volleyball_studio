@@ -43,7 +43,7 @@ const renderStart=source.indexOf("  const renderGroupCards=()=>{");
 const renderEnd=source.indexOf('  galleryMore.addEventListener',renderStart);
 const items={children:["photo"],append(item){this.children.push(item);}};
 const galleryContext={state:{grouping:true,groups:[],groupLoaded:true,groupShown:24},galleryItems:items,galleryMore:{},
-  clear:element=>{element.children=[];},node:(tag,klass,text)=>({tag,klass,text}),
+  reconcileTrackCards:(element,cards)=>{element.children=cards;},clear:element=>{element.children=[];},node:(tag,klass,text)=>({tag,klass,text}),
   visibleUnassigned:()=>true,sortBySimilarity:groups=>groups};
 runInNewContext(source.slice(renderStart,renderEnd)+"\nthis.renderGroupCards=renderGroupCards;",galleryContext);
 galleryContext.renderGroupCards();

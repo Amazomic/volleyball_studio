@@ -10,7 +10,7 @@ const make=(tag,klass,text)=>({tag,klass,text,children:[],dataset:{},events:{},c
 const list=make("div"),calls=[];
 const state={rows:[{track_id:7,assigned_player_id:"player",assigned_player_name:"Игрок",identity_source:"automatic_photo"}],
   viewPlayer:"player",filteredTotal:1,offset:0,limit:24,selected:new Set(),busy:false,writable:true};
-const context={state,ui:{list,page:{}},singlesHeader:{},clear:item=>{item.children=[];},node:make,
+const context={state,ui:{list,page:{}},singlesHeader:{},reconcileTrackCards:(element,cards)=>{element.children=cards;},clear:item=>{item.children=[];},node:make,
   portrait:()=>make("img"),select:()=>{},attachSuggestions:()=>{},edit:(...args)=>calls.push(args)};
 runInNewContext(source.slice(start,end)+"\nthis.renderRows=renderRows;",context);
 context.renderRows();

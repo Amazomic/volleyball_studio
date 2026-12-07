@@ -17,8 +17,8 @@ use axum::{
 };
 #[cfg(any(unix, windows))]
 pub(crate) use joint::{
-    quick_rally_analysis, run_joint_pair, JointProgressData, PrimaryRallySettings,
-    GAMEPLAY_CONTACT_FILTER_VERSION,
+    quick_rally_analysis, run_joint_pair, try_decode_pose_frames_cuda, JointProgressData,
+    PrimaryRallySettings, GAMEPLAY_CONTACT_FILTER_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -77,6 +77,14 @@ pub struct FullInferenceManager {
     current: Mutex<Option<Active>>,
 }
 impl FullInferenceManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        if let Some(job) = self.current.lock().await.as_ref() {
+            if !terminal(&snapshot(&job.status).phase) {
+                job.cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         let current = self.current.lock().await;
         current
@@ -458,6 +466,13 @@ fn finalize_model_output(
                     "rfdetr_medium_18250b5a_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v4",
                 volley_inference::person::DetectorVariant::RfDetrLarge =>
                     "rfdetr_large_da7f1bc1_detector_boxes_pose_deferred_sampled_bytetrack_lowconf_v4",
+            })
+        } else { None },
+        "person_preprocessing":if context.config.model == ModelKind::Players {
+            Some(if backend == Some("nvdec_zero_copy") {
+                "original_nv12_direct_model_tensor_v1"
+            } else {
+                "legacy_rgb640_model_tensor_v1"
             })
         } else { None },
         "person_batch_size":if context.config.model == ModelKind::Players {Some(context.person_batch_size)} else {None},

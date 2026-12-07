@@ -66,6 +66,12 @@ pub struct PreparationManager {
 }
 
 impl PreparationManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        for job in self.jobs.lock().await.values() {
+            let _ = job.cancel.send(true);
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         !self.jobs.lock().await.is_empty()
     }

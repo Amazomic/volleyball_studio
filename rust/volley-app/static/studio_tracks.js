@@ -24,7 +24,7 @@
     rosterEpoch:0,rosterBusy:false,rosterLoaded:false,tracksLoaded:false,loadingKey:null,grouping:false,
     photoIndices:new Map(),groupNavigation:new Map(),viewPlayer:"",viewConflicts:false,viewExcluded:false,filteredTotal:0,unassignedIds:new Set(),excludedIds:new Set(),identityConflictIds:new Set(),comparisonIds:new Set(),
     photoScoreLoading:false,autoThresholdScope:"",autoAssignPending:null,pendingEditFailure:"",
-    unassignedReasons:{},appliedAutoThreshold:65,
+    unassignedReasons:{},deferredIds:[],appliedAutoThreshold:65,
     assignmentQueue:Promise.resolve(),assignmentPending:new Set(),bindingHold:false,
     bindingNeedsRefresh:false,bindingEpoch:0
   };
@@ -276,7 +276,7 @@
     state.groups=[];state.grouped.clear();state.groupLoaded=false;
     state.groupShown=24;state.singleCount=0;state.playerMatches={};state.similarityStatus="not_calculated";
     state.viewPlayer="";state.viewConflicts=false;state.viewExcluded=false;state.filteredTotal=0;state.unassignedIds.clear();state.excludedIds.clear();state.identityConflictIds.clear();
-    state.comparisonIds.clear();state.autoAssignPending=null;state.pendingEditFailure="";
+    state.comparisonIds.clear();state.deferredIds=[];state.autoAssignPending=null;state.pendingEditFailure="";
     updateUnassignedLabel();viewBack.hidden=true;groupsMode.hidden=false;playerMode.hidden=true;setMode("singles");
     state.rosterEpoch++;state.libraryPlayers=[];state.projectPlayerIds.clear();state.playerTrackCounts={};
     state.rosterLoaded=false;state.rosterBusy=false;
@@ -405,6 +405,7 @@
     }
     for(const card of current){
       const old=previous.get(card.dataset.trackCardKey);
+      if(old?.card===card)continue;
       if(old){
         const portraits=[...card.querySelectorAll(".track-portrait")];
         portraits.forEach((portrait,index)=>{
@@ -456,6 +457,7 @@
       state.unassignedReasons=result.automatic_unassigned_reasons&&
         typeof result.automatic_unassigned_reasons==="object"&&!Array.isArray(result.automatic_unassigned_reasons)?
         result.automatic_unassigned_reasons:{};
+      state.deferredIds=Array.isArray(result.deferred_track_ids)?result.deferred_track_ids.map(Number):[];
       state.excludedIds=new Set(result.excluded_track_ids.map(Number));
       state.identityConflictIds=new Set((result.identity_conflict_track_ids||[]).map(Number));
       state.comparisonIds=new Set(result.comparison_track_ids.map(Number));
@@ -578,9 +580,9 @@
     if(!items.length)return items;
     const cards=items.map(item=>{
       const ids=idsOf(item);
-      return {id:Number(ids[0]),score:playerCandidates(ids)[0]?.score??-1};
+      return {id:Number(ids[0]),track_ids:ids,score:playerCandidates(ids)[0]?.score??-1};
     });
-    const order=window.VolleyStudioChain.call(7,{kind:"order",cards});
+    const order=window.VolleyStudioChain.call(7,{kind:"order",cards,deferred:state.deferredIds});
     const sorted=order.map(index=>items[index]);
     for(let i=0;i<sorted.length;i++)items[i]=sorted[i];
     return items;
@@ -622,7 +624,16 @@
     const link=node("button","primary","Добавить игроку");
     link.type="button";
     const updateLink=()=>updateCardLink(controls);
-    select.addEventListener("change",updateLink);
+    select.addEventListener("change",()=>{
+      select.dataset.userChoice="true";updateLink();
+    });
+    controls.addEventListener("focusout",()=>{
+      setTimeout(()=>{
+        if(card.dataset.trackRefreshPending!=="true"||controls.contains(document.activeElement))return;
+        if(card.parentNode===ui.list){renderRows();unlock();}
+        else if(card.parentNode===galleryItems){renderGroupCards();unlock();}
+      },0);
+    });
     link.addEventListener("click",()=>bindSelected(ids,select.value));
     controls.append(select,link);
     updateLink();
@@ -632,7 +643,7 @@
         row.automatic_conflicting_track_ids.map(other=>"ID "+other):[];
     });
     const descriptions={
-      manually_suppressed:"автопривязка отменена вручную",
+      manually_suppressed:"привязка снята · проверьте повторно",
       below_similarity_threshold:"ниже порога "+state.appliedAutoThreshold+"%",
       insufficient_observations:"недостаточно наблюдений (нужно 5)",
       identity_conflict_or_ambiguity:"конфликт ID или неоднозначное сходство",
@@ -655,8 +666,42 @@
     panel.append(similarity,controls);
     card.append(panel);
   };
+  const reconcileTrackCards=(container,cards)=>{
+    const active=document.activeElement;
+    const focused=active?.closest(".track-card-link-actions")?
+      active.closest("[data-track-card-key]"):null;
+    const previous=new Map([...container.children].filter(card=>card.dataset?.trackCardKey)
+      .map(card=>[card.dataset.trackCardKey,card]));
+    let retained=null;
+    const next=cards.map(card=>{
+      const old=previous.get(card.dataset?.trackCardKey);
+      if(!old)return card;
+      const oldSelect=old.querySelector(".track-card-link-actions select");
+      const nextSelect=card.querySelector(".track-card-link-actions select");
+      if(!oldSelect||!nextSelect)return card;
+      if(old===focused){
+        retained=old;
+        old.dataset.trackRefreshPending="true";
+        return old;
+      }
+      if(oldSelect.dataset?.userChoice==="true"&&
+          [...nextSelect.options].some(option=>option.value===oldSelect.value)){
+        nextSelect.value=oldSelect.value;
+        nextSelect.dataset.userChoice="true";
+        updateCardLink(nextSelect.closest(".track-card-link-actions"));
+      }
+      return card;
+    });
+    if(!retained){clear(container);container.append(...next);return;}
+    for(const child of [...container.children])if(child!==retained)child.remove();
+    let before=true;
+    for(const card of next){
+      if(card===retained){before=false;continue;}
+      if(before)container.insertBefore(card,retained);else container.append(card);
+    }
+  };
   const renderRows=()=>{
-    clear(ui.list);
+    const cards=[];
     ui.page.textContent=state.filteredTotal?
       (state.offset+1)+"–"+Math.min(state.offset+state.limit,state.filteredTotal)+" из "+state.filteredTotal:
       "Нет Track ID";
@@ -670,7 +715,7 @@
       state.filteredTotal+
       " · на странице "+singles.length;
     if(!singles.length){
-      ui.list.append(node("div","empty-state",state.assignmentPending.size?
+      cards.push(node("div","empty-state",state.assignmentPending.size?
         "Сохраняем выбранные привязки…":state.viewPlayer?
         "У игрока нет привязанных Track ID в выбранной обработке.":state.viewExcluded?
         "Нет исключённых Track ID в выбранной обработке.":
@@ -703,7 +748,7 @@
       }
       heading.append(idLabel,
         node("span","track-owner"+(row.assigned_player_name?" assigned":""),
-          row.excluded?"Исключён":row.assigned_player_name?(row.assigned_player_name+(row.identity_source==="automatic_photo"?" · авто":"")):row.identity_conflict?"Конфликт одновременной видимости":"Не привязан"));
+          row.excluded?"Исключён":row.assigned_player_name?(row.assigned_player_name+(row.identity_source==="automatic_photo"?" · авто":"")+(row.identity_conflict?" · конфликт ID":"")):row.identity_conflict?"Конфликт одновременной видимости":"Не привязан"));
       const meta=node("small","track-card-observations",
         (row.observations??0)+" кадров · "+
         (row.first_frame??0)+"–"+(row.last_frame??0)+" · "+
@@ -729,8 +774,9 @@
       }else{
         attachSuggestions(card,[id]);
       }
-      ui.list.append(card);
+      cards.push(card);
     }
+    reconcileTrackCards(ui.list,cards);
   };
   // Apply the authoritative edit to visible cards immediately. A subsequent
   // read reconciles filtered pages and concurrent edits without blocking UI.
@@ -742,12 +788,14 @@
       viewPlayer:state.viewPlayer,viewConflicts:state.viewConflicts,viewExcluded:state.viewExcluded,
       offset:state.offset,limit:state.limit,filteredTotal:state.filteredTotal,
       result:{unassigned_track_ids:result.unassigned_track_ids,excluded_track_ids:result.excluded_track_ids,
-        comparison_track_ids:result.comparison_track_ids}});
+        comparison_track_ids:result.comparison_track_ids,automatic_unassigned_reasons:result.automatic_unassigned_reasons,
+        displaced_manual_track_ids:result.displaced_manual_track_ids,displaced_automatic_track_ids:result.displaced_automatic_track_ids,deferred_track_ids:result.deferred_track_ids}});
     state.rows.splice(0,state.rows.length,...projection.rows);
     state.unassignedIds=new Set(projection.unassigned);
     state.excludedIds=new Set(projection.excluded);
     state.comparisonIds=new Set(projection.comparison);
     if(projection.reasons)state.unassignedReasons=projection.reasons;
+    if(projection.deferred)state.deferredIds=projection.deferred;
     state.offset=projection.offset;state.filteredTotal=projection.filteredTotal;
     updateUnassignedLabel();
     ui.assigned.textContent=String(result.assigned_count||0);
@@ -785,8 +833,6 @@
       if(project!==state.project||video!==state.video||replay!==state.replay||epoch!==state.bindingEpoch)return false;
       state.pendingEditFailure="";
       state.revision=String(result.revision);
-      state.lastDisplacedAutomatic=Array.isArray(result.displaced_automatic_track_ids)?
-        result.displaced_automatic_track_ids.map(Number):[];
       if(queued)ids.forEach(id=>state.selected.delete(Number(id)));
       else state.selected.clear();
       applyLocalTrackEdit(action,ids,owner,result);
@@ -876,13 +922,8 @@
     }
     if(!saved||epoch!==state.bindingEpoch)return;
     if(scope.project_id!==state.project||scope.replay_id!==state.replay)return;
-    const displaced=Array.isArray(state.lastDisplacedAutomatic)?
-      state.lastDisplacedAutomatic:[];
-    const notice=displaced.length?
-      " Конфликтующие автопривязки ID "+displaced.join(", ")+" сняты: это существовавшие ID, проверьте их повторно.":"";
     note("Непривязанных Track ID: "+state.unassignedIds.size+
-      ". Эталонные фото сохраняются в фоне, можно продолжать работу."+notice,
-      displaced.length>0);
+      ". Эталонные фото сохраняются в фоне, можно продолжать работу.");
     return enqueuePhotoEnrollment(playerId,async()=>{
       let saved=0,alreadySaved=0,limited=0;
       const failures=[];
@@ -894,6 +935,7 @@
         let photos=Array.isArray(album.photos)?album.photos:[];
         for(const {trackId,photoIndex} of samples){
           if(scope.project_id!==state.project||scope.replay_id!==state.replay)break;
+          if(state.tracksLoaded&&state.unassignedIds.has(trackId))continue;
           if(photos.length>=12){limited++;break;}
           const existing=photos.some(photo=>
             photo.project_id===scope.project_id&&photo.video===scope.video&&
@@ -920,8 +962,7 @@
           const summary="Привязка ID сохранена. Эталоны: "+saved+
             (alreadySaved?" · уже были: "+alreadySaved:"")+
             (limited?" · достигнут лимит 12 автоматических эталонов":"");
-          note((failures.length?summary+" · не удалось добавить фото: "+failures.join("; "):summary)+notice,
-            displaced.length>0);
+          note(failures.length?summary+" · не удалось добавить фото: "+failures.join("; "):summary,false);
         }
       }catch(error){
         if(scope.project_id===state.project&&scope.replay_id===state.replay)
@@ -1296,23 +1337,23 @@
   singlesBar.append(singlesHeader,singlesExtract);
   ui.list.before(singlesBar);
   const renderGroupCards=()=>{
-    clear(galleryItems);
+    const cards=[];
     if(state.grouping){
-      galleryItems.append(node("div","empty-state",
+      cards.push(node("div","empty-state",
         "Обновление выполняется. Уже найденные группы доступны для просмотра."));
     }
     if(!state.groups.length&&!state.groupLoaded){
-      galleryItems.append(node("div","empty-state",
+      cards.push(node("div","empty-state",
         "Загрузка сохранённых и предложенных ReID-групп…"));
     }
     if(!state.groups.length&&state.groupLoaded){
-      galleryItems.append(node("div","empty-state","Сгруппированных ID пока нет."));
+      cards.push(node("div","empty-state","Сгруппированных ID пока нет."));
     }
     const visibleGroups=state.groups.length?window.VolleyStudioChain.call(7,{kind:"groups",groups:state.groups,
       unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]}):[];
     sortBySimilarity(visibleGroups,group=>group.ids);
     if(state.groups.length&&!visibleGroups.length&&state.groupLoaded)
-      galleryItems.append(node("div","empty-state","Нет групп с непривязанными Track ID."));
+      cards.push(node("div","empty-state","Нет групп с непривязанными Track ID."));
     for(const group of visibleGroups.slice(0,state.groupShown)){
       const ids=group.ids;
       const item=node("article","native-track-group-card native-track-photo-card");
@@ -1386,8 +1427,9 @@
       item.append(mosaics,meta);
       attachSuggestions(item,ids);
       item.append(choose);
-      galleryItems.append(item);
+      cards.push(item);
     }
+    reconcileTrackCards(galleryItems,cards);
     galleryMore.hidden=visibleGroups.length<=state.groupShown;
     galleryMore.textContent="Показать ещё · "+(visibleGroups.length-state.groupShown);
   };

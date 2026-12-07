@@ -90,10 +90,13 @@ pub async fn render_jpeg(source: &Path, frame: &FrameRequest) -> Result<Vec<u8>,
         "pipe:1",
     ]);
     cmd.kill_on_drop(true);
-    let result = tokio::time::timeout(Duration::from_secs(60), cmd.output())
-        .await
-        .map_err(|_| "Таймаут получения кадра из FFmpeg".to_string())?
-        .map_err(|error| format!("FFmpeg не запущен: {error}"))?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(60),
+        crate::ffmpeg_gpu::preferred_video_output(&mut cmd),
+    )
+    .await
+    .map_err(|_| "Таймаут получения кадра из FFmpeg".to_string())?
+    .map_err(|error| format!("FFmpeg не запущен: {error}"))?;
     if !result.status.success()
         || !result.stdout.starts_with(&[0xff, 0xd8])
         || result.stdout.len() > 9_000_000

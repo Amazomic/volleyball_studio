@@ -25,7 +25,7 @@
   const state={
     tab:"preview",analysisGeneration:0,playerGeneration:0,formProject:"",
     pipelineId:"",pipelineProject:"",pipelineQueue:"",pipelineTimer:null,
-    starting:false,stopRequested:false,polling:false,pollErrors:0,completedId:"",
+    starting:false,stopRequested:false,polling:false,pollErrors:0,completedId:"",completionNotice:null,
     logKey:"",logOffset:0,logBusy:false,logLastCall:"",logPending:null,
     historyRows:[],historyFilter:"all",historyEpoch:0,historyOffset:0,historyProject:"",latestPipeline:null,lastPipelineStatusAt:null,
     revision:"absent",players:[],mutating:false,playersLoaded:false,
@@ -298,7 +298,8 @@
       const row=saved?.fields?.[input.id];
       if(Array.isArray(row)&&row.length===2&&
           (row[0]===input.dataset.default||
-           (input.id==="studio-gpu-threads"&&row[0]==="8"&&input.dataset.default==="0"))&&typeof row[1]==="string"&&
+           (input.id==="studio-gpu-threads"&&row[0]==="8"&&input.dataset.default==="0")||
+           (input.id==="studio-post-max-gap"&&row[0]==="90"&&input.dataset.default==="120"))&&typeof row[1]==="string"&&
           row[1].length<=64){
         applyFieldValue(input,row[1]);
         if(!input.checkValidity())applyFieldValue(input,input.dataset.default);
@@ -477,13 +478,14 @@
   pipelineNames.set("cache","Кэш GPU");
   pipelineNames.set("material","Результат");
   const pipelineModelMeta=(id,run)=>{
+    const legacy=run?.player_tracking_stats?.association==="autonomous_bytetrack"||(run?.status==="complete"&&!run?.player_tracking_stats?.association);
     const known={
       ball:["VballNetV4c","model"],
       ball_stabilizer:["Ball Stabilizer","algorithm"],
       players:[(run?run.profile?.gpu?.person_detector:$("studio-gpu-person-detector")?.value)==="rfdetr-large"?"RF-DETR Large":"RF-DETR Medium","model"],
       pose:["RTMPose-M Body7","model"],
-      boxes:["ByteTrack · BBox","algorithm"],
-      tracking:["ByteTrack · Track ID","algorithm"],
+      boxes:[legacy?"ByteTrack · BBox":"Rally Roster","algorithm"],
+      tracking:[legacy?"ByteTrack · Track ID":"Track ID · Finalize","algorithm"],
       touch_detector:["Touch Detector","algorithm"],
       rallies:["Rally Detector","algorithm"],
       touches:["Touch Attribution","algorithm"],
@@ -529,19 +531,20 @@
   const pipelineLabel=entry=>window.VolleyballUi.translate(pipelineNames.get(pipelineId(entry))||String(entry?.name||"Стадия"));
   const playerTrackingSummary=(run,id)=>{
     const stats=run?.player_tracking_stats;
+    const engine=stats?.association==="direct_rally_roster_v1"?"Rally Roster":"ByteTrack";
     const fmt=n=>n.toLocaleString("ru-RU");
     if(id==="boxes"){
       const total=stats?.total_track_ids;
       if(!Number.isSafeInteger(total)||total<0)return null;
-      return {text:fmt(total)+" Track ID",title:"ByteTrack создал "+fmt(total)+" предварительных Track ID до фильтрации."};
+      return {text:fmt(total)+" Track ID",title:engine+" создал "+fmt(total)+" предварительных Track ID до фильтрации."};
     }
     if(id==="tracking"){
       const total=stats?.total_track_ids,short=stats?.short_track_ids,final=stats?.track_ids;
       if(![total,short,final].every(n=>Number.isSafeInteger(n)&&n>=0)||
         total<final||total<short)return null;
       return {
-        text:fmt(final)+" ID после ByteTrack",
-        title:"ByteTrack создал "+fmt(total)+" Track ID, отбросил "+
+        text:fmt(final)+" ID после "+engine,
+        title:engine+" создал "+fmt(total)+" Track ID, отбросил "+
           fmt(short)+" коротких ID; осталось "+fmt(final)+
           " ID. Это треки, а не подтверждённые личности игроков."
       };
@@ -558,7 +561,7 @@
       const progress=entry?.reid_progress;
       if(progress?.stage==="failed")return "Ошибка автопривязки";
       if(done||progress?.stage==="complete"){
-        const count=run?.automatic_identity?.automatic_count;
+        const count=run?.automatic_identity?.automatic_count??run?.automatic_identity_count;
         return Number.isSafeInteger(count)?count.toLocaleString("ru-RU")+" ID привязано":"Завершено";
       }
       if(!running)return "—";
@@ -592,7 +595,7 @@
       if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(total)||total<0)return "—";
       return count.toLocaleString("ru-RU")+"/"+total.toLocaleString("ru-RU")+" типов касаний определено";
     }
-    if(entry?.rallies_total&&run?.rally_stage_progress&&rallyBlockStages.includes(id)){
+    if(entry?.rallies_total&&rallyBlockStages.includes(id)){
       const fmt=value=>Number.isSafeInteger(value)?value.toLocaleString("ru-RU"):"—";
       const count=id==="pose"?fmt(entry.sampled_frames)+" кадров":fmt(entry.tracks)+" Track ID";
       return count+" · "+fmt(entry.rallies_completed)+"/"+fmt(entry.rallies_total)+" розыгр."+
@@ -601,7 +604,7 @@
     if(id==="pose"&&!entry&&!running&&done){
       const {processed,total}=run?.pose_frame_progress||{};
       if(Number.isSafeInteger(processed)&&processed>=0&&Number.isSafeInteger(total)&&total>0&&processed===total)
-        return processed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU")+" кадров · Из кэша";
+        return processed.toLocaleString("ru-RU")+" / "+total.toLocaleString("ru-RU")+" кадров";
     }
     if(id==="pose"&&!entry&&(run?.gpu_jobs?.pose||run?.primary_tracking?.pose_ready||running)){
       const shared=run?.shared_pose;
@@ -615,13 +618,14 @@
       return "С RF-DETR";
     }
     let result="";
-    if(id==="ball_stabilizer"&&entry&&run?.ball_stabilizer){
-      const stats=run.ball_stabilizer;
+    if(id==="ball_stabilizer"&&(entry||done)&&(run?.ball_stabilizer||run?.gpu_rally_mask?.ball_stabilizer||run?.gpu_ball_stabilizer)){
+      const stats=run.ball_stabilizer||run.gpu_rally_mask?.ball_stabilizer||run.gpu_ball_stabilizer;
+      if(!Number.isSafeInteger(stats.rejected_frames)||!Number.isSafeInteger(stats.interpolated_frames))return "—";
       result="−"+stats.rejected_frames+" / +"+stats.interpolated_frames+" точек";
       const continuity=stats.continuity??run?.gpu_rally_mask?.ball_stabilizer?.continuity;
       const gaps=continuity?.internal_gap_count;
       if(Number.isSafeInteger(gaps)&&gaps>=0)result+=" · разрывов: "+gaps;
-    }else if(id==="rallies"&&entry&&Number.isSafeInteger(run?.gpu_rally_count??run?.gpu_rally_mask?.merged?.length)){
+    }else if(id==="rallies"&&(entry||done)&&Number.isSafeInteger(run?.gpu_rally_count??run?.gpu_rally_mask?.merged?.length)){
       const count=run.gpu_rally_count??run.gpu_rally_mask.merged.length;
       const noun=count%10===1&&count%100!==11?"розыгрыш":
         count%10>=2&&count%10<=4&&(count%100<12||count%100>14)?"розыгрыша":"розыгрышей";
@@ -691,9 +695,9 @@
     ball_stabilizer:"Отбрасывает ложные точки и интерполирует короткие пропуски. Одна сохранённая траектория используется для поиска розыгрышей, касаний и предпросмотра.",
     rallies:"Определяет предварительные интервалы по стабилизированной траектории. Внутренний Ground Detector проверяет касания пола и уточняет конец розыгрыша. При наличии геометрии сетки после восстановления траектории требуется минимум три игровых касания: подача и два кандидата касания после перелёта сетки. Пол и сетка не засчитываются. Кандидаты пола передаются в Touch Attribution.",
     players:"RF-DETR ищет игроков только внутри найденных игровых интервалов.",
-    boxes:"ByteTrack связывает рамки детектора по движению в игровых интервалах, объединяет фрагменты одного трека и при включённой интерполяции восстанавливает пропуски между наблюдениями. Суставы на этой стадии не сравниваются.",
+    boxes:"Rally Roster назначает ID непосредственно детекциям RF-DETR внутри розыгрыша, от опорного кадра в обе стороны. При включённой интерполяции восстанавливает пропуски между наблюдениями.",
     pose:"RTMPose-M Body7 измеряет точки тела в исходных кадрах. Рядом с кандидатом касания позы измеряются в каждом кадре окна ±8 кадров. Между измерениями позы одного Track ID интерполируются, если включена интерполяция.",
-    tracking:"Сохраняет устойчивые Track ID, определённые по движению рамок до RTMPose. При наличии измеренных поз прикрепляет их к готовым трекам, не меняя ID и рамки.",
+    tracking:"Публикует готовые Track ID и прикрепляет измеренные позы RTMPose. Повторного сопоставления ID нет.",
     touch_detector:"По стабилизированной траектории мяча находит кандидаты касаний.",
     touches:"По траектории мяча, стабилизированным рамкам и точкам RTMPose уточняет контакт, привязывает событие к Track ID и определяет тип касания. Если признаков недостаточно, тип остаётся unknown_touch. Достоверный контакт тела может опровергнуть кандидата пола. ReID выполняется позднее.",
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
@@ -719,7 +723,7 @@
   const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",rallies:"CPU",
     players:"GPU",boxes:"CPU",touch_detector:"CPU",pose:"GPU",tracking:"CPU",
     touches:"CPU",rally_score:"CPU",publish:"CPU",identity:"GPU/CPU"};
-  let graphMoved=[],graphFocus=null,graphHintTarget=null;
+  let graphMoved=[],graphFocus=null,graphHintTarget=null,graphSaving=false;
   const graphDialog=$("analysis-flow-dialog");
   const graphHint=document.createElement("div");
   graphHint.className="analysis-flow-stage-hint hidden";
@@ -757,7 +761,31 @@
     graphHint.textContent=description.trim();
     positionGraphHint();
   };
+  let preparationCountEpoch=0;
+  const refreshPreparationCount=async()=>{
+    const active=()=>!graphDialog.classList.contains("hidden")&&
+      graphDialog.querySelector(".analysis-flow-dialog-panel").classList.contains("is-editor");
+    if(!active())return;
+    const token=++preparationCountEpoch,project=projectId();
+    const label=$("analysis-flow-dialog-description");
+    const show=(marked,total)=>{
+      label.textContent=(document.documentElement.lang==="en"?"Marked videos ":"Размечено видео ")+marked+"/"+total;
+    };
+    if(!project){show(0,0);return;}
+    if(state.formProject!==project){show("—","—");return;}
+    const videos=[...new Set(Array.from(ui.video.options||[]).map(option=>option.value).filter(Boolean))];
+    if(!videos.length){show(0,0);return;}
+    show("—",videos.length);
+    try{
+      const edits=await Promise.all(videos.map(video=>get("/api/video-edit",{project_id:project,video})));
+      if(token!==preparationCountEpoch||project!==projectId()||!active())return;
+      show(edits.filter(edit=>Array.isArray(edit?.court)&&edit.court.length===4).length,videos.length);
+    }catch{
+      if(token===preparationCountEpoch&&project===projectId()&&active())show("—",videos.length);
+    }
+  };
   const closeGraphSettings=()=>{
+    if(graphSaving)return false;
     hideGraphHint();
     const dialog=$("analysis-flow-dialog");
     if(dialog.classList.contains("hidden"))return;
@@ -770,7 +798,7 @@
     if(graphFocus?.isConnected)graphFocus.focus({preventScroll:true});
   };
   const openGraphSettings=id=>{
-    closeGraphSettings();
+    if(closeGraphSettings()===false)return;
     graphFocus=document.activeElement;
     $("analysis-flow-dialog-title").textContent=graphLabel(id,mainGraph?._graphRun);
     $("analysis-flow-dialog-description").textContent=graphDescriptions[id]||"";
@@ -812,6 +840,7 @@
     panel.classList.toggle("is-editor",id==="video");
     panel.classList.toggle("is-compact",id!=="video"&&body.children.length<=4);
     $("analysis-flow-dialog").classList.remove("hidden");
+    if(id==="video")void refreshPreparationCount();
     $("analysis-flow-dialog-close").focus();
   };
   graphDialog.addEventListener("pointerover",event=>{
@@ -834,9 +863,26 @@
   window.addEventListener("resize",hideGraphHint);
   window.addEventListener("volley:ui-language",()=>{
     if(graphHintTarget)showGraphHint(graphHintTarget);
+    void refreshPreparationCount();
+  });
+  window.addEventListener("volley:court-calibration-updated",event=>{
+    if(event.detail?.project_id===projectId())void refreshPreparationCount();
   });
   $("analysis-flow-dialog-close").addEventListener("click",closeGraphSettings);
-  $("analysis-flow-dialog-ok").addEventListener("click",closeGraphSettings);
+  const finishGraphSettings=async()=>{
+    if(graphSaving)return;
+    const dialog=$("analysis-flow-dialog");
+    if(!dialog.querySelector(".analysis-flow-dialog-panel").classList.contains("is-editor")){
+      closeGraphSettings();return;
+    }
+    const done=$("analysis-flow-dialog-ok"),close=$("analysis-flow-dialog-close");
+    graphSaving=true;done.disabled=true;close.disabled=true;
+    let saved=false;
+    try{saved=await window.VolleyballEditor.finish();}
+    finally{graphSaving=false;done.disabled=false;close.disabled=false;}
+    if(saved)closeGraphSettings();
+  };
+  $("analysis-flow-dialog-ok").addEventListener("click",finishGraphSettings);
   $("analysis-flow-dialog").addEventListener("click",event=>{
     if(event.target.id==="analysis-flow-dialog")closeGraphSettings();
   });
@@ -971,7 +1017,8 @@
       device.dataset.device=graphDevices[id];
       const indicator=make("span","analysis-flow-node-status");
       indicator.setAttribute("aria-hidden","true");
-      node.append(device,headingRow,indicator);
+      const cacheLabel=make("span","analysis-flow-node-cache","cache");
+      node.append(device,cacheLabel,headingRow,indicator);
       node.dataset.status="idle";
       node.title=graphHoverDescriptions[id]||graphLabel(id,run);
       node.addEventListener("click",()=>openGraphSettings(id));
@@ -1046,7 +1093,7 @@
     const complete=run?.status==="complete";
     const savedGpu={
       ball:run?.gpu_jobs?.ball,rallies:run?.gpu_rally_mask||Number.isSafeInteger(run?.gpu_rally_count),players:run?.gpu_jobs?.players,
-      ball_stabilizer:run?.gpu_rally_mask?.ball_stabilizer,
+      ball_stabilizer:run?.gpu_rally_mask?.ball_stabilizer||run?.gpu_ball_stabilizer,
       boxes:run?.primary_tracking?.replay_id||run?.cpu_runs?.tracking,
       touch_detector:run?.primary_tracking?.pose_sampling?.version,
       pose:run?.gpu_jobs?.pose||(run?.primary_tracking?.pose_ready?run.primary_tracking.replay_id:Number(run?.player_tracking_stats?.refined_poses)>0?run?.cpu_runs?.tracking:null)
@@ -1072,7 +1119,11 @@
         (id==="boxes"&&!!run?.primary_tracking?.replay_id&&!cached)||
         (id==="pose"&&hasPose)||
         (id==="touch_detector"&&!!savedGpu.touch_detector&&!cached));
-      const reused=!running&&!entry&&((cached&&!!savedGpu[id])||(run?.result_reused===true&&!!savedCpu[id]));
+      const cacheEntry=id==="pose"&&!hasPose?null:run?.cached_stage_results?.[id];
+      const poseProgress=run?.pose_frame_progress;
+      const reused=!running&&!entry&&(!!cacheEntry||(cached&&!!savedGpu[id])||(run?.result_reused===true&&!!savedCpu[id])||
+        (id==="pose"&&hasPose&&Number.isSafeInteger(poseProgress?.total)&&poseProgress.total>0&&poseProgress.processed===poseProgress.total));
+      const resultEntry=entry||(reused?cacheEntry:null);
       node.classList.toggle("is-active",!!running);
       node.classList.toggle("is-complete",done);
       node.classList.toggle("is-reused",reused);
@@ -1097,9 +1148,8 @@
           inputFrames?stageResultText(id,{...(focused?entry:null),...inputFrames},run,Date.now(),false,true):
           running&&!focused&&!parallelReid?
           window.VolleyballUi.translate("Выполняется")+(otherVideos.length?" · "+otherVideos.join(", "):""):
-          reused&&id!=="pose"?window.VolleyballUi.translate("Из кэша"):
           node.classList.contains("is-skipped")?window.VolleyballUi.translate("Пропущено"):
-          stageResultText(id,entry,run,Date.now(),done||reused,running);
+          stageResultText(id,resultEntry,run,Date.now(),done||reused,running);
         stats.textContent=id!=="touch_detector"&&id!=="touches"&&id!=="rally_score"&&running&&pct!==null?Math.round(pct)+"% · "+statusText:statusText;
         const sharedPose=id==="pose"&&!entry&&
           (run?.shared_pose?.source_stage_id==="players"||
@@ -1108,7 +1158,7 @@
           sharedPose?"RTMPose и RF-DETR использовали общий GPU-проход. "+stats.textContent:stats.textContent;
       }
       if(id==="boxes"||id==="tracking"){
-        const metrics=(done||reused)&&!(id==="boxes"&&entry?.rallies_total)?playerTrackingSummary(run,id):null;
+        const metrics=(done||reused)&&!(id==="boxes"&&resultEntry?.rallies_total)?playerTrackingSummary(run,id):null;
         const detail=node.parentElement.querySelector(".analysis-flow-node-stage-metrics");
         if(detail){
           detail.textContent=metrics?.text||"";
@@ -1119,6 +1169,7 @@
       if(node.title!==(graphHoverDescriptions[id]||label))node.title=graphHoverDescriptions[id]||label;
       const statusLabel={complete:"Завершено",failed:"Ошибка",running:"Выполняется",idle:"Не выполнялось"};
       node.setAttribute?.("aria-label",label+" · "+graphDevices[id]+" · "+statusLabel[node.dataset.status]+
+        (reused&&node.dataset.status==="complete"?" · cache":"")+
         (otherVideos.length?" · "+otherVideos.join(", "):""));
     }
     paintGraphEdges(target,run,active,ballInput);
@@ -1476,30 +1527,43 @@
       renderHistory();
     });
   }
+  const syncCompletionNotice=()=>{
+    const notice=state.completionNotice;
+    if(!notice||notice.status.project_id!==projectId())return;
+    const status=notice.status;
+    const gpu=window.VolleyballStudioSelectedFusion?.(status.video)||"";
+    const cpu=$("studio-run")?.value||"";
+    const matches=Boolean(gpu&&gpu===status.analysis_id&&cpu===(status.postprocessing_id||""));
+    ui.progress.value=matches?notice.percent:0;
+    saveMessage(matches?notice.message:"Готово к новому запуску.",matches&&notice.error);
+  };
   const displayPipeline=(status,notifyCompletion=false)=>{
     if(!status||status.schema!=="volley-studio-pipeline/1")return;
     const percent=Number(status.progress_percent);
-    ui.progress.value=Number.isFinite(percent)?Math.max(0,Math.min(percent,100)):0;
+    const selectedProject=status.project_id===projectId();
+    if(selectedProject)
+      ui.progress.value=Number.isFinite(percent)?Math.max(0,Math.min(percent,100)):0;
     const active=status.project_queue?.active===true||["queued","running","cancelling"].includes(status.status);
     if(status.status==="cancelling")state.stopRequested=true;
-    state.lastPipelineStatusAt=Date.now();
+    if(selectedProject)state.lastPipelineStatusAt=Date.now();
     const stage=concurrentStageLabel(status)||String(status.stage||"Обработка");
     const project=String(status.project_id||"");
     const mode=["full","gpu","post"].includes(status.mode)?status.mode:"full";
     const runLabel=mode==="gpu"?"1 фаза · GPU":
       mode==="post"?"2 фаза · CPU":"Полный анализ · GPU/CPU";
     if(active){
+      if(selectedProject)state.completionNotice=null;
       window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:status}));
       window.VolleyballTasks?.set("analysis",{label:status.project_queue?"Анализ проекта":runLabel,
         projectId:project,stage,progress:status.project_queue?.progress_percent??percent});
-      saveMessage(status.status==="cancelling"?
+      if(selectedProject)saveMessage(status.status==="cancelling"?
         "Отмена запрошена · ожидаем остановки текущего GPU/CPU-вызова":
         stage+" · "+(Number.isFinite(percent)?percent.toFixed(1)+"%":"—"));
     }else{
-      window.VolleyballTasks?.clear("analysis");
+      if(status.status!=="idle")window.VolleyballTasks?.clear("analysis");
       const identityFailed=status.completion_quality==="identity_failed";
       const identityReview=status.completion_quality==="identity_review_required";
-      saveMessage(status.status==="complete"?
+      const message=status.status==="complete"?
         (identityFailed?
           "Анализ сохранён, но автопривязка игроков не выполнена: "+
             String(status.automatic_identity_error||"не удалось вычислить совпадения")+
@@ -1516,9 +1580,15 @@
         status.status==="cancelled"?"Анализ отменён. Частичные версии не выбраны.":
         status.status==="failed"||status.status==="interrupted"?
           "Ошибка анализа: "+String(status.error||stage):
-          "Готово к новому запуску.",
-        status.status==="failed"||status.status==="interrupted"||
-          identityFailed||identityReview);
+          "Готово к новому запуску.";
+      const error=status.status==="failed"||status.status==="interrupted"||
+        identityFailed||identityReview;
+      if(selectedProject){
+        state.completionNotice=status.status==="complete"?{status,message,error,
+          percent:Number.isFinite(percent)?Math.max(0,Math.min(percent,100)):0}:null;
+        if(state.completionNotice)syncCompletionNotice();
+        else saveMessage(message,error);
+      }
     }
     if(notifyCompletion&&["failed","cancelled","interrupted"].includes(status.status))
       window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:status}));
@@ -1535,7 +1605,7 @@
       stopPipelinePolling();
       state.pipelineId="";state.pipelineProject="";state.pipelineQueue="";state.stopRequested=false;
       loadHistory();
-      if(status.status==="failed"||status.status==="interrupted")
+      if(selectedProject&&(status.status==="failed"||status.status==="interrupted"))
         announce(runLabel+": "+String(status.error||stage),true);
     }
     updateProfile();
@@ -1558,7 +1628,7 @@
         displayPipeline(status,true);
       }
     }catch(e){
-      if(state.pipelineId===id&&++state.pollErrors===3){
+      if(state.pipelineId===id&&++state.pollErrors===3&&project===projectId()){
         saveMessage("Связь с анализом временно потеряна, повторяем подключение: "+String(e.message||e),true);
       }
     }finally{state.polling=false;}
@@ -1568,7 +1638,7 @@
     if(!project||state.pipelineId)return;
     const epoch=state.analysisGeneration;
     const status=await get("/api/studio/pipeline/status",{project_id:project});
-    if(project!==projectId()||epoch!==state.analysisGeneration)return;
+    if(project!==projectId()||epoch!==state.analysisGeneration||status.project_id!==project)return;
     if(status.project_queue?.active||["queued","running","cancelling"].includes(status.status)){
       recordHistoryRun(project,status.id);
       state.pipelineId=status.id;
@@ -1580,7 +1650,7 @@
       stopPipelinePolling();
       await pollPipeline();
       if(state.pipelineId)state.pipelineTimer=setInterval(pollPipeline,1800);
-    }else if(status.status!=="idle"){
+    }else{
       // Restoring an old completed job must not invalidate GPU/CPU snapshots.
       if(status.status==="complete")state.completedId=status.id;
       displayPipeline(status);
@@ -1591,6 +1661,7 @@
     const project=projectId(),old=ui.video.value;
     const token=runtime.beginLoad("analysis");
     state.analysisGeneration++;
+    void refreshPreparationCount();
     loadHistory();
     if(!project){
       resetLog();
@@ -1632,6 +1703,7 @@
       videos.includes(savedVideo)?savedVideo:
       videos[0]||"");
     state.formProject=project;
+    void refreshPreparationCount();
     restoreAnalysisSettings(project,ui.video.value);
     window.VolleyballEditor?.load(project,ui.video.value,true);
     updateProfile();
@@ -1699,12 +1771,12 @@
       state.pipelineId=response.id;state.pipelineProject=project;state.pipelineQueue=String(response.queue_id||"");
       if(["queued","running","cancelling"].includes(response.status))
         window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:response}));
-      resetLog();ui.logPanel.open=true;
+      state.completionNotice=null;resetLog();ui.logPanel.open=true;
       state.latestPipeline=response;state.lastPipelineStatusAt=Date.now();state.pollErrors=0;
       renderHistory();
       loadHistory();
       ui.progress.value=0;state.stopRequested=false;
-      saveMessage(mode==="gpu"?"Запущена 1 фаза: VBallNet → Rally Detector → Touch Detector → детектор игроков → ByteTrack BBox → RTMPose.":
+      saveMessage(mode==="gpu"?"Запущена 1 фаза: VBallNet → Rally Detector → Touch Detector → детектор игроков → Rally Roster → RTMPose.":
         mode==="post"?"Запущена 2 фаза для выбранного результата 1 фазы.":
         "Запущен полный анализ: VBallNet → "+(window.VolleyballPersonDetector?.label||"детектор игроков + RTMPose")+" → CPU.");
       stopPipelinePolling();
@@ -1916,6 +1988,9 @@
     renderGraphSummary();
   });
   updateProfile();
+  window.addEventListener("volley:postprocessing-change",event=>{
+    if(event.detail?.project_id===projectId())syncCompletionNotice();
+  });
   window.addEventListener("volley:chain-change",event=>{
     const detail=event.detail||{};
     if(detail.project_id!==projectId()||state.tab!=="analysis")return;
@@ -1970,6 +2045,10 @@
       state.historyRows=[];
       state.historyOffset=0;
       ui.historyMore.classList.add("hidden");
+      state.completionNotice=null;
+      ui.progress.value=0;
+      saveMessage("Готово к новому запуску.");
+      state.lastPipelineStatusAt=null;
     }
     if(state.latestPipeline?.project_id!==project)state.latestPipeline=null;
     renderHistory();

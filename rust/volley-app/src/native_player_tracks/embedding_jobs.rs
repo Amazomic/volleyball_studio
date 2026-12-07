@@ -60,10 +60,13 @@ async fn decode_track_crop(
             "pipe:1",
         ]);
     command.kill_on_drop(true);
-    let result = tokio::time::timeout(std::time::Duration::from_secs(35), command.output())
-        .await
-        .map_err(|_| storage::bad_request("ReID video crop timed out"))?
-        .map_err(|e| storage::bad_request(format!("FFmpeg ReID crop: {e}")))?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        volley_media::ffmpeg_gpu::preferred_video_output(&mut command),
+    )
+    .await
+    .map_err(|_| storage::bad_request("ReID video crop timed out"))?
+    .map_err(|e| storage::bad_request(format!("FFmpeg ReID crop: {e}")))?;
     if !result.status.success()
         || result.stdout.len() != volley_inference::reid_openvino::PIXELS * 3
     {
@@ -314,24 +317,35 @@ pub(super) async fn embeddings_with_crops(
         })
         .collect();
     let crop_total = crops.len().saturating_sub(cached_count);
-    if let Some((progress, _, _)) = progress {
-        progress.update("track_crops", Some((0, crop_total)));
-    }
+    let report_crops = |done: usize| {
+        if let Some((progress, base, total)) = progress {
+            let fraction =
+                (base as f64 + cached_count as f64 + 0.5 * done as f64) / total.max(1) as f64;
+            progress.update_with_track_work(
+                "track_crops",
+                Some((done, crop_total)),
+                Some(fraction),
+            );
+        }
+    };
+    report_crops(0);
     let prepared = prepare_track_crops(
         &source_file,
         source_stamp,
         analysis_offset,
         shared,
         requests,
-        |done| {
-            if let Some((progress, _, _)) = progress {
-                progress.update("track_crops", Some((done, crop_total)));
-            }
-        },
+        report_crops,
     )
     .await?;
     if let Some((progress, base, total)) = progress {
-        progress.update("compare_tracks", Some((base + cached_count, total)));
+        let fraction =
+            (base as f64 + cached_count as f64 + 0.5 * crop_total as f64) / total.max(1) as f64;
+        progress.update_with_track_work(
+            "compare_tracks",
+            Some((base + cached_count, total)),
+            Some(fraction),
+        );
     }
     let mut frames = Vec::with_capacity(prepared.len());
     for PreparedCrop {
@@ -364,9 +378,14 @@ pub(super) async fn embeddings_with_crops(
                 reid_device,
                 |done| {
                     if let Some((progress, base, total)) = &feature_progress {
-                        progress.update(
+                        let fraction = (*base as f64
+                            + cached_count as f64
+                            + 0.5 * (crop_total as f64 + done as f64))
+                            / (*total).max(1) as f64;
+                        progress.update_with_track_work(
                             "compare_tracks",
                             Some((*base + cached_count + done, *total)),
+                            Some(fraction),
                         );
                     }
                 },

@@ -9,6 +9,8 @@
 3. При нескольких агентах каждому выделять отдельную ветку/worktree, `base_sha`, `write_paths` и изолированные build/test/runtime данные. Пересекающиеся изменения и общие файлы назначает один координатор. Не использовать чужие worktree.
 4. Не пушить незавершённые task-ветки в `develop`; task-ветки локальные, если пользователь прямо не попросил PR/публикацию.
 
+**Release-specific gate:** [Production release contract](RELEASE_POLICY.md) is mandatory before publishing a version or replacing release assets. Track the net changes from the previous published version and verify the actual platform payloads. Normal develop integration is not release authorization.
+
 ## 2. Последовательная интеграция
 
 1. В task-ветке провести регрессию, целевые тесты и полный локальный gate по [TESTING.md](TESTING.md) для изменений приложения. Документы проверить на корректные ссылки и `git diff --check`. Проверить diff и сделать короткий коммит.

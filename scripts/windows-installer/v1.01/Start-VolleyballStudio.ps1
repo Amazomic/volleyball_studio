@@ -1,0 +1,72 @@
+param([switch]$NoBrowser,[string]$DataRoot)
+$ErrorActionPreference='Stop'
+$root=$PSScriptRoot
+$exe=Join-Path $root 'volley-app.exe'
+if(!$DataRoot){$DataRoot=Join-Path $env:LOCALAPPDATA 'VolleyballStudio\v1.01\data'}
+Add-Type -AssemblyName System.Windows.Forms
+$mutex=New-Object Threading.Mutex($false,'Local\VolleyballStudio-v1.01-launch')
+$locked=$false
+$started=$null
+try{
+ try{$locked=$mutex.WaitOne(30000)}catch [Threading.AbandonedMutexException]{$locked=$true}
+ if(!$locked){throw 'Another Studio launch is in progress.'}
+ foreach($file in @('volley-app.exe','runtime\ort\onnxruntime.dll','runtime\cuda\cublas64_13.dll','runtime\openvino\openvino_c.dll','runtime\ffmpeg\ffmpeg.exe','models\rf-detr-medium.onnx')){if(!(Test-Path (Join-Path $root $file) -PathType Leaf)){throw "Installation incomplete: $file"}}
+ $ports=@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()|ForEach-Object {$_.Port})
+ $url=$null
+ foreach($port in 8875..8895){
+  if($ports -contains $port){
+   try{
+    $status=Invoke-RestMethod "http://127.0.0.1:$port/internal/rewrite-status" -TimeoutSec 2
+    if($status.pid){
+     $owner=Get-CimInstance Win32_Process -Filter "ProcessId=$($status.pid)"
+     if($owner.ExecutablePath -eq $exe){$url="http://127.0.0.1:$port";break}
+    }
+   }catch{}
+  }
+ }
+ if(!$url){
+  $port=8875..8895|Where-Object {$ports -notcontains $_}|Select-Object -First 1
+  if(!$port){throw 'No available Studio port in 8875-8895.'}
+  New-Item -ItemType Directory -Force $DataRoot|Out-Null
+  $env:VOLLEY_REPOSITORY_ROOT=$root
+  $env:VOLLEY_DEV_UI_ROOT=$null
+  $env:VOLLEY_RUST_DATA_ROOT=$DataRoot
+  $env:VOLLEY_RUST_BIND="127.0.0.1:$port"
+  $env:ORT_DYLIB_PATH=Join-Path $root 'runtime\ort\onnxruntime.dll'
+  $env:VOLLEY_OPENVINO_C_LIB=Join-Path $root 'runtime\openvino\openvino_c.dll'
+  $env:PATH="$root;$root\runtime\ort;$root\runtime\cuda;$root\runtime\openvino;$root\runtime\ffmpeg;$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0;$env:SystemRoot"
+  $env:CUDA_PATH=$null
+  $env:CUDA_PATH_V13_4=$null
+  $started=Start-Process $exe -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $DataRoot 'launcher.log') -RedirectStandardError (Join-Path $DataRoot 'launcher-error.log')
+  for($i=0;$i -lt 80;$i++){
+   if($started.HasExited){throw "Studio stopped. See $DataRoot\launcher-error.log"}
+   try{
+    $status=Invoke-RestMethod "http://127.0.0.1:$port/internal/rewrite-status" -TimeoutSec 2
+    if($status.pid -eq $started.Id){$url="http://127.0.0.1:$port";break}
+   }catch{}
+   Start-Sleep -Milliseconds 250
+  }
+  if(!$url){throw 'Studio failed to start.'}
+ }
+ $marker=Join-Path $DataRoot '.cuda-verified-v1.01'
+ if(!(Test-Path $marker)){
+  try{
+   $gpu=Invoke-RestMethod "$url/api/inference/native/preflight" -Method Post -ContentType 'application/json' -Body '{"probe_runtime":true,"device":"cuda"}' -TimeoutSec 180
+   if(!$gpu.model_checks_passed -or @($gpu.runtime_sessions).Count -lt 2 -or @($gpu.runtime_sessions|Where-Object {!$_.session_opened}).Count){throw ($gpu.runtime_sessions|ConvertTo-Json -Compress -Depth 6)}
+   Set-Content $marker 'CUDA model sessions verified' -Encoding ASCII
+  }catch{
+   if($NoBrowser){throw}
+   [void][Windows.Forms.MessageBox]::Show("GPU verification failed. Install or update the compatible NVIDIA driver. Details: $_",'Volleyball Studio','OK','Warning')
+  }
+ }
+ if(!$NoBrowser){Start-Process "$url/studio"}
+ Write-Output "$url/studio"
+}catch{
+ if($started -and !$started.HasExited -and !$url){Stop-Process -Id $started.Id -ErrorAction SilentlyContinue}
+ if(!$NoBrowser){[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Volleyball Studio','OK','Error')}
+ Write-Error $_
+ exit 1
+}finally{
+ if($locked){$mutex.ReleaseMutex()}
+ $mutex.Dispose()
+}

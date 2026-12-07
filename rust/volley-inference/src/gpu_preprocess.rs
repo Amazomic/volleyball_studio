@@ -147,16 +147,55 @@ fn compile_ptx() -> Result<Vec<u8>, String> {
     outcome
 }
 
+fn pose_visibility_metadata(
+    masks: &[Option<Vec<[f64; 4]>>],
+    width: usize,
+    height: usize,
+) -> Result<(Vec<i32>, Vec<[i32; 4]>), String> {
+    let edge = |value: f64, size: usize| {
+        let (mut left, mut right) = (0, size);
+        while left < right {
+            let middle = (left + right) / 2;
+            if (middle as f64 + 0.5) / (size as f64) < value {
+                left = middle + 1;
+            } else {
+                right = middle;
+            }
+        }
+        left as i32
+    };
+    let mut offsets = Vec::with_capacity(masks.len() * 2);
+    let mut rectangles = Vec::new();
+    for mask in masks {
+        if let Some(parts) = mask {
+            offsets.push(rectangles.len() as i32);
+            for &r in parts {
+                if !r.iter().all(|v| v.is_finite()) || rectangles.len() >= 65536 {
+                    return Err("Invalid RTMPose visibility metadata".into());
+                }
+                rectangles.push([
+                    edge(r[0], width),
+                    edge(r[1], height),
+                    edge(r[2], width),
+                    edge(r[3], height),
+                ]);
+            }
+            offsets.push(rectangles.len() as i32);
+        } else {
+            offsets.extend([-1, -1]);
+        }
+    }
+    Ok((offsets, rectangles))
+}
 pub struct GpuPreprocessor {
     module: CUmodule,
     ball: CUfunction,
-    rgb: CUfunction,
     person: CUfunction,
     pose: CUfunction,
+    reid_crop: CUfunction,
     canonical: CUfunction,
     stream: CUstream,
     ready: CUevent,
-    rgb_scratch: GpuBuffer,
     pose_scratch: GpuBuffer,
 }
 
@@ -196,13 +235,12 @@ impl GpuPreprocessor {
                 Ok(Self {
                     module,
                     ball: load("ball_gray")?,
-                    rgb: load("rgb_640")?,
                     person: load("rfdetr_image")?,
                     pose: load("pose_crop")?,
+                    reid_crop: load("reid_crop_bgr")?,
                     canonical: load("canonical_nv12")?,
                     stream,
                     ready,
-                    rgb_scratch: GpuBuffer::allocate(640 * 360 * 3)?,
                     pose_scratch: GpuBuffer::allocate(8 * 4 * std::mem::size_of::<f32>())?,
                 })
             })();
@@ -369,28 +407,21 @@ impl GpuPreprocessor {
             Some([1, 3, 704, 704]) if slot == 0 => 704,
             _ => return Err("RF-DETR CUDA input shape is invalid".into()),
         };
-        let rgb = &self.rgb_scratch;
         let mut src = frame.ptr;
         let mut pitch = frame.pitch as i32;
         let mut width = frame.width as i32;
         let mut height = frame.height as i32;
-        let mut rgb_ptr = rgb.ptr;
+        let mut dst =
+            tensor.data_ptr() as u64 + (slot * 3 * side as usize * side as usize * 4) as u64;
         let mut matrix = i32::from(matrix);
-        let mut args: [*mut c_void; 6] = [
+        let mut side_arg = side as i32;
+        let mut args: [*mut c_void; 7] = [
             (&mut src as *mut u64).cast(),
             (&mut pitch as *mut i32).cast(),
             (&mut width as *mut i32).cast(),
             (&mut height as *mut i32).cast(),
-            (&mut rgb_ptr as *mut u64).cast(),
-            (&mut matrix as *mut i32).cast(),
-        ];
-        self.launch(self.rgb, 640, 360, 1, &mut args)?;
-        let mut dst =
-            tensor.data_ptr() as u64 + (slot * 3 * side as usize * side as usize * 4) as u64;
-        let mut side_arg = side as i32;
-        let mut args: [*mut c_void; 3] = [
-            (&mut rgb_ptr as *mut u64).cast(),
             (&mut dst as *mut u64).cast(),
+            (&mut matrix as *mut i32).cast(),
             (&mut side_arg as *mut i32).cast(),
         ];
         self.launch(self.person, side, side, 1, &mut args)
@@ -436,6 +467,20 @@ impl GpuPreprocessor {
         boxes: &[[f64; 4]],
         matrix: u8,
     ) -> Result<(), String> {
+        self.pose_input_visible(frame, tensor, boxes, matrix, &vec![None; boxes.len()])
+    }
+
+    pub fn pose_input_visible(
+        &self,
+        frame: Nv12View,
+        tensor: &Tensor<f32>,
+        boxes: &[[f64; 4]],
+        matrix: u8,
+        visibility: &[Option<Vec<[f64; 4]>>],
+    ) -> Result<(), String> {
+        if visibility.len() != boxes.len() {
+            return Err("RTMPose CUDA visibility batch mismatch".into());
+        }
         frame.validate()?;
         if boxes.is_empty()
             || boxes.len() > 8
@@ -458,6 +503,34 @@ impl GpuPreprocessor {
             },
             "Upload GPU-only RTMPose geometry",
         )?;
+        let (offsets, rectangles) =
+            pose_visibility_metadata(visibility, frame.width, frame.height)?;
+        let mask_offsets = GpuBuffer::allocate(offsets.len() * 4)?;
+        let mask_rectangles = GpuBuffer::allocate((rectangles.len() * 16).max(16))?;
+        cuda(
+            unsafe {
+                (driver.cuMemcpyHtoD_v2)(
+                    mask_offsets.ptr,
+                    offsets.as_ptr().cast(),
+                    offsets.len() * 4,
+                )
+            },
+            "Upload RTMPose visibility offsets",
+        )?;
+        if !rectangles.is_empty() {
+            cuda(
+                unsafe {
+                    (driver.cuMemcpyHtoD_v2)(
+                        mask_rectangles.ptr,
+                        rectangles.as_ptr().cast(),
+                        rectangles.len() * 16,
+                    )
+                },
+                "Upload RTMPose visibility rectangles",
+            )?;
+        }
+        let mut offsets_ptr = mask_offsets.ptr;
+        let mut masks_ptr = mask_rectangles.ptr;
         let mut src = frame.ptr;
         let mut pitch = frame.pitch as i32;
         let mut width = frame.width as i32;
@@ -465,7 +538,7 @@ impl GpuPreprocessor {
         let mut rects = coords.ptr;
         let mut output = tensor.data_ptr() as u64;
         let mut matrix = i32::from(matrix);
-        let mut args: [*mut c_void; 7] = [
+        let mut args: [*mut c_void; 9] = [
             (&mut src as *mut u64).cast(),
             (&mut pitch as *mut i32).cast(),
             (&mut width as *mut i32).cast(),
@@ -473,9 +546,57 @@ impl GpuPreprocessor {
             (&mut rects as *mut u64).cast(),
             (&mut output as *mut u64).cast(),
             (&mut matrix as *mut i32).cast(),
+            (&mut offsets_ptr as *mut u64).cast(),
+            (&mut masks_ptr as *mut u64).cast(),
         ];
         self.launch(self.pose, 192, 256, boxes.len() as u32, &mut args)?;
         self.finish()
+    }
+    pub fn reid_crop_bgr(
+        &self,
+        frame: Nv12View,
+        crop: [u32; 4],
+        matrix: u8,
+    ) -> Result<Vec<u8>, String> {
+        frame.validate()?;
+        let [x, y, w, h] = crop;
+        if w == 0
+            || h == 0
+            || x as usize + w as usize > frame.width
+            || y as usize + h as usize > frame.height
+        {
+            return Err("Invalid CUDA ReID crop".into());
+        }
+        let bytes = 128 * 256 * 3;
+        let buffer = GpuBuffer::allocate(bytes)?;
+        let mut src = frame.ptr;
+        let mut pitch = frame.pitch as i32;
+        let mut width = frame.width as i32;
+        let mut height = frame.height as i32;
+        let mut dst = buffer.ptr;
+        let mut matrix = i32::from(matrix);
+        let [mut x, mut y, mut w, mut h] = crop.map(|v| v as i32);
+        let mut args: [*mut c_void; 10] = [
+            (&mut src as *mut u64).cast(),
+            (&mut pitch as *mut i32).cast(),
+            (&mut width as *mut i32).cast(),
+            (&mut height as *mut i32).cast(),
+            (&mut x as *mut i32).cast(),
+            (&mut y as *mut i32).cast(),
+            (&mut w as *mut i32).cast(),
+            (&mut h as *mut i32).cast(),
+            (&mut dst as *mut u64).cast(),
+            (&mut matrix as *mut i32).cast(),
+        ];
+        self.launch(self.reid_crop, 128, 256, 1, &mut args)?;
+        self.finish()?;
+        let driver = ensure()?;
+        let mut output = vec![0u8; bytes];
+        cuda(
+            unsafe { (driver.cuMemcpyDtoH_v2)(output.as_mut_ptr().cast(), buffer.ptr, bytes) },
+            "Read resized ReID crop only",
+        )?;
+        Ok(output)
     }
 }
 
@@ -548,6 +669,62 @@ impl Drop for GpuBuffer {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires RTMPose model and NVIDIA ONNX runtime"]
+    fn rtmpose_cuda_masked_input_runs_real_model() -> Result<(), String> {
+        let root = std::env::var_os("VOLLEY_AB_MODEL_ROOT").ok_or("Set VOLLEY_AB_MODEL_ROOT")?;
+        let mut engine =
+            crate::pose::PoseEngine::load(std::path::Path::new(&root), crate::Device::Cuda, 2, 0)?;
+        let gpu = GpuPreprocessor::new()?;
+        let driver = ensure()?;
+        let (width, height) = (320, 240);
+        let mut source = vec![126u8; width * height * 3 / 2];
+        source[width * height..].fill(128);
+        let buffer = GpuBuffer::allocate(source.len())?;
+        cuda(
+            unsafe { (driver.cuMemcpyHtoD_v2)(buffer.ptr, source.as_ptr().cast(), source.len()) },
+            "Upload test NV12",
+        )?;
+        let view = buffer.view(width, width, height)?;
+        let boxes = [[0.35, 0.25, 0.65, 0.75]; 3];
+        let masks = [None, Some(vec![[0.0, 0.0, 0.5, 1.0]]), Some(vec![])];
+        let input = engine.allocate_cuda_pose_input(boxes.len())?;
+        gpu.pose_input_visible(view, &input, &boxes, 0, &masks)?;
+        let pixels = 192 * 256;
+        let mut values = vec![0f32; boxes.len() * 3 * pixels];
+        cuda(
+            unsafe {
+                (driver.cuMemcpyDtoH_v2)(
+                    values.as_mut_ptr().cast(),
+                    input.data_ptr() as u64,
+                    values.len() * 4,
+                )
+            },
+            "Inspect only synthetic test tensor",
+        )?;
+        let mid = 128 * 192;
+        assert!(values[3 * pixels + mid + 32].abs() > 0.01);
+        assert!(values[3 * pixels + mid + 160].abs() < 0.00001);
+        assert!(values[6 * pixels..].iter().all(|v| v.abs() < 0.00001));
+        let points = engine.infer_cuda_pose_input(&input, width, height, &boxes)?;
+        assert_eq!(points.len(), boxes.len());
+        assert!(points
+            .iter()
+            .flatten()
+            .all(|p| p.x.is_finite() && p.y.is_finite() && p.score.is_finite()));
+        let resized = gpu.reid_crop_bgr(view, [20, 30, 200, 150], 0)?;
+        assert!(resized.iter().all(|v| v.abs_diff(128) <= 1));
+        Ok(())
+    }
+
+    #[test]
+    fn pose_visibility_metadata_preserves_pixel_center_and_empty_mask() {
+        let masks = [None, Some(vec![[0.25, 0.25, 0.75, 0.75]]), Some(vec![])];
+        let (offsets, rectangles) = pose_visibility_metadata(&masks, 4, 4).unwrap();
+        assert_eq!(offsets, [-1, -1, 0, 1, 1, 1]);
+        assert_eq!(rectangles, [[1, 1, 3, 3]]);
+    }
+
+    #[test]
     fn nvrtc_log_capacity_never_truncates_native_write_buffer() {
         assert!(nvrtc_log_capacity(0).is_err());
         assert_eq!(nvrtc_log_capacity(16 * 1024 + 1), Ok(16 * 1024 + 1));
@@ -557,6 +734,91 @@ mod tests {
         );
         assert!(nvrtc_log_capacity(MAX_NVRTC_LOG_BYTES + 1).is_err());
     }
+    #[test]
+    #[ignore = "requires both RF-DETR weights and local CUDA runtime"]
+    fn rfdetr_direct_native_resolution_preserves_vertical_detail() -> Result<(), String> {
+        use crate::person::{DetectorVariant, PersonEngine};
+        let root = std::env::var_os("VOLLEY_AB_MODEL_ROOT").ok_or("Set VOLLEY_AB_MODEL_ROOT")?;
+        let gpu = GpuPreprocessor::new()?;
+        let driver = ensure()?;
+        for (variant, side, memory_mb, batch_size) in [
+            (DetectorVariant::RfDetrMedium, 576usize, 2048, 1),
+            (DetectorVariant::RfDetrMedium, 576usize, 3072, 4),
+            (DetectorVariant::RfDetrMedium, 576usize, 0, 8),
+            (DetectorVariant::RfDetrLarge, 704usize, 0, 1),
+        ] {
+            let width = side * 2;
+            let height = side * 4;
+            let pitch = width + 128;
+            let mut nv12 = vec![128u8; pitch * height * 3 / 2];
+            let luma = |y: usize| {
+                if (y / 4).is_multiple_of(2) {
+                    40u8
+                } else {
+                    216u8
+                }
+            };
+            for y in 0..height {
+                nv12[y * pitch..y * pitch + width].fill(luma(y));
+            }
+            let source = GpuBuffer::allocate(nv12.len())?;
+            cuda(
+                unsafe { (driver.cuMemcpyHtoD_v2)(source.ptr, nv12.as_ptr().cast(), nv12.len()) },
+                "Upload synthetic native-resolution RF-DETR frame",
+            )?;
+            let mut model = PersonEngine::load_for_primary_gpu_evidence(
+                std::path::Path::new(&root),
+                2,
+                memory_mb,
+                variant,
+            )?;
+            assert_eq!(model.batch_size(), batch_size);
+            let input = model.allocate_cuda_input()?;
+            for slot in 0..batch_size {
+                gpu.person_input_slot(source.view(pitch, width, height)?, &input, 1, slot)?;
+            }
+            gpu.finish()?;
+            let mut values = vec![0f32; 3 * side * side];
+            cuda(
+                unsafe {
+                    (driver.cuMemcpyDtoH_v2)(
+                        values.as_mut_ptr().cast(),
+                        input.data_ptr() as u64 + ((batch_size - 1) * values.len() * 4) as u64,
+                        values.len() * 4,
+                    )
+                },
+                "Read synthetic RF-DETR tensor",
+            )?;
+            let mut max_error = 0f32;
+            for y in 1..side - 1 {
+                let sy = (y as f32 + 0.5) * 4.0 - 0.5;
+                let mut sum = 0f32;
+                let mut weight = 0f32;
+                for at in (sy - 4.0).floor() as usize..=(sy + 4.0).ceil() as usize {
+                    let w = (1.0 - (at as f32 - sy).abs() / 4.0).max(0.0);
+                    sum += f32::from(luma(at)) * w;
+                    weight += w;
+                }
+                let expected_rgb = ((sum / weight - 16.0) * 1.164_383_5).round();
+                let actual_rgb = (values[y * side + side / 2] * 0.229 + 0.485) * 255.0;
+                max_error = max_error.max((actual_rgb - expected_rgb).abs());
+            }
+            eprintln!(
+                "{} batch={batch_size} native detail max RGB error={max_error}",
+                variant.label()
+            );
+            assert!(
+                max_error <= 1.0,
+                "native detail lost through an intermediate resize"
+            );
+            let mut binding = model.create_cuda_detector_binding()?;
+            let detections = model.detect_cuda_batch_bound(&input, &mut binding, batch_size)?;
+            assert_eq!(detections.len(), batch_size);
+            assert!(detections.iter().flatten().all(|d| d.score.is_finite()));
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires both RF-DETR weights and local CUDA runtime"]
     fn both_rfdetr_variants_run_host_and_cuda_preprocessing() -> Result<(), String> {
@@ -824,7 +1086,7 @@ mod ffmpeg_parity_tests {
     use std::process::Command;
 
     #[test]
-    fn gpu_rgb_and_ball_resizes_match_ffmpeg_reference() {
+    fn gpu_person_and_ball_resizes_match_ffmpeg_reference() {
         if mini_cuda::driver::try_init_driver().is_none()
             || mini_cuda::nvrtc::try_init_nvrtc().is_none()
             || Command::new("ffmpeg").arg("-version").output().is_err()
@@ -887,11 +1149,12 @@ mod ffmpeg_parity_tests {
                 );
                 output.stdout
             };
-            let rgb_ref = reference("scale=640:360:flags=bilinear,format=rgb24", "rgb24");
+            let side = 576usize;
+            let rgb_ref = reference("scale=576:576:flags=bilinear,format=rgb24", "rgb24");
             let gray_ref = reference("scale=512:288:flags=bilinear,format=gray", "gray");
             let native_ref = reference("format=rgb24", "rgb24");
             let _ = std::fs::remove_file(&path);
-            assert_eq!(rgb_ref.len(), 640 * 360 * 3);
+            assert_eq!(rgb_ref.len(), side * side * 3);
             assert_eq!(gray_ref.len(), 512 * 288);
 
             let driver = ensure().unwrap();
@@ -907,36 +1170,45 @@ mod ffmpeg_parity_tests {
             let mut width = src_width as i32;
             let mut height = src_height as i32;
             let mut bt709 = 0i32;
-            let rgb_gpu = GpuBuffer::allocate(rgb_ref.len()).unwrap();
-            let mut rgb_ptr = rgb_gpu.ptr;
-            let mut params: [*mut c_void; 6] = [
+            let person_gpu = GpuBuffer::allocate(rgb_ref.len() * 4).unwrap();
+            let mut person_ptr = person_gpu.ptr;
+            let mut side_arg = side as i32;
+            let mut params: [*mut c_void; 7] = [
                 (&mut src_ptr as *mut u64).cast(),
                 (&mut pitch as *mut i32).cast(),
                 (&mut width as *mut i32).cast(),
                 (&mut height as *mut i32).cast(),
-                (&mut rgb_ptr as *mut u64).cast(),
+                (&mut person_ptr as *mut u64).cast(),
                 (&mut bt709 as *mut i32).cast(),
+                (&mut side_arg as *mut i32).cast(),
             ];
             processing
-                .launch(processing.rgb, 640, 360, 1, &mut params)
+                .launch(processing.person, side as u32, side as u32, 1, &mut params)
                 .unwrap();
             processing.finish().unwrap();
-            let mut rgb_actual = vec![0u8; rgb_ref.len()];
+            let mut person_actual = vec![0f32; rgb_ref.len()];
             cuda(
                 unsafe {
                     (driver.cuMemcpyDtoH_v2)(
-                        rgb_actual.as_mut_ptr().cast(),
-                        rgb_gpu.ptr,
-                        rgb_actual.len(),
+                        person_actual.as_mut_ptr().cast(),
+                        person_gpu.ptr,
+                        person_actual.len() * 4,
                     )
                 },
-                "parity rgb download",
+                "parity RF-DETR tensor download",
             )
             .unwrap();
+            let means = [0.485, 0.456, 0.406];
+            let stds = [0.229, 0.224, 0.225];
             let errors: Vec<usize> = rgb_ref
                 .iter()
-                .zip(&rgb_actual)
-                .map(|(a, b)| (*a as i16 - *b as i16).unsigned_abs() as usize)
+                .enumerate()
+                .map(|(i, a)| {
+                    let channel = i % 3;
+                    let actual = person_actual[channel * side * side + i / 3];
+                    let rgb = ((actual * stds[channel] + means[channel]) * 255.0).round() as i16;
+                    (*a as i16 - rgb).unsigned_abs() as usize
+                })
                 .collect();
             let max_rgb = errors.iter().copied().max().unwrap_or(0);
             let larger = errors.iter().filter(|&&e| e > 2).count();
@@ -997,7 +1269,8 @@ mod ffmpeg_parity_tests {
             let pose_data = GpuBuffer::allocate(3 * 256 * 192 * 4).unwrap();
             let mut coords = geometry.ptr;
             let mut pose_ptr = pose_data.ptr;
-            let mut params: [*mut c_void; 7] = [
+            let mut no_mask = 0u64;
+            let mut params: [*mut c_void; 9] = [
                 (&mut src_ptr as *mut u64).cast(),
                 (&mut pitch as *mut i32).cast(),
                 (&mut width as *mut i32).cast(),
@@ -1005,6 +1278,8 @@ mod ffmpeg_parity_tests {
                 (&mut coords as *mut u64).cast(),
                 (&mut pose_ptr as *mut u64).cast(),
                 (&mut bt709 as *mut i32).cast(),
+                (&mut no_mask as *mut u64).cast(),
+                (&mut no_mask as *mut u64).cast(),
             ];
             processing
                 .launch(processing.pose, 192, 256, 1, &mut params)

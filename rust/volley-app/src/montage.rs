@@ -124,6 +124,14 @@ pub struct MontageManager {
 }
 
 impl MontageManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        if let Some(job) = self.current.lock().await.as_ref() {
+            if matches!(job.status.lock().await.state, "queued" | "running") {
+                let _ = job.cancel.send(true);
+            }
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         let current = self.current.lock().await;
         if let Some(job) = current.as_ref() {
@@ -619,6 +627,21 @@ fn validate_rendered(path: &Path, expected_duration: f64) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(not(windows))]
+static FILTER_SCRIPT_OPTION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+#[cfg(any(not(windows), test))]
+fn montage_filter_script_option(help: &str) -> &'static str {
+    if help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("-filter_complex_script"))
+    {
+        "-filter_complex_script"
+    } else {
+        "-/filter_complex"
+    }
+}
+
 fn externalize_montage_filter(args: &mut [String], path: &Path) -> Result<(), String> {
     let index = args
         .iter()
@@ -627,7 +650,20 @@ fn externalize_montage_filter(args: &mut [String], path: &Path) -> Result<(), St
         .ok_or("Missing montage filter graph")?;
     fs::write(path, &args[index + 1])
         .map_err(|error| format!("Cannot save montage filter graph: {error}"))?;
-    args[index] = "-/filter_complex".into();
+    #[cfg(windows)]
+    let option = "-/filter_complex";
+    #[cfg(not(windows))]
+    let option = *FILTER_SCRIPT_OPTION.get_or_init(|| {
+        let help = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-h", "full"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        montage_filter_script_option(&help)
+    });
+    args[index] = option.into();
     args[index + 1] = path.to_string_lossy().into_owned();
     Ok(())
 }
@@ -1607,6 +1643,20 @@ pub async fn start_native_from_run(
 mod highlight_cancellation_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn legacy_ffmpeg_filter_graph_file_option_is_supported() {
+        assert_eq!(
+            montage_filter_script_option(
+                "  -filter_complex_script filename  read filtergraph from file\n"
+            ),
+            "-filter_complex_script"
+        );
+        assert_eq!(
+            montage_filter_script_option("  -filter_complex graph_description\n"),
+            "-/filter_complex"
+        );
+    }
 
     fn fixture_status() -> Arc<Mutex<JobStatus>> {
         Arc::new(Mutex::new(JobStatus {

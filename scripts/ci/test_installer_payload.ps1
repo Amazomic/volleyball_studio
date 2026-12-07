@@ -1,0 +1,40 @@
+param([Parameter(Mandatory=$true)][string]$SourceDirectory,[Parameter(Mandatory=$true)][string]$TestRoot)
+$ErrorActionPreference='Stop'
+$helper=Join-Path $PSScriptRoot '..\windows-installer\v1.01\Get-InstallerPayload.ps1'
+if(!(Test-Path $helper)){throw 'Resumable installer downloader does not exist'}
+if(Test-Path $TestRoot){throw 'Use a fresh test root'}
+New-Item -ItemType Directory -Force $TestRoot|Out-Null
+$cache=Join-Path $TestRoot 'cache'
+$empty=Join-Path $TestRoot 'empty'
+New-Item -ItemType Directory $cache,$empty|Out-Null
+$names=@('Volleyball-Studio-v1.01-setup-windows-x64.zip','Volleyball-Studio-v1.01-cuda-x64.zip')
+& $helper -SourceDirectory $SourceDirectory -CacheDirectory $cache
+if(!$?){throw 'Local payload verification failed'}
+if(@(Get-ChildItem $cache -File).Count){throw 'Offline installation should not copy verified local payloads'}
+foreach($name in $names){
+    $original=Join-Path $SourceDirectory $name
+    $partial=Join-Path $cache "$name.partial"
+    $inputStream=[IO.File]::OpenRead($original)
+    $outputStream=[IO.File]::Create($partial)
+    try{
+        $remaining=$inputStream.Length-8MB
+        $buffer=New-Object byte[] (1024*1024)
+        while($remaining -gt 0){
+            $read=$inputStream.Read($buffer,0,[int][Math]::Min($buffer.Length,$remaining))
+            if($read -le 0){throw 'Unexpected end of original payload'}
+            $outputStream.Write($buffer,0,$read)
+            $remaining-=$read
+        }
+    }finally{$inputStream.Dispose();$outputStream.Dispose()}
+}
+& $helper -SourceDirectory $empty -CacheDirectory $cache
+if(!$?){throw 'Resuming failed'}
+foreach($name in $names){
+    $complete=Join-Path $cache $name
+    if(!(Test-Path $complete)){throw "Missing $name"}
+    if(Test-Path "$complete.partial"){throw 'Partial file not promoted'}
+    if((Get-FileHash $complete).Hash -ne (Get-FileHash (Join-Path $SourceDirectory $name)).Hash){throw 'Resumed content differs'}
+}
+& $helper -SourceDirectory $empty -CacheDirectory $cache
+if(!$?){throw 'Cached payload verification failed'}
+'PASS: local archives, resume from persisted partials, verified cache reuse'

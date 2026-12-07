@@ -94,6 +94,12 @@ pub struct QuickReelManager {
     current: Mutex<Option<Running>>,
 }
 impl QuickReelManager {
+    pub(crate) async fn cancel_for_shutdown(&self) {
+        if let Some(job) = self.current.lock().await.as_ref() {
+            let _ = job.cancel.send(true);
+        }
+    }
+
     pub(crate) async fn has_active(&self) -> bool {
         self.current.lock().await.is_some()
     }
@@ -338,22 +344,113 @@ async fn desktop_paths(raw: &[String]) -> Result<Vec<String>, ApiError> {
     }
     Ok(paths)
 }
+fn desktop_picker_executable() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    let executable = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is missing or invalid"))?
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    #[cfg(not(windows))]
+    let executable = PathBuf::from("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
+    if !executable.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Windows PowerShell executable is missing",
+        ));
+    }
+    Ok(executable)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_picker_paths(raw: &str, separator: char) -> Result<Vec<String>, ApiError> {
+    let output = raw.strip_suffix('\n').unwrap_or(raw);
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths = output
+        .split(separator)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if paths.len() > MAX_VIDEOS
+        || paths
+            .iter()
+            .any(|path| path.len() > 4096 || path.contains('\0') || !Path::new(path).is_absolute())
+    {
+        return Err(storage::bad_request(
+            "Некорректные пути из проводника Linux",
+        ));
+    }
+    Ok(paths)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_picker_command() -> Option<(tokio::process::Command, char)> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let kde = desktop.to_ascii_lowercase().contains("kde");
+    let tools = if kde {
+        ["kdialog", "zenity"]
+    } else {
+        ["zenity", "kdialog"]
+    };
+    let path = std::env::var_os("PATH")?;
+    for name in tools {
+        let Some(executable) = std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_absolute() && candidate.is_file())
+        else {
+            continue;
+        };
+        let mut command = tokio::process::Command::new(executable);
+        if name == "zenity" {
+            command.args([
+                "--file-selection",
+                "--multiple",
+                "--separator=\u{1f}",
+                "--title=Volleyball Studio — Выбор видео",
+                "--file-filter=Видео | *.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts",
+            ]);
+            return Some((command, '\u{1f}'));
+        }
+        command.args([
+            "--title",
+            "Volleyball Studio — Выбор видео",
+            "--getopenfilename",
+            ".",
+            "Video files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts)",
+            "--multiple",
+            "--separate-output",
+        ]);
+        return Some((command, '\n'));
+    }
+    None
+}
+
 pub async fn native_pick(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
     ensure_write(&state)?;
-    let executable = if cfg!(windows) {
-        "powershell.exe"
+    #[cfg(target_os = "linux")]
+    let native_linux = linux_picker_command();
+    #[cfg(not(target_os = "linux"))]
+    let native_linux: Option<(tokio::process::Command, char)> = None;
+    let (mut program, separator) = if let Some((program, separator)) = native_linux {
+        (program, Some(separator))
     } else {
-        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+        let executable = desktop_picker_executable().map_err(|error| {
+            eprintln!("Desktop file picker: {error}");
+            storage::bad_request(
+                "Системный проводник недоступен. Используйте перетаскивание файлов.",
+            )
+        })?;
+        let mut program = tokio::process::Command::new(executable);
+        let command = powershell_command(PICK_SCRIPT);
+        program.args(["-NoLogo", "-NoProfile", "-STA", "-EncodedCommand", &command]);
+        (program, None)
     };
-    let mut program = tokio::process::Command::new(executable);
-    let command = powershell_command(PICK_SCRIPT);
-    program
-        .args(["-NoLogo", "-NoProfile", "-STA", "-EncodedCommand", &command])
-        .kill_on_drop(true);
+    program.kill_on_drop(true);
     let result = tokio::time::timeout(Duration::from_secs(240), program.output())
         .await
         .map_err(|_| storage::bad_request("Окно выбора файлов закрыто по тайм-ауту"))?
@@ -362,19 +459,38 @@ pub async fn native_pick(
                 "Системный проводник недоступен. Используйте перетаскивание файлов.",
             )
         })?;
+    if separator.is_some() && result.status.code() == Some(1) {
+        return Ok(Json(
+            json!({"videos":[],"cancelled":true,"project_created":false}),
+        ));
+    }
     if !result.status.success() || result.stdout.len() > 128 * 1024 {
         return Err(storage::bad_request(
             "Не удалось открыть системный проводник",
         ));
     }
-    let files: Vec<String> = serde_json::from_slice(&result.stdout)
-        .map_err(|_| storage::bad_request("Некорректный ответ проводника Windows"))?;
+    #[cfg(target_os = "linux")]
+    let files = if let Some(separator) = separator {
+        let text = std::str::from_utf8(&result.stdout)
+            .map_err(|_| storage::bad_request("Некорректная кодировка пути"))?;
+        linux_picker_paths(text, separator)?
+    } else {
+        let windows: Vec<String> = serde_json::from_slice(&result.stdout)
+            .map_err(|_| storage::bad_request("Некорректный ответ проводника Windows"))?;
+        desktop_paths(&windows).await?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let files = {
+        let windows: Vec<String> = serde_json::from_slice(&result.stdout)
+            .map_err(|_| storage::bad_request("Некорректный ответ проводника Windows"))?;
+        desktop_paths(&windows).await?
+    };
     if files.is_empty() {
         return Ok(Json(
             json!({"videos":[],"cancelled":true,"project_created":false}),
         ));
     }
-    let paths = desktop_paths(&files).await?;
+    let paths = files;
     select_sources(State(state), headers, Json(SelectRequest { paths })).await
 }
 
@@ -1878,6 +1994,44 @@ mod tests {
         assert!(!is_id("../another-file"));
         assert!(!is_id("0123456789ABCDEF0123456789ABCDEF"));
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_picker_decodes_paths_without_wsl_translation() {
+        let files = linux_picker_paths(
+            "/home/user/first video.mp4\u{1f}/home/user/видео.mkv\n",
+            '\u{1f}',
+        )
+        .unwrap();
+        assert_eq!(
+            files,
+            vec!["/home/user/first video.mp4", "/home/user/видео.mkv"]
+        );
+        assert!(linux_picker_paths("relative.mp4", '\u{1f}').is_err());
+        assert!(linux_picker_paths("/tmp/a\0.mp4", '\u{1f}').is_err());
+        assert_eq!(
+            linux_picker_paths("", '\u{1f}').unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_picker_starts_without_powershell_on_path() {
+        let executable = desktop_picker_executable().unwrap();
+        assert!(executable.is_absolute());
+        let command = powershell_command("[Console]::Out.WriteLine('[]')");
+        let result = std::process::Command::new(executable)
+            .args(["-NoLogo", "-NoProfile", "-STA", "-EncodedCommand", &command])
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Vec<String>>(&result.stdout).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
     #[test]
     fn windows_picker_script_encoding_is_utf16le_base64() {
         assert_eq!(powershell_command("A"), "QQA=");

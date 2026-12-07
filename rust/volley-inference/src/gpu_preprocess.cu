@@ -56,20 +56,6 @@ __device__ __forceinline__ float rgb_pixel(const uchar* src,int pitch,int width,
     float value= channel==0?r:channel==1?g:b;
     return floorf(fminf(fmaxf(value,0.f),255.f)+0.5f);
 }
-__device__ __forceinline__ float sample_rgb(
-    const uchar* src,int pitch,int width,int height,float sx,float sy,int channel,int matrix
-) {
-    float yy=sample_y(src,pitch,width,height,sx,sy,640.f,360.f)-16.f;
-    const uchar* uv=src+pitch*height;
-    float rx=fmaxf(1.f,(float)width/640.f),ry=fmaxf(1.f,(float)height/360.f);
-    float ux=(sx-0.5f)*0.5f,uy=(sy-0.5f)*0.5f;
-    float u=sample_uv(uv,pitch,width/2,height/2,ux,uy,rx,ry,0)-128.f;
-    float v=sample_uv(uv,pitch,width/2,height/2,ux,uy,rx,ry,1)-128.f;
-    float r=1.16438356f*yy+(matrix==1 ? 1.79274107f:matrix==2 ? 1.67867f:1.59602678f)*v;
-    float g=1.16438356f*yy-(matrix==1 ? 0.21324861f:matrix==2 ? 0.187326f:0.39176229f)*u-(matrix==1 ? 0.53290933f:matrix==2 ? 0.650424f:0.81296765f)*v;
-    float b=1.16438356f*yy+(matrix==1 ? 2.11240179f:matrix==2 ? 2.14177f:2.01723214f)*u;
-    return channel==0?r:channel==1?g:b;
-}
 extern "C" __global__ void ball_gray(
     const uchar* src,int pitch,int width,int height,float* dst,int slot
 ) {
@@ -81,39 +67,46 @@ extern "C" __global__ void ball_gray(
     float luma=sample_y(src,pitch,width,height,sx,sy,512.f,288.f);
     dst[slot*512*288+y*512+x]=fminf(fmaxf((luma-16.f)/219.f,0.f),1.f);
 }
-extern "C" __global__ void rgb_640(
-    const uchar* src,int pitch,int width,int height,uchar* dst,int matrix
+extern "C" __global__ void rfdetr_image(
+    const uchar* src,int pitch,int width,int height,float* dst,int matrix,int side
 ) {
     int x=(int)(blockIdx.x*blockDim.x+threadIdx.x);
     int y=(int)(blockIdx.y*blockDim.y+threadIdx.y);
-    if(x>=640||y>=360) return;
-    float sx=((float)x+0.5f)*(float)width/640.f-0.5f;
-    float sy=((float)y+0.5f)*(float)height/360.f-0.5f;
-    for(int c=0;c<3;c++) {
-        float val=sample_rgb(src,pitch,width,height,sx,sy,c,matrix);
-        dst[(y*640+x)*3+c]=(uchar)(fminf(fmaxf(floorf(val+0.5f),0.f),255.f));
-    }
-}
-extern "C" __global__ void rfdetr_image(const uchar* rgb,float* dst,int side) {
-    int x=(int)(blockIdx.x*blockDim.x+threadIdx.x);
-    int y=(int)(blockIdx.y*blockDim.y+threadIdx.y);
     if(x>=side||y>=side) return;
-    float xx=fminf(fmaxf(((float)x+0.5f)*640.f/(float)side-0.5f,0.f),639.f);
-    float yy=fminf(fmaxf(((float)y+0.5f)*360.f/(float)side-0.5f,0.f),359.f);
-    int x0=(int)floorf(xx),y0=(int)floorf(yy);
-    int x1=bound(x0+1,640),y1=bound(y0+1,360);
-    float u=xx-x0,v=yy-y0;
+    float sx=((float)x+0.5f)*(float)width/(float)side-0.5f;
+    float sy=((float)y+0.5f)*(float)height/(float)side-0.5f;
+    float yy=sample_y(src,pitch,width,height,sx,sy,(float)side,(float)side)-16.f;
+    const uchar* uv=src+pitch*height;
+    float rx=fmaxf(1.f,(float)width/(2.f*(float)side));
+    float ry=fmaxf(1.f,(float)height/(2.f*(float)side));
+    float ux=(sx-0.5f)*0.5f,uy=(sy-0.5f)*0.5f;
+    float u=sample_uv(uv,pitch,width/2,height/2,ux,uy,rx,ry,0)-128.f;
+    float v=sample_uv(uv,pitch,width/2,height/2,ux,uy,rx,ry,1)-128.f;
+    const float rgb[3]={
+        1.16438356f*yy+(matrix==1 ? 1.79274107f:matrix==2 ? 1.67867f:1.59602678f)*v,
+        1.16438356f*yy-(matrix==1 ? 0.21324861f:matrix==2 ? 0.187326f:0.39176229f)*u-(matrix==1 ? 0.53290933f:matrix==2 ? 0.650424f:0.81296765f)*v,
+        1.16438356f*yy+(matrix==1 ? 2.11240179f:matrix==2 ? 2.14177f:2.01723214f)*u
+    };
     const float mean[3]={0.485f,0.456f,0.406f};
     const float stds[3]={0.229f,0.224f,0.225f};
     for(int c=0;c<3;c++) {
-        float a=rgb[(y0*640+x0)*3+c],b=rgb[(y0*640+x1)*3+c];
-        float d=rgb[(y1*640+x0)*3+c],e=rgb[(y1*640+x1)*3+c];
-        float z=(a+(b-a)*u)*(1.f-v)+(d+(e-d)*u)*v;
-        dst[c*side*side+y*side+x]=(floorf(fminf(fmaxf(z,0.f),255.f)+0.5f)/255.f-mean[c])/stds[c];
+        float z=floorf(fminf(fmaxf(rgb[c],0.f),255.f)+0.5f);
+        dst[c*side*side+y*side+x]=(z/255.f-mean[c])/stds[c];
     }
 }
+__device__ __forceinline__ float pose_pixel(const uchar* src,int pitch,int width,int height,int x,int y,int c,int matrix,const int* offsets,const int* masks,int crop,float mean) {
+    if(offsets && offsets[crop*2]>=0) {
+        bool visible=false;
+        for(int i=offsets[crop*2];i<offsets[crop*2+1];i++) {
+            const int* r=masks+i*4;
+            if(x>=r[0]&&x<r[2]&&y>=r[1]&&y<r[3]) {visible=true;break;}
+        }
+        if(!visible) return mean;
+    }
+    return rgb_pixel(src,pitch,width,height,x,y,c,matrix);
+}
 extern "C" __global__ void pose_crop(
-    const uchar* src,int pitch,int width,int height,const float* boxes,float* dst,int matrix
+    const uchar* src,int pitch,int width,int height,const float* boxes,float* dst,int matrix,const int* offsets,const int* masks
 ) {
     int x=(int)(blockIdx.x*blockDim.x+threadIdx.x);
     int y=(int)(blockIdx.y*blockDim.y+threadIdx.y);
@@ -128,16 +121,35 @@ extern "C" __global__ void pose_crop(
     const float mean[3]={123.675f,116.28f,103.53f};
     const float stds[3]={58.395f,57.12f,57.375f};
     for(int c=0;c<3;c++) {
-        float a=rgb_pixel(src,pitch,width,height,x0,y0,c,matrix);
-        float b=rgb_pixel(src,pitch,width,height,x0+1,y0,c,matrix);
-        float d=rgb_pixel(src,pitch,width,height,x0,y0+1,c,matrix);
-        float e=rgb_pixel(src,pitch,width,height,x0+1,y0+1,c,matrix);
+        float a=pose_pixel(src,pitch,width,height,x0,y0,c,matrix,offsets,masks,crop,mean[c]);
+        float b=pose_pixel(src,pitch,width,height,x0+1,y0,c,matrix,offsets,masks,crop,mean[c]);
+        float d=pose_pixel(src,pitch,width,height,x0,y0+1,c,matrix,offsets,masks,crop,mean[c]);
+        float e=pose_pixel(src,pitch,width,height,x0+1,y0+1,c,matrix,offsets,masks,crop,mean[c]);
         float pixel=(a+(b-a)*u)*(1.f-v)+(d+(e-d)*u)*v;
         dst[(crop*3+c)*256*192+y*192+x]=(pixel-mean[c])/stds[c];
     }
 }
 
 
+extern "C" __global__ void reid_crop_bgr(
+    const uchar* src,int pitch,int width,int height,int left,int top,int sw,int sh,uchar* dst,int matrix
+) {
+    int x=(int)(blockIdx.x*blockDim.x+threadIdx.x);
+    int y=(int)(blockIdx.y*blockDim.y+threadIdx.y);
+    if(x>=128||y>=256)return;
+    float rx=fmaxf(1.f,(float)sw/128.f),ry=fmaxf(1.f,(float)sh/256.f);
+    float cx=((float)x+0.5f)*(float)sw/128.f-0.5f,cy=((float)y+0.5f)*(float)sh/256.f-0.5f;
+    int x0=max(0,(int)floorf(cx-rx)),x1=min(sw-1,(int)ceilf(cx+rx));
+    int y0=max(0,(int)floorf(cy-ry)),y1=min(sh-1,(int)ceilf(cy+ry));
+    float sum[3]={0.f,0.f,0.f},total=0.f;
+    for(int sy=y0;sy<=y1;sy++)for(int sx=x0;sx<=x1;sx++) {
+        float weight=fmaxf(0.f,1.f-fabsf(sx-cx)/rx)*fmaxf(0.f,1.f-fabsf(sy-cy)/ry);
+        if(weight<=0.f)continue;
+        total+=weight;
+        for(int c=0;c<3;c++)sum[c]+=weight*rgb_pixel(src,pitch,width,height,left+sx,top+sy,2-c,matrix);
+    }
+    for(int c=0;c<3;c++)dst[(y*128+x)*3+c]=(uchar)floorf(fminf(fmaxf(sum[c]/total,0.f),255.f)+0.5f);
+}
 __device__ __forceinline__ int normalized_luma(const uchar* src,int pitch,int x,int y,int depth,int full_range) {
     int val=depth==8 ? (int)src[y*pitch+x] :
         (int)(*((const unsigned short*)(src+y*pitch)+x)>>8);

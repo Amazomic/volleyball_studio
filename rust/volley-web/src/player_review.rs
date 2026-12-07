@@ -125,20 +125,35 @@ fn candidates(input: &Value) -> Value {
 }
 
 fn order(input: &Value) -> Value {
+    let deferred: BTreeMap<_, _> = ids(&input["deferred"])
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
     let mut rows: Vec<_> = input["cards"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
         .map(|(index, row)| {
+            let returned = ids(&row["track_ids"])
+                .iter()
+                .filter_map(|id| deferred.get(id))
+                .max()
+                .copied();
             (
                 index,
                 row["score"].as_f64().unwrap_or(-1.0),
                 row["id"].as_u64().unwrap_or(u64::MAX),
+                returned,
             )
         })
         .collect();
-    rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+    rows.sort_by(|a, b| {
+        a.3.cmp(&b.3)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     json!(rows.iter().map(|row| row.0).collect::<Vec<_>>())
 }
 
@@ -220,6 +235,11 @@ fn edit(input: &Value) -> Value {
     let owner_name = input["ownerName"].as_str().unwrap_or_default();
     let action = input["action"].as_str().unwrap_or_default();
     let unassigned = confirmed_ids(input, "unassigned", "unassigned_track_ids");
+    let displaced: BTreeSet<_> = ids(&input["result"]["displaced_manual_track_ids"])
+        .into_iter()
+        .chain(ids(&input["result"]["displaced_automatic_track_ids"]))
+        .collect();
+    let returned: BTreeSet<_> = unassigned.iter().copied().collect();
     let excluded = confirmed_ids(input, "excluded", "excluded_track_ids");
     let comparison = confirmed_ids(input, "comparison", "comparison_track_ids");
     let view_player = input["viewPlayer"].as_str().filter(|id| !id.is_empty());
@@ -257,6 +277,12 @@ fn edit(input: &Value) -> Value {
                 _ => {}
             }
         }
+        if displaced.contains(&id) && returned.contains(&id) {
+            fields.insert("assigned_player_id".into(), Value::Null);
+            fields.insert("assigned_player_name".into(), Value::Null);
+            fields.insert("identity_source".into(), json!("none"));
+            fields.insert("identity_conflict".into(), json!(false));
+        }
         let keep = match view_player {
             Some(player) => {
                 fields.get("assigned_player_id").and_then(Value::as_str) == Some(player)
@@ -280,7 +306,12 @@ fn edit(input: &Value) -> Value {
     }
     let mut result = json!({"rows":rows,"unassigned":unassigned,"excluded":excluded,"comparison":comparison,
         "filteredTotal":total,"offset":offset});
-    if let Some(mut reasons) = input["reasons"].as_object().cloned() {
+    if input["result"]["deferred_track_ids"].is_array() {
+        result["deferred"] = json!(ids(&input["result"]["deferred_track_ids"]));
+    }
+    if input["result"]["automatic_unassigned_reasons"].is_object() {
+        result["reasons"] = input["result"]["automatic_unassigned_reasons"].clone();
+    } else if let Some(mut reasons) = input["reasons"].as_object().cloned() {
         for id in changed {
             reasons.remove(&id.to_string());
         }

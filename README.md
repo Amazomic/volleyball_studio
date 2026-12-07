@@ -27,3 +27,6 @@ GPU detection uses VBallNet V4c, RF-DETR Medium and RTMPose-M Body7. Ball stabil
 The application runs locally on Rust with a browser interface. The screenshots and video show an actual analysis in the current Studio, not a mockup. AI results may require human review.
 
 **[Full documentation →](docs/README.md)**
+
+
+[Code signing policy](docs/CODE_SIGNING_POLICY.md) (SignPath application not yet submitted).

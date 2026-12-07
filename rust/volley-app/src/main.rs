@@ -4,6 +4,7 @@ mod analysis_management;
 mod analysis_runs;
 #[cfg(test)]
 mod api_http_tests;
+mod browser_lifecycle;
 mod catalog;
 mod court_detection;
 mod court_touch;
@@ -122,6 +123,11 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
         .route("/studio/overview.js", get(studio_web::overview_js))
         .route("/studio/chain.js", get(studio_web::chain_js))
         .route("/studio/ui.js", get(studio_web::ui_js))
+        .route("/studio/lifecycle.js", get(studio_web::lifecycle_js))
+        .route(
+            "/api/studio/browser-session",
+            post(browser_lifecycle::record),
+        )
         .route("/studio/tabs.js", get(studio_web::tabs_js))
         .route("/studio/tracks.js", get(studio_web::tracks_js))
         .route("/studio/stats.js", get(studio_web::stats_js))
@@ -225,6 +231,10 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
         .route(
             "/api/video-primary-preview",
             get(preparation::primary_preview::get),
+        )
+        .route(
+            "/api/video-primary-preview/tasks",
+            get(preparation::primary_preview::tasks),
         )
         .route("/api/video-view", get(playback::video_view))
         .route("/api/video-media", get(playback::video_media))
@@ -461,8 +471,6 @@ async fn shutdown_signal(
     gate: Arc<runtime::ShutdownGate>,
     shutdown_requested: Arc<tokio::sync::Notify>,
 ) {
-    #[cfg(not(windows))]
-    let _ = &shutdown_requested;
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -471,6 +479,7 @@ async fn shutdown_signal(
                 tokio::select! {
                     _=tokio::signal::ctrl_c()=>{},
                     _=term.recv()=>{},
+                    _=shutdown_requested.notified()=>return,
                 }
                 if runtime::try_shutdown(&state, &gate).await {
                     return;
@@ -479,13 +488,11 @@ async fn shutdown_signal(
         }
     }
     loop {
-        #[cfg(windows)]
         tokio::select! {
             _ = shutdown_requested.notified() => return,
             _ = tokio::signal::ctrl_c() => {}
         }
-        #[cfg(not(windows))]
-        let _ = tokio::signal::ctrl_c().await;
+
         if runtime::try_shutdown(&state, &gate).await {
             return;
         }
@@ -556,6 +563,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
     );
     let gate = Arc::new(runtime::ShutdownGate::default());
     let shutdown_requested = Arc::new(tokio::sync::Notify::new());
+    tokio::spawn(browser_lifecycle::watch(
+        state.clone(),
+        gate.clone(),
+        shutdown_requested.clone(),
+    ));
+    #[cfg(target_os = "linux")]
+    if let (Some(common), Some(snap), Ok(revision)) = (
+        env::var_os("SNAP_COMMON"),
+        env::var_os("SNAP"),
+        env::var("SNAP_REVISION"),
+    ) {
+        let current = PathBuf::from(snap).join("../current");
+        tokio::spawn(runtime::watch_snap_refresh(
+            state.clone(),
+            gate.clone(),
+            shutdown_requested.clone(),
+            PathBuf::from(common),
+            current,
+            revision,
+        ));
+    }
     let router = app_with_gate(state.clone(), gate.clone());
     #[cfg(windows)]
     let router = router.route(

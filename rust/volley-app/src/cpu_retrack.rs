@@ -35,7 +35,8 @@ use volley_core::{
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
-pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "bytetrack_rally_pose_gap_v27";
+pub(crate) const PLAYER_INTERPOLATION_VERSION: &str = "bounded_same_track_shared_gap_v3";
+pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "direct_rally_roster_v36";
 pub(crate) mod ball_track;
 mod gap_interpolation;
 mod occlusion;
@@ -47,6 +48,7 @@ pub(crate) use pose_refinement::{
     EarlyPoseWorker, PoseSampling, RallyWorkerSender, Refinement as PoseRefinement,
     LEGACY_POLICY as LEGACY_POSE_REFINEMENT_POLICY, POLICY as POSE_REFINEMENT_POLICY,
     PREVIOUS_POLICY as PREVIOUS_POSE_REFINEMENT_POLICY,
+    PREVIOUS_RGB_STABLE_TRACK_POLICY as PREVIOUS_RGB_STABLE_TRACK_POSE_REFINEMENT_POLICY,
     PREVIOUS_STABLE_TRACK_POLICY as PREVIOUS_STABLE_TRACK_POSE_REFINEMENT_POLICY,
     PREVIOUS_TRACKED_CROP_POLICY as PREVIOUS_TRACKED_CROP_REFINEMENT_POLICY,
     PRIOR_CROP_POLICY as PRIOR_CROP_REFINEMENT_POLICY,
@@ -308,11 +310,12 @@ fn replay_frames_with_pose_options(
 /// The CPU replay contains confirmed *observations*, plus bounded
 /// inferred positions marked explicitly as such. The raw GPU proposals
 /// remain byte-for-byte intact. Missing IDs may be filled only between two
-/// real observations of that same confirmed Track ID, at most 3 seconds apart.
+/// real observations of that same confirmed Track ID, within the configured player gap.
 fn fill_confirmed_track_gaps(
     source: &Path,
     expected_sha: &str,
     frame_count: u64,
+    max_gap_frames: u64,
     scope: Option<&PlayerFrameScope>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(String, u64), String> {
@@ -327,7 +330,7 @@ fn fill_confirmed_track_gaps(
         .map_err(|e| format!("Create bounded tracking interpolation: {e}"))?;
     let mut output = BufWriter::new(file);
     let mut digest = Sha256::new();
-    let mut queued: VecDeque<Value> = VecDeque::with_capacity(91);
+    let mut queued: VecDeque<Value> = VecDeque::with_capacity(max_gap_frames as usize + 1);
     let mut anchors: BTreeMap<u64, (u64, Candidate)> = BTreeMap::new();
     let mut previous_roster = None;
     let mut inferred = 0_u64;
@@ -380,12 +383,12 @@ fn fill_confirmed_track_gaps(
             })
             .collect::<Result<_, String>>()?;
         queued.push_back(row);
-        anchors.retain(|_, (last, _)| current.saturating_sub(*last) <= 90);
+        anchors.retain(|_, (last, _)| current.saturating_sub(*last) <= max_gap_frames);
         for (track_id, observation, bridge) in observations {
             if let Some((left, prior)) = anchors.get(&track_id) {
                 let duration = current - left;
                 let occluder = bridge.filter(|(start, _)| start == left).map(|(_, id)| id);
-                if (2..=90).contains(&duration)
+                if (2..=max_gap_frames).contains(&duration)
                     && prior.score.min(observation.score) >= 0.35
                     && scope.is_none_or(|mask| mask.same_interval(*left, current))
                 {
@@ -477,7 +480,7 @@ fn fill_confirmed_track_gaps(
             }
             anchors.insert(track_id, (current, observation));
         }
-        while queued.len() > 90 {
+        while queued.len() > max_gap_frames as usize {
             write_one(queued.pop_front().unwrap(), &mut output, &mut digest)?;
         }
     }
@@ -532,9 +535,14 @@ fn replay_frames_verified(
         .map_err(|e| format!("Create unconfirmed CPU tracking snapshot: {e}"))?;
     let mut writer = BufWriter::new(file);
     let mut tentative_sha = Sha256::new();
-    let mut tracker = ByteTracker::new(config)?;
+    let direct = phase == ReplayPhase::StablePlan && scope.is_some_and(|s| !s.rallies.is_empty());
+    let mut tracker = if direct {
+        None
+    } else {
+        Some(ByteTracker::new(config)?)
+    };
     let mut rally_starts = std::collections::BTreeSet::new();
-    if phase == ReplayPhase::StablePlan {
+    if phase == ReplayPhase::StablePlan && !direct {
         if let Some(scope) = scope {
             rally_starts.extend(scope.selected.iter().map(|&(start, _)| start));
             rally_starts.extend(
@@ -582,9 +590,12 @@ fn replay_frames_verified(
             (boxes, Vec::new(), 0)
         };
         if rally_starts.contains(&expected_frame) {
-            tracker.reset_rally();
+            if let Some(tracker) = tracker.as_mut() {
+                tracker.reset_rally();
+            }
         }
-        let tracking = if player_frame {
+        let tracking = if player_frame && !direct {
+            let tracker = tracker.as_mut().ok_or("Missing autonomous tracker")?;
             let tracking = if phase == ReplayPhase::StablePlan {
                 tracker.process_crop_frame(expected_frame, &proposals)?
             } else {
@@ -596,6 +607,9 @@ fn replay_frames_verified(
             totals.ambiguous += tracking.ambiguous_detections as u64;
             Some(tracking)
         } else {
+            if direct && player_frame {
+                totals.processed_player_frames += 1;
+            }
             None
         };
         totals.pose_detections += pose_count;
@@ -676,6 +690,75 @@ fn replay_frames_verified(
         .map_err(|e| format!("Sync tentative tracking: {e}"))?;
     drop(writer);
     let expected_tentative_sha = format!("{:x}", tentative_sha.finalize());
+    if direct {
+        let scope = scope.ok_or("Missing rally scope")?;
+        let roster = track_stitch::direct_rally_rosters(
+            (tentative, output),
+            &expected_tentative_sha,
+            count,
+            config,
+            court_filter.as_ref(),
+            scope,
+            cancel,
+        )?;
+        totals.tentative_tracks = roster.allocated;
+        totals.detections = roster.detections;
+        totals.rejected = roster.rejected + roster.unmatched + roster.merged;
+        totals.unassigned_rally_boxes = roster.unmatched;
+        totals.combined_pose_crops = roster.merged;
+        totals.ambiguous = roster.ambiguous;
+        let pruned = track_stitch::prune_unreliable(
+            output,
+            &roster.sha,
+            count,
+            config.min_track_observations,
+            court_filter.as_ref(),
+            cancel,
+        )?;
+        totals.unconfirmed_tracks = pruned.short_tracks;
+        totals.short_track_detections = pruned.short_detections;
+        totals.static_tracks = pruned.static_tracks;
+        totals.static_track_detections = pruned.static_detections;
+        totals.outside_tracks = pruned.outside_tracks;
+        totals.outside_track_detections = pruned.outside_detections;
+        totals.detections = totals
+            .detections
+            .checked_sub(
+                pruned.short_detections + pruned.static_detections + pruned.outside_detections,
+            )
+            .ok_or("Too many pruned roster detections")?;
+        let sha = pose_refinement::restore_partial_crops(
+            output,
+            &pruned.sha,
+            count,
+            Some(scope),
+            cancel,
+        )?;
+        let (sha, interpolated) = if interpolate_players {
+            fill_confirmed_track_gaps(
+                output,
+                &sha,
+                count,
+                config.max_gap_frames,
+                Some(scope),
+                cancel,
+            )?
+        } else {
+            (sha, 0)
+        };
+        let (sha, occluded) = if interpolate_players {
+            occlusion::apply(output, &sha, count, config.max_gap_frames, cancel)?
+        } else {
+            (sha, 0)
+        };
+        totals.interpolated_player_boxes = interpolated + occluded;
+        let tracks = roster
+            .allocated
+            .checked_sub(pruned.short_tracks + pruned.static_tracks + pruned.outside_tracks)
+            .ok_or("Too many pruned roster IDs")?;
+        return Ok((sha, totals, tracks));
+    }
+    let tracker = tracker.ok_or("Missing autonomous tracker")?;
     let summary = confirmations.summary(minimum);
     totals.detections = summary.confirmed_detections;
     totals.unconfirmed_tracks = summary.discarded_tracks;
@@ -717,6 +800,22 @@ fn replay_frames_verified(
             .as_array_mut()
             .ok_or("Unconfirmed CPU tracks array missing")?;
         let before = players.len();
+        let diagnostics = players
+            .iter()
+            .filter_map(|player| {
+                let id = player["track_id"].as_u64()?;
+                (!confirmations.confirmed(id, minimum)).then(|| {
+                    json!({
+                        "stage": "track_confirmation",
+                        "reason": "insufficient_track_observations",
+                        "source_track_id": id,
+                        "minimum_observations": minimum,
+                        "bbox_xyxy_norm": player["detection"]["bbox_xyxy_norm"],
+                        "score": player["detection"]["score"]
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
         players.retain(|player| {
             player["track_id"]
                 .as_u64()
@@ -724,6 +823,7 @@ fn replay_frames_verified(
         });
         retained += players.len() as u64;
         discarded += (before - players.len()) as u64;
+        track_stitch::append_filtered_diagnostics(&mut frame, diagnostics);
         let mut bytes = serde_json::to_vec(&frame)
             .map_err(|e| format!("Serialize filtered CPU tracking frame: {e}"))?;
         bytes.push(b'\n');
@@ -753,8 +853,14 @@ fn replay_frames_verified(
         .map_err(|e| format!("Sync confirmed CPU frames: {e}"))?;
     drop(writer);
     let observed_sha = format!("{:x}", sha.finalize());
-    let (stitched_sha, merged, removed_duplicate_boxes) =
-        track_stitch::stitch(output, &observed_sha, count, scope, interpolate_players)?;
+    let (stitched_sha, merged, removed_duplicate_boxes) = track_stitch::stitch(
+        output,
+        &observed_sha,
+        count,
+        config.max_gap_frames,
+        scope,
+        interpolate_players,
+    )?;
     totals.duplicate_track_ids_merged = merged;
     totals.detections = totals
         .detections
@@ -787,46 +893,32 @@ fn replay_frames_verified(
     } else {
         stitched_sha
     };
-    let mut roster_track_count = None;
-    let stitched_sha = if phase == ReplayPhase::StablePlan {
-        if let Some(scope) = scope.filter(|s| !s.rallies.is_empty()) {
-            let roster = track_stitch::reconcile_rally_rosters(
-                output,
-                &stitched_sha,
-                count,
-                scope,
-                court_filter
-                    .as_ref()
-                    .map(|filter| (filter.court, config.min_track_observations)),
-                cancel,
-            )?;
-            roster_track_count = Some(roster.tracks);
-            totals.unassigned_rally_boxes = roster.unmatched_boxes;
-            totals.combined_pose_crops += roster.merged_boxes;
-            totals.detections = totals
-                .detections
-                .checked_sub(roster.merged_boxes + roster.unmatched_boxes)
-                .ok_or("Roster removed too many boxes")?;
-            roster.sha
-        } else {
-            stitched_sha
-        }
-    } else {
-        stitched_sha
-    };
     let stitched_sha = if phase == ReplayPhase::StablePlan {
         pose_refinement::restore_partial_crops(output, &stitched_sha, count, scope, cancel)?
     } else {
         stitched_sha
     };
     let (continuous_sha, inferred_positions) = if interpolate_players {
-        fill_confirmed_track_gaps(output, &stitched_sha, count, scope, cancel)?
+        fill_confirmed_track_gaps(
+            output,
+            &stitched_sha,
+            count,
+            config.max_gap_frames,
+            scope,
+            cancel,
+        )?
     } else {
         (stitched_sha, 0)
     };
     let (continuous_sha, occluded_positions) =
         if interpolate_players && phase == ReplayPhase::StablePlan {
-            occlusion::apply(output, &continuous_sha, count, cancel)?
+            occlusion::apply(
+                output,
+                &continuous_sha,
+                count,
+                config.max_gap_frames,
+                cancel,
+            )?
         } else {
             (continuous_sha, 0)
         };
@@ -843,11 +935,7 @@ fn replay_frames_verified(
                 },
         )
         .ok_or("More Track IDs stitched or discarded than confirmed")?;
-    Ok((
-        continuous_sha,
-        totals,
-        roster_track_count.unwrap_or(track_count),
-    ))
+    Ok((continuous_sha, totals, track_count))
 }
 
 pub(crate) fn confirmation_threshold(requested: u64, sample_period: Option<u64>) -> u64 {
@@ -1307,7 +1395,7 @@ fn process_inner(
         let mut record = json!({
             "schema":"volley-native-cpu-tracking/1",
             "state":"provisional_tracklets_rebuilt",
-            "interpolated_positions_version":if req.interpolate_players {"bounded_same_track_3s_v2"} else {"disabled_v1"},
+            "interpolated_positions_version":if req.interpolate_players {PLAYER_INTERPOLATION_VERSION} else {"disabled_v1"},
             "pose_storage_version":"measured_and_bounded_interpolated_coco17_v2",
             "interpolate_players":req.interpolate_players,
             "interpolate_pose":req.interpolate_pose,
@@ -1334,7 +1422,7 @@ fn process_inner(
             "discarded_short_track_ids":totals.unconfirmed_tracks,
             "tentative_track_count":totals.tentative_tracks,
             "duplicate_track_ids_merged":totals.duplicate_track_ids_merged,
-            "identity_turnover_version":"disabled_bytetrack_v1",
+            "identity_turnover_version":"disabled_v1",
             "identity_turnover_splits":totals.identity_turnover_splits,
             "identity_handoff_splits":totals.identity_handoff_splits,
             "ambiguous_detections":totals.ambiguous,
@@ -1346,6 +1434,14 @@ fn process_inner(
             "athlete_identities_confirmed":false,
             "touches_confirmed":false,
             "cpu_processing_complete":false,
+        });
+        record["player_association"] = json!(if player_scope
+            .as_ref()
+            .is_some_and(|s| !s.rallies.is_empty())
+        {
+            "direct_rally_roster_v1"
+        } else {
+            "autonomous_bytetrack"
         });
         if let Some(stable_plan_totals) = stable_plan_totals {
             record["stable_plan_file"] = json!("stable_frames.jsonl");
@@ -1848,6 +1944,195 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
     #[test]
+    fn rally_assigns_raw_observations_once_without_preliminary_ids() {
+        let root = std::env::temp_dir().join(format!("volley-direct-roster-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.jsonl");
+        let output = root.join("tracked.jsonl");
+        let mut bytes = Vec::new();
+        for frame in 0..280_u64 {
+            let mut players = vec![example(frame, 0.15 + frame as f64 * 0.00005, 0)];
+            if frame < 20 || frame == 85 || frame >= 148 {
+                let mut player = example(frame, 0.62, (frame % 2 + 1) as usize);
+                player.score = 0.85;
+                players.push(player);
+            }
+            serde_json::to_writer(&mut bytes,&json!({
+                "frame_index":frame,"player_candidates":players,"ball_candidates":[],
+                "selected_ball":null,"player_track_ids_confirmed":false,"touches_confirmed":false
+            })).unwrap();
+            bytes.push(b'\n');
+        }
+        fs::write(&source, &bytes).unwrap();
+        let scope = PlayerFrameScope {
+            selected: vec![(0, 279)],
+            rallies: vec![(0, 279)],
+            ball_job_id: "fixture".into(),
+            mask_sha256: "a".repeat(64),
+        };
+        let (_, totals, ids) = replay_frames_with_pose_options(
+            &source,
+            &output,
+            280,
+            TrackingOptions::default(),
+            &format!("{:x}", Sha256::digest(&bytes)),
+            None,
+            ReplayOptions {
+                phase: ReplayPhase::StablePlan,
+                scope: Some(&scope),
+                court_filter: None,
+                interpolate_players: true,
+                cancel: None,
+            },
+        )
+        .unwrap();
+        let rows: Vec<Value> = fs::read_to_string(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(ids, 2);
+        assert_eq!(totals.tentative_tracks, 2);
+        assert_eq!(totals.duplicate_track_ids_merged, 0);
+        let id = rows[0]["tracked_players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["detection"]["bbox_xyxy_norm"][0].as_f64().unwrap() > 0.5)
+            .unwrap()["track_id"]
+            .clone();
+        for row in &rows {
+            let player = row["tracked_players"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["track_id"] == id)
+                .unwrap();
+            if row["frame_index"] == 85 {
+                assert_eq!(player["measurement_source"], "detector_bbox");
+            }
+            assert_eq!(row["player_association"], "direct_rally_roster_v1");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn player_gap_policy_replay_uses_the_validated_profile() {
+        let root = std::env::temp_dir().join(format!("volley-gap-profile-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.jsonl");
+        let mut bytes = Vec::new();
+        let late = 169_u64;
+        let count = late + 40;
+        for frame in 0..count {
+            let players = if frame < 20 || frame >= late {
+                vec![example(frame, 0.4, 0)]
+            } else {
+                Vec::new()
+            };
+            serde_json::to_writer(
+                &mut bytes,
+                &json!({
+                    "frame_index":frame,"player_candidates":players,
+                    "ball_candidates":[],"selected_ball":null,
+                    "player_track_ids_confirmed":false,"touches_confirmed":false
+                }),
+            )
+            .unwrap();
+            bytes.push(b'\n');
+        }
+        fs::write(&source, &bytes).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let scope = PlayerFrameScope {
+            selected: vec![(0, count - 1)],
+            rallies: vec![(0, count - 1)],
+            ball_job_id: "fixture".into(),
+            mask_sha256: "a".repeat(64),
+        };
+        for limit in [120_u64, 150] {
+            let output = root.join(format!("tracked-{limit}.jsonl"));
+            let (_, totals, _) = replay_frames_with_pose_options(
+                &source,
+                &output,
+                count,
+                TrackingOptions {
+                    max_gap_frames: limit,
+                    ..TrackingOptions::default()
+                },
+                &sha,
+                None,
+                ReplayOptions {
+                    phase: ReplayPhase::StablePlan,
+                    scope: Some(&scope),
+                    court_filter: None,
+                    interpolate_players: true,
+                    cancel: None,
+                },
+            )
+            .unwrap();
+            let rows = fs::read_to_string(&output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>();
+            if limit == 150 {
+                assert_eq!(totals.interpolated_player_boxes, 149);
+                let first = rows[19]["tracked_players"][0]["track_id"].clone();
+                assert!(rows[19..=late as usize]
+                    .iter()
+                    .all(|row| row["tracked_players"][0]["track_id"] == first));
+            } else {
+                assert_eq!(totals.interpolated_player_boxes, 0);
+                assert!(rows[20..late as usize]
+                    .iter()
+                    .all(|row| row["tracked_players"].as_array().unwrap().is_empty()));
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn player_gap_policy_interpolates_inclusive_boundary() {
+        let root = std::env::temp_dir().join(format!("volley-shared-gap-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        for (limit, gap) in [
+            (120_u64, 106_u64),
+            (120, 120),
+            (120, 121),
+            (150, 150),
+            (150, 151),
+        ] {
+            let path = root.join(format!("{limit}-{gap}.jsonl"));
+            let mut bytes = Vec::new();
+            for frame in 0..=gap {
+                let players = if frame == 0 || frame == gap {
+                    let mut detection = example(frame, 0.4, 0);
+                    detection.score = 0.85;
+                    vec![json!({"track_id":4,"detection":detection,"is_verified_athlete":false})]
+                } else {
+                    Vec::new()
+                };
+                serde_json::to_writer(
+                    &mut bytes,
+                    &json!({"frame_index":frame,"tracked_players":players}),
+                )
+                .unwrap();
+                bytes.push(b'\n');
+            }
+            fs::write(&path, &bytes).unwrap();
+            let sha = format!("{:x}", Sha256::digest(&bytes));
+            let (_, inferred) =
+                fill_confirmed_track_gaps(&path, &sha, gap + 1, limit, None, None).unwrap();
+            assert_eq!(
+                inferred,
+                if gap <= limit { gap - 1 } else { 0 },
+                "gap={gap}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn short_gaps_survive_temporary_bbox_width_changes_at_10_seconds() {
         let root = std::env::temp_dir().join(format!("volley-width-gap-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -1876,7 +2161,15 @@ mod tests {
         }
         fs::write(&source, &bytes).unwrap();
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let (_, inferred) = fill_confirmed_track_gaps(&source, &sha, 21, None, None).unwrap();
+        let (_, inferred) = fill_confirmed_track_gaps(
+            &source,
+            &sha,
+            21,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(inferred, 18);
         let rows = fs::read_to_string(&source).unwrap();
         for line in rows.lines() {
@@ -1920,7 +2213,15 @@ mod tests {
         }
         fs::write(&source, &bytes).unwrap();
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let (written, inferred) = fill_confirmed_track_gaps(&source, &sha, 6, None, None).unwrap();
+        let (written, inferred) = fill_confirmed_track_gaps(
+            &source,
+            &sha,
+            6,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(inferred, 0);
         assert_eq!(
             written,
@@ -2021,7 +2322,15 @@ mod tests {
         }
         fs::write(&file, &bytes).unwrap();
         let sha = format!("{:x}", Sha256::digest(&bytes));
-        let (after, inferred) = fill_confirmed_track_gaps(&file, &sha, 71, None, None).unwrap();
+        let (after, inferred) = fill_confirmed_track_gaps(
+            &file,
+            &sha,
+            71,
+            volley_core::tracker::DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(
             inferred > 0,
             "legitimate gaps in ID 792 remain interpolated"

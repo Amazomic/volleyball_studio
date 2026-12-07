@@ -803,6 +803,7 @@ pub async fn delete_project(
         || state.full_inference.has_active_for_project(id).await
         || state.montage.has_active_for_project(id).await
         || state.preparation.has_active_for_project(id).await
+        || crate::preparation::primary_preview::has_active_for_project(&state, id)
     {
         return Err(storage::conflict(
             "Этот проект используется выполняющейся задачей",
@@ -916,6 +917,7 @@ pub async fn create_project(
     .map_err(|err| storage::internal(format!("Create task failed: {err}")))??;
     // The project record is already durably committed: a preparation queue
     // failure must not trigger an HTTP retry that creates another project.
+    crate::preparation::primary_preview::enqueue_project(state.clone(), &project);
     if let Some(id) = project["id"].as_str() {
         let id = id.to_owned();
         tokio::spawn(async move {
@@ -933,10 +935,14 @@ pub async fn update_project(
     Json(request): Json<Value>,
 ) -> ApiResult<Value> {
     storage::validate_origin(&headers)?;
+    let changing_videos = request.get("videos").is_some_and(|v| !v.is_null());
     let writing = state.clone();
     let project = tokio::task::spawn_blocking(move || update_record(&writing, request))
         .await
         .map_err(|err| storage::internal(format!("Update task failed: {err}")))??;
+    if changing_videos {
+        crate::preparation::primary_preview::enqueue_project(state.clone(), &project);
+    }
     if let Some(id) = project["id"].as_str() {
         if let Err(error) = crate::preparation::enqueue_project(state, id, false).await {
             eprintln!("Project updated, but preparation queue failed: {error:?}");

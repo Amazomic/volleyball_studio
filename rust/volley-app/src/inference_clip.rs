@@ -58,85 +58,98 @@ async fn decode_nine(prepared: PathBuf, request: &ClipRequest) -> Result<Vec<u8>
     if !seek.is_finite() || seek > 48.0 * 3600.0 {
         return Err(storage::bad_request("Некорректный номер кадра инференса"));
     }
-    let mut ff = Command::new("ffmpeg");
-    ff.arg("-hide_banner")
-        .args(["-loglevel", "error", "-nostdin", "-threads", "4"])
-        .arg("-i")
-        .arg(&prepared)
-        .args(["-ss", &format!("{seek:.6}")])
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            &format!("fps=30,scale={w}:{h}:flags=bilinear,format={format}"),
-            "-frames:v",
-            "9",
-            "-pix_fmt",
-            format,
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ]);
-    ff.stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true);
-    let mut process = ff
-        .spawn()
-        .map_err(|e| storage::bad_request(format!("Native FFmpeg decode unavailable: {e}")))?;
-    // Output of 9 bounded frames only; no arbitrary file/URL selection.
-    let (w, h, ch, _) = pixel_params(request.model);
-    let max = w * h * ch * CLIP;
-    let mut stdout = process
-        .stdout
-        .take()
-        .ok_or_else(|| storage::internal("Missing FFmpeg video stream"))?;
-    let mut stderr = process
-        .stderr
-        .take()
-        .ok_or_else(|| storage::internal("Missing FFmpeg error stream"))?;
-    let result = tokio::time::timeout(Duration::from_secs(45), async {
-        let mut frames = Vec::with_capacity(max);
-        let mut chunk = vec![0u8; 1024 * 1024];
-        loop {
-            let count = stdout
-                .read(&mut chunk)
+    let prepared = &prepared;
+    let decode = |hardware| async move {
+        let mut ff = Command::new("ffmpeg");
+        ff.arg("-hide_banner")
+            .args(["-loglevel", "error", "-nostdin", "-threads", "4"]);
+        if hardware {
+            ff.args(["-hwaccel", "cuda", "-hwaccel_device", "0"]);
+        }
+        ff.arg("-i")
+            .arg(prepared)
+            .args(["-ss", &format!("{seek:.6}")])
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                &format!("fps=30,scale={w}:{h}:flags=bilinear,format={format}"),
+                "-frames:v",
+                "9",
+                "-pix_fmt",
+                format,
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]);
+        ff.stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        let mut process = ff
+            .spawn()
+            .map_err(|e| storage::bad_request(format!("Native FFmpeg decode unavailable: {e}")))?;
+        // Output of 9 bounded frames only; no arbitrary file/URL selection.
+        let (w, h, ch, _) = pixel_params(request.model);
+        let max = w * h * ch * CLIP;
+        let mut stdout = process
+            .stdout
+            .take()
+            .ok_or_else(|| storage::internal("Missing FFmpeg video stream"))?;
+        let mut stderr = process
+            .stderr
+            .take()
+            .ok_or_else(|| storage::internal("Missing FFmpeg error stream"))?;
+        let result = async {
+            let mut frames = Vec::with_capacity(max);
+            let mut chunk = vec![0u8; 1024 * 1024];
+            loop {
+                let count = stdout
+                    .read(&mut chunk)
+                    .await
+                    .map_err(|e| format!("FFmpeg read video: {e}"))?;
+                if count == 0 {
+                    break;
+                }
+                if frames.len() + count > max {
+                    return Err("FFmpeg emitted more than 9 expected model frames".to_owned());
+                }
+                frames.extend_from_slice(&chunk[..count]);
+            }
+            let mut errors = vec![0u8; 8192];
+            let reported = stderr.read(&mut errors).await.unwrap_or(0);
+            let status = process
+                .wait()
                 .await
-                .map_err(|e| format!("FFmpeg read video: {e}"))?;
-            if count == 0 {
-                break;
+                .map_err(|e| format!("FFmpeg wait: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "FFmpeg decode failed: {}",
+                    String::from_utf8_lossy(&errors[..reported])
+                        .chars()
+                        .take(250)
+                        .collect::<String>()
+                ));
             }
-            if frames.len() + count > max {
-                return Err("FFmpeg emitted more than 9 expected model frames".to_owned());
+            Ok(frames)
+        }
+        .await;
+        result.map_err(storage::bad_request)
+    };
+    let result = tokio::time::timeout(Duration::from_secs(45), async {
+        if request.device == Device::Cuda {
+            if let Ok(values) = decode(true).await {
+                return Ok(values);
             }
-            frames.extend_from_slice(&chunk[..count]);
+            eprintln!("CUDA diagnostic clip decode failed; retrying on CPU");
         }
-        let mut errors = vec![0u8; 8192];
-        let reported = stderr.read(&mut errors).await.unwrap_or(0);
-        let status = process
-            .wait()
-            .await
-            .map_err(|e| format!("FFmpeg wait: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "FFmpeg decode failed: {}",
-                String::from_utf8_lossy(&errors[..reported])
-                    .chars()
-                    .take(250)
-                    .collect::<String>()
-            ));
-        }
-        Ok(frames)
+        decode(false).await
     })
     .await;
-    match result {
-        Ok(Ok(values)) => Ok(values),
-        Ok(Err(error)) => Err(storage::bad_request(error)),
-        Err(_) => Err(storage::bad_request("FFmpeg decode exceeded 45s timeout")),
-    }
+    result.map_err(|_| storage::bad_request("FFmpeg decode exceeded 45s timeout"))?
 }
 pub(crate) fn ball_peaks(output: &Output, start: u64) -> Result<Value, String> {
     if output.name != "heatmaps" || output.dimensions != [1, 18, 288, 512] {

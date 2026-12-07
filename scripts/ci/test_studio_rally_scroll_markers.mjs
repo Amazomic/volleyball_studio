@@ -12,5 +12,5 @@ assert.ok(!html.includes('class="rally-scroll-region"'),"Keep the original scrol
 assert.doesNotMatch(js,/renderRallyVideoMarkers|refreshRallyVideoMarkers|--rally-video-track/);
 assert.doesNotMatch(css,/--rally-video-track|--rally-scroll-marker-color/);
 assert.match(css,/\.rally-grid::-webkit-scrollbar-track\{[^}]*background-color:[^}]+\}/);
-assert.match(css,/#studio-preview-view \.rally-grid\{[^}]*overflow-y:auto;[^}]*scrollbar-gutter:auto/);
+assert.match(css,/#studio-preview-view \.rally-grid\{[^}]*overflow-y:auto;[^}]*scrollbar-gutter:stable/);
 console.log("PASS: rally filters and plain native scrollbar.");

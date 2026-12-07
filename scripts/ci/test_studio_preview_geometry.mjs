@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import {readFileSync,writeFileSync,mkdtempSync,rmSync,existsSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {pathToFileURL} from "node:url";
+import {spawn} from "node:child_process";
+import {setTimeout as delay} from "node:timers/promises";
+
+const browser=process.env.VOLLEY_TEST_BROWSER||[
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "/usr/bin/chromium","/usr/bin/google-chrome"
+].find(existsSync);
+assert.ok(browser,"Set VOLLEY_TEST_BROWSER to a Chromium browser executable");
+const root=new URL("../../rust/volley-app/static/",import.meta.url);
+const css=readFileSync(new URL("studio.css",root),"utf8");
+const html=readFileSync(new URL("studio.html",root),"utf8")
+  .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"")
+  .replace(/<link\b[^>]*rel="stylesheet"[^>]*>/i,()=>"<style>"+css+"</style>");
+const dir=mkdtempSync(join(tmpdir(),"volley-preview-geometry-"));
+const file=join(dir,"fixture.html");
+writeFileSync(file,html);
+const processHandle=spawn(browser,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check",
+  "--remote-debugging-port=0","--user-data-dir="+dir,pathToFileURL(file).href],{stdio:"ignore"});
+let ws;
+try{
+  const portFile=join(dir,"DevToolsActivePort");
+  for(let i=0;i<100&&!existsSync(portFile);i++)await delay(100);
+  assert.ok(existsSync(portFile),"Browser did not start");
+  const port=readFileSync(portFile,"utf8").split(/\r?\n/)[0];
+  const pages=await (await fetch("http://127.0.0.1:"+port+"/json/list")).json();
+  ws=new WebSocket(pages.find(p=>p.type==="page").webSocketDebuggerUrl);
+  await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
+  let id=0;
+  const pending=new Map();
+  ws.addEventListener("message",e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const {resolve,reject}=pending.get(m.id);pending.delete(m.id);m.error?reject(Error(m.error.message)):resolve(m.result);}});
+  const call=(method,params={})=>new Promise((resolve,reject)=>{const key=++id;pending.set(key,{resolve,reject});ws.send(JSON.stringify({id:key,method,params}));});
+  const evaluate=async(expression)=>{const r=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+  await call("Page.navigate",{url:pathToFileURL(file).href});
+  for(let i=0;i<50;i++){
+    try{if(await evaluate('document.readyState==="complete"&&!!document.querySelector("#studio-preview-view")'))break;}catch{}
+    await delay(100);
+  }
+  await evaluate("document.fonts.ready.then(()=>true)");
+  const setup=()=>{const preview=document.querySelector("#studio-preview-view");
+    for(const child of preview.parentElement.children)if(child!==preview)child.classList.add("hidden");
+    preview.classList.remove("hidden");
+    const list=document.querySelector("#studio-rallies");
+    const card='<article class="rally-card" tabindex="0"><div class="card-top"><button class="id-label rally-id-copy">ID abc123</button><strong>12:34–12:56</strong></div><div class="rally-card-foot"><span>Players 6</span><button class="gold-toggle">★</button></div><div class="rally-card-techniques">Touch events</div><div class="rally-card-progress" tabindex="0"></div></article>';
+    window.fixtureCard=card;
+    list.innerHTML=card.repeat(30);
+  };
+  await evaluate("("+setup+")()");
+  await evaluate("window.VolleyballStudioActivity={fetch:async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,80));return {ok:true,json:async()=>({state:\"pending\"})}}};window.fixtureWarmRequests=0");
+  await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
+  const measure=()=>Object.fromEntries([".viewer-layout",".viewer-panel",".viewer-head",".video-wrap",".video-timeline",".rallies-panel"].map(s=>{const {x,y,width,height}=document.querySelector("#studio-preview-view "+s).getBoundingClientRect();return [s,[x,y,width,height]];}));
+  const snapshot=()=>evaluate("("+measure+")()");
+  const changes=[];
+  function compare(before,after,label){
+    for(const key of Object.keys(before))for(let i=0;i<4;i++)if(Math.abs(before[key][i]-after[key][i])>1)
+      changes.push(label+" "+key+" "+JSON.stringify(before[key])+" -> "+JSON.stringify(after[key]));
+  }
+  for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+    await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-touch-key").hidden=false;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
+
+    if(width<=780)await evaluate('document.querySelector(".rally-card").scrollIntoView({block:"center"})');
+    await evaluate('(()=>{window.fixtureWarmRequests=0;const card=document.querySelector(".rally-card");const video=document.querySelector("#studio-video");card.addEventListener("pointerenter",()=>window.VolleyballPlayback.warmSource(video,"fixture","alternate.mp4",12));})()');
+    const hoverBefore=await snapshot();
+    const point=await evaluate(`(()=>{const r=document.querySelector(".rally-card").getBoundingClientRect();return {x:r.x+10,y:r.y+10}})()`);
+    assert.ok(point.y>=0&&point.y<height,"Card must be visible for real hover "+width);
+    {
+      await call("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+      await delay(180);
+      assert.equal(await evaluate('document.querySelector(".rally-card").matches(":hover")'),true,"Actual hover "+width);
+      assert.equal(await evaluate("window.fixtureWarmRequests"),1,"Actual alternate-source prewarm "+width);
+      compare(hoverBefore,await snapshot(),width+" hover/prewarm");
+      await evaluate('document.querySelector(".rally-card").classList.add("active","gold");document.querySelector(".rally-card").focus({preventScroll:true})');
+      compare(hoverBefore,await snapshot(),width+" active/focus");
+    }
+    const before=await snapshot();
+    await evaluate(`document.querySelector("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";document.querySelector("#studio-rally-total").textContent="12:34:56";document.querySelector("#studio-rally-favorite-total").textContent="01:23:45";document.querySelector("#studio-timeline-status").textContent="Шкала недоступна: "+"длинное сообщение об ошибке ".repeat(20);document.querySelector("#studio-timeline-touch-key").hidden=true;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
+    compare(before,await snapshot(),width+" data/status");
+    await evaluate('document.querySelector("#studio-rallies").innerHTML=fixtureCard');
+    compare(before,await snapshot(),width+" short list");
+  }
+  assert.equal(changes.length,0,changes.join("\n"));
+  console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
+}finally{
+  ws?.close();
+  processHandle.kill();
+  await delay(300);
+  try{rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{}
+}

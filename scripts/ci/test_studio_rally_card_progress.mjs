@@ -96,6 +96,10 @@ timeline.data.serve_proposals=[
 refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,6,"One marker for the measured serve, plus an unmatched proposal");
 assert.equal(markers.children.filter(x=>x.style.left==="10%").length,1);
+timeline.data.serve_proposals.push({kind:"serve",trajectory_start_frame:112,rally_start_frame:100,provisional_track_id:null});
+timeline.data=previewTouchTimeline(timeline.data);
+refreshRallyCardTouchTicks();
+assert.equal(markers.children.length,7,"An unassigned serve remains on the rally timeline");
 timeline.data.touch_annotations.pop();
 delete timeline.data.serve_proposals;
 refreshRallyCardTouchTicks();
@@ -203,9 +207,9 @@ const nextContext={
   window:previewWasmWindow(),
   s:{project:"p",run:"r",current:"",analysisOffset:0,clipEnd:520/30,
     items:[rowA,rowB]},
-  timeline:{data:null},ui:{video:{currentTime:520/30}},fps:()=>30,
+  timeline:{data:null},ui:{video:{currentTime:520/30}},fps:()=>30,training:{active:false},
 };
-runInNewContext(source.slice(nextStart,nextEnd)+"\nthis.nextRally=nextRally;",nextContext);
+runInNewContext(source.slice(source.indexOf("  const nextListedRally="),source.indexOf("  const advanceProjectRally="))+source.slice(nextStart,nextEnd)+"\nthis.nextRally=nextRally;",nextContext);
 assert.equal(nextContext.nextRally().candidate_id,"b",
   "Sequence mode must choose the next detected boundary, not its 45-frame montage lead-in");
 console.log("Rally preview: detected boundaries align with timeline, padded manual clips preserved for montage, seek/redraw and sequence: OK");

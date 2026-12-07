@@ -6,8 +6,7 @@
   const wrapper=$("studio-analysis-editor");
   const video=$("studio-analysis-player"),still=$("studio-analysis-still"),canvas=$("studio-analysis-court");
   const stage=$("studio-analysis-stage"),frame=$("studio-analysis-frame");
-  const media=stage.parentElement,context=canvas.getContext("2d");
-  const begin=$("studio-analysis-trim-start"),end=$("studio-analysis-trim-end");
+  const viewport=stage.parentElement,media=viewport.parentElement,context=canvas.getContext("2d");
   const seek=$("studio-analysis-seek"),clock=$("studio-analysis-time");
   const rangeLabel=$("studio-analysis-range-label");
   const band=$("studio-analysis-selected-range");
@@ -15,10 +14,12 @@
   const playhead=$("studio-analysis-playhead"),playButton=$("studio-analysis-toggle-play");
   const status=$("studio-analysis-edit-status"),save=$("studio-analysis-edit-save");
   const modeButton=$("studio-analysis-court-mode");
+  const undoButton=$("studio-analysis-court-undo"),clearButton=$("studio-analysis-court-clear");
   const zoomOut=$("studio-analysis-zoom-out"),zoomIn=$("studio-analysis-zoom-in");
   const zoomLabel=$("studio-analysis-zoom-label");
   const minZoom=0.10,maxZoom=1.24,zoomStep=0.08;
   let project="",source="",generation=0,corners=[],drag=-1,duration=0;
+  let trimStart=0,trimEnd=0;
   let marking=false,zoom=0.84,settingsLoaded=false,settingsLoading=false,net=null,netDrag=-1,geometrySource="manual";
   let markingNet=false,netPoints=[],courtDrag=null;
   // HEVC and other unsupported browser codecs still allow exact source-frame
@@ -55,19 +56,19 @@
     stillMode=true;stillCursor=0;stillReady=false;
     video.pause();video.removeAttribute("src");video.load();
     video.hidden=true;still.hidden=false;
+    syncToolVisibility();
     playButton.disabled=false;playButton.textContent="▶ Воспроизвести";
     duration=Number(meta.duration_sec)||0;
     const width=Number(meta.width),height=Number(meta.height);
     if(width>0&&height>0)media.style.setProperty("--frame-ratio",String(width/height));
-    begin.max=String(duration);end.max=String(duration);
     seek.max=String(Math.max(1,Math.round(duration*1000)));
-    if(!end.value||Number(end.value)<=0||Number(end.value)>duration)
-      end.value=duration.toFixed(2);
+    if(trimEnd<=0||trimEnd>duration)
+      trimEnd=Number(duration.toFixed(2));
     updateClock();draw();renderStill();
     message("HEVC: кадровое воспроизведение без звука. Скорость обновления кадров зависит от декодирования; обрезка и разметка доступны.");
   };
 
-  let baseRevision="",dirty=false,draftTimer=null,editEpoch=0;
+  let baseRevision="",dirty=false,draftTimer=null,editEpoch=0,saving=false;
   const revision=data=>data.edit_revision||JSON.stringify([data.trim_start_sec??0,data.trim_end_sec??null,data.court||[],data.net||null,data.source_revision??null]);
   const draftKey=(id,name)=>"volley:editor-draft:v1:"+JSON.stringify([id,name]);
   const readDraft=(id,name)=>{
@@ -89,7 +90,7 @@
     draftTimer=null;
     if(!dirty||!project||!source||!baseRevision)return;
     const row={base:baseRevision,expires:Date.now()+14*86400000,
-      value:{trim_start_sec:Number(begin.value),trim_end_sec:Number(end.value)||null,court:corners,net,geometry_source:geometrySource}};
+      value:{trim_start_sec:trimStart,trim_end_sec:trimEnd||null,court:corners,net,geometry_source:geometrySource}};
     try{const text=JSON.stringify(row);if(text.length<=4096)localStorage.setItem(draftKey(project,source),text);}catch{}
   };
   window.addEventListener("beforeunload",flushDraft);
@@ -148,11 +149,17 @@
   const resetTouchGesture=()=>{
     touchPoints.clear();pinch=null;touchSnapshot=null;pinchBlocked=false;
   };
+  const syncToolVisibility=()=>{
+    playButton.hidden=!stillMode&&!marking;
+    undoButton.hidden=!marking;
+    clearButton.hidden=!marking;
+  };
   const setMarking=active=>{
     resetTouchGesture();
     marking=Boolean(active);
     stage.classList.toggle("marking",marking);
     video.controls=!marking;
+    syncToolVisibility();
     modeButton.textContent=marking?"Завершить разметку":"Разметить поле";
     modeButton.setAttribute("aria-pressed",String(marking));
     stage.style.setProperty("--editor-zoom",marking?String(zoom):"1");
@@ -161,6 +168,7 @@
   };
   const syncControls=()=>{
     for(const node of wrapper.querySelectorAll("button,input"))node.disabled=!valid();
+    syncToolVisibility();
     updateZoomControls();
   };
   const zoomGestureEnabled=()=>marking&&valid();
@@ -258,7 +266,7 @@
   for(const [name,color] of [["Ближняя половина","#34d399"],["Дальняя половина","#60a5fa"],["Сетка","#35e0ef"]]){
     const item=document.createElement("span");item.textContent="● "+name;item.style.color=color;legend.appendChild(item);
   }
-  media.insertBefore(legend,stage.nextSibling);
+  media.insertBefore(legend,viewport.nextSibling);
   const pointXY=([x,y],stageRect,frameRect)=>[
     frameRect.left-stageRect.left+x*frameRect.width,
     frameRect.top-stageRect.top+y*frameRect.height
@@ -405,25 +413,27 @@
   $("studio-analysis-net-mode").addEventListener("click",()=>{
     markingNet=true;netPoints=[];setMarking(true);message("Отметьте два конца верхней линии сетки");
   });
-  $("studio-analysis-court-undo").addEventListener("click",()=>{
+  undoButton.addEventListener("click",()=>{
     corners.pop();geometrySource="manual";draw();markModified();
   });
-  $("studio-analysis-court-clear").addEventListener("click",()=>{
+  clearButton.addEventListener("click",()=>{
     corners=[];net=null;markingNet=false;netPoints=[];courtDrag=null;geometrySource="manual";draw();markModified();
   });
   $("studio-analysis-court-auto").addEventListener("click",async()=>{
     if(!valid())return;
     const token=generation,epoch=editEpoch,button=$("studio-analysis-court-auto");
-    button.disabled=true;message("Поиск линий площадки и сетки на нескольких кадрах…");
+    const sampleTime=Math.max(0,cursor());
+    if(!stillMode)video.pause();
+    button.disabled=true;message("Поиск линий площадки и сетки на выбранном кадре…");
     try{
       const result=await api("/api/video-court/detect",{
         method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({project_id:project,video:source,start_sec:Math.max(0,cursor())})
+        body:JSON.stringify({project_id:project,video:source,start_sec:sampleTime})
       });
       if(token!==generation||epoch!==editEpoch)return;
       if(!result.detected){message(result.message||"Не удалось уверенно распознать разметку. Отметьте углы вручную.",true);return;}
       corners=result.court;net=result.net||null;geometrySource="automatic";setMarking(true);markModified();draw();
-      message((result.inferred?"Часть границ достроена по размерам площадки и перспективе — проверьте положение каждой точки. ":result.temporal_composite?"Разметка восстановлена из нескольких кадров — проверьте её. ":result.weak_consensus?"Предварительная разметка (мало совпавших кадров). ":"Найдена разметка. ")+"Подтверждений: "+result.supporting_frames+"/"+result.sampled_frames+". "+(net?"Три зоны выделены: две половины и сетка. ":"Две половины выделены; сетка не распознана, разметьте её вручную. ")+"Проверьте геометрию и сохраните.");
+      message((result.learned?"Найден похожий размеченный ракурс. ":result.inferred?"Часть границ достроена по видимым линиям — проверьте каждую точку. ":"Найдена разметка на выбранном кадре. ")+(net?"Сетка распознана. ":"Сетка не распознана, отметьте её вручную. ")+"Проверьте геометрию и нажмите «Готово».");
     }catch(error){if(token===generation)message(error.message,true);}
     finally{button.disabled=!valid();}
   });  modeButton.addEventListener("click",()=>setMarking(!marking));
@@ -432,7 +442,7 @@
 
   const updateClock=()=>{
     const position=cursor();
-    const from=Number(begin.value),to=Number(end.value);
+    const from=trimStart,to=trimEnd;
     const pct=value=>duration>0?clamp(value/duration*100,0,100):0;
     const left=pct(from),right=pct(to);
     clock.textContent=time(position)+" / "+time(duration);
@@ -449,10 +459,9 @@
     duration=Number.isFinite(video.duration)?video.duration:0;
     if(video.videoWidth>0&&video.videoHeight>0)
       media.style.setProperty("--frame-ratio",String(video.videoWidth/video.videoHeight));
-    begin.max=String(duration);end.max=String(duration);
     seek.max=String(Math.max(1,Math.round(duration*1000)));
-    if(!end.value||Number(end.value)<=0||Number(end.value)>duration)
-      end.value=duration.toFixed(2);
+    if(trimEnd<=0||trimEnd>duration)
+      trimEnd=Number(duration.toFixed(2));
     updateClock();draw();
     message("Выберите отрезок и при необходимости разметьте 4 угла площадки.");
   });
@@ -527,27 +536,27 @@
     }
     updateClock();
   });
-  const current=()=>clamp(cursor(),0,duration).toFixed(2);
+  const current=()=>Number(clamp(cursor(),0,duration).toFixed(2));
   $("studio-analysis-set-start").addEventListener("click",()=>{
-    begin.value=current();markModified();
+    trimStart=current();markModified();
   });
   $("studio-analysis-set-end").addEventListener("click",()=>{
-    end.value=current();markModified();
+    trimEnd=current();markModified();
   });
-  [begin,end].forEach(node=>node.addEventListener("input",markModified));
-  save.addEventListener("click",async()=>{
-    if(!valid())return;
-    const from=Number(begin.value),to=Number(end.value);
+  const saveEdits=async()=>{
+    if(!valid()||saving)return false;
+    if(!settingsLoaded){message("Настройки видео ещё не загружены.",true);return false;}
+    const from=trimStart,to=trimEnd;
     if(!Number.isFinite(from)||from<0||!Number.isFinite(to)||to<=from
       ||(duration>0&&to>duration+.5)){
-      message("Конец должен быть позже начала и не выходить за длительность видео.",true);return;
+      message("Конец должен быть позже начала и не выходить за длительность видео.",true);return false;
     }
     if(corners.length!==0&&corners.length!==4){
-      message("Отметьте все 4 угла площадки или сбросьте разметку.",true);return;
+      message("Отметьте все 4 угла площадки или сбросьте разметку.",true);return false;
     }
     const token=generation,epoch=editEpoch;
     const court=corners.map(p=>[...p]);
-    save.disabled=true;
+    saving=true;save.disabled=true;
     try{
       const result=await api("/api/video-edit",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({project_id:project,video:source,trim_start_sec:from,
@@ -571,13 +580,17 @@
           }catch(error){
             if(token===generation)
               message("Поле сохранено, но обучающий пример не записан: "+error.message,true);
+            return false;
           }
         }
       }
+      return token===generation&&!dirty;
     }catch(error){
       if(token===generation)message(error.message,true);
-    }finally{save.disabled=!valid();}
-  });
+      return false;
+    }finally{saving=false;save.disabled=!valid();}
+  };
+  save.addEventListener("click",saveEdits);
   const load=async(projectId,videoName,reuse=false)=>{
     if(reuse&&project===projectId&&source===videoName&&(settingsLoaded||settingsLoading))return;
     flushDraft();
@@ -592,7 +605,7 @@
     still.removeAttribute("src");still.hidden=true;stillMode=false;stillReady=false;stillMeta=null;
     video.hidden=false;playButton.disabled=false;playButton.textContent="▶ Воспроизвести";
     project=projectId||"";source=videoName||"";corners=[];net=null;markingNet=false;netPoints=[];courtDrag=null;
-    duration=0;begin.value="0";end.value="0";seek.value="0";seek.max="1000";
+    duration=0;trimStart=0;trimEnd=0;seek.value="0";seek.max="1000";
     media.style.setProperty("--frame-ratio","1.77778");
     zoom=0.84;setMarking(false);
     updateClock();syncControls();draw();
@@ -608,8 +621,8 @@
       baseRevision=revision(data);
       const restored=pending&&pending.base===baseRevision;
       if(restored){data=pending.value;dirty=true;}else if(pending){removeDraft();}
-      begin.value=String(data.trim_start_sec??0);
-      end.value=data.trim_end_sec==null?"0":String(data.trim_end_sec);
+      trimStart=Number(data.trim_start_sec??0);
+      trimEnd=Number(data.trim_end_sec??0);
       corners=Array.isArray(data.court)?data.court.filter(p=>
         Array.isArray(p)&&p.length===2&&p.every(v=>Number.isFinite(v)&&v>=-0.5&&v<=1.5)):[];
       net=Array.isArray(data.net)&&data.net.length===2?data.net:null;geometrySource=data.geometry_source||"manual";
@@ -619,7 +632,7 @@
       if(token!==generation)return;
       video.src=url("/api/video-source",{project_id:project,video:source});
       video.load();
-      message(restored?"Восстановлен несохранённый черновик. Нажмите «Сохранить» для применения.":"Разметка загружена. Видео читается по частям.");
+      message(restored?"Восстановлен несохранённый черновик. Подтвердите изменения для применения.":"Разметка загружена. Видео читается по частям.");
       settingsLoaded=true;
       updateClock();draw();
     }catch(error){
@@ -642,6 +655,7 @@
   syncControls();
   window.VolleyballEditor={
     load,
+    finish:async()=>!saving&&(!dirty||await saveEdits()),
     hasUnsavedChanges:(projectId,videoName)=>
       project===projectId&&source===videoName&&dirty,
     isLoading:(projectId,videoName)=>

@@ -54,10 +54,11 @@ const canvas=element("studio-analysis-court");
 canvas.getContext=()=>new Proxy({},{
   get:(_,name)=>name==="measureText"?()=>({width:60}):()=>{}
 });
-element("studio-analysis-stage").parentElement=element("analysis-media-fixture");
+element("studio-analysis-stage").parentElement=element("analysis-viewport-fixture");
+element("analysis-viewport-fixture").parentElement=element("analysis-media-fixture");
 const requests=[],writes=[];
 const win={
-  devicePixelRatio:1,addEventListener(){},
+  devicePixelRatio:1,addEventListener(){},dispatchEvent(){},
   ResizeObserver:class {observe(){}},
   VolleyballStudioActivity:{
     async fetch(path,options={}){
@@ -102,7 +103,7 @@ vm.runInNewContext(editor,{
   window:win,document:documentMock,
   sessionStorage:{getItem:k=>storage.get("session:"+k)||null,setItem:(k,v)=>storage.set("session:"+k,v)},
   localStorage:{getItem:k=>storage.get("local:"+k)||null,setItem:(k,v)=>storage.set("local:"+k,v),removeItem:k=>storage.delete("local:"+k)},
-  URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,
+  URLSearchParams,CustomEvent:class {constructor(type,options){this.type=type;this.detail=options.detail;}},setTimeout,clearTimeout,setInterval,clearInterval,
   ResizeObserver:win.ResizeObserver,console
 });
 const source="linked_47983479be9b4e6b86d57005b73aca8e.mp4";
@@ -118,8 +119,9 @@ assert.match(image.src,/\/api\/video-preview\?/);
 assert.ok(image.src.includes("width=960"));
 assert.ok(image.src.includes("time=0.000"));
 assert.equal(element("studio-analysis-toggle-play").disabled,false);
+assert.equal(element("studio-analysis-toggle-play").hidden,false,"Frame fallback has no native play control");
 assert.equal(element("studio-analysis-seek").max,"6679769");
-assert.equal(element("studio-analysis-trim-end").value,"6679.77");
+assert.match(element("studio-analysis-range-label").textContent,/1:51:19\.77$/);
 assert.equal(element("analysis-media-fixture").style["--frame-ratio"],"0.5625");
 
 await image.fire("load");
@@ -146,7 +148,7 @@ await canvas.fire("pointerup",{pointerId:1});
 element("studio-analysis-seek").value="31700";
 await element("studio-analysis-seek").fire("input");
 await element("studio-analysis-set-start").fire("click");
-assert.equal(element("studio-analysis-trim-start").value,"31.70");
+assert.match(element("studio-analysis-range-label").textContent,/00:31\.70/);
 await new Promise(resolve=>setTimeout(resolve,160));
 assert.match(image.src,/time=31.700/);
 assert.match(element("studio-analysis-edit-status").textContent,/несохранённые изменения|кадр/);
@@ -293,6 +295,7 @@ let started=0,paused=0;
 video.play=()=>{started++;video.paused=false;return Promise.resolve();};
 video.pause=()=>{paused++;video.paused=true;};
 await win.VolleyballEditor.load("6fd50b60022d","different.mp4");
+assert.equal(control.hidden,true,"Switching back to native video hides the duplicate control");
 const nativeStart=await dispatchSpace();
 assert.equal(nativeStart.prevented,true);
 assert.equal(started,1);

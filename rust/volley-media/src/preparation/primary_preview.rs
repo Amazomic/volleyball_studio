@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -179,22 +179,73 @@ impl PrimaryPreviewWrite {
 }
 
 pub fn encode_separately(plan: &PrimaryPreviewPlan, cancelled: &AtomicBool) -> Result<(), String> {
+    encode_with_progress(plan, cancelled, |_, _| {})
+}
+
+pub fn encode_with_progress(
+    plan: &PrimaryPreviewPlan,
+    cancelled: &AtomicBool,
+    progress: impl Fn(&str, Option<f64>) + Sync,
+) -> Result<(), String> {
     check_cancelled(cancelled)?;
     if plan.ready_path().is_some() {
         return Ok(());
     }
     let write = plan.begin()?;
-    let filter = "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p";
+    let duration = plan.proof["video"]["duration_sec"].as_f64().unwrap_or(0.0);
+    let rotation = plan.proof["video"]["rotation"]
+        .as_i64()
+        .unwrap_or(0)
+        .rem_euclid(360);
+    let fit = "w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
     for hardware in [true, false] {
         check_cancelled(cancelled)?;
+        if hardware && rotation % 90 != 0 {
+            continue;
+        }
+        let stage = if hardware { "gpu" } else { "cpu" };
+        progress(stage, Some(0.0));
         let mut command = Command::new("ffmpeg");
-        command
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-            .arg(&plan.source)
-            .args([
-                "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-vf", filter, "-c:a", "aac",
-                "-b:a", "128k",
+        command.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-stats_period",
+            "0.5",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-filter_threads",
+            "2",
+        ]);
+        let filter = if hardware {
+            command.args([
+                "-hwaccel",
+                "cuda",
+                "-hwaccel_device",
+                "0",
+                "-hwaccel_output_format",
+                "cuda",
+                "-display_rotation:v:0",
+                "0",
+                "-noautorotate",
             ]);
+            let transpose = match rotation {
+                90 => "transpose_cuda=cclock,",
+                180 => "transpose_cuda=clock,transpose_cuda=clock,",
+                270 => "transpose_cuda=clock,",
+                _ => "",
+            };
+            format!("{transpose}scale_cuda={fit}:format=nv12,setsar=1")
+        } else {
+            command.args(["-threads", "2"]);
+            format!("scale={fit},setsar=1,format=yuv420p")
+        };
+        command.arg("-i").arg(&plan.source).args([
+            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-vf", &filter, "-c:a", "aac", "-b:a",
+            "128k",
+        ]);
         if hardware {
             command.args([
                 "-c:v",
@@ -231,30 +282,54 @@ pub fn encode_separately(plan: &PrimaryPreviewPlan, cancelled: &AtomicBool) -> R
             ])
             .arg(&write.path)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = command
             .spawn()
             .map_err(|e| format!("Launch independent preview encoding: {e}"))?;
-        let status = loop {
-            if cancelled.load(Ordering::Acquire) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("cancelled".into());
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("Missing preview encoder progress")?;
+        let status = thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut previous = 0.0_f64;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Some(us) = line
+                        .strip_prefix("out_time_us=")
+                        .and_then(|v| v.parse::<f64>().ok())
+                    {
+                        if duration > 0.0 && us.is_finite() {
+                            previous = previous
+                                .max((us / 1_000_000.0 / duration * 100.0).clamp(0.0, 99.0));
+                            progress(stage, Some(previous));
+                        }
+                    }
+                }
+            });
+            loop {
+                if cancelled.load(Ordering::Acquire) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("cancelled".to_owned());
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => return Ok(status),
+                    Ok(None) => thread::sleep(Duration::from_millis(50)),
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!("Wait independent preview encoder: {e}"));
+                    }
+                }
             }
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|e| format!("Wait independent preview encoder: {e}"))?
-            {
-                break status;
-            }
-            thread::sleep(Duration::from_millis(50));
-        };
+        })?;
         if status.success() {
+            progress("verifying", Some(99.0));
             return write.publish(cancelled);
         }
     }
-    Err("Independent preview encoding failed with NVENC and libx264".into())
+    Err("Independent preview encoding failed with NVDEC/CUDA/NVENC and libx264".into())
 }
 
 impl Drop for PrimaryPreviewWrite {

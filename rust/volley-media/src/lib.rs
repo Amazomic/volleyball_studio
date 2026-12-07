@@ -1,5 +1,6 @@
 //! Rust-native video probing and conservative analysis-ready classification.
 //! FFmpeg/FFprobe are external native codecs, not Python application code.
+pub mod ffmpeg_gpu;
 pub mod frame_windows;
 pub mod montage;
 pub mod nvdec;

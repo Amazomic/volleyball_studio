@@ -18,10 +18,32 @@ assert.match(stage,/aspect-ratio:var\(--frame-ratio/);
 assert.doesNotMatch(css,/\.analysis-editor-media\{[^}]*width:min\(/g);
 for (const id of ["studio-analysis-player","studio-analysis-court","studio-analysis-seek"])
   assert.ok(html.includes('id="'+id+'"'));
-assert.match(html,/id="studio-analysis-player"[\s\S]*class="analysis-editor-controls"[\s\S]*<\/div>\s*<div class="analysis-editor-timeline">/);
+assert.match(html,/id="studio-analysis-player"[\s\S]*class="analysis-editor-timeline"[\s\S]*class="analysis-editor-controls"[\s\S]*class="analysis-editor-actions"/);
 assert.match(css,/\.analysis-editor-timeline\{[^}]*grid-column:1\/-1/);
 assert.match(css,/\.analysis-flow-dialog-body :is\(input:not\(\[type="checkbox"\]\):not\(\[type="range"\]\),select\)/);
 assert.match(css,/\.analysis-editor-selected-range\{[^}]*background:#efb84a/);
+assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-grid\{grid-template-columns:minmax\(0,1fr\)/);
+assert.doesNotMatch(html.match(/<details id="studio-analysis-editor"[\s\S]*?<\/details>/)[0],/<p class="panel-note">/);
+for (const id of ["studio-analysis-court-mode","studio-analysis-net-mode","studio-analysis-edit-save"])
+  assert.ok(html.includes('id="'+id+'"'));
+assert.doesNotMatch(html,/analysis-editor-trim|studio-analysis-trim-(start|end)/);
+assert.doesNotMatch(css,/analysis-editor-trim/);
 assert.match(html,/id="studio-analysis-set-start">Установить начало по метке<\/button>/);
 assert.match(html,/id="studio-analysis-set-end">Установить конец по метке<\/button>/);
+assert.match(html,/<div class="analysis-editor-viewport">\s*<div id="studio-analysis-stage"/);
+assert.match(css,/\.analysis-flow-dialog-panel\.is-editor\{[^}]*height:min\(850px,100%\)/);
+assert.match(css,/\.analysis-flow-dialog-panel\.is-editor \.analysis-flow-dialog-body\{[^}]*grid-template-rows:auto minmax\(0,1fr\)/);
+assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-grid\{[^}]*grid-template-rows:minmax\(0,1fr\) auto auto/);
+assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-media\{[^}]*grid-template-rows:minmax\(0,1fr\) auto/);
+assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-viewport\{[^}]*container-type:size/);
+assert.match(css,/\.analysis-flow-dialog-body \.analysis-editor-stage\{[^}]*width:min\(100cqw,calc\(100cqh \* var\(--frame-ratio,1\.77778\)\)\)/);
+assert.doesNotMatch(css,/100dvh - 320px/);
+assert.doesNotMatch(html,/analysis-editor-timeline-actions/);
+assert.doesNotMatch(css,/analysis-editor-timeline-actions/);
+const toolbar=html.match(/<div class="analysis-editor-actions">([\s\S]*?)<\/div>/)?.[1];
+assert.ok(toolbar,"A shared action bar must exist");
+for(const id of ["studio-analysis-toggle-play","studio-analysis-set-start","studio-analysis-set-end","studio-analysis-court-auto","studio-analysis-court-mode","studio-analysis-net-mode","studio-analysis-court-undo","studio-analysis-court-clear","studio-analysis-edit-save"])
+  assert.ok(toolbar.includes('id="'+id+'"'),id+" belongs in the shared action bar");
+assert.match(css,/\.analysis-editor-actions\{[^}]*display:flex[^}]*flex-wrap:wrap/);
+assert.match(css,/\.analysis-editor-actions button\{[^}]*min-height:32px[^}]*font-size:12px/);
 console.log("PASS: primary-analysis video fills container width with preserved aspect and aligned timeline/overlay");
