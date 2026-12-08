@@ -67,7 +67,6 @@
       option.value=String(row[valueField]);select.append(option);
     }
   };
-  const active=()=>location.hash==="#players";
   // Library identities and project membership are different entities. Always
   // show the global library, but require an explicit project edit before a
   // library athlete becomes eligible for manual Track ID assignment.
@@ -357,7 +356,7 @@
     finally{
       if(state.loadingKey===loadingKey){
         state.loadingKey=null;
-        if(retryStale&&active())queueMicrotask(()=>void loadVideos());
+        if(retryStale&&ui.project.value)queueMicrotask(()=>void loadVideos());
       }
     }
   };
@@ -539,7 +538,7 @@
     button.setAttribute("aria-label",button.title);
     const image=node("img");
     image.alt="Игрок, Track ID "+id;
-    image.loading="lazy";image.decoding="async";
+    image.loading="eager";image.decoding="async";
     const fallback=node("span","track-portrait-fallback","Фото недоступно");
     fallback.hidden=true;
     image.addEventListener("error",()=>{image.hidden=true;fallback.hidden=false;});
@@ -1846,21 +1845,24 @@
   ui.unassign.addEventListener("click",()=>edit("unassign"));
   ui.exclude.addEventListener("click",()=>edit("exclude"));
   ui.restore.addEventListener("click",()=>edit("restore"));
+  const prepareTracks=()=>{
+    if(!window.VolleyballUi.isReady())return;
+    const project=ui.project.value,selected=get("studio-run")?.value||"";
+    if(state.project===project&&state.tracksLoaded&&
+      (selected?state.rallyRun===selected:state.fallback))return;
+    if(project||state.project)void loadVideos();
+  };
   window.addEventListener("volley:tab-change",event=>{
     if(event.detail?.tab==="players")loadVideos();
   });
-  window.addEventListener("volley:project-ready",()=>{
-    if(active()&&window.VolleyballUi.isReady())loadVideos();
-  });
-  window.addEventListener("volley:postprocessing-change",()=>{
-    if(active()&&window.VolleyballUi.isReady())loadVideos();
-  });
+  window.addEventListener("volley:project-ready",prepareTracks);
+  window.addEventListener("volley:postprocessing-change",prepareTracks);
   window.addEventListener("volley:player-library-updated",()=>{
-    if(active())void loadLibraryRoster();
+    if(state.project)void loadLibraryRoster();
   });
   window.addEventListener("volley:player-photo-saved",()=>{
-    if(active()&&state.tracksLoaded&&!state.bindingHold&&!state.assignmentPending.size)
+    if(state.tracksLoaded&&!state.bindingHold&&!state.assignmentPending.size)
       void loadPage({preserveCards:true});
   });
-  window.VolleyballUi.ready.then(()=>{if(active())loadVideos();}).catch(error=>note(error.message,true));
+  window.VolleyballUi.ready.then(prepareTracks).catch(error=>note(error.message,true));
 })();

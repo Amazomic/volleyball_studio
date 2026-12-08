@@ -28,7 +28,7 @@
     starting:false,stopRequested:false,polling:false,pollErrors:0,completedId:"",completionNotice:null,
     logKey:"",logOffset:0,logBusy:false,logLastCall:"",logPending:null,
     historyRows:[],historyFilter:"all",historyEpoch:0,historyOffset:0,historyProject:"",latestPipeline:null,lastPipelineStatusAt:null,
-    revision:"absent",players:[],mutating:false,playersLoaded:false,
+    revision:"absent",players:[],mutating:false,playersLoaded:false,playersLoading:null,playersProject:null,
     projectMemberIds:new Set(),trackCoverScope:"",trackCovers:new Map(),playerTrackCounts:null
   };
   // Per-project form snapshot: store only deviations from the versioned gold
@@ -1835,7 +1835,7 @@
         player_id:player.id,reference_id:refId
       }):cover?"/api/players/native/track-photo?"+new URLSearchParams(cover):null;
       if(url){
-        const img=make("img");img.loading="lazy";img.decoding="async";
+        const img=make("img");img.loading="eager";img.decoding="async";
         img.alt=(saved?"Сохранённое фото ":"Кадр привязанного Track ID ")+player.name;
         img.title=saved?"Сохранённый фотоэталон":
           "Кадр подтверждённого Track ID, ещё не сохранённый фотоэталон";
@@ -1912,6 +1912,7 @@
               action:"rename",player_id:player.id,
               name:input.value,expected_revision:state.revision
             });
+            state.playerGeneration++;state.playersLoading=null;
             state.revision=String(result.revision);
             state.players=Array.isArray(result.players)?result.players:[];
             renderPlayers();announce("Имя игрока сохранено.");
@@ -1951,16 +1952,22 @@
       ui.playerList.append(row);
     }
   };
-  const loadPlayers=async()=>{
+  const loadPlayers=(force=false)=>{
+    if(state.playersLoading&&!force)return state.playersLoading;
     const token=++state.playerGeneration;
-    const wasmToken=runtime.beginLoad("players");
-    ui.playerList.replaceChildren(make("div","empty-state","Загрузка библиотеки игроков…"));
-    const result=await post("/api/players/library/native",{action:"read"});
-    if(token!==state.playerGeneration||!runtime.currentLoad("players",wasmToken))return;
-    state.players=Array.isArray(result.players)?result.players:[];
-    state.revision=String(result.revision||"absent");
-    state.playersLoaded=true;
-    renderPlayers();
+    if(!state.playersLoaded)
+      ui.playerList.replaceChildren(make("div","empty-state","Загрузка библиотеки игроков…"));
+    const work=post("/api/players/library/native",{action:"read"}).then(result=>{
+      if(token!==state.playerGeneration)return;
+      state.players=Array.isArray(result.players)?result.players:[];
+      state.revision=String(result.revision||"absent");
+      state.playersLoaded=true;
+      renderPlayers();
+    }).finally(()=>{
+      if(state.playersLoading===work)state.playersLoading=null;
+    });
+    state.playersLoading=work;
+    return work;
   };
   ui.playerForm.addEventListener("submit",async event=>{
     event.preventDefault();
@@ -1972,6 +1979,7 @@
       const result=await post("/api/players/library/native",{
         action:"create",name,expected_revision:state.revision
       });
+      state.playerGeneration++;state.playersLoading=null;
       state.players=Array.isArray(result.players)?result.players:[];
       state.revision=String(result.revision);
       ui.playerName.value="";
@@ -1982,7 +1990,7 @@
       await loadPlayers().catch(failure);
     }finally{state.mutating=false;}
   });
-  ui.playerRefresh.addEventListener("click",()=>loadPlayers().catch(failure));
+  ui.playerRefresh.addEventListener("click",()=>loadPlayers(true).catch(failure));
   for(const field of allProfileFields())field.addEventListener(field.tagName==="SELECT"||field.type==="checkbox"?"change":"input",()=>{
     updateProfile();saveAnalysisSettings();
     renderGraphSummary();
@@ -2045,8 +2053,11 @@
     renderSidebarPlayers();
     if(state.playersLoaded)renderPlayers();
   });
+  window.addEventListener("volley:player-library-updated",()=>{
+    if(!state.mutating)loadPlayers(true).catch(failure);
+  });
   window.addEventListener("volley:player-photo-saved",()=>{
-    if(state.tab==="players")loadPlayers().catch(failure);
+    loadPlayers(true).catch(failure);
   });
   window.addEventListener("volley:project-ready",()=>{
     const project=projectId();
@@ -2063,9 +2074,13 @@
     }
     if(state.latestPipeline?.project_id!==project)state.latestPipeline=null;
     renderHistory();
-    state.playersLoaded=false;
-    state.projectMemberIds=new Set();
-    state.trackCovers.clear();state.trackCoverScope="";state.playerTrackCounts=null;
+    if(state.playersProject!==project){
+      state.playersProject=project;
+      state.projectMemberIds=new Set();
+      state.trackCovers.clear();state.trackCoverScope="";state.playerTrackCounts=null;
+      renderSidebarPlayers();
+      loadPlayers(true).catch(failure);
+    }else if(!state.playersLoaded)loadPlayers().catch(failure);
     resetLog();
     state.analysisGeneration++;
     if(state.tab==="analysis")loadVideos().catch(failure);

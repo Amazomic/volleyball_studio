@@ -455,15 +455,28 @@ assert.equal(b.runtime.get("tab"),2,"Deep-link route set by WASM");
 assert.equal(b.nodes.has("studio-ui-reset"),false,
   "Removed header must not expose the old preferences reset control");
 stored.delete("volley.rust.ui.preferences.v1");
-const delayed=createTestEnvironment("#players",{delayPlayers:true});
+const delayed=createTestEnvironment("#preview",{delayPlayers:true});
 await delayed.runtime.ready;await tick();
-assert.equal(typeof delayed.releasePlayers,"function","A real delayed players request is pending");
+delayed.window.dispatchEvent({type:"volley:project-ready"});
+await tick();
+assert.equal(typeof delayed.releasePlayers,"function","A hidden Players request is pending");
+assert.equal(delayed.runtime.get("tab"),0);
+delayed.nodes.get("studio-nav-players").dispatch("click");
+await tick();
+assert.equal(delayed.requests.filter(row=>row.path==="/api/players/library/native").length,1,
+  "Opening Players joins the existing preload");
 delayed.nodes.get("studio-quick-open").dispatch("click");
 await tick();
 assert.equal(delayed.runtime.get("tab"),4);
-delayed.releasePlayers({players:[{id:"f".repeat(12),name:"Stale user"}],revision:"new"});
+delayed.releasePlayers({players:[{id:"f".repeat(12),name:"Prepared player"}],revision:"new"});
 await tick();
+assert.equal(delayed.runtime.get("tab"),4,"Hidden library completion must not navigate away");
+assert.equal(delayed.nodes.get("studio-players-view").classList.contains("hidden"),true);
 assert.equal(delayed.nodes.get("studio-player-list").children.length,1);
-assert.equal(delayed.nodes.get("studio-player-list").children[0].textContent,
-  "Загрузка библиотеки игроков…","Old player response must not replace the new tab state");
+assert.equal(delayed.nodes.get("studio-player-list").children[0].children[1].children[0].textContent,
+  "Prepared player","The current library request must populate the hidden tab");
+delayed.nodes.get("studio-nav-players").dispatch("click");
+await tick();
+assert.equal(delayed.requests.filter(row=>row.path==="/api/players/library/native").length,1,
+  "Prepared library remains available on returning to Players");
 console.log("Real Rust/WASM browser bridge: six routes/deep links, safe loading, bilingual labels, persisted visual settings and golden full-pipeline defaults passed");
