@@ -1751,7 +1751,7 @@ fn spatial_window(
     summary
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v13_observed_flight";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v14_continuous_observed_flight";
 
 fn spatial_cache_path(
     replay_dir: &Path,
