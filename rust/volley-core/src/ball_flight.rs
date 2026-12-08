@@ -1330,6 +1330,7 @@ fn selected_contact_path(
     image: &[Option<[f64; 2]>],
     nodes: &[ContactFitNode],
     optional: &[bool],
+    prior: &[Option<SpatialBallSample>],
 ) -> Vec<(usize, ContactFitPoint)> {
     let mut costs: Vec<Vec<ContactPath>> = vec![nodes[0]
         .points
@@ -1364,7 +1365,24 @@ fn selected_contact_path(
                     if !supported && (optional[h] || optional[i]) {
                         continue;
                     }
-                    let total = prefix + cost + p.cost + if optional[i] { 8.0 } else { 0.0 };
+                    let boundary_cost = if supported {
+                        0.0
+                    } else {
+                        [(a.frame + 1, q.position), (b.frame - 1, p.position)]
+                            .into_iter()
+                            .filter(|(frame, position)| {
+                                prior[*frame].is_some_and(|sample| {
+                                    !spatial_link_supported(sample.position, *position)
+                                })
+                            })
+                            .count() as f64
+                            * 1000.0
+                    };
+                    let total = prefix
+                        + cost
+                        + p.cost
+                        + boundary_cost
+                        + if optional[i] { 8.0 } else { 0.0 };
                     if total < next[j].cost {
                         next[j] = ContactPath {
                             cost: total,
@@ -1480,7 +1498,7 @@ pub fn apply_spatial_contacts(
         .iter()
         .map(|n| optional_frames.contains(&n.frame))
         .collect();
-    let chosen = selected_contact_path(court, image, &nodes, &optional);
+    let chosen = selected_contact_path(court, image, &nodes, &optional, estimates);
     if chosen.is_empty() {
         return SpatialContactFit {
             matched_frames: Vec::new(),
@@ -1517,6 +1535,39 @@ pub fn apply_spatial_contacts(
         if spatial_distance(incoming, outgoing) < 3.0 {
             supported[i] = false;
             supported[i + 1] = false;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..supported.len() {
+            if !supported[i] {
+                continue;
+            }
+            let [(a, p), (b, q)] = [chosen[i], chosen[i + 1]];
+            let left = if i > 0 && supported[i - 1] || i == 0 && serve {
+                None
+            } else if i > 1 && supported[i - 2] && chosen[i - 1].0 + 1 == a {
+                Some(chosen[i - 1].1.position)
+            } else {
+                a.checked_sub(1)
+                    .and_then(|frame| estimates[frame].map(|s| s.position))
+            };
+            let right = if i + 1 < supported.len() && supported[i + 1] {
+                None
+            } else if i + 2 < supported.len() && supported[i + 2] && chosen[i + 2].0 == b + 1 {
+                Some(chosen[i + 2].1.position)
+            } else {
+                estimates.get(b + 1).and_then(|s| s.map(|s| s.position))
+            };
+            if left.is_some_and(|v| !spatial_link_supported(v, p.position))
+                || right.is_some_and(|v| !spatial_link_supported(q.position, v))
+            {
+                supported[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
     for (i, pair) in chosen.windows(2).enumerate() {
@@ -1803,6 +1854,77 @@ mod spatial_tests {
             assert!(
                 spatial_distance(sample.unwrap().position, expected(i)) < 0.6,
                 "frame {i}: {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn spatial_unsupported_tail_does_not_break_the_previous_flight() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let a = [-3., 0., 1.5];
+        let b = [1., 1., 1.8];
+        let mut image: Vec<_> = (0..=30)
+            .map(|i| Some(project(ballistic_between(a, b, i, 30))))
+            .collect();
+        let mut estimates: Vec<_> = image
+            .iter()
+            .map(|p| {
+                Some(SpatialBallSample {
+                    position: spatial_image_at_height(&court, p.unwrap(), 4.5).unwrap(),
+                    interpolated: false,
+                })
+            })
+            .collect();
+        let end = estimates[30];
+        estimates.extend(std::iter::repeat_n(end, 30));
+        image.extend(std::iter::repeat_n(None, 29));
+        image.push(Some(project(end.unwrap().position)));
+        let original = estimates.clone();
+        let contacts = [
+            SpatialContact {
+                frame: 0,
+                image: project(a),
+                constraint: SpatialContactConstraint::Player {
+                    floor: [a[0], a[1]],
+                    landmark: None,
+                },
+            },
+            SpatialContact {
+                frame: 30,
+                image: project(b),
+                constraint: SpatialContactConstraint::Player {
+                    floor: [b[0], b[1]],
+                    landmark: None,
+                },
+            },
+        ];
+        let fit = apply_spatial_contacts(&court, &image, &contacts, &mut estimates);
+        assert!(fit.unsupported_segments > 0);
+        assert!(estimates
+            .windows(2)
+            .all(|p| spatial_link_supported(p[0].unwrap().position, p[1].unwrap().position)));
+        for i in 31..estimates.len() {
+            assert_eq!(
+                estimates[i].unwrap().position,
+                original[i].unwrap().position
             );
         }
     }
