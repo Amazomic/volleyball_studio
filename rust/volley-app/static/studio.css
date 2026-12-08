@@ -2102,7 +2102,6 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-edge.is-complete{stroke:var(--flow-edge);opacity:.58}
 .analysis-flow-edge.is-active{stroke:var(--flow-active);stroke-width:2.2;stroke-dasharray:6 5;opacity:1;animation:analysis-flow-move .8s linear infinite}
 .analysis-flow-edge.is-input-active{stroke-width:3}
-.analysis-flow-edge.is-highlighted{stroke:var(--flow-active);stroke-width:2;opacity:1}
 @keyframes analysis-flow-move{to{stroke-dashoffset:-22}}
 .analysis-flow-result{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 15px;min-height:32px;position:relative;padding:0 2px 10px 24px;margin-bottom:10px;border-bottom:1px solid var(--flow-border);font-size:12px}
 .analysis-flow-result[data-activity="running"]::before{content:"";position:absolute;left:2px;top:3px;width:14px;height:14px;border:2px solid var(--flow-active);border-right-color:transparent;border-radius:50%;animation:analysis-stage-status-spin 1s linear infinite}

@@ -957,8 +957,8 @@
       return [[ax,a.t],[ax,ay],[x,ay],[x,by],[bx,by],[bx,b.t]];
     });
   };
-  const graphEdgeVisible=({local,state,focus,focused})=>
-    state!=="disabled"&&(local||!!focus&&focused);
+  const graphEdgeVisible=({local,state})=>
+    state!=="disabled"&&local;
   const drawGraphEdges=target=>{
     const svg=target.querySelector(".analysis-flow-arrows");
     if(!svg||!target.clientWidth)return;
@@ -969,7 +969,6 @@
         t:rect.top-origin.top,b:rect.bottom-origin.top}];
     }));
     const ordered=pipelineStages.map(stage=>stage[0]);
-    const focus=target.dataset.focusStage;
     const allEdges=[...svg.querySelectorAll(".analysis-flow-edge")];
     const handoffSource=allEdges.some(edge=>edge.dataset.edgeSource==="pose"&&
       edge.dataset.edgeTarget==="tracking"&&edge.dataset.state!=="disabled")?"pose":"boxes";
@@ -978,9 +977,7 @@
       const consecutive=ordered.indexOf(edgeTarget)===ordered.indexOf(edgeSource)+1;
       const handoff=edgeSource===handoffSource&&edgeTarget==="tracking";
       const local=consecutive||handoff;
-      const focused=focus===edgeTarget;
-      const visible=graphEdgeVisible({local,state,focus,focused});
-      edge.classList.toggle("is-highlighted",visible&&!local&&focused);
+      const visible=graphEdgeVisible({local,state});
       if(!visible)edge.removeAttribute("d");
       return visible;
     });
@@ -1242,10 +1239,8 @@
     const stageAt=element=>element?.closest?.(".analysis-flow-node")?.dataset.stageId||"";
     const highlight=()=>{
       const id=hoveredStage||keyboardStage;
-      mainGraph.dataset.focusStage=id;
       for(const node of mainGraph.querySelectorAll(".analysis-flow-node"))
         node.classList.toggle("is-linked-focus",id===node.dataset.stageId);
-      scheduleDraw();
     };
     for(const type of ["pointerover","pointerout","focusin","focusout"]){
       mainGraph.addEventListener(type,event=>{

@@ -92,7 +92,7 @@ assert.equal(visible({local:true,state:"disabled",focus:"players",focused:false}
 assert.equal(visible({local:false,state:"available",input:true}),false);
 assert.equal(visible({local:true,state:"available"}),true);
 assert.equal(visible({local:false,state:"available"}),false);
-assert.equal(visible({local:false,state:"optional",focus:"pose",focused:true}),true);
+assert.equal(visible({local:false,state:"optional",focus:"pose",focused:true}),false);
 assert.equal(visible({local:false,state:"available",focus:"ball",focused:false,active:true}),false);
 assert.equal(visible({local:true,state:"disabled",focused:true,active:true}),false);
 
@@ -139,12 +139,12 @@ for(const poseEnabled of [true,false]){
         const {edgeSource:from,edgeTarget:to,state}=edge.dataset;
         const local=consecutive(from,to)||!poseEnabled&&from==="boxes"&&to==="tracking";
         const enabled=state!=="disabled";
-        const highlight=enabled&&!local&&focus===to;
-        assert.equal(Boolean(edge.d),enabled&&(local||highlight),from+" -> "+to+" on focus "+focus);
-        assert.equal(Boolean(edge.classList["is-highlighted"]),highlight,from+" -> "+to+" highlight");
+
+        assert.equal(Boolean(edge.d),enabled&&local,from+" -> "+to+" on focus "+focus);
+        assert.equal(Boolean(edge.classList["is-highlighted"]),false,from+" -> "+to+" highlight");
         assert.equal(edge.classList.contains("is-active"),running);
       }
     }
   }
 }
-console.log("PASS: sequential edges remain visible and active during hover; only extra inputs are highlighted");
+console.log("PASS: only sequential edges and the enabled phase handoff remain visible, independently of hover or focus");
