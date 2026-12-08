@@ -445,6 +445,7 @@
     if(!ctx)return null;
     ctx.setTransform(dpr,0,0,dpr,0,0);
     ctx.clearRect(0,0,cw,ch);
+    overlay.cameraPaintKey=null;
     if(spatialView())return {ctx,x:0,y:0,width:cw,height:ch};
     const vw=ui.video.videoWidth,vh=ui.video.videoHeight;
     if(!vw||!vh)return null;
@@ -1080,16 +1081,22 @@
   };
 
   const drawOverlay=()=>{
-    const spatial=spatialView(),box=overlayContext(),source=overlay.source;
+    const spatial=spatialView(),source=overlay.source;
+    const validSource=!!(s.video&&ui.video.src&&s.videoKey===s.project+":"+s.video);
+    const waiting=!spatial&&(ui.video.seeking||(ui.video.readyState!==undefined&&ui.video.readyState<2)||
+      (typeof ui.video.requestVideoFrameCallback==="function"&&!Number.isFinite(overlay.presentedTime)));
+    const paintKey=!spatial&&validSource&&source?JSON.stringify([s.project,s.video,s.run,
+      ui.video.src,overlaySourceId(),overlay.raw,overlay.stabilizerView,overlay.trajectoryVariant,
+      overlay.flags,overlay.actionFlags]):null;
+    if(waiting&&paintKey&&overlay.cameraPaintKey===paintKey)return;
+    const box=overlayContext();
+    overlay.cameraPaintKey=null;
     if(!box)return;
     if(spatial)drawSpatialPreview(box,null,0);
-    if(!s.video||!ui.video.src||s.videoKey!==s.project+":"+s.video||
-       (!spatial&&(ui.video.seeking||(ui.video.readyState!==undefined&&ui.video.readyState<2))))return;
+    if(!validSource||waiting)return;
     if(!spatial)drawCourtPreview(box);
     if(!source||(!overlay.raw&&!s.run))return;
-    // Until the next decoded frame arrives, keep the canvas transparent.
-    if(!spatial&&typeof ui.video.requestVideoFrameCallback==="function"&&
-       !Number.isFinite(overlay.presentedTime))return;
+    if(!spatial)overlay.cameraPaintKey=paintKey;
     if(!spatial&&!overlay.raw&&!overlay.flags.touches&&!overlay.flags.trajectory&&!overlay.flags.players&&
        !overlay.flags.pose&&!showBallCandidates())return;
     // HTMLVideoElement.currentTime can advance before a frame is decoded.
@@ -1403,6 +1410,7 @@
       overlay.controllers.clear();overlay.fetching.clear();
       overlay.cache.clear();overlay.rawFrames.clear();overlay.failed.clear();
       overlay.canvas.width=overlay.canvas.width;
+      overlay.cameraPaintKey=null;
     }
     drawOverlay();
   };
@@ -3145,10 +3153,10 @@
       drawOverlay();
   });
   ui.video.addEventListener("emptied",()=>{
-    resetOverlayFrameClock();overlayContext();
+    resetOverlayFrameClock();overlay.cameraPaintKey=null;overlayContext();
   });
   ui.video.addEventListener("loadedmetadata",()=>{
-    resetOverlayFrameClock();startOverlayFrameLoop();drawOverlay();
+    resetOverlayFrameClock();overlay.cameraPaintKey=null;startOverlayFrameLoop();drawOverlay();
   });
   window.addEventListener("resize",drawOverlay);
   const wipe=node=>{while(node.firstChild)node.firstChild.remove();};
@@ -5739,7 +5747,7 @@
   });
   ui.video.addEventListener("error",()=>{
     videoDecodeErrorShown=true;
-    overlay.presentedTime=null;overlayContext();
+    overlay.presentedTime=null;overlay.cameraPaintKey=null;overlayContext();
     if(s.videoKey)overlayMessage("Видео не декодируется (код "+
       (ui.video.error?.code||"?")+"). Нажмите «Воспроизвести» для повторной загрузки.");
     if(s.videoKey)ui.viewDescription.textContent=
