@@ -1645,7 +1645,19 @@ fn spatial_window(
                 &players,
                 snapshot.net_height_m,
             );
-            let fit = apply_spatial_contacts(court, &image, &constraints, &mut group_estimates);
+            let measured_image: Vec<_> = group
+                .iter()
+                .map(|row| {
+                    let frame = row["frame"].as_u64()?;
+                    let i = canonical.binary_search_by_key(&frame, |p| p.frame).ok()?;
+                    let sample = &canonical[i];
+                    (!sample.interpolated && !sample.rejected)
+                        .then_some(sample.ball)
+                        .flatten()
+                })
+                .collect();
+            let fit =
+                apply_spatial_contacts(court, &measured_image, &constraints, &mut group_estimates);
             reconstruct_hidden_server(
                 events,
                 start_frame,
@@ -1739,7 +1751,7 @@ fn spatial_window(
     summary
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v12_player_motion";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v13_observed_flight";
 
 fn spatial_cache_path(
     replay_dir: &Path,
