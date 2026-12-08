@@ -158,14 +158,14 @@ const stages=context.stages;
 const ids=stages.map(item=>item[0]);
 assert.equal(new Set(ids).size,ids.length);
 assert.equal(stages.length,14);
-assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","touches","rally_score","publish","identity"]);
+assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","touches","rally_score","publish","spatial_reconstruction","identity"]);
 assert.ok(!ids.includes("fusion"));
 assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(9,minmax\(0,1fr\)\)/);
 assert.ok(!ids.includes("photos"));
 assert.ok(!ids.includes("touch_types"));
 assert.ok(!ids.includes("ground_detector"));
 assert.ok(ids.includes("publish")&&!ids.includes("material"));
-for(const [row,count] of [[1,9],[2,5]]){
+for(const [row,count] of [[1,8],[2,6]]){
   const nodes=stages.filter(item=>item[3]===row);
   assert.equal(nodes.length,count);
 }
@@ -284,8 +284,8 @@ assert.match(js,/identity:"[^"]*исходных кадров[^"]*"/);
 const dataLinks=vm.runInNewContext(extract("const pipelineEdges=","const graphSettings=")
   +"({links:pipelineEdges,state:graphLinkState});",{window:previewWasmWindow()});
 const actualInputs=target=>Array.from(dataLinks.links.filter(link=>link[1]===target),link=>link[0]).sort();
-assert.deepEqual(actualInputs("spatial_reconstruction"),["video"]);
-assert.deepEqual(actualInputs("ball"),["spatial_reconstruction"]);
+assert.deepEqual(actualInputs("spatial_reconstruction"),["ball_stabilizer","publish","touches","tracking","video"]);
+assert.deepEqual(actualInputs("ball"),["video"]);
 assert.deepEqual(actualInputs("ball_stabilizer"),["ball"]);
 assert.deepEqual(actualInputs("rallies"),["ball_stabilizer"]);
 assert.deepEqual(actualInputs("fusion"),[]);
@@ -299,9 +299,9 @@ assert.equal(stages.find(item=>item[0]==="boxes")[3],1);
 assert.equal(stages.find(item=>item[0]==="pose")[3],1);
 const pipelineBody=rust.slice(rust.indexOf("async fn pipeline("),rust.indexOf("enum CompletionQuality"));
 const replayStart=pipelineBody.indexOf("cpu_retrack::process_with_cancel");
-assert.ok(pipelineBody.indexOf("spatial_snapshot(")<pipelineBody.indexOf("inference_full::run_joint_pair("));
-assert.ok(pipelineBody.indexOf("populate_spatial(status, &replay_id")<pipelineBody.indexOf("ground_stage::prepare_touch_detection"));
-assert.equal(stages[1][0],"spatial_reconstruction");
+assert.ok(pipelineBody.lastIndexOf("populate_spatial(status, &rally_id")>pipelineBody.indexOf("cpu_rallies::score_then_publish_primary"));
+assert.ok(pipelineBody.lastIndexOf("populate_spatial(status, &rally_id")>pipelineBody.indexOf("ground_stage::prepare_touch_detection"));
+assert.equal(stages.find(item=>item[0]==="spatial_reconstruction")[3],2);
 const primaryEnd=pipelineBody.indexOf("if request.mode == PipelineMode::Gpu {");
 assert.ok(replayStart>=0&&primaryEnd>replayStart,"standalone primary analysis must save boxes and pose before returning");
 assert.ok(primaryEnd<pipelineBody.indexOf("cpu_touches::stabilize_primary_replay"));

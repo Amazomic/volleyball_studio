@@ -460,7 +460,6 @@
 
   const pipelineStages=[
     ["video","Подготовка видео","input",1],
-    ["spatial_reconstruction","Пространственная реконструкция","cpu",1],
     ["ball","Детекция мяча","gpu",1],
     ["ball_stabilizer","ball_stabilizer","cpu",1],
     ["rallies","Розыгрыши","cpu",1],
@@ -472,6 +471,7 @@
     ["touches","Touch Attribution","cpu",2],
     ["rally_score","Rally Score","cpu",2],
     ["publish","Публикация розыгрышей","output",2],
+    ["spatial_reconstruction","Пространственная реконструкция","cpu",2],
     ["identity","Привязка игроков","mixed",2],
   ];
   const pipelineNames=new Map(pipelineStages.map(item=>[item[0],item[1]]));
@@ -644,7 +644,7 @@
   };
   const stageProgressPercent=(entry,running,done)=>window.VolleyStudioChain.call(6,{kind:"percent",entry,running:!!running,done:!!done});
   const pipelineEdges=[
-    ["spatial_reconstruction","ball"],
+    ["video","ball"],
     ["ball","ball_stabilizer"],
     ["video","players"],
     ["touch_detector","players"],
@@ -671,6 +671,10 @@
     ["tracking","identity"],
     ["publish","identity"],
     ["video","spatial_reconstruction"],
+    ["ball_stabilizer","spatial_reconstruction"],
+    ["tracking","spatial_reconstruction"],
+    ["touches","spatial_reconstruction"],
+    ["publish","spatial_reconstruction"],
   ];
   const graphLinkState=(condition,run)=>window.VolleyStudioChain.call(6,{kind:"link",condition,
     poseReady:!!(run?.gpu_jobs?.pose||run?.primary_tracking?.pose_ready||Number(run?.player_tracking_stats?.refined_poses)>0),
@@ -706,7 +710,7 @@
     touches:"По траектории мяча, стабилизированным рамкам и точкам RTMPose уточняет контакт, привязывает событие к Track ID и определяет тип касания. Если признаков недостаточно, тип остаётся unknown_touch. Достоверный контакт тела может опровергнуть кандидата пола. ReID выполняется позднее.",
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
     publish:"Сохраняет готовые границы, касания, команды и результаты розыгрышей без повторного анализа.",
-    spatial_reconstruction:"Калибрует пространственную систему координат до детекции. Наполняется оценочными координатами мяча и игроков после получения первичной траектории и треков. Не изменяет касания, счёт или границы.",
+    spatial_reconstruction:"После публикации розыгрышей независимо восстанавливает координаты мяча, игроков и суставов. Сохранённые касания используются только для сравнения и подсветки, без подгонки координат или изменения игрового анализа.",
     identity:"Подготавливает фотографии игроков из исходных кадров, сравнивает признаки внешности с библиотекой и автоматически привязывает Track ID к игрокам внутри опубликованных розыгрышей.",
     cache:"Готовый GPU-анализ переиспользуется при совместимых настройках."
   };
@@ -723,7 +727,7 @@
     touches:"Определяет игрока и тип касания мяча.",
     rally_score:"Определяет команду, получившую очко.",
     publish:"Сохраняет розыгрыши и их события для просмотра.",
-    spatial_reconstruction:"Калибрует камеру перед детекцией; координаты дополняются по первичным наблюдениям.",
+    spatial_reconstruction:"Вторая фаза: независимое восстановление пространственных координат и сравнение с касаниями.",
     identity:"Сравнивает фотографии и связывает треки с известными игроками."
   };
   const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",rallies:"CPU",
@@ -1098,7 +1102,6 @@
     const cached=run?.gpu_reused===true;
     const complete=run?.status==="complete";
     const savedGpu={
-      spatial_reconstruction:run?.spatial_reconstruction?.state==="complete",
       ball:run?.gpu_jobs?.ball,rallies:run?.gpu_rally_mask||Number.isSafeInteger(run?.gpu_rally_count),players:run?.gpu_jobs?.players,
       ball_stabilizer:run?.gpu_rally_mask?.ball_stabilizer||run?.gpu_ball_stabilizer,
       boxes:run?.primary_tracking?.replay_id||run?.cpu_runs?.tracking,
@@ -1106,6 +1109,7 @@
       pose:run?.gpu_jobs?.pose||(run?.primary_tracking?.pose_ready?run.primary_tracking.replay_id:Number(run?.player_tracking_stats?.refined_poses)>0?run?.cpu_runs?.tracking:null)
     };
     const savedCpu={
+      spatial_reconstruction:run?.spatial_reconstruction?.model_policy==="independent_observations_v1"&&run?.spatial_reconstruction?.coordinates_state==="ready",
       boxes:run?.cpu_runs?.tracking,tracking:run?.cpu_runs?.tracking,ball_stabilizer:run?.ball_stabilizer,
       touches:run?.cpu_runs?.touches,
       rally_score:run?.cpu_runs?.rallies,publish:run?.cpu_runs?.rallies,identity:run?.automatic_identity||run?.automatic_identity_available
@@ -1122,7 +1126,7 @@
       const parallelReid=id==="identity"&&!focused&&otherRuns.length===1?otherRuns[0].reid_stage:null;
       const entry=parallelReid||(currentPass?recorded:rallyStageEntry(id,recorded,run));
       const blockState=currentPass?null:rallyStageState(id,entry,run);
-      const spatialUnavailable=id==="spatial_reconstruction"&&run?.spatial_reconstruction&&run.spatial_reconstruction.state!=="complete";
+      const spatialUnavailable=id==="spatial_reconstruction"&&!!run&&(run.mode==="gpu"||run.spatial_reconstruction?.state!=="complete"||run.spatial_reconstruction?.model_policy!=="independent_observations_v1"||run.spatial_reconstruction?.coordinates_state!=="ready");
       const done=!running&&!spatialUnavailable&&(blockState!==null?blockState==="complete":!!entry&&(entry.finished_ms!=null||complete)||
         (id==="boxes"&&!!run?.primary_tracking?.replay_id&&!cached)||
         (id==="pose"&&hasPose)||
@@ -1136,10 +1140,10 @@
       node.classList.toggle("is-complete",done);
       node.classList.toggle("is-reused",reused);
       node.classList.toggle("is-skipped",
-        !running&&(id==="pose"&&graphLinkState("pose",run)==="disabled"||spatialUnavailable&&run.spatial_reconstruction.state!=="failed"));
+        !running&&(id==="pose"&&graphLinkState("pose",run)==="disabled"||spatialUnavailable&&run?.spatial_reconstruction?.state!=="failed"));
       node.classList.toggle("is-failed",
         !running&&(run?.status==="failed"&&id===currentId||
-        id==="identity"&&run?.completion_quality==="identity_failed"||spatialUnavailable&&run.spatial_reconstruction.state==="failed"));
+        id==="identity"&&run?.completion_quality==="identity_failed"||spatialUnavailable&&run?.spatial_reconstruction?.state==="failed"));
       node.dataset.status=node.classList.contains("is-failed")?"failed":
         node.classList.contains("is-skipped")?"idle":running?"running":done||reused?"complete":"idle";
       const inputFrames=id==="ball"?ballInput?.frames:null;
@@ -1158,7 +1162,7 @@
           window.VolleyballUi.translate("Выполняется")+(otherVideos.length?" · "+otherVideos.join(", "):""):
           node.classList.contains("is-skipped")?window.VolleyballUi.translate("Пропущено"):
           stageResultText(id,resultEntry,run,Date.now(),done||reused,running);
-        if(id==="spatial_reconstruction"&&!running&&run?.spatial_reconstruction){
+        if(id==="spatial_reconstruction"&&run?.spatial_reconstruction?.model_policy==="independent_observations_v1"){
           const spatial=run.spatial_reconstruction;
           stats.textContent=spatial.state==="complete"?(spatial.vertical_calibrated?"3D":"X/Y")+" · "+(spatial.coordinates_state==="ready"?spatial.windows+" окон":spatial.coordinates_state==="filling"?spatial.windows_processed+" / "+spatial.windows_total+" окон":spatial.coordinates_state==="failed"?"Координаты недоступны":"Калибровка готова"):spatial.state==="failed"?"Ошибка калибровки":"Нет калибровки";
         }else stats.textContent=id!=="touch_detector"&&id!=="touches"&&id!=="rally_score"&&running&&pct!==null?Math.round(pct)+"% · "+statusText:statusText;

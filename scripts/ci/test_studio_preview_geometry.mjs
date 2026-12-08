@@ -283,15 +283,15 @@ try{
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
     assert.equal(result.length,14);
-    assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","spatial_reconstruction","ball"]);
-    assert.equal(result[1].phase,"gpu");
+    assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
+    assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);
     for(const n of result){
       assert.ok(Math.abs(n.w-result[0].w)<=1&&Math.abs(n.h-result[0].h)<=1,width+" different stage size "+JSON.stringify(n));
       assert.ok(n.inside,width+" clipped title "+n.id);
     }
   }
-  console.log("Analysis stage geometry: identical card dimensions and early Spatial Reconstruction across five viewports: PASS");
+  console.log("Analysis stage geometry: identical card dimensions and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
 }finally{
   ws?.close();

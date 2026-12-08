@@ -2696,57 +2696,46 @@ async fn pipeline(
         );
     }
     status["court_revision"] = json!(court_revision);
-    progress(path, status, "Spatial Reconstruction", 8.0)?;
-    let spatial_snapshot = match tokio::task::block_in_place(|| {
-        crate::video_edits::spatial_snapshot(app, &request.project_id, &request.video)
-    }) {
-        Ok(Some(snapshot)) => {
-            status["spatial_reconstruction"] =
-                crate::native_preview_overlay::spatial_calibration_summary(&snapshot);
-            Some(snapshot)
-        }
-        Ok(None) => {
-            status["spatial_reconstruction"] = json!({"state":"calibration_missing"});
-            None
-        }
-        Err(error) => {
-            status["spatial_reconstruction"] = json!({"state":"failed","error":reason(error)});
-            None
-        }
-    };
-    save(path, status)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
     let populate_spatial = |status: &mut Value,
-                            replay_id: &str,
-                            primary: &cpu_touches::PrimaryRallyScope,
-                            primary_mask: &Value|
+                            rally_id: &str,
+                            from: f64,
+                            to: f64|
      -> Result<(), String> {
-        if let Some(snapshot) = spatial_snapshot.as_ref() {
-            match tokio::task::block_in_place(|| {
-                crate::native_preview_overlay::populate_spatial_model(
-                    app,
-                    (&request.project_id, &request.video, replay_id),
-                    (primary, primary_mask),
-                    snapshot,
-                    cancel,
-                    |done, total| {
-                        status["spatial_reconstruction"]["coordinates_state"] = json!("filling");
-                        status["spatial_reconstruction"]["windows_processed"] = json!(done);
-                        status["spatial_reconstruction"]["windows_total"] = json!(total);
-                        save(path, status)
-                    },
-                )
-            }) {
-                Ok(summary) => status["spatial_reconstruction"] = summary,
-                Err(error) => {
-                    status["spatial_reconstruction"]["coordinates_state"] = json!("failed");
-                    status["spatial_reconstruction"]["error"] = json!(error);
-                }
-            }
-            save(path, status)?;
-        }
+        status["spatial_reconstruction"] = json!({
+            "state":"complete","model_policy":"independent_observations_v1","coordinates_state":"waiting"
+        });
+        progress(path, status, "Spatial Reconstruction", from)?;
+        let result = tokio::task::block_in_place(|| {
+            crate::native_preview_overlay::populate_spatial_model(
+                app,
+                (&request.project_id, &request.video, rally_id),
+                cancel,
+                |done, total| {
+                    let fraction = done as f64 / total.max(1) as f64;
+                    status["spatial_reconstruction"]["coordinates_state"] = json!("filling");
+                    status["spatial_reconstruction"]["windows_processed"] = json!(done);
+                    status["spatial_reconstruction"]["windows_total"] = json!(total);
+                    if let Some(last) = status["stages"]
+                        .as_array_mut()
+                        .and_then(|rows| rows.last_mut())
+                    {
+                        last["progress_percent"] = json!(100.0 * fraction);
+                    }
+                    progress(
+                        path,
+                        status,
+                        "Spatial Reconstruction",
+                        from + (to - from) * fraction,
+                    )
+                },
+            )
+        });
+        status["spatial_reconstruction"] = match result {
+            Ok(summary) => summary,
+            Err(error) => json!({"state":"failed","model_policy":"independent_observations_v1",
+                "coordinates_state":"failed","error":error}),
+        };
+        save(path, status)?;
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
@@ -2884,17 +2873,9 @@ async fn pipeline(
             99.9,
         )?;
         begin_publication(turn, cancel).await?;
-        if let Some(replay_id) = status["cpu_runs"]["tracking"].as_str().map(str::to_owned) {
-            match load_primary_rally_scope(app, &request.project_id, status) {
-                Ok((primary, mask)) => populate_spatial(status, &replay_id, &primary, &mask)?,
-                Err(error) => {
-                    if spatial_snapshot.is_some() {
-                        status["spatial_reconstruction"]["coordinates_state"] = json!("failed");
-                        status["spatial_reconstruction"]["error"] = json!(error);
-                        save(path, status)?;
-                    }
-                }
-            }
+        if request.mode != PipelineMode::Gpu {
+            let rally_id = require_id(status, "postprocessing_id")?;
+            populate_spatial(status, &rally_id, 99.9, 99.9)?;
         }
         return Ok(());
     }
@@ -3350,8 +3331,6 @@ async fn pipeline(
         return Err("cancelled".into());
     }
 
-    let spatial_mask = status["gpu_rally_mask"].clone();
-    populate_spatial(status, &replay_id, &primary, &spatial_mask)?;
     if request.mode == PipelineMode::Gpu {
         return Ok(());
     }
@@ -3529,6 +3508,7 @@ async fn pipeline(
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
+    populate_spatial(status, &rally_id, 97.0, 98.0)?;
     let replay_sha = replay["sha256"]
         .as_str()
         .ok_or("У треков отсутствует SHA-256")?;
