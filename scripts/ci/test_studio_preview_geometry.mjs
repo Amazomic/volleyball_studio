@@ -281,17 +281,27 @@ try{
   await evaluate("(()=>{"+graphFixture+"})()");
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
-    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
+    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-cards").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left,gridRight:g.right,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
     assert.equal(result.length,14);
     assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);
     for(const n of result){
-      assert.ok(Math.abs(n.w-result[0].w)<=1&&Math.abs(n.h-result[0].h)<=1,width+" different stage size "+JSON.stringify(n));
+      assert.ok(Math.abs(n.h-result[0].h)<=1,width+" different stage height "+JSON.stringify(n));
       assert.ok(n.inside,width+" clipped title "+n.id);
     }
+    for(const phase of ["gpu","cpu"]){
+      const cards=result.filter(n=>n.phase===phase);
+      const rows=Map.groupBy(cards,n=>n.y);
+      for(const row of rows.values()){
+        assert.ok(row.every(n=>Math.abs(n.w-cards[0].w)<=1),width+" different widths within "+phase);
+        assert.ok(Math.abs(Math.min(...row.map(n=>n.x))-row[0].gridLeft)<=1,width+" empty left columns "+phase);
+        assert.ok(Math.abs(Math.max(...row.map(n=>n.right))-row[0].gridRight)<=1,width+" empty right columns "+phase);
+        assert.ok(row.every((n,i)=>!i||(phase==="gpu"?row[i-1].x<n.x:row[i-1].x>n.x)),width+" stage order "+phase);
+      }
+    }
   }
-  console.log("Analysis stage geometry: identical card dimensions and second-phase Spatial Reconstruction across five viewports: PASS");
+  console.log("Analysis stage geometry: equal widths within each phase, full rows, equal heights and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
 }finally{
   ws?.close();

@@ -101,7 +101,7 @@ assert.doesNotMatch(html,/analysis-flow-legend|analysis-flow-focus/);
 assert.ok(html.indexOf('id="analysis-flow-result"')<html.indexOf('id="analysis-flow-diagram"'));
 assert.doesNotMatch(js,/analysis-flow-phase-summary|graphPhaseSummary|focusSelect|_graphFocusSelect/);
 assert.match(js,/const id=hoveredStage\|\|keyboardStage;/);
-assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(9,minmax\(0,1fr\)\);direction:rtl/);
+assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(6,minmax\(0,1fr\)\);direction:rtl/);
 assert.match(js,/edge\.classList\.toggle\("is-active",!!running\)/);
 
 const extract=(begin,end)=>{
@@ -160,7 +160,7 @@ assert.equal(new Set(ids).size,ids.length);
 assert.equal(stages.length,14);
 assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","touches","rally_score","publish","spatial_reconstruction","identity"]);
 assert.ok(!ids.includes("fusion"));
-assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(9,minmax\(0,1fr\)\)/);
+assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(8,minmax\(0,1fr\)\)/);
 assert.ok(!ids.includes("photos"));
 assert.ok(!ids.includes("touch_types"));
 assert.ok(!ids.includes("ground_detector"));
