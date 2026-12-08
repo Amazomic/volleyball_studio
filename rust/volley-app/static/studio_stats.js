@@ -126,10 +126,10 @@
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
     for(const [key,label] of [["attack","Атаки"],["serve","≈ Подачи"],["block","Блоки"],
-      ["dig","Приёмы"],["overhead_pass","Передачи"],["won_rallies","Победы"]]){
+      ["dig","Приёмы"],["overhead_pass","Передачи"]]){
       const metric=el("div","report-player-metric report-action-"+key);
       metric.append(el("span","",label),el("strong","",
-        key==="won_rallies"?player.won_rallies:key==="serve"?player.initial_serve_candidates:(classification?(actions[key]??0):"—")));
+        key==="serve"?player.initial_serve_candidates:(classification?(actions[key]??0):"—")));
       metrics.append(metric);
     }
     const footer=el("div","report-player-footer");
@@ -143,7 +143,9 @@
     const ratio=player.activity===null?"—":Number(player.activity).toLocaleString("ru-RU",{maximumFractionDigits:4})+"×";
     activity.append(el("span","report-activity-caption","Активность"),el("span","report-activity-value",ratio));
     activity.setAttribute("aria-label","Активность "+ratio+" от среднего по составу");
-    footer.append(activity);
+    const wins=el("div","report-player-wins");
+    wins.append(el("span","","Победы"),el("strong","",player.won_rallies));
+    footer.append(wins,activity);
     card.append(header,metrics,footer);
     return card;
   };
