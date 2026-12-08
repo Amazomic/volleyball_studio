@@ -269,6 +269,8 @@ CPU-параметры создают отдельную постобработ�
 Обработанные	Processed
 Мяч	Ball
 Касания	Touches
+Всего касаний	Total touches
+Не определён	Unclassified
 Мяч: голубой — VballNet, оранжевый — RF-DETR + RTMPose. Жёлтая рамка — вероятность касания.	Ball: cyan is VballNet, orange is RF-DETR + RTMPose. A yellow box marks touch probability.
 Виды касаний — оценка CPU	Touch types — CPU estimates
 Типы касаний — оценка CPU	Touch types — CPU estimates

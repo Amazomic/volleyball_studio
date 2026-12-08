@@ -121,15 +121,15 @@
     const identity=el("div","report-player-identity");
     identity.append(el("h4","report-player-name",player.name));
     const touches=el("div","report-player-touch-count");
-    touches.append(el("strong","",player.touches),el("span","","Касания"));
+    touches.append(el("strong","",player.touches),el("span","","Всего касаний"));
     header.append(avatar,identity,touches);
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
     for(const [key,label] of [["attack","Атаки"],["serve","≈ Подачи"],["block","Блоки"],
-      ["dig","Приёмы"],["overhead_pass","Передачи"]]){
+      ["dig","Приёмы"],["overhead_pass","Передачи"],["unknown","Не определён"]]){
       const metric=el("div","report-player-metric report-action-"+key);
       metric.append(el("span","",label),el("strong","",
-        key==="serve"?player.initial_serve_candidates:(classification?(actions[key]??0):"—")));
+        key==="serve"?player.initial_serve_candidates:key==="unknown"?player.unclassified_touches:(classification?(actions[key]??0):"—")));
       metrics.append(metric);
     }
     const footer=el("div","report-player-footer");
