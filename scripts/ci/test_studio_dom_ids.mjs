@@ -10,6 +10,8 @@ const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const staticDir = join(root, "rust/volley-app/static");
 const html = readFileSync(join(staticDir, "studio.html"), "utf8");
 
+assert.ok(!html.includes("≈ Подачи взяты из начала траектории розыгрыша"), "report must omit the obsolete serve note");
+
 const htmlIds = new Map();
 for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
   const id = match[1];
