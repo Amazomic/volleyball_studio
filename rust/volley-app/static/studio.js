@@ -4373,22 +4373,6 @@
       failed(e);
     }finally{s.busy=false;renderSelection();cards();}
   };
-  // The *complete* server-side counts, not the 14-event card preview,
-  // determine which action types are shown on a rally card.
-  const estimatedTypes=item=>{
-    const labels={attack:"Атака",block:"Блок",serve:"Подача",
-      overhead_pass:"Передача сверху",dig:"Приём снизу"};
-    const counts=item?.estimated_action_counts;
-    const known=counts&&typeof counts==="object"&&!Array.isArray(counts)?
-      Object.entries(labels).filter(([kind])=>
-        Number.isSafeInteger(counts[kind])&&counts[kind]>0)
-        .map(([kind,label])=>label+" ×"+counts[kind]):[];
-    const unknown=(Number(item?.unclassified_action_count)||0)+
-      (Number(counts?.low_touch)||0);
-    if(Number.isSafeInteger(unknown)&&unknown>0)
-      known.push("Касание ×"+unknown);
-    return known.length?"≈ "+known.join(" · "):"Типы не определены";
-  };
   // Card timelines use the same authoritative CPU Touchs and palette as the video.
   // The short motion_events preview is not a source of contact markers.
   // Preview follows the highlighted detection on the full-video timeline.
@@ -5082,8 +5066,6 @@
       const foot=make("div","rally-card-foot");
       bottom.append(favorite);
       foot.append(stats,bottom);
-      const types=make("div","rally-card-techniques",estimatedTypes(item));
-      types.title="Автоматические оценки по всем кандидатам касаний в розыгрыше; не подтверждены человеком";
       const progress=make("div","rally-card-progress");
       progress.tabIndex=0;
       progress.setAttribute("role","slider");
@@ -5160,7 +5142,7 @@
         if(winner===key)team.append(make("strong","rally-team-point","+1"));
         result.append(team);
       }
-      card.append(top,foot,types,result,progress);ui.list.append(card);
+      card.append(top,foot,result,progress);ui.list.append(card);
     }
     ui.list.scrollTop=previousScroll;
     refreshRallyCardTouchTicks();updateRallyCardProgress();

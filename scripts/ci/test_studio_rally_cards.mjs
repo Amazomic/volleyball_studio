@@ -15,7 +15,7 @@ const segment=(from,to)=>{
   return js.slice(a,b);
 };
 const helpers=segment("  const length=item=>","  const valid=id=>");
-const estimates=segment("  const estimatedTypes=item=>","  const view=(item,requestedTime=null)=>");
+const playback=segment("  const rallyClipFrames=item=>","  const view=(item,requestedTime=null)=>");
 const renderer=segment("  const cards=()=>{","  const uploadAudio=async()=>{");
 const element=(tag,klass,text)=>({
   tag,klass,textContent:text===undefined?"":String(text),children:[],listeners:{},
@@ -58,10 +58,11 @@ const context={fps:()=>30,ui,s,wasmReady:true,
   navigator:{clipboard:{writeText:async id=>copiedIds.push(id)}},
   message:(...args)=>copyMessages.push(args),
   view:(...args)=>playbackCalls.push(args),toggleGold(){},toggleSelected(){}};
-runInNewContext(helpers+"\n"+estimates+"\n"+renderer+"\nthis.render=cards;",context);
+runInNewContext(helpers+"\n"+playback+"\n"+renderer+"\nthis.render=cards;",context);
 s.items[0].metadata={team_1:[4,9],team_2:[10,11],touches:[{kind:"serve",track_id:9},{kind:"attack",track_id:10}],winning_team:"team_2"};
 context.render();
 const card=list.children[0];
+assert.ok(!card.children.some(node=>node.klass==="rally-card-techniques"),"Ordinary preview has no provisional breakdown row");
 assert.equal(card.attrs["data-rally-video"],"sample.mp4");
 const idButton=card.children[0].children[0];
 assert.equal(idButton.tag,"button");
@@ -103,7 +104,7 @@ assert.equal(progress.tabIndex,0,"Every timeline is keyboard accessible");
 const progressRule=css.match(/#studio-preview-view \.rally-card-progress\{([^}]+)\}/)[1];
 assert.doesNotMatch(progressRule,/opacity:\s*0|pointer-events:\s*none/);
 assert.doesNotMatch(css,/#studio-preview-view \.rally-card\.active \.rally-card-progress\s*\{/);
-assert.match(css,/grid-template-areas:"head" "foot" "types" "teams" "progress"/);
+assert.match(css,/grid-template-areas:"head" "foot" "teams" "progress"/);
 assert.match(css,/\.rally-card-teams\{grid-area:teams;/);
 assert.ok(progress,
   "Each rally reserves a timeline slot without moving the list during selection");
@@ -132,8 +133,7 @@ assert.match(text,/42,1–53,1 с/,
   "Start and end must show absolute seconds as a readable interval");
 assert.match(text,/Касаний 7/);
 assert.match(text,/Игроков 6/,"All observed players, including players without touches");
-assert.match(text,/Атака ×3/,"Show all provisional attacks in the card");
-assert.match(text,/Приём снизу ×2/,"Show provisional digs in the card");
+assert.doesNotMatch(text,/Атака ×|Приём снизу ×|Касание ×|Типы не определены/,"Preview omits the estimated breakdown");
 assert.match(css,/grid-template-areas:"head" "foot"/);
 assert.match(css,/#studio-preview-view \.rally-card\{[\s\S]*?min-height:0;/,
   "Rally card must use the compact preview grid sizing");
@@ -231,6 +231,7 @@ s.run="r";s.projectRallies=new Map([["other",remoteSource]]);
 context.projectRallyEntries=()=>[{kind:"touch",source:remoteSource,item:remote,detail:false}];
 context.render();
 const remoteCard=list.children[0];
+assert.ok(!remoteCard.children.some(node=>node.klass==="rally-card-techniques"),"Other video cards also omit the breakdown");
 await remoteCard.children[0].children[0].listeners.click({stopPropagation(){}});
 assert.equal(copiedIds.at(-1),remote.candidate_id);
 assert.ok(remoteCard.children.some(node=>node.klass==="rally-card-teams"),"Inactive source must use full card");

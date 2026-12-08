@@ -46,7 +46,7 @@ try{
     for(const child of preview.parentElement.children)if(child!==preview)child.classList.add("hidden");
     preview.classList.remove("hidden");
     const list=document.querySelector("#studio-rallies");
-    const card='<article class="rally-card" tabindex="0"><div class="card-top"><button class="id-label rally-id-copy">ID abc123</button><strong>12:34–12:56</strong></div><div class="rally-card-foot"><span>Players 6</span><button class="gold-toggle">★</button></div><div class="rally-card-techniques">Touch events</div><div class="rally-card-progress" tabindex="0"></div></article>';
+    const card='<article class="rally-card" tabindex="0"><div class="card-top"><button class="id-label rally-id-copy">ID abc123</button><strong>12:34–12:56</strong></div><div class="rally-card-foot"><span>Players 6</span><button class="gold-toggle">★</button></div><div class="rally-card-teams"><div class="rally-card-team">Team 1</div><div class="rally-card-team">Team 2</div></div><div class="rally-card-progress" tabindex="0"></div></article>';
     window.fixtureCard=card;
     list.innerHTML=card.repeat(30);
   };
@@ -241,6 +241,9 @@ try{
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
     await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-touch-key").hidden=false;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
 
+    const compact=await evaluate(`(()=>{const card=document.querySelector(".rally-card");const rows=getComputedStyle(card).gridTemplateRows.split(" ").length;const height=card.getBoundingClientRect().height;const note=document.createElement("div");note.className="rally-card-techniques";note.textContent="Touch events";card.insertBefore(note,card.querySelector(".rally-card-teams"));card.style.gridTemplateAreas='"head" "foot" "types" "teams" "progress"';const extra=card.getBoundingClientRect().height-height;const expected=note.getBoundingClientRect().height+parseFloat(getComputedStyle(card).rowGap);note.remove();card.style.removeProperty("grid-template-areas");return {rows,extra,expected};})()`);
+    assert.equal(compact.rows,4,"No reserved breakdown row at "+width);
+    assert.ok(compact.extra>0&&Math.abs(compact.extra-compact.expected)<=1,"Card shrinks by the removed row and gap at "+width);
     if(width<=780)await evaluate('document.querySelector(".rally-card").scrollIntoView({block:"center"})');
     await evaluate('(()=>{window.fixtureWarmRequests=0;const card=document.querySelector(".rally-card");const video=document.querySelector("#studio-video");card.addEventListener("pointerenter",()=>window.VolleyballPlayback.warmSource(video,"fixture","alternate.mp4",12));})()');
     const hoverBefore=await snapshot();

@@ -1381,9 +1381,9 @@ body[data-ui-theme="light"] #studio-preview-view .rallies-panel-head span{color:
 }
 
 
-/* Compact, explicitly preliminary Touch-type breakdown on each rally card. */
-#studio-preview-view .rally-card{grid-template-areas:"head" "foot" "types" "progress"}
-#studio-preview-view .rally-card:has(>.rally-card-teams){grid-template-areas:"head" "foot" "types" "teams" "progress"}
+#studio-preview-view .rally-card:has(>.rally-card-progress){grid-template-areas:"head" "foot" "progress"}
+#studio-preview-view .rally-card:has(>.rally-card-techniques){grid-template-areas:"head" "foot" "types"}
+#studio-preview-view .rally-card:has(>.rally-card-teams){grid-template-areas:"head" "foot" "teams" "progress"}
 #studio-preview-view .rally-card-techniques{
   grid-area:types;min-width:0;color:#a6bedc;font-size:10px;line-height:1.4;
   overflow-wrap:anywhere;
