@@ -54,7 +54,8 @@ try{
   await evaluate("window.VolleyballStudioActivity={fetch:async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,80));return {ok:true,json:async()=>({state:\"pending\"})}}};window.fixtureWarmRequests=0");
   await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
   const source=readFileSync(new URL("studio.js",root),"utf8");
-  const spatialDraw=source.slice(source.indexOf("  const drawSpatialPreview="),source.indexOf("  const drawOverlay="));
+  const colorStart=source.indexOf("  const playerTeamColor=");
+  const spatialDraw=source.slice(colorStart,source.indexOf(";",colorStart)+1)+source.slice(source.indexOf("  const drawSpatialPreview="),source.indexOf("  const drawOverlay="));
   const contextSource=source.slice(source.indexOf("  const overlayContext="),source.indexOf("  const overlayLabels="));
   const selectorSource=source.slice(source.indexOf("  const spatialView="),source.indexOf("  const overlayWindowStart="));
   const drawStart=source.indexOf("  const drawOverlay=");
@@ -133,23 +134,23 @@ try{
   console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and projection-only missing-data display: PASS");
 
   await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
-    window.fixtureBody=(mode,kind,enabled=true,poseEnabled=true,interpolated=false,linked=false,conflict=false,far=false)=>{
+    window.fixtureBody=(mode,kind,enabled=true,poseEnabled=true,interpolated=false,linked=false,conflict=false,far=false,crossed=false,missing=false,unknown=false,touch=false)=>{
       overlay.spatialMode.value=mode;overlay.flags.players=enabled;overlay.flags.pose=poseEnabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
       let lines=0,dots=[],labels=[],paint=[];
-      const color=far?"#ff626e":"#71acff";
+      const color=unknown?"#b8c2ce":far?"#ff626e":"#71acff";
       const stroke=ctx.stroke.bind(ctx),arc=ctx.arc.bind(ctx),text=ctx.fillText.bind(ctx),fill=ctx.fill.bind(ctx);
-      ctx.stroke=()=>{if(ctx.strokeStyle===color)lines++;if([color,"#9aaabd"].includes(ctx.strokeStyle))paint.push([ctx.strokeStyle,ctx.globalAlpha]);stroke();};
+      ctx.stroke=()=>{if(ctx.strokeStyle===color)lines++;if([color,"#9aaabd","#c084fc"].includes(ctx.strokeStyle))paint.push([ctx.strokeStyle,ctx.globalAlpha]);stroke();};
       ctx.arc=(x,y,r,...args)=>{if(r>0)dots.push([x,y,r]);arc(x,y,r,...args);};
       ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
-      ctx.fill=()=>{if([color,"#9aaabd"].includes(ctx.fillStyle))paint.push([ctx.fillStyle,ctx.globalAlpha]);fill();};
-      const p={id:42,floor_xy_m:[far?2:-2,0],interpolated,body_height_m:1.8,body_pose_source:"schematic"};
+      ctx.fill=()=>{if([color,"#9aaabd","#c084fc"].includes(ctx.fillStyle))paint.push([ctx.fillStyle,ctx.globalAlpha]);fill();};
+      const p={id:42,touch_highlight:touch,team_side:unknown?null:far?"far":"near",floor_xy_m:[(far!==crossed)?2:-2,0],interpolated,body_height_m:1.8,body_pose_source:"schematic"};
       if(kind==="pose"){
         const joints=Array(17).fill(null);
         for(const [i,v] of [[0,[-2,0,1.7]],[5,[-2.2,-.18,1.4]],[6,[-1.8,.18,1.4]],[7,[-2.45,-.22,1.9]],[9,[-2.7,-.24,2.4]],[11,[-2.12,-.12,.9]],[12,[-1.88,.12,.9]],[13,[-2.15,-.12,.45]],[14,[-1.85,.12,.45]],[15,[-2.2,-.12,.05]],[16,[-1.8,.12,.05]]])joints[i]=v;
         p.body_joints_xyz_m=joints;p.body_pose_source=interpolated?"rtmpose_interpolated_plane_estimate":"rtmpose_plane_estimate";
       }
-      drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames:[{frame:30,players:[{id:42,identity_conflict:conflict}],spatial:{players:[p]}}]},30,linked?new Map([["42","Player A"]]):undefined);
+      drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames:[{frame:30,players:missing?[]:[{id:42,identity_conflict:conflict}],spatial:{players:[p]}}]},30,linked?new Map([["42","Player A"]]):undefined);
       delete ctx.stroke;delete ctx.arc;delete ctx.fillText;delete ctx.fill;
       return {lines,dots,labels,paint};
     };})()`);
@@ -172,6 +173,13 @@ try{
     const inferred=await evaluate(query(true,true,false));
     assert.ok(measured.paint.length>0);
     assert.deepEqual(inferred.paint,measured.paint,"Interpolation must not change player color or opacity");
+    const crossed=await evaluate("fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,true,true,false,"+far+",true,true)");
+    assert.deepEqual(crossed.paint,measured.paint,"Saved team color survives crossing net and missing camera detection");
+    const unknown=await evaluate("fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,true,false,false,"+far+",false,true,true)");
+    assert.ok(unknown.paint.length>0&&unknown.paint.every(([color])=>color==="#b8c2ce"),"Unknown team must not be inferred from position");
+    const touching=await evaluate("fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,true,true,false,"+far+",true,true,false,true)");
+    assert.ok(touching.paint.length>0&&touching.paint.every(([color,alpha])=>color==="#c084fc"&&alpha===1),"Attributed contact highlights the entire player purple");
+    assert.deepEqual((await evaluate(query(false,false,false))).paint,measured.paint,"Team color returns after contact");
     assert.ok(inferred.labels.includes("Player A")&&!inferred.labels.includes("42"),"Bound player name");
     assert.ok((await evaluate(query(true,false,false))).labels.includes("42"),"Unbound ID");
     assert.ok((await evaluate(query(true,true,true))).labels.includes("42"),"Conflicting ID");

@@ -737,6 +737,62 @@ fn canonical_ball_window(
     Ok(rows)
 }
 
+fn annotate_saved_team_sides(
+    frames: &mut [Value],
+    rallies: &[Value],
+    windows: &native_rally_evidence::RallyWindows,
+    include_teams: bool,
+    include_spatial: bool,
+) {
+    if !include_teams && !include_spatial {
+        return;
+    }
+    for row in frames {
+        let Some(frame) = row["frame"].as_u64() else {
+            continue;
+        };
+        let idx = windows
+            .intervals
+            .partition_point(|(start, _)| *start <= frame);
+        if idx == 0 || !windows.contains(frame) {
+            continue;
+        }
+        let metadata = &rallies[idx - 1]["metadata"];
+        let side = |id: Option<u64>| {
+            let member = |key: &str| {
+                metadata[key]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|value| value.as_u64() == id && id.is_some()))
+            };
+            if member("team_1") && !member("team_2") {
+                Some("near")
+            } else if member("team_2") && !member("team_1") {
+                Some("far")
+            } else {
+                None
+            }
+        };
+        if include_teams {
+            if let Some(players) = row["players"].as_array_mut() {
+                for player in players {
+                    player["team_side"] = json!(side(player["id"].as_u64()));
+                }
+            }
+        }
+        if include_spatial {
+            if let Some(players) = row
+                .get_mut("spatial")
+                .and_then(|s| s.get_mut("players"))
+                .and_then(Value::as_array_mut)
+            {
+                for player in players {
+                    player["team_side"] = json!(side(player["id"].as_u64()));
+                }
+            }
+        }
+    }
+}
+
 fn spatial_body_joints(
     court: &volley_core::court_geometry::CourtTransform,
     floor: [f64; 2],
@@ -1236,6 +1292,51 @@ fn spatial_timeline_events(timeline: &Value, width: u32, height: u32) -> Vec<Spa
     }
     events.sort_by_key(|e| e.frame);
     events
+}
+
+fn annotate_spatial_touch_highlights(
+    frames: &mut [Value],
+    events: &[SpatialEvent],
+    windows: &native_rally_evidence::RallyWindows,
+) {
+    const CONTACT_RADIUS: u64 = 4;
+    for row in frames {
+        let Some(frame) = row["frame"].as_u64() else {
+            continue;
+        };
+        let idx = windows
+            .intervals
+            .partition_point(|(start, _)| *start <= frame);
+        let Some(&(start, end)) = idx.checked_sub(1).and_then(|i| windows.intervals.get(i)) else {
+            continue;
+        };
+        if frame > end {
+            continue;
+        }
+        let lo =
+            events.partition_point(|e| e.frame < start.max(frame.saturating_sub(CONTACT_RADIUS)));
+        let hi =
+            events.partition_point(|e| e.frame <= end.min(frame.saturating_add(CONTACT_RADIUS)));
+        let candidates = &events[lo..hi];
+        let nearest = candidates
+            .iter()
+            .filter(|e| matches!(e.kind, SpatialEventKind::Player { .. }))
+            .min_by_key(|e| (e.frame.abs_diff(frame), e.frame))
+            .map(|e| e.frame);
+        if let Some(players) = row
+            .get_mut("spatial")
+            .and_then(|s| s.get_mut("players"))
+            .and_then(Value::as_array_mut)
+        {
+            for player in players {
+                let id = player["id"].as_u64();
+                player["touch_highlight"] = json!(candidates.iter().any(|e| {
+                    Some(e.frame) == nearest
+                        && matches!(e.kind, SpatialEventKind::Player { track_id, .. } if Some(track_id) == id)
+                }));
+            }
+        }
+    }
 }
 
 fn spatial_player_floor(players: &[Value], track_id: u64) -> Option<[f64; 2]> {
@@ -2064,37 +2165,11 @@ pub async fn get(
         if poses_available {
             continuity::append_poses(&mut frames);
         }
-        if include_teams {
-            for row in &mut frames {
-                let Some(frame) = row["frame"].as_u64() else {
-                    continue;
-                };
-                let idx = windows
-                    .intervals
-                    .partition_point(|(start, _)| *start <= frame);
-                if idx == 0 || !windows.contains(frame) {
-                    continue;
-                }
-                let metadata = &rallies[idx - 1]["metadata"];
-                if let Some(players) = row["players"].as_array_mut() {
-                    for player in players {
-                        let id = player["id"].as_u64();
-                        let member = |key: &str| {
-                            metadata[key].as_array().is_some_and(|ids| {
-                                ids.iter().any(|value| value.as_u64() == id && id.is_some())
-                            })
-                        };
-                        player["team_side"] = json!(if member("team_1") && !member("team_2") {
-                            Some("near")
-                        } else if member("team_2") && !member("team_1") {
-                            Some("far")
-                        } else {
-                            None
-                        });
-                    }
-                }
-            }
-        }
+        let events = if include_spatial {
+            spatial_timeline_events(&timeline, preview_run.width, preview_run.height)
+        } else {
+            Vec::new()
+        };
         let spatial = if include_spatial {
             match crate::video_edits::spatial_snapshot(
                 &identity_state,
@@ -2115,8 +2190,6 @@ pub async fn get(
                     } else {
                         None
                     };
-                    let events =
-                        spatial_timeline_events(&timeline, preview_run.width, preview_run.height);
                     let event_sha = format!(
                         "{:x}",
                         Sha256::digest(serde_json::to_vec(&events).map_err(|e| e.to_string())?)
@@ -2165,6 +2238,16 @@ pub async fn get(
         } else {
             Value::Null
         };
+        annotate_saved_team_sides(
+            &mut frames,
+            rallies,
+            &windows,
+            include_teams,
+            include_spatial,
+        );
+        if include_spatial {
+            annotate_spatial_touch_highlights(&mut frames, &events, &windows);
+        }
         Ok::<_, String>((frames, poses_available, ball_policy, spatial))
     })
     .await
@@ -2620,6 +2703,117 @@ pub async fn gpu(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn spatial_touch_highlight_is_bounded_and_attributed_across_windows() {
+        let windows = native_rally_evidence::RallyWindows {
+            intervals: vec![(10, 25), (26, 40)],
+            contexts: Default::default(),
+        };
+        let player = |frame, track_id, serve| SpatialEvent {
+            frame,
+            image: None,
+            kind: SpatialEventKind::Player {
+                track_id,
+                landmark: None,
+                serve,
+            },
+        };
+        let events = vec![
+            player(14, 1, true),
+            player(20, 2, false),
+            SpatialEvent {
+                frame: 25,
+                image: None,
+                kind: SpatialEventKind::Floor,
+            },
+            SpatialEvent {
+                frame: 30,
+                image: None,
+                kind: SpatialEventKind::Net,
+            },
+            player(36, 1, false),
+        ];
+        let frames: Vec<_> = (10..=40)
+            .map(|frame| {
+                json!({
+                    "frame":frame,"players":[],
+                    "spatial":{"players":[{"id":1,"team_side":"near"},{"id":2,"team_side":"far"}]}
+                })
+            })
+            .collect();
+        let mut annotated = frames.clone();
+        annotate_spatial_touch_highlights(&mut annotated, &events, &windows);
+        let highlights = |row: &Value| -> Vec<u64> {
+            row["spatial"]["players"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["touch_highlight"] == true)
+                .filter_map(|p| p["id"].as_u64())
+                .collect()
+        };
+        for row in &annotated {
+            let frame = row["frame"].as_u64().unwrap();
+            let expected = match frame {
+                10..=17 | 32..=40 => vec![1],
+                18..=24 => vec![2],
+                _ => vec![],
+            };
+            assert_eq!(highlights(row), expected, "frame {frame}");
+            assert_eq!(row["spatial"]["players"][0]["team_side"], "near");
+            assert_eq!(row["spatial"]["players"][1]["team_side"], "far");
+        }
+        let mut clipped = frames[6..10].to_vec();
+        annotate_spatial_touch_highlights(&mut clipped, &events, &windows);
+        assert_eq!(clipped, annotated[6..10]);
+        let mut boundary = vec![frames[15].clone(), frames[16].clone()];
+        annotate_spatial_touch_highlights(&mut boundary, &[player(25, 2, false)], &windows);
+        assert_eq!(highlights(&boundary[0]), vec![2]);
+        assert!(highlights(&boundary[1]).is_empty());
+    }
+
+    #[test]
+    fn spatial_team_sides_follow_saved_rally_membership_even_without_camera_detection() {
+        let rallies = vec![
+            json!({"metadata":{"team_1":[1,3],"team_2":[2,3]}}),
+            json!({"metadata":{"team_1":[2],"team_2":[1]}}),
+        ];
+        let windows = native_rally_evidence::RallyWindows {
+            intervals: vec![(10, 12), (20, 22)],
+            contexts: Default::default(),
+        };
+        let players = |x: f64| {
+            json!({"players":[
+                {"id":1,"floor_xy_m":[x,0.0]},
+                {"id":2,"floor_xy_m":[-x,0.0]},
+                {"id":3,"floor_xy_m":[x,0.0]},
+                {"id":4,"floor_xy_m":[-x,0.0]}
+            ]})
+        };
+        let mut frames = vec![
+            json!({"frame":10,"players":[{"id":1},{"id":2}],"spatial":players(-1.0)}),
+            json!({"frame":11,"players":[],"spatial":players(1.0)}),
+            json!({"frame":20,"players":[{"id":1},{"id":2}],"spatial":players(-1.0)}),
+        ];
+        let mut spatial_only = frames.clone();
+        annotate_saved_team_sides(&mut frames, &rallies, &windows, true, true);
+        annotate_saved_team_sides(&mut spatial_only, &rallies, &windows, false, true);
+        for row in &frames[..2] {
+            assert_eq!(row["spatial"]["players"][0]["team_side"], "near");
+            assert_eq!(row["spatial"]["players"][1]["team_side"], "far");
+            assert!(row["spatial"]["players"][2]["team_side"].is_null());
+            assert!(row["spatial"]["players"][3]["team_side"].is_null());
+        }
+        assert_eq!(frames[0]["players"][0]["team_side"], "near");
+        assert_eq!(frames[2]["players"][0]["team_side"], "far");
+        assert_eq!(frames[2]["spatial"]["players"][0]["team_side"], "far");
+        assert_eq!(frames[2]["spatial"]["players"][1]["team_side"], "near");
+        assert!(spatial_only[0]["players"][0].get("team_side").is_none());
+        for (a, b) in frames.iter().zip(&spatial_only) {
+            assert_eq!(a["spatial"], b["spatial"]);
+        }
+    }
 
     #[test]
     fn spatial_players_smooth_jitter_and_bridge_short_pose_gaps_without_moving_contacts() {

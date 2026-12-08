@@ -1022,7 +1022,7 @@
         const midpoint=(a,b)=>a.map((v,i)=>(v+b[i])/2);
         for(const player of current?.players||[]){
           if(!valid(player.floor_xy_m,2))continue;
-          const p=[...player.floor_xy_m,0],ink=p[0]<0?"#71acff":"#ff626e";
+          const p=[...player.floor_xy_m,0],ink=player.touch_highlight===true?"#c084fc":playerTeamColor(player.team_side,true);
           let label;
           if(top){
             label=dot(p,ink,5,"#101b29");
