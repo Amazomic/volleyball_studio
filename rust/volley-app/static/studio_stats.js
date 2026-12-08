@@ -126,10 +126,10 @@
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
     for(const [key,label] of [["attack","Атаки"],["serve","≈ Подачи"],["block","Блоки"],
-      ["dig","Приёмы"],["overhead_pass","Передачи"]]){
+      ["dig","Приёмы"],["overhead_pass","Передачи"],["won_rallies","Победы"]]){
       const metric=el("div","report-player-metric report-action-"+key);
       metric.append(el("span","",label),el("strong","",
-        key==="serve"?player.initial_serve_candidates:(classification?(actions[key]??0):"—")));
+        key==="won_rallies"?player.won_rallies:key==="serve"?player.initial_serve_candidates:(classification?(actions[key]??0):"—")));
       metrics.append(metric);
     }
     const footer=el("div","report-player-footer");
@@ -198,6 +198,7 @@
     if(![total,assigned,unknown,perSourceTotal,perSourceUnknown].every(finiteCount)||
       total!==assigned+unknown||total!==perSourceTotal||unknown!==perSourceUnknown||
       data.players.some(p=>!finiteCount(p.touches)||!finiteCount(p.unclassified_touches)||
+        !finiteCount(p.won_rallies)||p.won_rallies>data.rally_candidates||
         !(p.activity===null||(typeof p.activity==="number"&&Number.isFinite(p.activity)&&p.activity>=0)))||
       data.players.reduce((sum,p)=>sum+p.touches,0)!==assigned)
       throw Error("Количество касаний не согласуется с проверенными источниками");

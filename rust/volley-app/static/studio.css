@@ -1522,7 +1522,8 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-action-serve{--action-color:#f2ce79;--action-bg:#453d2e}
 .report-action-block{--action-color:#c0a4ff;--action-bg:#383451}
 .report-action-dig{--action-color:#7ad9bf;--action-bg:#254743}
-.report-action-overhead_pass{--action-color:#83c7ff;--action-bg:#263e56;grid-column:1/-1}
+.report-action-overhead_pass{--action-color:#83c7ff;--action-bg:#263e56}
+.report-action-won_rallies{--action-color:#a6e6a1;--action-bg:#294738}
 .report-player-footer{display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;padding:14px 18px 16px;color:#a8bed5;font-size:11px}
 .report-player-activity{--at-05:clamp(0,calc((var(--report-activity) - .5)*100000000 + 1),1);--at-09:clamp(0,calc((var(--report-activity) - .9)*100000000 + 1),1);--above-11:clamp(0,calc((var(--report-activity) - 1.1)*100000000),1);--above-15:clamp(0,calc((var(--report-activity) - 1.5)*100000000),1);display:flex;align-items:center;gap:5px;min-height:29px;padding:4px 8px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#dce9f8}
 .report-activity-icon{display:grid;place-items:center;width:21px;height:21px}

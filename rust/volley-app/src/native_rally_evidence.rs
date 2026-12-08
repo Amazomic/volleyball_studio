@@ -1378,6 +1378,12 @@ pub(crate) fn verified_track_windows(run: &ValidatedRun) -> Result<RallyWindows,
 pub(crate) fn verified_track_windows_with_serves(
     run: &ValidatedRun,
 ) -> Result<(RallyWindows, Vec<Value>), String> {
+    verified_track_windows_with_report_metadata(run).map(|(windows, serves, _)| (windows, serves))
+}
+
+pub(crate) fn verified_track_windows_with_report_metadata(
+    run: &ValidatedRun,
+) -> Result<(RallyWindows, Vec<Value>, Vec<Value>), String> {
     let timeline = generate(run, Choice::Timeline)?.value;
     let serve_proposals = timeline["serve_proposals"]
         .as_array()
@@ -1408,6 +1414,7 @@ pub(crate) fn verified_track_windows_with_serves(
             contexts,
         },
         serve_proposals,
+        rows.iter().map(|row| row["metadata"].clone()).collect(),
     ))
 }
 

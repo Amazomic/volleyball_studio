@@ -20,7 +20,7 @@ use std::{
 };
 const MAX_SOURCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_STATS: u64 = 8 * 1024 * 1024;
-const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v7";
+const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v8";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatsSource {
@@ -84,6 +84,35 @@ pub(crate) fn initial_serve_owner<'a>(
         .filter(|id| !owners.excluded.contains(id))
         .and_then(|id| owners.owners.get(&id))
         .filter(|id| owners.roster.contains_key(*id))
+}
+
+fn count_won_rallies(metadata: &[Value], owners: &NativeReviewedOwners) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for rally in metadata {
+        let (winner, loser) = match rally["winning_team"].as_str() {
+            Some("team_1") => ("team_1", "team_2"),
+            Some("team_2") => ("team_2", "team_1"),
+            _ => continue,
+        };
+        let resolve = |team: &str| {
+            rally[team]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter(|id| !owners.excluded.contains(id))
+                .filter_map(|id| owners.owners.get(&id))
+                .filter(|id| owners.roster.contains_key(*id))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        let winners = resolve(winner);
+        let losers = resolve(loser);
+        for id in winners.difference(&losers) {
+            *counts.entry(id.clone()).or_default() += 1;
+        }
+    }
+    counts
 }
 
 fn count_initial_serves(
@@ -303,6 +332,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
     let mut initial_serve_candidates = 0u64;
     let mut unassigned_initial_serve_candidates = 0u64;
     let mut player_initial_serves = BTreeMap::<String, u64>::new();
+    let mut player_won_rallies = BTreeMap::<String, u64>::new();
     let mut automatic_identity_ids = BTreeSet::<String>::new();
     let mut automatically_linked_tracks = 0u64;
     let mut rallies = 0u64;
@@ -359,9 +389,12 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             .join(&run.replay_id);
         let replay =
             safe_file(&root, "tracked_frames.jsonl", MAX_SOURCE).map_err(storage::bad_request)?;
-        let (windows, serve_proposals) =
-            native_rally_evidence::verified_track_windows_with_serves(&run)
+        let (windows, serve_proposals, rally_metadata) =
+            native_rally_evidence::verified_track_windows_with_report_metadata(&run)
                 .map_err(storage::bad_request)?;
+        for (id, count) in count_won_rallies(&rally_metadata, &owners) {
+            *player_won_rallies.entry(id).or_default() += count;
+        }
         let (credited_serves, unassigned_serves) = count_initial_serves(&serve_proposals, &owners);
         initial_serve_candidates += serve_proposals.len() as u64;
         unassigned_initial_serve_candidates += unassigned_serves;
@@ -461,6 +494,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             json!({
                 "player_id":id,"name":name,"touches":touches,"unclassified_touches":unclassified,
                 "initial_serve_candidates":player_initial_serves.get(id).copied().unwrap_or(0),
+                "won_rallies":player_won_rallies.get(id).copied().unwrap_or(0),
                 "activity":activity,
                 "estimated_actions":actions,
                 "identity_source":if automatic_identity_ids.contains(id) {
@@ -788,6 +822,27 @@ mod tests {
         };
         (root, run, replay, owner)
     }
+    #[test]
+    fn won_rallies_credit_each_resolved_winner_once_without_requiring_touches() {
+        let (root, _, _, mut owners) = fixture();
+        owners.owners.insert(9, "player1".into());
+        owners.owners.insert(10, "player2".into());
+        owners.excluded.insert(10);
+        let rows = vec![
+            json!({"winning_team":"team_1","team_1":[7,9,99,10],"team_2":[8]}),
+            json!({"winning_team":"team_2","team_1":[7],"team_2":[8]}),
+            json!({"winning_team":null,"team_1":[7],"team_2":[8]}),
+            json!({"winning_team":"team_2","team_1":[7],"team_2":[9,8]}),
+            json!({"winning_team":"invalid","team_1":[7],"team_2":[8]}),
+            Value::Null,
+        ];
+        assert_eq!(
+            count_won_rallies(&rows, &owners),
+            BTreeMap::from([("player1".to_owned(), 1), ("player2".to_owned(), 2)])
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn initial_serves_credit_only_linked_roster_players_without_inventing_touches() {
         let (root, _, _, mut owners) = fixture();

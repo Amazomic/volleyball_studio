@@ -56,12 +56,12 @@ const snapshot=(refreshed=false)=>({
   estimated_hits:refreshed?2:1,
   unassigned_touch_candidates:refreshed?0:2,
   players:[{
-    player_id:"p1",name:"Player One",touches:6,activity:1,unclassified_touches:0,initial_serve_candidates:1,
+    player_id:"p1",name:"Player One",touches:6,activity:1,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,
     identity_source:"manually_reviewed_native_track_ids",
     estimated_actions:{attack:1,block:1,dig:1,serve:1,overhead_pass:2}
   },{
     player_id:"p2",name:"Player Two",touches:refreshed?2:0,
-    activity:refreshed?0.8:0,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,
+    activity:refreshed?0.8:0,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,
     identity_source:"photo_auto_or_reviewed_native_track_ids",
     estimated_actions:refreshed?{block:1}:{}
   }],
@@ -146,6 +146,8 @@ const content=node=>[node.textContent,...node.children.map(content)].join(" ");
 assert.match(content(first),/Player One/);
 assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(second),/Player Two/);
+assert.deepEqual(find(first,"report-action-won_rallies").children.map(n=>n.textContent),["Победы","2"]);
+assert.deepEqual(find(second,"report-action-won_rallies").children.map(n=>n.textContent),["Победы","0"]);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
 assert.equal(find(second,"report-player-avatar").textContent,"P");
 const avatar=find(first,"report-player-avatar");
@@ -200,6 +202,7 @@ assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
 assert.match(content(find($("players").children[1],"report-action-serve")),/≈ Подачи\s+1/);
+assert.deepEqual(find($("players").children[1],"report-action-won_rallies").children.map(n=>n.textContent),["Победы","1"]);
 assert.match($("status").textContent,/пересчитана/);
 assert.equal($("recalculate").disabled,false);
 
@@ -212,6 +215,7 @@ classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.match(content(find($("players").children[0],"report-action-attack")),/Атаки\s+—/);
+assert.deepEqual(find($("players").children[0],"report-action-won_rallies").children.map(n=>n.textContent),["Победы","2"]);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 invalidCounts=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
