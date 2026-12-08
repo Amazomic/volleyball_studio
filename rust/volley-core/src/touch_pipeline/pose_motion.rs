@@ -526,6 +526,12 @@ pub fn refine_observed_pose_motion(
             return Some(prediction);
         }
     }
+    if let Some(prediction) = [2, 4].into_iter().find_map(|offset| {
+        let (before, after) = observed_pose_motion_offset(poses, frame, track_id, offset)?;
+        pose_classification::refine_single_arm_peak(evidence, geometry, &before, &after)
+    }) {
+        return Some(prediction);
+    }
     let (before, after) = observed_pose_motion(poses, frame, track_id)?;
     pose_classification::refine_with_motion(evidence, geometry, &before, &after)
 }
