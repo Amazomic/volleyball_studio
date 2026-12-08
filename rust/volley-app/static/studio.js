@@ -939,7 +939,7 @@
     ctx.fillStyle="#ffdb8f";ctx.fillText(message,tx,ty);
     ctx.restore();
   };
-  const drawSpatialPreview=(box,record,frame)=>{
+  const drawSpatialPreview=(box,record,frame,names)=>{
     const {ctx}=box,cw=overlay.canvas.clientWidth,ch=overlay.canvas.clientHeight;
     ctx.save();
     try{
@@ -1000,7 +1000,7 @@
         else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
       }
       const rows=record.frames.filter(row=>row.frame>=frame-44&&row.frame<=frame);
-      const current=record.frames.find(row=>row.frame===frame)?.spatial;
+      const row=record.frames.find(row=>row.frame===frame),current=row?.spatial;
       if(overlay.flags.trajectory){
         let previous=null;
         for(const row of rows){
@@ -1022,8 +1022,7 @@
         const midpoint=(a,b)=>a.map((v,i)=>(v+b[i])/2);
         for(const player of current?.players||[]){
           if(!valid(player.floor_xy_m,2))continue;
-          const p=[...player.floor_xy_m,0],color=p[0]<0?"#71acff":"#ff626e";
-          const ink=player.interpolated?"#9aaabd":color;
+          const p=[...player.floor_xy_m,0],ink=p[0]<0?"#71acff":"#ff626e";
           let label;
           if(top){
             label=dot(p,ink,5,"#101b29");
@@ -1036,7 +1035,6 @@
             const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
             const width=Math.max(1.7,scale*.085);
             if(head&&shoulders&&hips){
-              ctx.globalAlpha=player.body_pose_source==="rtmpose_interpolated_plane_estimate"?.78:1;
               path([hips,shoulders],ink,Math.max(3,scale*.22));
               path([shoulders,head],ink,width);
               for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
@@ -1057,7 +1055,9 @@
               label=point(head);
             }
           }
-          ctx.fillStyle="#e8f3ff";ctx.fillText(String(player.id),label[0],label[1]-10);
+          const conflict=row.players?.some(p=>p.id===player.id&&p.identity_conflict===true);
+          const name=(!conflict&&names?.get(String(player.id)))||String(player.id);
+          ctx.fillStyle="#e8f3ff";ctx.fillText(name,label[0],label[1]-10,Math.min(220,cw-16));
         }
       }
 
@@ -1149,9 +1149,12 @@
       overlayMessage("Размеры видео и наложения несовместимы.");
       return;
     }
-    if(spatial){drawSpatialPreview(box,record,frame);return;}
     if(!overlay.raw&&overlay.flags.players)
       requestOverlayLabels(project,run,video,record.replay_sha256);
+    if(spatial){
+      const names=overlayLabels.loaded&&overlayLabels.key===playerLabelKey(project,run,video,record.replay_sha256)?overlayLabels.names:undefined;
+      drawSpatialPreview(box,record,frame,names);return;
+    }
     const {ctx,x,y,width,height}=box;
     const point=ball=>[x+ball[0]*width,y+ball[1]*height];
     const frames=record.frames;
