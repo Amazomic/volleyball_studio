@@ -417,6 +417,7 @@ pub(crate) fn verified_ball_trajectory(
                 | "ball_stabilizer_v23"
                 | "ball_stabilizer_v24"
                 | "ball_stabilizer_v25"
+                | "ball_stabilizer_v26"
         )
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
@@ -845,6 +846,8 @@ fn load_primary_ball_trajectory(
                     | "ball_stabilizer_v21"
                     | "ball_stabilizer_v22"
                     | "ball_stabilizer_v23"
+                    | "ball_stabilizer_v24"
+                    | "ball_stabilizer_v25"
             )
         ) {
             return Ok(None);
@@ -1224,6 +1227,9 @@ mod ball_stabilizer_postprocessing_tests {
             "ball_stabilizer_v20",
             "ball_stabilizer_v21",
             "ball_stabilizer_v22",
+            "ball_stabilizer_v23",
+            "ball_stabilizer_v24",
+            "ball_stabilizer_v25",
         ] {
             let evidence = serde_json::to_vec(&json!({
                 "ball_job_id":job,
