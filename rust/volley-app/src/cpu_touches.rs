@@ -2538,13 +2538,15 @@ pub(crate) struct InitialServeProposal {
     trajectory_start_frame: Option<u64>,
     #[serde(skip)]
     first_crossing_frame: Option<u64>,
+    #[serde(skip)]
+    opening_reception: Option<volley_core::motion::TrajectoryBreak>,
     provisional_track_id: Option<u64>,
     kind: &'static str,
     identity_verified: bool,
     source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_full_rally_entry_v14";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v15";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -2755,8 +2757,8 @@ fn serve_attribution_origin(
     court: &CourtTransform,
     min_score: f64,
     flight: Option<(u64, CourtSide, u64)>,
-) -> Option<(u64, CourtSide)> {
-    let flight_origin = flight.map(|(launch, side, _)| (launch, side));
+) -> Option<(u64, CourtSide, Option<u64>)> {
+    let flight_origin = flight.map(|(launch, side, crossing)| (launch, side, Some(crossing)));
     let mut depths = frames
         .iter()
         .filter(|frame| {
@@ -2790,10 +2792,10 @@ fn serve_attribution_origin(
         CourtSide::Far
     };
     let mut last_depth = first_depth;
-    for (_, depth) in depths.take_while(|(frame, _)| *frame <= limit) {
+    for (frame, depth) in depths.take_while(|(frame, _)| *frame <= limit) {
         last_depth = depth;
         if first_depth * depth < 0.0 {
-            return Some((first_frame, initial_side));
+            return Some((first_frame, initial_side, Some(frame)));
         }
     }
     if flight_origin.is_some() {
@@ -2807,8 +2809,55 @@ fn serve_attribution_origin(
         } else {
             CourtSide::Far
         },
+        None,
     ))
 }
+/// Recheck the missing reception only when the fitted flight is a return
+/// following the observed incoming flight. Evaluate the same motion detector
+/// in reference-resolution coordinates so quantized 4K samples do not fail
+/// its pixel tolerance. Keep the original frame and coordinates on output.
+fn opening_reception_break(
+    frames: &[TouchFrame],
+    dimensions: (u32, u32),
+    crossing: u64,
+    return_launch: u64,
+    min_score: f64,
+) -> Option<volley_core::motion::TrajectoryBreak> {
+    use volley_core::motion::{trajectory_direction_breaks, BallObservation, DirectionBreakConfig};
+    let (width, height) = dimensions;
+    let scale = (1080.0 / f64::from(height)).min(1.0);
+    let points = frames
+        .iter()
+        .filter(|row| row.frame_index <= return_launch.saturating_add(12))
+        .filter_map(|row| {
+            let ball = row
+                .selected_ball
+                .as_ref()
+                .filter(|b| b.passes_ball_score(min_score))?;
+            let [a, b, c, d] = ball.bbox_xyxy_norm;
+            Some(BallObservation {
+                frame: row.frame_index as i64,
+                x: (a + c) * 0.5 * f64::from(width) * scale,
+                y: (b + d) * 0.5 * f64::from(height) * scale,
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut impact = trajectory_direction_breaks(&points, DirectionBreakConfig::default())
+        .into_iter()
+        .filter(|event| {
+            event.contact_observed
+                && (crossing..=return_launch.saturating_add(INITIAL_SERVE_CONTACT_FRAMES - 1))
+                    .contains(&(event.frame as u64))
+        })
+        .min_by_key(|event| (event.frame as u64).abs_diff(return_launch))?;
+    impact.position = impact.position.map(|p| p / scale);
+    impact.motion.speed_before /= scale;
+    impact.motion.speed_after /= scale;
+    impact.motion.residual /= scale;
+    impact.fit_error /= scale;
+    Some(impact)
+}
+
 fn serve_track_on_origin_side(
     frames: &[TouchFrame],
     id: u64,
@@ -2951,33 +3000,31 @@ pub(crate) fn initial_serve_proposal(
     let origin = court.and_then(|court| {
         calibrated_serve_flight(opening, rally_start, court, settings.min_ball_score)
     });
+    // Keep launch, direction and crossing from the same opening flight.
+    // A fitted return arc cannot supply the timing of an earlier incoming serve.
+    let attribution = court.and_then(|court| {
+        serve_attribution_origin(opening, rally_start, court, settings.min_ball_score, origin)
+    });
     let launch = match court {
-        Some(_) => origin.map(|(frame, _, _)| frame),
+        Some(_) => attribution.map(|(frame, _, _)| frame),
         None => first_ball.map(|frame| frame.frame_index),
     };
     let candidate = if let Some(court) = court {
-        serve_attribution_origin(opening, rally_start, court, settings.min_ball_score, origin)
-            .and_then(|(first_motion, side)| {
-                let matches_origin = |id| serve_track_on_origin_side(frames, id, court, side);
-                let zone = serve_zone_tracks(frames, rally_start, first_motion, court, side);
-                let visible =
-                    visible_launch_players(frames, first_motion, settings.min_ball_score, |id| {
-                        zone.contains(&id)
-                    });
-                visible
-                    .first()
-                    .map(|(id, _)| *id)
-                    .or_else(|| zone.first().copied())
-                    .or_else(|| {
-                        unique_post_serve_entry(
-                            frames,
-                            rally_start,
-                            rally_start,
-                            matches_origin,
-                            true,
-                        )
-                    })
-            })
+        attribution.and_then(|(first_motion, side, _)| {
+            let matches_origin = |id| serve_track_on_origin_side(frames, id, court, side);
+            let zone = serve_zone_tracks(frames, rally_start, first_motion, court, side);
+            let visible =
+                visible_launch_players(frames, first_motion, settings.min_ball_score, |id| {
+                    zone.contains(&id)
+                });
+            visible
+                .first()
+                .map(|(id, _)| *id)
+                .or_else(|| zone.first().copied())
+                .or_else(|| {
+                    unique_post_serve_entry(frames, rally_start, rally_start, matches_origin, true)
+                })
+        })
     } else {
         launch.and_then(|launch| {
             let strikers = visible_serve_strikers(frames, poses, launch, dimensions, settings);
@@ -2988,10 +3035,26 @@ pub(crate) fn initial_serve_proposal(
             }
         })
     };
+    let opening_reception = attribution
+        .zip(origin)
+        .and_then(|((_, side, crossing), (return_launch, return_side, _))| {
+            let crossing = crossing?;
+            (side != return_side && crossing < return_launch).then_some((crossing, return_launch))
+        })
+        .and_then(|(crossing, return_launch)| {
+            opening_reception_break(
+                opening,
+                dimensions,
+                crossing,
+                return_launch,
+                settings.min_ball_score,
+            )
+        });
     InitialServeProposal {
         rally_start_frame: rally_start,
         trajectory_start_frame: launch.or_else(|| candidate.map(|_| rally_start)),
-        first_crossing_frame: origin.map(|(_, _, crossing)| crossing),
+        first_crossing_frame: attribution.and_then(|(_, _, crossing)| crossing),
+        opening_reception,
         provisional_track_id: candidate,
         kind: "serve",
         identity_verified: false,
@@ -4225,6 +4288,31 @@ fn detect_stream_with_pose(
                 }),
                 &mut possible_ground,
             )?;
+            if let Some(impact) = initial_serves
+                .last()
+                .filter(|serve| serve.rally_start_frame == window.0)
+                .and_then(|serve| serve.opening_reception.as_ref())
+                .filter(|impact| {
+                    (start..end).contains(&(impact.frame as u64))
+                        && !events
+                            .iter()
+                            .any(|event| event.frame_index.abs_diff(impact.frame as u64) <= 6)
+                })
+            {
+                let recovered = detect_ball_trajectory_touches(
+                    evidence_frames,
+                    width,
+                    height,
+                    start,
+                    end,
+                    settings,
+                    court.map(|court| (court, window.1)),
+                    Some(std::slice::from_ref(impact)),
+                    &mut possible_ground,
+                )?;
+                events.extend(recovered);
+                events.sort_by_key(|event| event.frame_index);
+            }
             let eligible_tracks = court
                 .zip(
                     initial_serves
@@ -5764,6 +5852,7 @@ mod tests {
             rally_start_frame: 100,
             trajectory_start_frame: Some(145),
             first_crossing_frame: Some(170),
+            opening_reception: None,
             provisional_track_id: Some(6),
             kind: "serve",
             identity_verified: false,
@@ -6126,9 +6215,63 @@ mod tests {
                     Some(7),
                     "direction={direction}, delay={delay}"
                 );
+                assert_eq!(proposal.trajectory_start_frame, Some(0));
+                assert!(proposal
+                    .first_crossing_frame
+                    .is_some_and(|frame| frame < 12));
+                let [mut reception, _] = recorded_rebound_and_departure(12);
+                reception.provisional_track_id = Some(9);
+                assert!(retain_serve_sequence_event(&mut reception, &proposal));
             }
         }
     }
+    #[test]
+    fn quantized_opening_reception_survives_4k_pixel_tolerance() {
+        let coords = [
+            (202., 107.),
+            (203., 112.),
+            (203., 115.),
+            (205., 119.),
+            (203., 128.),
+            (207., 132.),
+            (210., 142.),
+            (203., 152.),
+            (208., 148.),
+            (209., 149.),
+            (211., 149.),
+            (214., 139.),
+            (218., 131.),
+            (224., 128.),
+            (227., 119.),
+            (230., 112.),
+            (233., 104.),
+            (237., 97.),
+            (240., 92.),
+        ];
+        let frames = coords
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| TouchFrame {
+                frame_index: i as u64,
+                players: vec![],
+                selected_ball: Some(TouchBall {
+                    source_model: "vballnet".into(),
+                    score: 0.9,
+                    bbox_xyxy_norm: [
+                        x / 512.0 - 0.003,
+                        y / 288.0 - 0.003,
+                        x / 512.0 + 0.003,
+                        y / 288.0 + 0.003,
+                    ],
+                }),
+            })
+            .collect::<Vec<_>>();
+        let impact = opening_reception_break(&frames, (2160, 3840), 6, 9, 0.35).unwrap();
+        assert_eq!(impact.frame, 7);
+        assert!(impact.motion.angle > 150.0);
+        assert!((impact.position[1] - 152.0 / 288.0 * 3840.0).abs() < 0.01);
+    }
+
     #[test]
     fn serve_track_must_be_on_ballistic_origin_side() {
         let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]]).unwrap();
