@@ -560,6 +560,17 @@
   const rallyStageState=(id,entry,run)=>window.VolleyStudioChain.call(6,{kind:"state",id,entry,blocks:run?.rally_stage_progress});
   const rallyStageHistory=(stages,run)=>window.VolleyStudioChain.call(6,{kind:"history",stages,blocks:run?.rally_stage_progress,now:Date.now()});
   const stageResultText=(id,entry,run,now,done,running)=>{
+    if(done&&!running){
+      if(id==="video")return "Видео подготовлено";
+      if(id==="tracking")return playerTrackingSummary(run,id)?.text||"Завершено";
+      if(id==="publish"){
+        const count=run?.rallies_published;
+        if(!Number.isSafeInteger(count)||count<0)return "Опубликовано";
+        const single=count%10===1&&count%100!==11;
+        const few=count%10>=2&&count%10<=4&&(count%100<12||count%100>14);
+        return count.toLocaleString("ru-RU")+(single?" розыгрыш опубликован":few?" розыгрыша опубликовано":" розыгрышей опубликовано");
+      }
+    }
     if(id==="identity"){
       const progress=entry?.reid_progress;
       if(progress?.stage==="failed")return "Ошибка автопривязки";
@@ -1031,7 +1042,7 @@
       node.addEventListener("click",()=>openGraphSettings(id));
       const stats=make("small","analysis-flow-node-stats","—");
       cell.append(node,stats);
-      if(id==="boxes"||id==="tracking")cell.append(make("small","analysis-flow-node-stage-metrics hidden"));
+      if(id==="boxes")cell.append(make("small","analysis-flow-node-stage-metrics hidden"));
       phases.get(row).append(cell);
     }
     const svg=graphSvg("svg",{class:"analysis-flow-arrows","aria-hidden":"true"});
@@ -1169,10 +1180,11 @@
           (run?.shared_pose?.source_stage_id==="players"||
             /RF-DETR.*RTMPose/.test(String(seen.get("players")?.name||"")));
         stats.title=stats.textContent==="—"?"Нет данных об этапе":
+          id==="tracking"&&(done||reused)?playerTrackingSummary(run,id)?.title||stats.textContent:
           sharedPose?"RTMPose и RF-DETR использовали общий GPU-проход. "+stats.textContent:stats.textContent;
       }
-      if(id==="boxes"||id==="tracking"){
-        const metrics=(done||reused)&&!(id==="boxes"&&resultEntry?.rallies_total)?playerTrackingSummary(run,id):null;
+      if(id==="boxes"){
+        const metrics=(done||reused)&&!resultEntry?.rallies_total?playerTrackingSummary(run,id):null;
         const detail=node.parentElement.querySelector(".analysis-flow-node-stage-metrics");
         if(detail){
           detail.textContent=metrics?.text||"";

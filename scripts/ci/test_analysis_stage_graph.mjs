@@ -19,6 +19,17 @@ assert.ok(metricsSource.startsWith("const playerTrackingSummary="));
 const metricsContext=vm.createContext({window:previewWasmWindow()});
 vm.runInContext(metricsSource+"this.format=stageResultText;",metricsContext);
 const format=metricsContext.format;
+assert.equal(format("video",null,{mode:"post"},0,true,false),"Видео подготовлено");
+assert.equal(format("video",null,{mode:"post"},0,false,false),"—");
+assert.equal(format("tracking",null,{player_tracking_stats:{total_track_ids:405,short_track_ids:3,track_ids:402,association:"direct_rally_roster_v1"}},0,true,false),"402 ID после Rally Roster");
+assert.equal(format("tracking",null,{player_tracking_stats:{total_track_ids:0,short_track_ids:0,track_ids:0}},0,true,false),"0 ID после ByteTrack");
+assert.equal(format("tracking",null,{},0,true,false),"Завершено");
+assert.equal(format("publish",null,{rallies_published:67},0,true,false),"67 розыгрышей опубликовано");
+assert.equal(format("publish",null,{rallies_published:1},0,true,false),"1 розыгрыш опубликован");
+assert.equal(format("publish",null,{rallies_published:2},0,true,false),"2 розыгрыша опубликовано");
+assert.equal(format("publish",null,{rallies_published:0},0,true,false),"0 розыгрышей опубликовано");
+assert.equal(format("publish",null,{gpu_rally_count:67},0,true,false),"Опубликовано");
+assert.equal(format("publish",null,{rallies_published:67},0,false,true),"Выполняется");
 const blockRun={status:"running",stage_id:"players",rally_stage_progress:{
   boxes:{state:"complete",started_ms:1000,finished_ms:2000,frames_processed:100,frames_total:100,rallies_completed:2,rallies_total:2},
   pose:{state:"running",started_ms:2000,finished_ms:null,frames_processed:40,frames_total:100,rallies_completed:1,rallies_total:2,sampled_frames:20},
@@ -53,7 +64,7 @@ assert.equal(format("touch_detector",null,{status:"complete"},5000,true,false),"
 assert.equal(format("touch_detector",null,{status:"running",touch_detector_count:0},0,false,true),"0 касаний");
 assert.equal(format("touch_detector",null,{status:"running",touch_detector_count:1},0,false,true),"1 касание");
 assert.equal(format("touch_detector",null,{status:"running",touch_detector_count:2},0,false,true),"2 касания");
-assert.equal(format("video",{duration_ms:0},runForZero(),0,true,false),"—");
+assert.equal(format("video",{duration_ms:0},runForZero(),0,true,false),"Видео подготовлено");
 assert.equal(format("players",{duration_ms:500,frames_processed:10,frames_total:10},runForZero(),0,true,false),"10 / 10 кадров");
 function runForZero(){return {status:"complete"};}
 assert.equal(blockContext.history([{id:"touch_detector",started_ms:9000}],touchRun).filter(e=>e.id==="touch_detector").length,1);
@@ -66,7 +77,7 @@ assert.equal(format("rallies",{started_ms:1000,finished_ms:3662000,duration_ms:3
 assert.equal(format("rallies",{duration_ms:2000,finished_ms:3000},{gpu_rally_count:2,gpu_rally_mask:{ground_detector:{calibrated:true,candidate_count:3}}},4000,true,false),"2 розыгрыша");
 assert.equal(format("rallies",{duration_ms:2000,finished_ms:3000},{gpu_rally_count:2,gpu_rally_mask:{ground_detector:{calibrated:false,candidate_count:3}}},4000,true,false),"2 розыгрыша");
 assert.equal(format("rallies",null,{status:"complete",gpu_rally_mask:{merged:[]}},0,false,false),"—");
-assert.equal(format("video",{duration_ms:423000,finished_ms:500000},{status:"complete"},0,true,false),"—");
+assert.equal(format("video",{duration_ms:423000,finished_ms:500000},{status:"complete"},0,true,false),"Видео подготовлено");
 assert.equal(format("touches",null,null,0,false,false),"—");
 assert.equal(format("touches",{frames_processed:1186,frames_total:1186},{touch_detector_count:29,touch_attribution_count:20},0,false,true),"20/29 типов касаний определено");
 assert.equal(format("touches",null,{touch_detector_count:29,touch_attribution_count:0},0,false,true),"0/29 типов касаний определено");
@@ -373,10 +384,10 @@ assert.equal(inputLink.classList["is-active"],true,"The second input must animat
 assert.equal(inputLink.classList["is-input-active"],true);
 vm.runInContext('paintGraphEdges(inputGraph,{status:"running",stage_id:"boxes"},["boxes"],null);',edgeContext);
 assert.equal(inputLink.classList["is-active"],false,"The input edge must stop animating when VBallNet leaves the stage");
-const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches");
+const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches"),trackingCard=card("tracking"),publishCard=card("publish");
 const graph={
   querySelector:()=>true,
-  querySelectorAll:selector=>selector===".analysis-flow-node"?[videoCard,ballCard,poseCard,detectorCard,touchCard]:[]
+  querySelectorAll:selector=>selector===".analysis-flow-node"?[videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard]:[]
 };
 const stageContext=vm.createContext({graph,window:edgeContext.window,document:{},$:context.$});
 vm.runInContext(definitions+extract("const pipelineEdges=","const graphSettings=")+
@@ -421,6 +432,15 @@ const render=run=>{stageContext.testRun=run;vm.runInContext("updatePipelineGraph
 const cachedRun={status:"complete",gpu_reused:true,result_reused:true,gpu_jobs:{ball:"ball-run",pose:"pose-run"},
   cached_stage_results:{ball:{frames_processed:120,frames_total:120},pose:{frames_processed:75,frames_total:75}},
   cpu_runs:{touches:"touch-run"},touch_detector_count:29,touch_attribution_count:20};
+render({mode:"post",status:"complete",gpu_reused:true,analysis_id:"saved",
+  stages:[{id:"tracking",finished_ms:1000},{id:"publish",finished_ms:2000}],
+  player_tracking_stats:{total_track_ids:405,short_track_ids:3,track_ids:402,association:"direct_rally_roster_v1"},
+  rallies_published:67});
+assert.equal(videoCard.dataset.status,"complete");
+assert.equal(videoCard.nextElementSibling.textContent,"Видео подготовлено");
+assert.equal(trackingCard.nextElementSibling.textContent,"402 ID после Rally Roster");
+assert.match(trackingCard.nextElementSibling.title,/405 Track ID/);
+assert.equal(publishCard.nextElementSibling.textContent,"67 розыгрышей опубликовано");
 render(cachedRun);
 assert.equal(ballCard.classList["is-reused"],true);
 assert.equal(ballCard.nextElementSibling.textContent,"120 / 120 кадров");
@@ -497,7 +517,7 @@ assert.match(css,/@keyframes analysis-stage-status-spin\{to\{transform:rotate\(3
 assert.doesNotMatch(css,/\.analysis-flow-node\[data-status="running"\] \.analysis-flow-node-status::after/);
 assert.match(css,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.analysis-flow-node\[data-status="running"\] \.analysis-flow-node-status\{animation:none\}/);
 const historyProjection=rust.slice(rust.indexOf('fn history_row('),rust.indexOf('fn archived_history_rows('));
-for(const key of ["gpu_jobs","cpu_runs","analysis_id","profile","gpu_rally_count","automatic_identity_available"])
+for(const key of ["gpu_jobs","cpu_runs","analysis_id","profile","gpu_rally_count","rallies_published","automatic_identity_available"])
   assert.ok(historyProjection.includes('"'+key+'":'),"Saved graph needs "+key);
 assert.doesNotMatch(js,/analysis-flow-inputs|analysis-flow-reference/);
 assert.match(js,/"marker-end":"url\(#"\+arrowId/);

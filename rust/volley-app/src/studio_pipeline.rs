@@ -407,6 +407,7 @@ fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         "touch_detector_count":status["touch_detector_count"],
         "touch_attribution_count":status["touch_attribution_count"],
         "rally_score_count":status["rally_score_count"],
+        "rallies_published":status["rallies_published"],
         "shared_pose":status["shared_pose"],
         "pose_frame_progress":status["pose_frame_progress"],
         "cached_stage_results":status["cached_stage_results"],
@@ -6203,6 +6204,18 @@ mod tests {
         let unchanged: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(unchanged, saved);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn history_row_preserves_published_rally_count() {
+        let path = std::env::temp_dir().join(format!("studio-history-{}", Uuid::new_v4()));
+        for count in [json!(0), json!(67), Value::Null] {
+            let status = json!({"status":"complete","rallies_published":count});
+            assert_eq!(
+                history_row(&path, "run", &status)["rallies_published"],
+                count
+            );
+        }
     }
 
     #[test]
