@@ -1030,7 +1030,18 @@ body[data-ui-theme="light"] #studio-preview-view .rallies-panel-head span{color:
   font-size:11px;padding:5px 9px;border-radius:6px;background:rgba(11,20,35,.85);color:#ffcfb2;
   pointer-events:none;
 }
+@container (min-width:1001px){
+  #studio-preview-view:not(.training-workspace) .video-overlay-controls:not(:has(.raw-selected)){
+    display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:start;gap:5px 8px;
+  }
+  #studio-preview-view:not(.training-workspace) .video-overlay-toggles:not(.raw-selected){display:contents}
+  #studio-preview-view:not(.training-workspace) .video-overlay-toggles:not(.raw-selected) .video-overlay-filters{grid-column:1;grid-row:1}
+  #studio-preview-view:not(.training-workspace) .video-overlay-toggles:not(.raw-selected) .video-overlay-modes{grid-column:2;grid-row:1}
+  #studio-preview-view:not(.training-workspace) .video-overlay-controls:not(:has(.raw-selected)) .video-overlay-actions{grid-column:1;grid-row:2;justify-self:start;min-width:0}
+  #studio-preview-view:not(.training-workspace) .video-overlay-controls:not(:has(.raw-selected)) .spatial-view-control{grid-column:2;grid-row:2;justify-self:end;align-self:start}
+}
 @container (max-width:1000px){
+  #studio-preview-view:not(.training-workspace) .video-overlay-controls:not(:has(.raw-selected)) .spatial-view-control{order:1}
   #studio-preview-view .video-overlay-toggles:not(.raw-selected){
     grid-template-columns:minmax(0,1fr);
   }
