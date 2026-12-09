@@ -354,23 +354,23 @@ pub fn overlapping_active_contact(
         return None;
     }
     let passive_rows = measured(passive_track);
-    let prior = passive_rows.iter().find(|r| r.0 <= at.saturating_sub(3))?;
-    let later = passive_rows
+    let prior = passive_rows
         .iter()
         .rev()
-        .find(|r| r.0 >= at.saturating_add(3))?;
+        .find(|r| r.0 <= at.saturating_sub(3))?;
+    let later = passive_rows.iter().find(|r| r.0 >= at.saturating_add(3))?;
     if !passive_rows.iter().any(|r| r.0.abs_diff(at) <= 2) {
         return None;
     }
+    // Body translation alone does not establish a strike. For moving
+    // bystanders, require independent elevation of the rival's striking arm.
+    let mut passive_moving = false;
     for row in passive_rows
         .iter()
         .filter(|r| r.0 >= prior.0 && r.0 <= later.0)
     {
-        if distance(body_center(prior.2), body_center(row.2)) > 0.08 * ph
-            || (prior.2[3] - row.2[3]).abs() * h > 0.08 * ph
-        {
-            return None;
-        }
+        passive_moving |= distance(body_center(prior.2), body_center(row.2)) > 0.08 * ph
+            || (prior.2[3] - row.2[3]).abs() * h > 0.08 * ph;
         for wrist in [9usize, 10] {
             let a = relative(prior.1, wrist)?;
             let b = relative(row.1, wrist)?;
@@ -416,9 +416,13 @@ pub fn overlapping_active_contact(
                         - distance(body_center(sample_bb), ball_px);
                     let rise = (r.2[3] - sample_bb[3]) * h;
                     approach >= 0.06 * height
-                        && (distance(old_rel, rel) >= 0.055 * height
-                            || body_approach >= 0.06 * height
-                            || rise >= 0.06 * height)
+                        && if passive_moving {
+                            rel[1] < -0.08 * height && old_rel[1] - rel[1] >= 0.055 * height
+                        } else {
+                            distance(old_rel, rel) >= 0.055 * height
+                                || body_approach >= 0.06 * height
+                                || rise >= 0.06 * height
+                        }
                 }) {
                     continue;
                 }

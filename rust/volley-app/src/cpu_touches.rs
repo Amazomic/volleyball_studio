@@ -2055,6 +2055,33 @@ mod source_track_integrity_tests {
             run(&frames, &refined, &BTreeMap::from([(10, vec![7])])).provisional_track_id,
             Some(7)
         );
+        // A walking bystander is not an active hitter. Preserve the same
+        // contact-time overlap while translating their whole skeleton.
+        let mut walking_frames = frames.clone();
+        let mut walking_poses = refined.clone();
+        for row in &mut walking_frames {
+            let dx = (row.frame_index as f64 - 10.0) * 0.006;
+            let player = row.players.iter_mut().find(|p| p.track_id == 7).unwrap();
+            player.bbox_xyxy_norm[0] += dx;
+            player.bbox_xyxy_norm[2] += dx;
+            let pose = walking_poses
+                .get_mut(&row.frame_index)
+                .unwrap()
+                .iter_mut()
+                .find(|p| p.track_id == 7)
+                .unwrap();
+            for point in &mut pose.keypoints {
+                if point[2] > 0.0 {
+                    point[0] += dx;
+                }
+            }
+        }
+        let result = run(&walking_frames, &walking_poses, &BTreeMap::new());
+        assert_eq!(
+            result.provisional_track_id,
+            Some(3),
+            "walking passive player stole contact"
+        );
         let mut frozen = refined.clone();
         let initial = frozen[&0][0].keypoints;
         for row in frozen.values_mut() {
