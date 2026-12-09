@@ -252,15 +252,7 @@ fn initial_rally_serve_proposals(
         64 * 1024 * 1024 * 1024,
     )
     .map_err(storage::bad_request)?;
-    let scope = intervals
-        .iter()
-        .map(|&(start, end)| {
-            (
-                start,
-                end.min(start.saturating_add(crate::cpu_touches::INITIAL_SERVE_FLIGHT_FRAMES - 1)),
-            )
-        })
-        .collect::<Vec<_>>();
+    let scope = intervals;
     let mut collected = Vec::new();
     let mut poses = Vec::new();
     let mut proposals = Vec::with_capacity(scope.len());
@@ -269,7 +261,7 @@ fn initial_rally_serve_proposals(
         &replay,
         &run.replay_sha,
         run.frames,
-        &scope,
+        scope,
         |row| {
             if let Some((frame, bytes)) = row {
                 let item: crate::cpu_touches::TrackedFrame = serde_json::from_slice(bytes)

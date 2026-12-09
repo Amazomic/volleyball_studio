@@ -2544,7 +2544,7 @@ pub(crate) struct InitialServeProposal {
     source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_initial_direction_v13";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_full_rally_entry_v14";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -2558,7 +2558,8 @@ fn unique_post_serve_entry(
 ) -> Option<u64> {
     let mut tracks = BTreeMap::<u64, Vec<(u64, [f64; 4])>>::new();
     for frame in frames.iter().filter(|frame| {
-        frame.frame_index >= rally_start && frame.frame_index < launch_frame.saturating_add(90)
+        frame.frame_index >= rally_start
+            && (allow_interior_entry || frame.frame_index < launch_frame.saturating_add(90))
     }) {
         for player in &frame.players {
             tracks
@@ -2596,9 +2597,8 @@ fn unique_post_serve_entry(
                 || (first[1] <= 0.02 && current[1] - initial[1] >= 0.05)
                 || (first[3] >= 0.98 && initial[1] - current[1] >= 0.05);
         }
-        (observations >= 8
-            && last_frame.saturating_sub(first_frame) >= 10
-            && (entered || (new_entry && allow_interior_entry && !edge)))
+        ((allow_interior_entry && new_entry)
+            || (observations >= 8 && last_frame.saturating_sub(first_frame) >= 10 && entered))
             .then_some((id, first_frame, entered))
     });
     if allow_interior_entry {
@@ -2945,15 +2945,18 @@ pub(crate) fn initial_serve_proposal(
                 .as_ref()
                 .is_some_and(|ball| ball.passes_ball_score(settings.min_ball_score))
     });
+    let opening = &frames[..frames.partition_point(|frame| {
+        frame.frame_index < rally_start.saturating_add(INITIAL_SERVE_FLIGHT_FRAMES)
+    })];
     let origin = court.and_then(|court| {
-        calibrated_serve_flight(frames, rally_start, court, settings.min_ball_score)
+        calibrated_serve_flight(opening, rally_start, court, settings.min_ball_score)
     });
     let launch = match court {
         Some(_) => origin.map(|(frame, _, _)| frame),
         None => first_ball.map(|frame| frame.frame_index),
     };
     let candidate = if let Some(court) = court {
-        serve_attribution_origin(frames, rally_start, court, settings.min_ball_score, origin)
+        serve_attribution_origin(opening, rally_start, court, settings.min_ball_score, origin)
             .and_then(|(first_motion, side)| {
                 let matches_origin = |id| serve_track_on_origin_side(frames, id, court, side);
                 let zone = serve_zone_tracks(frames, rally_start, first_motion, court, side);
@@ -2987,7 +2990,7 @@ pub(crate) fn initial_serve_proposal(
     };
     InitialServeProposal {
         rally_start_frame: rally_start,
-        trajectory_start_frame: launch,
+        trajectory_start_frame: launch.or_else(|| candidate.map(|_| rally_start)),
         first_crossing_frame: origin.map(|(_, _, crossing)| crossing),
         provisional_track_id: candidate,
         kind: "serve",
@@ -4124,14 +4127,53 @@ fn detect_stream_with_pose(
                     })
                     .collect()
             };
-            initial_serves.push(initial_serve_proposal(
-                serve_frames,
-                &poses,
-                window.0,
-                (width, height),
-                settings,
-                court,
-            ));
+            let mut proposal =
+                initial_serve_proposal(&clean, &poses, window.0, (width, height), settings, court);
+            if court.is_some() && proposal.provisional_track_id.is_none() {
+                let mut context = clean.clone();
+                let next = context.last().map_or(window.0, |row| row.frame_index + 1);
+                if next <= window.1 {
+                    let mut samples = BTreeMap::<u64, usize>::new();
+                    for player in context.iter().flat_map(|row| &row.players) {
+                        *samples.entry(player.track_id).or_default() += 1;
+                    }
+                    crate::native_preview_overlay::for_each_verified_scoped_frame(
+                        source,
+                        expected_sha,
+                        count,
+                        &[(next, window.1)],
+                        |row| {
+                            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                                return Err("cancelled".into());
+                            }
+                            if let Some((frame, bytes)) = row {
+                                let raw: TrackedFrame = serde_json::from_slice(bytes)
+                                    .map_err(|e| format!("Invalid serve track source: {e}"))?;
+                                let mut row = transform_frame(raw, frame)?;
+                                row.selected_ball = None;
+                                row.players.retain(|player| {
+                                    let n = samples.entry(player.track_id).or_default();
+                                    *n += 1;
+                                    *n <= 30
+                                });
+                                if !row.players.is_empty() {
+                                    context.push(row);
+                                }
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    proposal = initial_serve_proposal(
+                        &context,
+                        &poses,
+                        window.0,
+                        (width, height),
+                        settings,
+                        court,
+                    );
+                }
+            }
+            initial_serves.push(proposal);
         }
         // Reconstruct bounded positions of existing tracked skeletons only.
         // The immutable replay and original GPU player detections remain unchanged.
@@ -6027,8 +6069,8 @@ mod tests {
         .with_net(Some([[0., -4.5, 2.43], [0., 4.5, 2.43]].map(project)))
         .unwrap();
         for direction in [-1., 1.] {
-            for delayed_entry in [false, true] {
-                let frames = (0..70)
+            for delay in [0, 16, 95, 160] {
+                let frames = (0..210)
                     .map(|frame_index| {
                         let t = (frame_index as f64 - 12.) / 30.;
                         let ball = if frame_index < 12 {
@@ -6042,10 +6084,10 @@ mod tests {
                         };
                         let mut players = vec![];
                         for (id, x, y) in [(7, 9.5, 0.), (8, 3., 1.), (9, -4., 0.)] {
-                            if id == 7 && delayed_entry && frame_index < 16 {
+                            if id == 7 && frame_index < delay {
                                 continue;
                             }
-                            let x = if id == 7 && delayed_entry { 7. } else { x };
+                            let x = if id == 7 && delay > 0 { 7. } else { x };
                             let [cx, bottom] = project([direction * x, y, 0.]);
                             let top = project([direction * x, y, 1.8])[1];
                             players.push(TouchPlayer {
@@ -6082,7 +6124,7 @@ mod tests {
                 assert_eq!(
                     proposal.provisional_track_id,
                     Some(7),
-                    "direction={direction}, delayed_entry={delayed_entry}"
+                    "direction={direction}, delay={delay}"
                 );
             }
         }

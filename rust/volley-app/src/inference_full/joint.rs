@@ -731,7 +731,7 @@ pub(crate) fn run_joint_pair(
                 checkpoint::directory(
                     directory,
                     &json!({
-                        "schema":"volley-phase1-rally-scope/1",
+                        "schema":"volley-phase1-rally-scope/2",
                         "trajectory_sha256":trajectory_sha,
                         "selected":mask.selected,
                         "rallies":mask.rally_intervals,

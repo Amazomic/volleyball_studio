@@ -2105,7 +2105,7 @@ fn cpu_lineage_valid(
 // Changing the original-video 30 FPS source and detector-to-pose alignment
 // together must invalidate both earlier GPU evidence versions.
 const RFDETR_GPU_MODEL_STACK: &str =
-    "vballnet_rfdetr_medium_f6b2a35e_adaptive_batch_fp16_fp32_original30_direct_model_pixels_bytetrack_lowconf_v10";
+    "vballnet_rfdetr_medium_f6b2a35e_adaptive_batch_fp16_fp32_original30_direct_model_pixels_bytetrack_lowconf_v11";
 
 fn zero_copy_requested() -> bool {
     matches!(
@@ -2118,7 +2118,7 @@ fn requested_gpu_model_stack(detector: DetectorVariant) -> &'static str {
     match detector {
         DetectorVariant::RfDetrMedium => RFDETR_GPU_MODEL_STACK,
         DetectorVariant::RfDetrLarge => {
-            "vballnet_rfdetr_large_da7f1bc1_original30_direct_model_pixels_bytetrack_lowconf_v8"
+            "vballnet_rfdetr_large_da7f1bc1_original30_direct_model_pixels_bytetrack_lowconf_v9"
         }
     }
 }
