@@ -537,6 +537,7 @@ mod tests {
             interpolated: vec![false; joined.len()],
             points: joined,
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             confidence_frames: 60,
             observed_frames: 60,
         };
@@ -605,6 +606,7 @@ mod tests {
             interpolated: vec![false; points.len()],
             points,
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             confidence_frames: 35,
             observed_frames: 35,
         };
@@ -663,6 +665,7 @@ mod tests {
             points,
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 20,
             observed_frames: 20,
         };
@@ -693,6 +696,7 @@ mod tests {
                 .collect(),
             interpolated: vec![false; 9],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 9,
             observed_frames: 9,
         };
@@ -753,6 +757,7 @@ mod tests {
                 .collect(),
             interpolated: vec![false; 9],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 9,
             observed_frames: 9,
         };
@@ -855,6 +860,7 @@ mod tests {
             points: vec![None; 240],
             interpolated: vec![false; 240],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 10,
             observed_frames: 10,
         };
@@ -893,6 +899,7 @@ mod tests {
             points: vec![None; 60],
             interpolated: vec![false; 60],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 20,
             observed_frames: 16,
         };
@@ -942,6 +949,7 @@ mod tests {
             points: vec![None; 300],
             interpolated: vec![false; 300],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 8,
             observed_frames: 7,
         };
@@ -975,6 +983,7 @@ mod tests {
             points: vec![None; 100],
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 41,
             observed_frames: 37,
         };
@@ -1052,6 +1061,7 @@ mod tests {
             points: vec![None; 100],
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 60,
             observed_frames: 60,
         };

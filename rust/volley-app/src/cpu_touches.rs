@@ -418,6 +418,7 @@ pub(crate) fn verified_ball_trajectory(
                 | "ball_stabilizer_v24"
                 | "ball_stabilizer_v25"
                 | "ball_stabilizer_v26"
+                | "ball_stabilizer_v27"
         )
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
@@ -493,6 +494,7 @@ fn read_canonical_ball_motion(
         points,
         interpolated,
         rejected_frames,
+        flight_refined_frames: Vec::new(),
         confidence_frames,
         observed_frames,
     };
@@ -848,6 +850,7 @@ fn load_primary_ball_trajectory(
                     | "ball_stabilizer_v23"
                     | "ball_stabilizer_v24"
                     | "ball_stabilizer_v25"
+                    | "ball_stabilizer_v26"
             )
         ) {
             return Ok(None);
@@ -1128,6 +1131,7 @@ mod ball_stabilizer_postprocessing_tests {
             points: vec![row.ball],
             interpolated: vec![true],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 0,
             observed_frames: 0,
         };
@@ -1175,6 +1179,7 @@ mod ball_stabilizer_postprocessing_tests {
             points: vec![Some([0.2, 0.5]), Some([0.3, 0.5]), Some([0.4, 0.5])],
             interpolated: vec![false, true, false],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 2,
             observed_frames: 2,
         };
@@ -1230,6 +1235,7 @@ mod ball_stabilizer_postprocessing_tests {
             "ball_stabilizer_v23",
             "ball_stabilizer_v24",
             "ball_stabilizer_v25",
+            "ball_stabilizer_v26",
         ] {
             let evidence = serde_json::to_vec(&json!({
                 "ball_job_id":job,
@@ -1269,6 +1275,7 @@ mod ball_stabilizer_postprocessing_tests {
             points: vec![Some([0.2, 0.5]); frames],
             interpolated: vec![false; frames],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: frames,
             observed_frames: frames,
         };
@@ -2776,6 +2783,7 @@ fn calibrated_serve_flight(
         points,
         interpolated,
         rejected_frames: Vec::new(),
+        flight_refined_frames: Vec::new(),
         confidence_frames: observed,
         observed_frames: observed,
     };

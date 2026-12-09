@@ -1224,6 +1224,7 @@ mod tests {
             points: vec![None; 100],
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 0,
             observed_frames: 0,
         };

@@ -268,6 +268,7 @@ mod tests {
                 .collect(),
             interpolated: vec![false; 15],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             confidence_frames: 15,
             observed_frames: 15,
         };

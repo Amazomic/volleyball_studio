@@ -303,6 +303,7 @@ mod tests {
             confidence_frames: points.len(),
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         }
     }
@@ -457,6 +458,7 @@ mod tests {
             confidence_frames: points.len(),
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         assert!(detector.supports_opening(&flight, (0, 60), 0));
@@ -489,6 +491,7 @@ mod tests {
             observed_frames: interpolated.iter().filter(|&&value| !value).count(),
             confidence_frames: points.len(),
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
             interpolated,
         };
@@ -513,6 +516,7 @@ mod tests {
             confidence_frames: points.iter().flatten().count(),
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let detector = detector();

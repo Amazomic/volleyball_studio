@@ -1034,6 +1034,7 @@ mod tests {
             points: vec![Some([0.5, 0.5]); 500],
             interpolated: vec![false; 500],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             observed_frames: 500,
             confidence_frames: 500,
         };
@@ -1229,6 +1230,7 @@ mod tests {
             confidence_frames: points.iter().flatten().count(),
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized(
@@ -1346,6 +1348,7 @@ mod tests {
             confidence_frames: points.iter().filter(|p| p.is_some()).count(),
             interpolated: vec![false; points.len()],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             points,
         };
         let court = CourtTransform::new([[0.06, 1.02], [0.34, 0.294], [0.60, 0.288], [0.89, 1.03]])
@@ -1422,6 +1425,7 @@ mod tests {
             confidence_frames: points.iter().filter(|p| p.is_some()).count(),
             interpolated: vec![false; points.len()],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized(
@@ -1774,6 +1778,7 @@ mod tests {
             confidence_frames: 133,
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized(
@@ -1842,6 +1847,7 @@ mod tests {
             confidence_frames: 211,
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized_with_contacts(
@@ -1947,6 +1953,7 @@ mod tests {
             confidence_frames: 211,
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized_with_contacts(
