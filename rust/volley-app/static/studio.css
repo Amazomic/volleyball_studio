@@ -2089,8 +2089,12 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-node::before,.analysis-flow-node::after{content:"";position:absolute;left:0;width:var(--stage-progress,0%);height:1.5px;pointer-events:none;z-index:1;transition:width 950ms cubic-bezier(.22,.61,.36,1);filter:drop-shadow(0 0 1.5px #efba4b)}
 .analysis-flow-node::before{top:0;background:linear-gradient(to right,#efba4b,#f7d77e)}
 .analysis-flow-node::after{bottom:0;background:linear-gradient(to right,#efba4b,#f7d77e)}
+.analysis-flow-phase[data-phase="cpu"] .analysis-flow-node::before,.analysis-flow-phase[data-phase="cpu"] .analysis-flow-node::after{left:auto;right:0;background:linear-gradient(to left,#efba4b,#f7d77e)}
+.analysis-flow-node:not(.is-active)::before,.analysis-flow-node:not(.is-active)::after{visibility:hidden}
 .analysis-flow-node.is-active:not(.is-progress-unknown)::before,.analysis-flow-node.is-active:not(.is-progress-unknown)::after{animation:analysis-stage-pulse 2.2s ease-in-out infinite}
 .analysis-flow-node.is-active.is-progress-unknown::before,.analysis-flow-node.is-active.is-progress-unknown::after{width:33%;background:linear-gradient(90deg,transparent,#efba4b 48%,transparent);animation:analysis-stage-indeterminate 2.8s ease-in-out infinite}
+.analysis-flow-phase[data-phase="cpu"] .analysis-flow-node.is-active.is-progress-unknown::before,.analysis-flow-phase[data-phase="cpu"] .analysis-flow-node.is-active.is-progress-unknown::after{animation-name:analysis-stage-indeterminate-rtl}
+@keyframes analysis-stage-indeterminate-rtl{0%{transform:translateX(0);opacity:.55}50%{opacity:1}100%{transform:translateX(-200%);opacity:.55}}
 @keyframes analysis-stage-pulse{0%,100%{opacity:.72}50%{opacity:1}}
 @keyframes analysis-stage-indeterminate{0%{transform:translateX(0);opacity:.55}50%{opacity:1}100%{transform:translateX(200%);opacity:.55}}
 .analysis-flow-node[data-stage-id="photos"]{cursor:default}
@@ -2153,7 +2157,7 @@ body[data-ui-theme="light"] .analysis-flow-stage-hint{background:#f7fbff;color:#
 
 @media(max-width:700px){.analysis-flow{padding:10px 8px}.analysis-flow-toolbar{align-items:stretch}.analysis-flow-actions button{padding:7px 9px;font-size:11px}.analysis-flow-dialog{padding:7px}.analysis-flow-dialog-panel{max-height:calc(100dvh - 14px)}.analysis-flow-dialog-body{grid-template-columns:minmax(0,1fr);padding:10px;gap:8px}.analysis-flow-dialog-panel>header,.analysis-flow-dialog-panel>footer{padding:7px 10px}}
 @media(max-height:540px){.analysis-flow-dialog-panel.is-compact .analysis-flow-dialog-body{overflow:auto}}
-@media(prefers-reduced-motion:reduce){.analysis-flow-edge.is-active,.analysis-flow-node.is-active::before,.analysis-flow-node.is-active::after{animation:none}.analysis-flow-node,.analysis-flow-node::before,.analysis-flow-node::after{transition:none}}
+@media(prefers-reduced-motion:reduce){.analysis-flow-edge.is-active,.analysis-flow-node.is-active::before,.analysis-flow-node.is-active::after{animation:none}.analysis-flow-node,.analysis-flow-node::before,.analysis-flow-node::after{transition:none}.analysis-flow-node.is-active.is-progress-unknown::before,.analysis-flow-node.is-active.is-progress-unknown::after,.analysis-flow-phase[data-phase="cpu"] .analysis-flow-node.is-active.is-progress-unknown::before,.analysis-flow-phase[data-phase="cpu"] .analysis-flow-node.is-active.is-progress-unknown::after{animation:none}}
 
 .analysis-flow-feedback{margin-top:9px}.analysis-flow-feedback .panel-note{margin:5px 0;font-size:11px}
 

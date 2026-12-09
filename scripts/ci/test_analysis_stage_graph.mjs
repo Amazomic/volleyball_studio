@@ -373,10 +373,10 @@ assert.equal(inputLink.classList["is-active"],true,"The second input must animat
 assert.equal(inputLink.classList["is-input-active"],true);
 vm.runInContext('paintGraphEdges(inputGraph,{status:"running",stage_id:"boxes"},["boxes"],null);',edgeContext);
 assert.equal(inputLink.classList["is-active"],false,"The input edge must stop animating when VBallNet leaves the stage");
-const ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches");
+const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches");
 const graph={
   querySelector:()=>true,
-  querySelectorAll:selector=>selector===".analysis-flow-node"?[ballCard,poseCard,detectorCard,touchCard]:[]
+  querySelectorAll:selector=>selector===".analysis-flow-node"?[videoCard,ballCard,poseCard,detectorCard,touchCard]:[]
 };
 const stageContext=vm.createContext({graph,window:edgeContext.window,document:{},$:context.$});
 vm.runInContext(definitions+extract("const pipelineEdges=","const graphSettings=")+
@@ -465,6 +465,23 @@ render({status:"running",stage_id:"other",stage:"Ожидание очереди
 assert.equal(ballCard.dataset.status,"complete","Waiting must never animate a completed model");
 render({status:"running",stage_id:"ball",live_stale:true});
 assert.equal(ballCard.dataset.status,"idle","A stale snapshot must stop the activity animation");
+render({mode:"post",status:"running",stage_id:"video",stages:[{id:"video",started_ms:1000}]});
+assert.equal(videoCard.dataset.status,"idle","Post-only source validation must not animate phase one");
+render({mode:"post",status:"running",stage_id:"touch_detector",gpu_reused:true,analysis_id:"saved",
+  cached_stage_results:{touch_detector:{finished_ms:1000}},
+  stages:[{id:"video",finished_ms:1000},{id:"touch_detector",started_ms:2000}]});
+assert.equal(videoCard.classList["is-reused"],true);
+assert.equal(detectorCard.classList["is-active"],false);
+assert.equal(detectorCard.classList["is-reused"],true);
+render({mode:"post",status:"running",stage_id:"touches",gpu_reused:true,gpu_jobs:{ball:"saved",pose:"saved"},
+  stages:[{id:"touches",started_ms:2000}],project_queue:{active:true,videos:[
+    {id:"next",status:"running",stage_id:"ball"},{id:"other",status:"running",stage_id:"pose"}]}});
+assert.equal(ballCard.classList["is-active"],false);
+assert.equal(poseCard.classList["is-active"],false);
+assert.equal(touchCard.classList["is-active"],true);
+assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node::before,\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node::after\{[^}]*left:auto;right:0/);
+assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node\.is-active\.is-progress-unknown::before,\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node\.is-active\.is-progress-unknown::after\{[^}]*animation-name:analysis-stage-indeterminate-rtl/);
+assert.match(css,/@keyframes analysis-stage-indeterminate-rtl\{[^\n]*translateX\(-200%\)/);
 assert.match(js,/analysis-flow-node-device/);
 assert.match(js,/identity:"GPU\/CPU"/);
 assert.match(js,/analysis-flow-node-status/);

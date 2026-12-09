@@ -1048,11 +1048,12 @@
     }
     target.append(grid,svg);
   };
-  const pipelineStageActivity=run=>{
+  const pipelineStageActivity=(run,mode=run?.mode)=>{
     const stage=String(run?.stage||"");
     if(run?.live_stale||run?.status!=="running"||stage.startsWith("Ожидание очереди"))
       return {ids:[],running:false};
     const id=pipelineId({id:run.stage_id,name:stage});
+    if(mode==="post")return {ids:pipelineStages.some(item=>item[0]===id&&item[3]===2)?[id]:[],running:true};
     const block=run.rally_stage_progress;
     if(id==="players"&&block){
       const ids=Number.isFinite(block.detector_finished_ms)?[]:["players"];
@@ -1069,7 +1070,7 @@
   const queuedBallInput=run=>{
     const queue=run?.project_queue;
     if(run?.live_stale||!queue?.active||!Array.isArray(queue.videos))return null;
-    const index=queue.videos.findIndex(video=>pipelineStageActivity(video).ids.includes("ball"));
+    const index=queue.videos.findIndex(video=>pipelineStageActivity(video,video.mode??run.mode).ids.includes("ball"));
     if(index<0)return null;
     const row=queue.videos[index];
     return {ordinal:index+1,total:queue.videos.length,row,
@@ -1083,13 +1084,13 @@
     const seen=new Map();
     for(const item of stages){const id=pipelineId(item);if(id)seen.set(id,item);}
     const liveRow=run?.project_queue?.active&&run.project_queue.videos?.find(video=>video.id===run.id);
-    const active=pipelineStageActivity(liveRow?{...liveRow,live_stale:run.live_stale}:run).ids;
+    const active=pipelineStageActivity(liveRow?{...liveRow,live_stale:run.live_stale}:run,liveRow?.mode??run?.mode).ids;
     const ballInput=queuedBallInput(run);
     const parallel=new Map();
     if(!run?.live_stale&&run?.project_queue?.active){
       for(const video of run.project_queue.videos||[]){
         if(video.id===run.id)continue;
-        for(const id of pipelineStageActivity(video).ids){
+        for(const id of pipelineStageActivity(video,video.mode??run.mode).ids){
           if(!parallel.has(id))parallel.set(id,[]);
           parallel.get(id).push(video);
         }
@@ -1118,19 +1119,20 @@
       const otherRuns=parallel.get(id)||[];
       const otherVideos=otherRuns.map(video=>String(video.video||"").split(/[\\/]/).pop()).filter(Boolean);
       const running=focused||otherRuns.length>0;
-      const recorded=seen.get(id);
+      const primaryReplay=run?.mode==="post"&&pipelineStages.some(item=>item[0]===id&&item[3]===1);
+      const recorded=primaryReplay?null:seen.get(id);
       const currentPass=focused&&id===currentId&&currentId!=="players";
       const parallelReid=id==="identity"&&!focused&&otherRuns.length===1?otherRuns[0].reid_stage:null;
-      const entry=parallelReid||(currentPass?recorded:rallyStageEntry(id,recorded,run));
-      const blockState=currentPass?null:rallyStageState(id,entry,run);
+      const entry=primaryReplay?null:parallelReid||(currentPass?recorded:rallyStageEntry(id,recorded,run));
+      const blockState=primaryReplay||currentPass?null:rallyStageState(id,entry,run);
       const spatialUnavailable=id==="spatial_reconstruction"&&!!run&&(run.mode==="gpu"||run.spatial_reconstruction?.state!=="complete"||run.spatial_reconstruction?.model_policy!=="independent_observations_v1"||run.spatial_reconstruction?.coordinates_state!=="ready");
-      const done=!running&&!spatialUnavailable&&(blockState!==null?blockState==="complete":!!entry&&(entry.finished_ms!=null||complete)||
+      const done=!primaryReplay&&!running&&!spatialUnavailable&&(blockState!==null?blockState==="complete":!!entry&&(entry.finished_ms!=null||complete)||
         (id==="boxes"&&!!run?.primary_tracking?.replay_id&&!cached)||
         (id==="pose"&&hasPose)||
         (id==="touch_detector"&&!!savedGpu.touch_detector&&!cached));
       const cacheEntry=id==="pose"&&!hasPose?null:run?.cached_stage_results?.[id];
       const poseProgress=run?.pose_frame_progress;
-      const reused=!running&&!entry&&(!!cacheEntry||(cached&&!!savedGpu[id])||(run?.result_reused===true&&!!savedCpu[id])||
+      const reused=!running&&!entry&&(!!cacheEntry||(cached&&(!!savedGpu[id]||primaryReplay&&id==="video"&&!!run?.analysis_id))||(run?.result_reused===true&&!!savedCpu[id])||
         (id==="pose"&&hasPose&&Number.isSafeInteger(poseProgress?.total)&&poseProgress.total>0&&poseProgress.processed===poseProgress.total));
       const resultEntry=entry||(reused?cacheEntry:null);
       node.classList.toggle("is-active",!!running);
@@ -1139,7 +1141,7 @@
       node.classList.toggle("is-skipped",
         !running&&(id==="pose"&&graphLinkState("pose",run)==="disabled"||spatialUnavailable&&run?.spatial_reconstruction?.state!=="failed"));
       node.classList.toggle("is-failed",
-        !running&&(run?.status==="failed"&&id===currentId||
+        !running&&(!primaryReplay&&run?.status==="failed"&&id===currentId||
         id==="identity"&&run?.completion_quality==="identity_failed"||spatialUnavailable&&run?.spatial_reconstruction?.state==="failed"));
       node.dataset.status=node.classList.contains("is-failed")?"failed":
         node.classList.contains("is-skipped")?"idle":running?"running":done||reused?"complete":"idle";
@@ -1297,7 +1299,7 @@
     if(!target)return;
     clear(target);
     target.dataset.activity=source&&!source.live_stale&&((queue?.active?queue.videos||[]:[source])
-      .some(run=>pipelineStageActivity(run).running))?"running":"idle";
+      .some(run=>pipelineStageActivity(run,run.mode??source.mode).running))?"running":"idle";
     if(!source){
       target.append(make("span","analysis-flow-result-muted",
         "После анализа здесь будет виден последний результат."));
