@@ -351,11 +351,26 @@ fn sustained_down_to_up_rebounds(
         {
             continue;
         }
-        if before_count > 4
-            && (window.iter().any(|p| p.y > contact.y)
-                || contact.y - points[at - 4].y < 4.0 * config.max_fit_error_px)
-        {
-            continue;
+        if before_count > 4 {
+            let recent_descent = contact.y - points[at - 4].y;
+            let tolerance = config.max_fit_error_px;
+            let plateau = recent_descent >= 0.0
+                && recent_descent <= 4.0 * tolerance
+                && points[at - 4..=at]
+                    .windows(2)
+                    .filter(|pair| {
+                        (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y) <= 2.0 * tolerance
+                    })
+                    .count()
+                    >= 3
+                && points[at - 4..=at]
+                    .iter()
+                    .all(|p| (p.x - contact.x).hypot(p.y - contact.y) <= 4.0 * tolerance);
+            if window.iter().any(|p| p.y > contact.y)
+                || (recent_descent < 4.0 * tolerance && !plateau)
+            {
+                continue;
+            }
         }
         let before_span = (contact.frame - window[0].frame) as f64;
         let after_span = (window[last].frame - contact.frame) as f64;
@@ -2041,6 +2056,36 @@ mod tests {
             trajectory_direction_breaks(&points, DirectionBreakConfig::default()).is_empty(),
             "A switched track or a single spurious position is not a confirmed contact"
         );
+    }
+
+    #[test]
+    fn short_sticky_contact_plateau_preserves_sustained_rebound() {
+        let points = (0..35)
+            .map(|frame| {
+                let t = frame as f64 - 20.0;
+                let (x, y) = if frame < 15 {
+                    (500.0 + 1.0 * t, 900.0 + 24.0 * (t + 6.0))
+                } else if frame == 15 {
+                    (495.0, 950.0)
+                } else if frame < 20 {
+                    (495.0, 963.0)
+                } else if frame == 20 {
+                    (495.0, 976.0)
+                } else if frame < 24 {
+                    (495.0 + 6.0 * t - 3.0 * t * t, 976.0 - 73.0 * t)
+                } else {
+                    (
+                        480.0 - 20.0 * (t - 4.0),
+                        976.0 - 73.0 * t + 0.7 * (t - 4.0).powi(2),
+                    )
+                };
+                BallObservation { frame, x, y }
+            })
+            .collect::<Vec<_>>();
+        let config = DirectionBreakConfig::default();
+        let impacts = trajectory_direction_breaks(&points, config);
+        assert_eq!(impacts.len(), 1, "{impacts:?}");
+        assert!(impacts[0].frame.abs_diff(20) <= 1, "{impacts:?}");
     }
 
     #[test]

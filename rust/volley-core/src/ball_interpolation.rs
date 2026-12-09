@@ -355,7 +355,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v24";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v25";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -1348,6 +1348,159 @@ fn recover_upper_frame_flights(
     }
 }
 
+fn repair_noisy_rebound_observations(
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) -> Vec<usize> {
+    let mut repaired = Vec::new();
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let velocity = |a: [f64; 2], b: [f64; 2], dt: f64| [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt];
+    let mut left = 4;
+    while left + 6 < points.len() {
+        let start = left + 1;
+        if scores[left] < 0.35 || scores[start] >= 0.35 {
+            left += 1;
+            continue;
+        }
+        let right = (start..points.len())
+            .take(settings.max_gap_frames.min(12) + 1)
+            .find(|&i| scores[i] >= 0.35);
+        let Some(right) = right else {
+            left += 1;
+            continue;
+        };
+        let missing = right - start;
+        if missing < 3 || right + 4 >= points.len() {
+            left = right;
+            continue;
+        }
+        if (left - 3..=right + 4).any(|i| synthetic[i] || points[i].is_none())
+            || scores[left - 3..=left].iter().any(|&s| s < 0.35)
+            || scores[right..right + 5]
+                .iter()
+                .filter(|&&s| s >= 0.35)
+                .count()
+                < 4
+        {
+            left = right;
+            continue;
+        }
+        let begin = points[left].unwrap();
+        let end = points[right].unwrap();
+        let incoming = velocity(points[left - 3].unwrap(), begin, 3.0);
+        if incoming[1] < 0.003
+            || incoming[0].hypot(incoming[1]) > max_step
+            || (left - 3..left).any(|i| {
+                let t = (left - i) as f64;
+                distance(
+                    points[i].unwrap(),
+                    [begin[0] - incoming[0] * t, begin[1] - incoming[1] * t],
+                ) > 0.012
+            })
+        {
+            left = right;
+            continue;
+        }
+        let mut best: Option<(f64, Vec<[f64; 2]>)> = None;
+        for outgoing in [
+            velocity(end, points[right + 4].unwrap(), 4.0),
+            velocity(points[right + 1].unwrap(), points[right + 4].unwrap(), 3.0),
+        ] {
+            let anchor_error = (right + 1..=right + 4)
+                .map(|i| {
+                    let t = (i - right) as f64;
+                    distance(
+                        points[i].unwrap(),
+                        [end[0] + outgoing[0] * t, end[1] + outgoing[1] * t],
+                    )
+                })
+                .fold(0.0, f64::max);
+            if outgoing[0].hypot(outgoing[1]) > max_step || anchor_error > 0.015 {
+                continue;
+            }
+            for impact in start..right {
+                let joint = points[impact].unwrap();
+                let dt = (impact - left) as f64;
+                let duration = (right - impact) as f64;
+                let first = velocity(begin, joint, dt);
+                if joint[1] < begin[1] - 0.002
+                    || first[0].hypot(first[1]) > max_step
+                    || distance(
+                        joint,
+                        [begin[0] + incoming[0] * dt, begin[1] + incoming[1] * dt],
+                    ) > 0.03
+                {
+                    continue;
+                }
+                let a = [
+                    2.0 * (joint[0] - end[0] + outgoing[0] * duration) / duration.powi(2),
+                    2.0 * (joint[1] - end[1] + outgoing[1] * duration) / duration.powi(2),
+                ];
+                let departure = [outgoing[0] - a[0] * duration, outgoing[1] - a[1] * duration];
+                if a[0].abs() > MAX_HORIZONTAL_ACCEL
+                    || !(-0.0015..=MAX_VERTICAL_ACCEL).contains(&a[1])
+                    || departure[1] > -0.004
+                    || departure[0].hypot(departure[1]) > max_step
+                    || distance(incoming, departure) < 0.008
+                    || incoming[0] * departure[0] + incoming[1] * departure[1]
+                        > 0.707 * incoming[0].hypot(incoming[1]) * departure[0].hypot(departure[1])
+                {
+                    continue;
+                }
+                let estimates = (start..right)
+                    .map(|frame| {
+                        if frame <= impact {
+                            let t = (frame - left) as f64;
+                            [begin[0] + first[0] * t, begin[1] + first[1] * t]
+                        } else {
+                            let t = (right - frame) as f64;
+                            [
+                                end[0] - outgoing[0] * t + 0.5 * a[0] * t * t,
+                                end[1] - outgoing[1] * t + 0.5 * a[1] * t * t,
+                            ]
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if estimates.iter().any(|&p| !valid_point(p)) {
+                    continue;
+                }
+                let errors = points[start..right]
+                    .iter()
+                    .zip(&estimates)
+                    .map(|(raw, &estimate)| distance(raw.unwrap(), estimate))
+                    .collect::<Vec<_>>();
+                if errors.iter().filter(|&&e| e <= 0.025).count() * 2 < missing
+                    || errors.iter().any(|&e| e > 0.07)
+                    || errors.iter().filter(|&&e| e > 0.008).count() < 2
+                {
+                    continue;
+                }
+                let cost = errors.iter().sum::<f64>() / missing as f64
+                    + 0.25 * distance(incoming, first)
+                    + 0.25 * anchor_error;
+                if best.as_ref().is_none_or(|(old, _)| cost < *old) {
+                    best = Some((cost, estimates));
+                }
+            }
+        }
+        if let Some((_, estimates)) = best {
+            for (offset, estimate) in estimates.into_iter().enumerate() {
+                let frame = start + offset;
+                if distance(points[frame].unwrap(), estimate) > 0.006 {
+                    points[frame] = Some(estimate);
+                    synthetic[frame] = true;
+                    repaired.push(frame);
+                }
+            }
+        }
+        left = right;
+    }
+    repaired
+}
+
 pub fn stabilize_ball_motion(
     samples: &[ScoredBallSample],
     frames: usize,
@@ -1538,6 +1691,14 @@ pub fn stabilize_ball_motion(
         restored.binary_search(frame).is_err()
             && (interpolated[*frame] || points[*frame] != raw_points[*frame])
     });
+    rejected_frames.extend(repair_noisy_rebound_observations(
+        &mut points,
+        &scores,
+        &mut interpolated,
+        settings,
+    ));
+    rejected_frames.sort_unstable();
+    rejected_frames.dedup();
     let observed_frames = confidence_frames - rejected_frames.len();
     Ok(StabilizedBallMotion {
         points,
@@ -2428,6 +2589,131 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weak_noisy_rebound_is_reconstructed_without_moving_reliable_anchors() {
+        let expected = |frame: usize| {
+            let t = frame as f64 - 12.0;
+            if t <= 0.0 {
+                [0.25 + 0.004 * t, 0.33 + 0.006 * t]
+            } else {
+                [0.25 + 0.007 * t, 0.33 - 0.015 * t + 0.0007 * t * t]
+            }
+        };
+        let samples = (0..30)
+            .map(|frame| {
+                let mut point = expected(frame);
+                let noise = [0.0, -0.018, 0.011, 0.024, -0.015, 0.021];
+                if (12..18).contains(&frame) {
+                    point[1] += noise[frame - 12];
+                }
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence: if (12..18).contains(&frame) {
+                        0.24
+                    } else {
+                        0.75
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        let motion =
+            stabilize_ball_motion(&samples, 30, BallStabilizerSettings::default()).unwrap();
+        for sample in &samples {
+            let p = motion.points[sample.frame].unwrap();
+            if sample.confidence >= 0.35 {
+                assert_eq!(p, sample.point, "reliable frame {}", sample.frame);
+                assert!(!motion.interpolated[sample.frame]);
+            } else {
+                assert!(
+                    (p[1] - expected(sample.frame)[1]).abs() < 0.012,
+                    "noisy frame {}: {p:?}",
+                    sample.frame
+                );
+                if p != sample.point {
+                    assert!(motion.interpolated[sample.frame]);
+                    assert!(motion.rejected_frames.contains(&sample.frame));
+                }
+            }
+        }
+        assert!(motion.points[12].unwrap()[1] > motion.points[11].unwrap()[1]);
+        assert!(motion.points[12].unwrap()[1] > motion.points[13].unwrap()[1]);
+        let clean_samples = samples
+            .iter()
+            .map(|s| ScoredBallSample {
+                point: expected(s.frame),
+                ..*s
+            })
+            .collect::<Vec<_>>();
+        let clean =
+            stabilize_ball_motion(&clean_samples, 30, BallStabilizerSettings::default()).unwrap();
+        for sample in clean_samples {
+            assert_eq!(clean.points[sample.frame], Some(sample.point));
+            assert!(!clean.interpolated[sample.frame]);
+        }
+        let observations = motion
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, p)| {
+                let [x, y] = (*p)?;
+                Some(crate::motion::BallObservation {
+                    frame: frame as i64,
+                    x: x * 2160.0,
+                    y: y * 3840.0,
+                })
+            })
+            .collect::<Vec<_>>();
+        let contacts = crate::motion::trajectory_direction_breaks(
+            &observations,
+            crate::motion::DirectionBreakConfig::default(),
+        );
+        assert_eq!(contacts.len(), 1, "{contacts:?}");
+        assert!(contacts[0].frame.abs_diff(12) <= 1, "{contacts:?}");
+    }
+
+    #[test]
+    fn weak_sticky_ball_after_contact_is_repaired_from_outbound_flight() {
+        let samples = (0..35)
+            .map(|frame| {
+                let t = frame as f64 - 18.0;
+                let point = if frame < 13 {
+                    [0.70, 0.410 + 0.006 * (t + 6.0)]
+                } else if frame == 13 {
+                    [0.70, 0.425]
+                } else if frame <= 18 {
+                    [0.70, 0.43 + 0.003 * (t + 1.0).max(0.0)]
+                } else if frame < 21 {
+                    [0.722, 0.433]
+                } else if frame == 21 {
+                    [0.695, 0.375]
+                } else {
+                    [0.684 - 0.009 * (t - 3.0), 0.435 - 0.02 * t]
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence: if (16..21).contains(&frame) { 0.25 } else { 0.6 },
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut points = samples.iter().map(|s| Some(s.point)).collect::<Vec<_>>();
+        let scores = samples.iter().map(|s| s.confidence).collect::<Vec<_>>();
+        let mut synthetic = vec![false; points.len()];
+        let repaired = repair_noisy_rebound_observations(
+            &mut points,
+            &scores,
+            &mut synthetic,
+            BallStabilizerSettings::default(),
+        );
+        assert!(!repaired.is_empty(), "{points:?}");
+        assert!(points[20].unwrap()[1] < points[18].unwrap()[1] - 0.02);
+        for sample in samples.iter().filter(|s| s.confidence >= 0.35) {
+            assert_eq!(points[sample.frame], Some(sample.point));
+            assert!(!synthetic[sample.frame]);
+        }
+    }
 
     #[test]
     fn upper_frame_exit_reconstructs_ballistic_arc() {
