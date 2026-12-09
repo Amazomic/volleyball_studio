@@ -31,12 +31,15 @@ runInNewContext(source,{
   document:{getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),addEventListener(){}},
   window:{confirm:()=>true,addEventListener:(name,fn)=>windowEvents.set(name,fn),VolleyballStudioActivity:{fetch:async(path,options)=>({ok:true,json:async()=>{
     if(path.endsWith("/delete")){deleted=JSON.parse(options.body);return {deleted:true};}
-    return {videos:[{project_id:project,id:job,url,label:"Test"},{kind:"quick_reel",project_id:null,id:reel,url:reelUrl,label:"Быстрый рилс",project_name:"Быстрые рилсы"}]};
+    return {videos:[{project_id:project,id:job,url,label:"Test",source_run_ids:["3".repeat(32)]},{kind:"quick_reel",project_id:null,id:reel,url:reelUrl,label:"Быстрый рилс",project_name:"Быстрые рилсы"}]};
   }})}}
 });
 get("studio-video-library-toggle").fire("click");
 await new Promise(resolve=>setImmediate(resolve));
 const entry=get("studio-video-library-list").children[0].children[1];
+assert.equal(entry.children[0].children.length,2,"Saved analysis must not add an action to library cards");
+assert.equal(entry.children[1].children.length,3);
+assert.equal(entry.children[1].children[1].download,project+"_"+job+".mp4");
 entry.children[1].children[0].fire("click");
 assert.equal(media.src,url);
 assert.equal(media.paused,false,"One library Play click must start playback");

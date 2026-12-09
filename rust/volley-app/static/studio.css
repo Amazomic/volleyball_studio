@@ -1972,8 +1972,6 @@ html:lang(en) #studio-analysis-view .analysis-setting-help:is(:hover,:focus-visi
 .studio-video-entry-actions button,.studio-video-entry-actions a{display:grid;place-items:center;width:29px;height:29px;padding:0;background:#243852;border:1px solid #334d6c;color:#cfe4ff;border-radius:7px;font-size:17px}
 .studio-video-entry-actions button:hover,.studio-video-entry-actions a:hover{background:#31547b;border-color:#6599d5}
 .studio-video-entry-actions button:disabled{opacity:.4}
-.studio-video-apply{margin-top:7px;background:#203b5e;border:1px solid #355d8c;border-radius:6px;color:#bbdcff;padding:5px 9px;font-size:11px}
-.studio-video-apply:hover:not(:disabled){background:#2c5a91}
 .studio-video-library-player{width:min(860px,calc(100vw - 28px));max-height:92dvh;padding:13px 14px 17px;background:#122139;border:1px solid #3b6590;border-radius:13px;color:#eef4fc}
 .studio-video-library-player::backdrop{background:#030811c9}
 .studio-video-player-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 0 12px}
