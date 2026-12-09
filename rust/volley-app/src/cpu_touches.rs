@@ -1718,6 +1718,11 @@ fn separate_ground_contacts(
         !ground.iter().any(|contact| {
             contact.frame == event.frame_index
                 || (event.frame_index < contact.frame
+                    && contact.frame - event.frame_index <= 3
+                    && !event.body_contact_supported
+                    && event.contact_landmark.is_none()
+                    && !event.inferred_body_reach_supported)
+                || (event.frame_index < contact.frame
                     && contact.frame - event.frame_index <= 10
                     && event.ball_occluded_at_contact
                     && event.provisional_track_id.is_none()
@@ -6286,6 +6291,31 @@ mod tests {
             frame: 120,
             position: [0.4, 0.6],
             landing: "near_half".into(),
+        }];
+        separate_ground_contacts(&mut touches, &mut ground);
+        assert_eq!(
+            touches.iter().map(|e| e.frame_index).collect::<Vec<_>>(),
+            vec![100]
+        );
+        assert_eq!(ground.len(), 1);
+    }
+
+    #[test]
+    fn nearest_player_before_floor_is_not_a_confirmed_touch() {
+        let [mut attack, mut nearest] = recorded_rebound_and_departure(100);
+        attack.contact_landmark = Some(volley_core::pose_contact::BodyContact {
+            joint_indices: [9, 9],
+            point_px: [496.25, 350.0],
+            distance_px: 0.0,
+            normalized_distance: 0.0,
+        });
+        nearest.frame_index = 119;
+        nearest.motion_frame_index = 119;
+        let mut touches = vec![attack, nearest];
+        let mut ground = vec![volley_core::motion::GroundContact {
+            frame: 120,
+            position: [0.4, 0.6],
+            landing: "out".into(),
         }];
         separate_ground_contacts(&mut touches, &mut ground);
         assert_eq!(
