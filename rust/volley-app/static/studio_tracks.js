@@ -645,13 +645,19 @@
       manually_suppressed:"привязка снята · проверьте повторно",
       below_similarity_threshold:"ниже порога "+state.appliedAutoThreshold+"%",
       insufficient_observations:"недостаточно наблюдений (нужно 5)",
-      identity_conflict_or_ambiguity:"конфликт ID или неоднозначное сходство",
+      co_visible_identity_conflict:"конфликт ID — одновременная видимость",
+      invalid_photo_match:"нет допустимого совпадения",
+      assignment_not_applied:"привязка не применена — повторите автопривязку",
+      identity_conflict_or_ambiguity:"причина не уточнена — повторите автопривязку",
       no_photo_match:"нет совпадения с эталонами"
     };
     const reasons=ids.map(id=>{
       const row=(state.rows||[]).find(item=>Number(item.track_id)===Number(id));
       const reason=state.unassignedReasons?.[String(id)]||row?.automatic_unassigned_reason;
-      return reason&&descriptions[reason]?"ID "+id+": "+descriptions[reason]:null;
+      if(!reason||!descriptions[reason])return null;
+      const conflictingIds=reason==="co_visible_identity_conflict"&&Array.isArray(row?.automatic_conflicting_track_ids)?
+        row.automatic_conflicting_track_ids.map(other=>"ID "+other):[];
+      return "ID "+id+": "+descriptions[reason]+(conflictingIds.length?" с "+conflictingIds.join(", "):"");
     }).filter(Boolean);
     if(reasons.length){
       const summary=reasons.slice(0,4).join(" · ")+
@@ -1570,7 +1576,9 @@
         (remaining?" · нет совпадений: "+count("no_photo_match")+
           " · мало наблюдений: "+count("insufficient_observations")+
           " · ниже порога: "+count("below_similarity_threshold")+
-          " · конфликт: "+count("identity_conflict_or_ambiguity")+
+          " · конфликт: "+count("co_visible_identity_conflict")+
+          " · недопустимое совпадение: "+count("invalid_photo_match")+
+          " · привязка не применена: "+count("assignment_not_applied")+
           " · вручную отключено: "+count("manually_suppressed"):"");
       reviewNote("Автопривязка выполнена: "+projection.count+
         ". Ручные назначения сохранены; одновременные ID одного игрока не объединяются.");

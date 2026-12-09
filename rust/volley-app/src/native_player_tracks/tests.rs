@@ -42,7 +42,7 @@ fn five_independent_photos_are_compared_per_track_id() {
 }
 
 #[test]
-fn automatic_links_use_four_agreeing_frames_when_one_crop_drops_the_mean() {
+fn automatic_links_respect_threshold_even_when_four_frames_agree() {
     let (root, _, sha) = fixture();
     let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
     let mut ctx = context(&root, sha, tracks);
@@ -54,12 +54,10 @@ fn automatic_links_use_four_agreeing_frames_when_one_crop_drops_the_mean() {
          "sample_similarities":[0.606,0.571,0.577,0.675,0.332]}
     ]});
     let doc = base_document(&ctx);
-    assert_eq!(
+    assert!(
         choose_automatic_photo_links_at_threshold(&ctx, &doc, &matches, 0.75)
             .unwrap()
-            .get(&7)
-            .map(String::as_str),
-        Some("abcdef012345")
+            .is_empty()
     );
     let mut switched = matches;
     switched["7"][1]["sample_similarities"][4] = json!(0.91);
@@ -94,7 +92,7 @@ fn automatic_links_accept_two_inconsistent_frames_above_threshold() {
 }
 
 #[test]
-fn automatic_links_reject_nearly_equal_athlete_scores() {
+fn automatic_links_choose_highest_nearly_equal_athlete_scores() {
     let (root, _, sha) = fixture();
     let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
     let mut ctx = context(&root, sha, tracks);
@@ -103,8 +101,26 @@ fn automatic_links_reject_nearly_equal_athlete_scores() {
         {"player_id":"abcdef012345","cosine_similarity":0.76,"samples_used":5},
         {"player_id":"123456abcdef","cosine_similarity":0.75,"samples_used":5}
     ]});
-    let selected = choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches).unwrap();
-    assert!(selected.is_empty());
+    let doc = base_document(&ctx);
+    let selected = choose_automatic_photo_links_at_threshold(&ctx, &doc, &matches, 0.75).unwrap();
+    assert_eq!(selected.get(&7).map(String::as_str), Some("abcdef012345"));
+    let mut reversed = matches.clone();
+    reversed["7"].as_array_mut().unwrap().reverse();
+    assert_eq!(
+        choose_automatic_photo_links_at_threshold(&ctx, &doc, &reversed, 0.75).unwrap(),
+        selected
+    );
+    assert!(
+        choose_automatic_photo_links_at_threshold(&ctx, &doc, &matches, 0.77)
+            .unwrap()
+            .is_empty()
+    );
+    let mut explicit = doc;
+    reenable_user_requested_auto_assignments(&mut explicit, "auto_assign");
+    assert_eq!(
+        choose_automatic_photo_links_at_threshold(&ctx, &explicit, &matches, 0.75).unwrap(),
+        selected
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -798,9 +814,19 @@ fn measured_distinct_players_remain_incompatible_despite_photo_similarity() {
             .len(),
         1
     );
+    ctx.roster.insert("123456abcdef".into(), "Player B".into());
+    let mut matches = matches;
+    matches["8"].as_array_mut().unwrap().push(json!({
+        "player_id":"123456abcdef","cosine_similarity":0.88,"samples_used":5
+    }));
     let mut doc = base_document(&ctx);
     doc["automatic_assignments"] = json!({"7":"abcdef012345"});
-    doc["automatic_identity_evidence"]["matches"] = matches;
+    doc["automatic_identity_evidence"]["matches"] = matches.clone();
+    assert!(
+        !choose_automatic_photo_links(&ctx, &base_document(&ctx), &matches)
+            .unwrap()
+            .contains_key(&8)
+    );
     let page = filtered_page(&ctx, &doc, "rev", 0, 20, Some("unassigned"), None).unwrap();
     assert_eq!(page["unassigned_track_ids"], json!([8]));
     assert_eq!(
@@ -809,7 +835,7 @@ fn measured_distinct_players_remain_incompatible_despite_photo_similarity() {
     );
     assert_eq!(
         page["tracks"][0]["automatic_unassigned_reason"],
-        "identity_conflict_or_ambiguity"
+        "co_visible_identity_conflict"
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -1449,8 +1475,8 @@ fn automatic_photo_assignment_accepts_unstable_samples_above_threshold() {
             refresh_automatic_photo_links(&ctx, &base_document(&ctx), &matches, 0.65).unwrap();
         assert_eq!(chosen.get(&7).map(String::as_str), Some("abcdef012345"));
         assert_eq!(
-            automatic_unassigned_reason(7, &base_document(&ctx), &matches, 0.65),
-            "identity_conflict_or_ambiguity"
+            automatic_unassigned_reason(&ctx, 7, &base_document(&ctx), &matches, 0.65),
+            "assignment_not_applied"
         );
         assert!(
             refresh_automatic_photo_links(&ctx, &base_document(&ctx), &matches, 0.90)
@@ -2730,6 +2756,12 @@ fn track_gallery_filters_owners_before_pagination() {
 
 #[test]
 fn automatic_reid_explains_why_specific_tracks_remain_unassigned() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    for id in 8..=12 {
+        ctx.tracks.insert(id, ctx.tracks[&7].clone());
+    }
     let doc = json!({"automatic_suppressed_ids":[11]});
     let matches = json!({
         "8":[{"player_id":"abcdef012345","cosine_similarity":0.90,"samples_used":1}],
@@ -2737,25 +2769,26 @@ fn automatic_reid_explains_why_specific_tracks_remain_unassigned() {
         "10":[{"player_id":"abcdef012345","cosine_similarity":0.88,"samples_used":5}]
     });
     assert_eq!(
-        automatic_unassigned_reason(7, &doc, &matches, 0.75),
+        automatic_unassigned_reason(&ctx, 7, &doc, &matches, 0.75),
         "no_photo_match"
     );
     assert_eq!(
-        automatic_unassigned_reason(8, &doc, &matches, 0.75),
+        automatic_unassigned_reason(&ctx, 8, &doc, &matches, 0.75),
         "insufficient_observations"
     );
     assert_eq!(
-        automatic_unassigned_reason(9, &doc, &matches, 0.75),
+        automatic_unassigned_reason(&ctx, 9, &doc, &matches, 0.75),
         "below_similarity_threshold"
     );
     assert_eq!(
-        automatic_unassigned_reason(10, &doc, &matches, 0.75),
-        "identity_conflict_or_ambiguity"
+        automatic_unassigned_reason(&ctx, 10, &doc, &matches, 0.75),
+        "assignment_not_applied"
     );
     assert_eq!(
-        automatic_unassigned_reason(11, &doc, &matches, 0.75),
+        automatic_unassigned_reason(&ctx, 11, &doc, &matches, 0.75),
         "manually_suppressed"
     );
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -2788,7 +2821,7 @@ fn paginated_gallery_explains_every_pending_id_without_claiming_manual_links() {
             "7":"no_photo_match",
             "8":"insufficient_observations",
             "9":"below_similarity_threshold",
-            "10":"identity_conflict_or_ambiguity",
+            "10":"co_visible_identity_conflict",
             "11":"manually_suppressed"
         })
     );
@@ -3121,7 +3154,7 @@ fn strict_reid_group_links_a_short_fragment_only_with_three_frame_anchor() {
     let vectors = BTreeMap::from([(7, embedding.clone()), (8, embedding)]);
     let matches = json!({
         "7":[{"player_id":"abcdef012345","cosine_similarity":0.86,"samples_used":5}],
-        "8":[{"player_id":"abcdef012345","cosine_similarity":0.70,"samples_used":1}]
+        "8":[{"player_id":"abcdef012345","cosine_similarity":0.76,"samples_used":1}]
     });
     let groups = photo_comparison::strict_visual_identity_groups(&ctx, &vectors, &matches);
     assert_eq!(groups.len(), 1);
@@ -3173,7 +3206,18 @@ fn ambiguous_or_unverified_visual_group_does_not_invent_an_athlete() {
         "8":[{"player_id":"abcdef012345","cosine_similarity":0.72,"samples_used":1},
              {"player_id":"123456abcdef","cosine_similarity":0.68,"samples_used":1}]
     });
-    assert!(photo_comparison::strict_visual_identity_groups(&ctx, &vectors, &ambiguous).is_empty());
+    let groups = photo_comparison::strict_visual_identity_groups(&ctx, &vectors, &ambiguous);
+    assert_eq!(groups.len(), 1);
+    let above_threshold = choose_automatic_photo_links_with_groups(
+        &ctx,
+        &base_document(&ctx),
+        &ambiguous,
+        &json!(groups),
+        0.75,
+    )
+    .unwrap();
+    assert_eq!(above_threshold.len(), 1);
+    assert!(!above_threshold.contains_key(&8));
     let forged = json!([{"player_id":"abcdef012345",
         "policy":"unsupported","track_ids":[7,8]}]);
     let chosen = choose_automatic_photo_links_with_groups(

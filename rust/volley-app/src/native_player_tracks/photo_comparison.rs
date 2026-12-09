@@ -405,23 +405,13 @@ pub(super) fn strict_visual_identity_groups(
         let Some(rows) = matches[id.to_string()].as_array() else {
             continue;
         };
-        let Some(best) = rows.first() else { continue };
-        let (Some(player), Some(score)) = (
-            best["player_id"].as_str(),
-            best["cosine_similarity"].as_f64(),
-        ) else {
+        let Some((best, score)) = best_photo_candidate(ctx, rows) else {
             continue;
         };
-        let competitor = rows
-            .iter()
-            .skip(1)
-            .filter_map(|row| row["cosine_similarity"].as_f64())
-            .fold(0.0_f64, f64::max);
-        if !ctx.roster.contains_key(player)
-            || !score.is_finite()
-            || score < 0.65
-            || score - competitor < 0.08
-        {
+        let Some(player) = best["player_id"].as_str() else {
+            continue;
+        };
+        if score < 0.65 {
             continue;
         }
         by_player.entry(player.to_owned()).or_default().push(id);

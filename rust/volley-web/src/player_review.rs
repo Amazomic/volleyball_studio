@@ -341,7 +341,9 @@ fn auto_result(input: &Value) -> Value {
         "no_photo_match",
         "insufficient_observations",
         "below_similarity_threshold",
-        "identity_conflict_or_ambiguity",
+        "co_visible_identity_conflict",
+        "invalid_photo_match",
+        "assignment_not_applied",
         "manually_suppressed",
     ] {
         reasons.insert(

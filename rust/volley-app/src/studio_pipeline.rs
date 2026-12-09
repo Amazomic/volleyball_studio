@@ -3612,14 +3612,16 @@ async fn pipeline(
             "Игроки",
             "warning",
             &format!(
-                "Автопривязка: назначено {} ID, непривязанных {} ID (первые 12: {:?}). Порог {}%. Причины: нет совпадений {}, мало наблюдений {}, ниже порога {}, конфликт/неоднозначность {}, запрещено вручную {}.",
+                "Автопривязка: назначено {} ID, непривязанных {} ID (первые 12: {:?}). Порог {}%. Причины: нет совпадений {}, мало наблюдений {}, ниже порога {}, конфликт одновременной видимости {}, недопустимое совпадение {}, привязка не применена {}, запрещено вручную {}.",
                 identities["automatic_count"],remaining.len(),
                 remaining.iter().take(12).collect::<Vec<_>>(),
                 request.post.auto_assign_threshold_percent,
                 reason_count("no_photo_match"),
                 reason_count("insufficient_observations"),
                 reason_count("below_similarity_threshold"),
-                reason_count("identity_conflict_or_ambiguity"),
+                reason_count("co_visible_identity_conflict"),
+                reason_count("invalid_photo_match"),
+                reason_count("assignment_not_applied"),
                 reason_count("manually_suppressed")
             ),
         )?;

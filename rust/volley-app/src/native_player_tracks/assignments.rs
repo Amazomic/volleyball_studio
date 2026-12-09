@@ -171,37 +171,25 @@ pub(super) fn choose_automatic_photo_links(
     )
 }
 
-fn track_photo_consensus(row: &Value, candidates: &[Value], threshold: f64) -> Option<f64> {
-    let scores = row["sample_similarities"].as_array()?;
-    if row["samples_used"].as_u64()? != REID_PHOTOS_PER_TRACK as u64
-        || scores.len() != REID_PHOTOS_PER_TRACK
-    {
-        return None;
-    }
-    let similarity = |value: &Value| value.as_f64().filter(|score| (0.0..=1.0).contains(score));
-    let mut votes = Vec::with_capacity(REID_PHOTOS_PER_TRACK);
-    for (index, sample) in scores.iter().enumerate() {
-        let score = similarity(sample)?;
-        let runner_up = candidates
-            .iter()
-            .filter(|other| other["player_id"] != row["player_id"])
-            .filter_map(|other| similarity(&other["sample_similarities"][index]))
-            .fold(0.0_f64, f64::max);
-        if runner_up >= threshold && runner_up > score {
-            return None;
-        }
-        if score >= threshold - 0.06 && score - runner_up >= 0.03 {
-            votes.push(score);
-        }
-    }
-    votes.sort_by(f64::total_cmp);
-    let agreed = votes.get(votes.len().checked_sub(REID_PHOTOS_PER_TRACK - 1)?..)?;
-    if agreed[agreed.len() - 1] - agreed[0] >= 0.25
-        || agreed.iter().filter(|&&score| score >= threshold).count() < 3
-    {
-        return None;
-    }
-    Some(agreed.iter().sum::<f64>() / agreed.len() as f64).filter(|&score| score >= threshold)
+pub(super) fn best_photo_candidate<'a>(
+    ctx: &Inputs,
+    rows: &'a [Value],
+) -> Option<(&'a Value, f64)> {
+    rows.iter()
+        .filter_map(|row| {
+            let owner = row["player_id"].as_str()?;
+            if !ctx.roster.contains_key(owner) {
+                return None;
+            }
+            let score = row["cosine_similarity"]
+                .as_f64()
+                .filter(|score| (0.0..=1.0).contains(score))?;
+            Some((row, score))
+        })
+        .max_by(|(left, a), (right, b)| {
+            a.total_cmp(b)
+                .then_with(|| right["player_id"].as_str().cmp(&left["player_id"].as_str()))
+        })
 }
 
 fn threshold_only(doc: &Value) -> bool {
@@ -245,85 +233,40 @@ pub(super) fn choose_automatic_photo_links_at_threshold(
             continue;
         }
         let rows = rows.as_array().ok_or("Invalid candidate list")?;
-        for row in rows {
-            if !threshold_only(doc)
-                && row["samples_used"]
-                    .as_u64()
-                    .is_some_and(|count| count != REID_PHOTOS_PER_TRACK as u64)
-            {
-                continue;
-            }
-            let Some(owner) = row["player_id"]
-                .as_str()
-                .filter(|owner| ctx.roster.contains_key(*owner))
-            else {
-                continue;
-            };
-            let Some(raw_score) = row["cosine_similarity"]
-                .as_f64()
-                .filter(|score| (0.0..=1.0).contains(score))
-            else {
-                continue;
-            };
-            let consensus = (!threshold_only(doc))
-                .then(|| track_photo_consensus(row, rows, threshold))
-                .flatten();
-            let score = consensus.map_or(raw_score, |consensus| consensus.max(raw_score));
-            if score >= threshold {
-                candidates.push((score, track_id, owner.to_owned()));
-            }
+        let Some((best, score)) = best_photo_candidate(ctx, rows) else {
+            continue;
+        };
+        if !threshold_only(doc)
+            && best["samples_used"]
+                .as_u64()
+                .is_some_and(|count| count != REID_PHOTOS_PER_TRACK as u64)
+        {
+            continue;
         }
+        if score < threshold {
+            continue;
+        }
+        let Some(owner) = best["player_id"].as_str() else {
+            continue;
+        };
+        candidates.push((score, track_id, owner.to_owned()));
     }
     // Never fall back to a different athlete just because the strongest
     // match is already represented by a co-visible Track ID. Such fallback
     // mislabeled other people with a weaker (>30%) photo similarity.
-    let mut tracks = candidates
-        .iter()
-        .map(|v| v.1)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let highest = |id| {
-        candidates
-            .iter()
-            .filter(|v| v.1 == id)
-            .map(|v| v.0)
-            .fold(0.0_f64, f64::max)
-    };
-    tracks.sort_by(|a, b| {
-        highest(*b)
-            .total_cmp(&highest(*a))
-            .then_with(|| ctx.tracks[b].observed.cmp(&ctx.tracks[a].observed))
-            .then_with(|| a.cmp(b))
+    candidates.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| ctx.tracks[&b.1].observed.cmp(&ctx.tracks[&a.1].observed))
+            .then_with(|| a.1.cmp(&b.1))
     });
     let mut chosen = BTreeMap::<u64, String>::new();
-    for &id in &tracks {
+    for (_, id, owner) in candidates {
         let candidate = &ctx.tracks[&id];
         let overlaps = |other_id: u64| {
             ctx.tracks
                 .get(&other_id)
                 .is_some_and(|other| tracks_co_visible(candidate, other))
         };
-        let mut ranked = candidates.iter().filter(|v| v.1 == id).collect::<Vec<_>>();
-        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
-        let Some((best_score, _, owner)) = ranked.first() else {
-            continue;
-        };
-        let runner_up = matches[id.to_string()]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| {
-                row["player_id"].as_str().is_some_and(|candidate| {
-                    candidate != owner && ctx.roster.contains_key(candidate)
-                }) && row["samples_used"].as_u64() == Some(REID_PHOTOS_PER_TRACK as u64)
-            })
-            .filter_map(|row| row["cosine_similarity"].as_f64())
-            .filter(|score| score.is_finite() && (0.0..=1.0).contains(score))
-            .fold(0.0_f64, f64::max);
-        if !threshold_only(doc) && *best_score - runner_up < 0.08 {
-            continue;
-        }
         let occupied_in_frame = |possible_owner: &str| {
             assigned.iter().any(|(other_id, other_owner)| {
                 other_owner.as_str() == Some(possible_owner)
@@ -334,8 +277,8 @@ pub(super) fn choose_automatic_photo_links_at_threshold(
         };
         // Reject only *measured co-visible* tracks owned by the same athlete.
         // Sequential reacquisitions remain eligible for that athlete.
-        if !occupied_in_frame(owner) {
-            chosen.insert(id, (*owner).clone());
+        if !occupied_in_frame(&owner) {
+            chosen.insert(id, owner);
         }
     }
     Ok(chosen)
@@ -431,19 +374,11 @@ pub(super) fn choose_automatic_photo_links_with_groups(
             let Some(rows) = matches[id.to_string()].as_array() else {
                 continue;
             };
-            let Some(best) = rows.first() else { continue };
-            let competitor = rows
-                .iter()
-                .skip(1)
-                .filter_map(|row| row["cosine_similarity"].as_f64())
-                .fold(0.0_f64, f64::max);
-            let Some(score) = best["cosine_similarity"].as_f64() else {
+            let Some((best, score)) = best_photo_candidate(ctx, rows) else {
                 continue;
             };
             if best["player_id"].as_str() != Some(owner)
-                || !score.is_finite()
-                || score < 0.65_f64.max(threshold - 0.12)
-                || score - competitor < 0.08
+                || score < threshold
                 || best["samples_used"]
                     .as_u64()
                     .is_none_or(|count| count == 0 || count > REID_PHOTOS_PER_TRACK as u64)
@@ -937,6 +872,7 @@ pub(super) fn filtered_page(
             (
                 id.to_string(),
                 automatic_unassigned_reason(
+                    ctx,
                     *id,
                     doc,
                     &doc["automatic_identity_evidence"]["matches"],
@@ -956,33 +892,14 @@ pub(super) fn filtered_page(
         let info = &ctx.tracks[id];
         let owner = owners.get(id).map(String::as_str);
         let pending = owner.is_none() && !excluded.contains(id);
-        let photo_rows = doc["automatic_identity_evidence"]["matches"][id.to_string()].as_array();
-        let likely_player = photo_rows.and_then(|rows| {
-            rows.iter()
-                .filter_map(|row| {
-                    let player = row["player_id"].as_str()?;
-                    let score = row["cosine_similarity"].as_f64()?;
-                    ((threshold_only(doc)
-                        || row["samples_used"].as_u64() == Some(REID_PHOTOS_PER_TRACK as u64))
-                        && score >= saved_automatic_photo_threshold(doc))
-                    .then_some((score, player))
-                })
-                .max_by(|left, right| left.0.total_cmp(&right.0))
-                .map(|(_, player)| player)
-        });
         let blocking_ids = if pending {
-            likely_player
-                .map(|player| {
-                    owners
-                        .iter()
-                        .filter_map(|(other_id, other_owner)| {
-                            (other_owner == player
-                                && measured_conflict_frame(ctx, *id, *other_id).is_some())
-                            .then_some(*other_id)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+            automatic_blocking_track_ids(
+                ctx,
+                *id,
+                doc,
+                &doc["automatic_identity_evidence"]["matches"],
+                saved_automatic_photo_threshold(doc),
+            )
         } else {
             Vec::new()
         };
@@ -996,6 +913,7 @@ pub(super) fn filtered_page(
             "identity_conflict":actual_conflicts.contains(id),
             "automatic_unassigned_reason":pending.then(||
                 automatic_unassigned_reason(
+                    ctx,
                     *id, doc, &doc["automatic_identity_evidence"]["matches"],
                     saved_automatic_photo_threshold(doc))),
             "automatic_conflicting_track_ids":blocking_ids,
@@ -1547,7 +1465,54 @@ fn reviewed_scope_sha256(doc: &Value) -> String {
     )
 }
 
+fn automatic_blocking_track_ids(
+    ctx: &Inputs,
+    id: u64,
+    doc: &Value,
+    matches: &Value,
+    threshold: f64,
+) -> Vec<u64> {
+    let Some(rows) = matches[id.to_string()].as_array() else {
+        return Vec::new();
+    };
+    let Some((best, score)) = best_photo_candidate(ctx, rows) else {
+        return Vec::new();
+    };
+    let Some(candidate) = ctx.tracks.get(&id) else {
+        return Vec::new();
+    };
+    if score < threshold {
+        return Vec::new();
+    }
+    let owner = best["player_id"].as_str();
+    let mut blockers = BTreeSet::new();
+    for field in ["assignments", "automatic_assignments"] {
+        for (key, assigned) in doc[field].as_object().into_iter().flatten() {
+            if field == "automatic_assignments" && doc["assignments"].get(key).is_some() {
+                continue;
+            }
+            let Ok(other_id) = key.parse::<u64>() else {
+                continue;
+            };
+            if other_id != id
+                && assigned.as_str() == owner
+                && !doc["excluded_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|value| value.as_u64() == Some(other_id)))
+                && ctx
+                    .tracks
+                    .get(&other_id)
+                    .is_some_and(|other| tracks_co_visible(candidate, other))
+            {
+                blockers.insert(other_id);
+            }
+        }
+    }
+    blockers.into_iter().collect()
+}
+
 pub(super) fn automatic_unassigned_reason(
+    ctx: &Inputs,
     id: u64,
     doc: &Value,
     matches: &Value,
@@ -1565,39 +1530,23 @@ pub(super) fn automatic_unassigned_reason(
     else {
         return "no_photo_match";
     };
-    if threshold_only(doc) {
-        return if rows.iter().any(|row| {
-            row["cosine_similarity"]
-                .as_f64()
-                .is_some_and(|score| score.is_finite() && score >= threshold && score <= 1.0)
-        }) {
-            "identity_conflict_or_ambiguity"
-        } else {
-            "below_similarity_threshold"
-        };
+    let Some((best, score)) = best_photo_candidate(ctx, rows) else {
+        return "invalid_photo_match";
+    };
+    if score < threshold {
+        return "below_similarity_threshold";
     }
-    if rows
-        .iter()
-        .any(|row| track_photo_consensus(row, rows, threshold).is_some())
-    {
-        return "identity_conflict_or_ambiguity";
-    }
-    let above_threshold = rows.iter().filter(|row| {
-        row["samples_used"].as_u64() == Some(REID_PHOTOS_PER_TRACK as u64)
-            && row["cosine_similarity"]
-                .as_f64()
-                .is_some_and(|score| score >= threshold)
-    });
-    if above_threshold.count() > 0 {
-        return "identity_conflict_or_ambiguity";
-    }
-    if rows
-        .iter()
-        .all(|row| row["samples_used"].as_u64() != Some(REID_PHOTOS_PER_TRACK as u64))
+    if !threshold_only(doc)
+        && best["samples_used"]
+            .as_u64()
+            .is_some_and(|count| count != REID_PHOTOS_PER_TRACK as u64)
     {
         return "insufficient_observations";
     }
-    "below_similarity_threshold"
+    if !automatic_blocking_track_ids(ctx, id, doc, matches, threshold).is_empty() {
+        return "co_visible_identity_conflict";
+    }
+    "assignment_not_applied"
 }
 
 fn cached_photo_comparison(
@@ -1844,7 +1793,7 @@ fn persist_photo_comparison(
         .collect();
     let mut unassigned_reasons = BTreeMap::<&str, Vec<u64>>::new();
     for &id in &unassigned {
-        let reason = automatic_unassigned_reason(id, &doc, matches, threshold);
+        let reason = automatic_unassigned_reason(&scoped, id, &doc, matches, threshold);
         unassigned_reasons.entry(reason).or_default().push(id);
     }
     let parent = ctx

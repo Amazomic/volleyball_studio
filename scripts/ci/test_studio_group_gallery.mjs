@@ -107,8 +107,8 @@ const candidateEnd=source.indexOf("  const renderRows=()=>{",candidateStart);
 assert.ok(candidateStart>0&&candidateEnd>candidateStart);
 const candidateState={
   roster:[{id:"athlete",name:"Player A"}],
-  rows:[],unassignedReasons:{
-    "101":"identity_conflict_or_ambiguity","102":"insufficient_observations",
+  rows:[{track_id:101,automatic_conflicting_track_ids:[99]}],unassignedReasons:{
+    "101":"co_visible_identity_conflict","102":"insufficient_observations",
     "103":"no_photo_match"},
   appliedAutoThreshold:75,
   playerMatches:{
@@ -123,7 +123,7 @@ runInNewContext(source.slice(candidateStart,candidateEnd)+
 candidateContext.attachSuggestions(cardWithReasons,[101,102,103]);
 const panel=cardWithReasons.children[0];
 const warning=panel.children.find(item=>item.klass.includes("track-auto-warning"));
-assert.match(warning.text,/ID 101: конфликт/);
+assert.match(warning.text,/ID 101: конфликт ID — одновременная видимость с ID 99/);
 assert.match(warning.text,/ID 102: недостаточно наблюдений \(нужно 5\)/);
 assert.match(warning.text,/ID 103: нет совпадения/);
 const controls=panel.children.find(item=>item.klass==="track-card-link-actions");
