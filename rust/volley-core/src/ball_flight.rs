@@ -1062,6 +1062,33 @@ pub(crate) fn fit_projected_ballistic_flight(
     solve(normal)
 }
 
+pub(crate) fn fit_projected_ballistic_departure(
+    projection: &[[f64; 4]; 3],
+    origin: [f64; 3],
+    observations: impl IntoIterator<Item = (f64, [f64; 2])>,
+) -> Option<[f64; 3]> {
+    let mut normal = [[0.0; 4]; 3];
+    for (t, point) in observations {
+        if !t.is_finite() || !point.iter().all(|coordinate| coordinate.is_finite()) {
+            return None;
+        }
+        for (axis, coordinate) in point.iter().copied().enumerate() {
+            let q = std::array::from_fn::<_, 4, _>(|j| {
+                projection[axis][j] - coordinate * projection[2][j]
+            });
+            let row = [q[0] * t, q[1] * t, q[2] * t];
+            let rhs = -q[3] - q[..3].iter().zip(origin).map(|(a, b)| a * b).sum::<f64>()
+                + q[2] * GRAVITY_HALF * t * t;
+            for (i, &a) in row.iter().enumerate() {
+                for (j, &b) in row.iter().enumerate() {
+                    normal[i][j] += a * b;
+                }
+                normal[i][3] += a * rhs;
+            }
+        }
+    }
+    solve(normal)
+}
 fn solve<const N: usize, const M: usize>(mut rows: [[f64; M]; N]) -> Option<[f64; N]> {
     for pivot in 0..N {
         let best =
