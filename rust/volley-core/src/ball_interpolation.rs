@@ -216,6 +216,79 @@ impl StabilizedBallMotion {
                 if !(1..=gap_limit).contains(&missing) {
                     continue;
                 }
+                let previous = (start.max(left.saturating_sub(3))..left)
+                    .find(|&i| self.points[i].is_some() && !self.interpolated[i]);
+                let following = (right + 1..=end.min(right + 3))
+                    .rev()
+                    .find(|&i| self.points[i].is_some() && !self.interpolated[i]);
+                let single_flight = previous.zip(following).and_then(|(p, q)| {
+                    let a = self.points[left]?;
+                    let b = self.points[right]?;
+                    let before = self.points[p]?;
+                    let after = self.points[q]?;
+                    let duration = (right - left) as f64;
+                    let dt_in = (left - p) as f64;
+                    let dt_out = (q - right) as f64;
+                    let incoming = [(a[0] - before[0]) / dt_in, (a[1] - before[1]) / dt_in];
+                    let outgoing = [(after[0] - b[0]) / dt_out, (after[1] - b[1]) / dt_out];
+                    let chord = [(b[0] - a[0]) / duration, (b[1] - a[1]) / duration];
+                    let separation = duration + (dt_in + dt_out) * 0.5;
+                    let acceleration = [
+                        (outgoing[0] - incoming[0]) / separation,
+                        (outgoing[1] - incoming[1]) / separation,
+                    ];
+                    let speed = |v: [f64; 2]| v[0].hypot(v[1]);
+                    let tolerance = (speed(chord) * 0.2).max(0.003);
+                    if !valid_point(a)
+                        || !valid_point(b)
+                        || acceleration[0].abs() > MAX_HORIZONTAL_ACCEL
+                        || !(-0.0015..=MAX_VERTICAL_ACCEL).contains(&acceleration[1])
+                        || speed(incoming) > max_step
+                        || speed(outgoing) > max_step
+                        || speed([
+                            incoming[0] - chord[0] + acceleration[0] * (duration + dt_in) * 0.5,
+                            incoming[1] - chord[1] + acceleration[1] * (duration + dt_in) * 0.5,
+                        ]) > tolerance
+                        || speed([
+                            outgoing[0] - chord[0] - acceleration[0] * (duration + dt_out) * 0.5,
+                            outgoing[1] - chord[1] - acceleration[1] * (duration + dt_out) * 0.5,
+                        ]) > tolerance
+                    {
+                        return None;
+                    }
+                    let mut prior = a;
+                    let mut curve = Vec::with_capacity(missing);
+                    for offset in 1..=right - left {
+                        let t = offset as f64;
+                        let point = [
+                            a[0] + chord[0] * t + 0.5 * acceleration[0] * t * (t - duration),
+                            a[1] + chord[1] * t + 0.5 * acceleration[1] * t * (t - duration),
+                        ];
+                        if !valid_point(point)
+                            || speed([point[0] - prior[0], point[1] - prior[1]]) > max_step
+                        {
+                            return None;
+                        }
+                        if offset < right - left {
+                            curve.push(point);
+                        }
+                        prior = point;
+                    }
+                    Some(curve)
+                });
+                if let Some(curve) = single_flight {
+                    for (offset, point) in curve.into_iter().enumerate() {
+                        let i = left + 1 + offset;
+                        if self.points[i]
+                            .is_none_or(|old| (old[0] - point[0]).hypot(old[1] - point[1]) > 1e-9)
+                        {
+                            completed += 1;
+                            self.points[i] = Some(point);
+                            self.interpolated[i] = true;
+                        }
+                    }
+                    continue;
+                }
                 let mut anchor = left;
                 for next in left + 1..=right {
                     let Some(b) = self.points[next] else { continue };
@@ -355,7 +428,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v25";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v26";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -3889,6 +3962,53 @@ mod tests {
         assert_eq!(motion.observed_frames, before.observed_frames);
         assert_eq!(motion.points[7], before.points[7]);
         assert_eq!(motion.points[11], before.points[11]);
+    }
+
+    #[test]
+    fn rally_completion_reconstructs_one_flight_without_synthetic_zigzag_anchors() {
+        let flight = |frame: usize| {
+            let t = frame as f64;
+            [0.4 + 0.003 * t, 0.2 + 0.005 * t + 0.0005 * t * t]
+        };
+        let mut points = (0..12).map(|i| Some(flight(i))).collect::<Vec<_>>();
+        let mut interpolated = vec![false; 12];
+        points[4..8].fill(None);
+        points[5] = Some([flight(5)[0] + 0.035, flight(5)[1]]);
+        points[7] = Some([flight(7)[0] - 0.025, flight(7)[1]]);
+        interpolated[5] = true;
+        interpolated[7] = true;
+        let mut motion = StabilizedBallMotion {
+            points,
+            interpolated,
+            rejected_frames: Vec::new(),
+            confidence_frames: 8,
+            observed_frames: 8,
+        };
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 11)], BallStabilizerSettings::default(), 15)
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 11)], BallStabilizerSettings::default(), 15)
+                .unwrap(),
+            0
+        );
+        motion.points[5] = Some([flight(5)[0] + 0.035, flight(5)[1]]);
+        assert_eq!(
+            motion
+                .complete_rally_gaps(&[(0, 11)], BallStabilizerSettings::default(), 15)
+                .unwrap(),
+            1
+        );
+        for i in 0..12 {
+            let point = motion.points[i].unwrap();
+            let expected = flight(i);
+            assert!((point[0] - expected[0]).hypot(point[1] - expected[1]) < 0.004);
+            assert_eq!(motion.interpolated[i], (4..8).contains(&i));
+        }
     }
 
     #[test]
