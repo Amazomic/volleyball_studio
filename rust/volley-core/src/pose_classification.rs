@@ -3,7 +3,7 @@
 //! No serving or blocking verdict without verified rally/court context.
 use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
 
-pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_keypoints_motion_v16_or_unknown_touch";
+pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_keypoints_motion_v17_or_unknown_touch";
 
 #[derive(Clone, Copy, Debug)]
 pub struct PoseEvidence {
@@ -382,6 +382,55 @@ pub(crate) fn refine_overhead_peak(
     let left = point(cur, 9, 0.25)?;
     let right = point(cur, 10, 0.25)?;
     let near = distance(left, ball).min(distance(right, ball)) / height;
+    let extension = |pose: &[[f64; 3]; 17], s, el, w| {
+        let shoulder = point(pose, s, 0.35)?;
+        let elbow = point(pose, el, 0.35)?;
+        let wrist = point(pose, w, 0.35)?;
+        let upper = distance(shoulder, elbow);
+        let lower = distance(elbow, wrist);
+        (upper >= 0.035 * height && lower >= 0.035 * height).then_some((
+            distance(shoulder, wrist) / (upper + lower),
+            (wrist[1] - shoulder[1]) / height,
+            (elbow[1] - wrist[1]) / height,
+        ))
+    };
+    let bilateral_extension = ball[1] <= head[1]
+        && distance(left, ball).max(distance(right, ball)) <= 0.30 * height
+        && near <= 0.26
+        && distance(left, right) <= 0.32 * height
+        && [(5, 7, 9), (6, 8, 10)].into_iter().all(|(s, el, w)| {
+            let (
+                Some((a, start, _)),
+                Some((b, impact, wrist_above_elbow)),
+                Some((c, end, release_above_elbow)),
+            ) = (
+                extension(before, s, el, w),
+                extension(cur, s, el, w),
+                extension(after, s, el, w),
+            )
+            else {
+                return false;
+            };
+            a <= 0.80
+                && b <= 0.82
+                && c >= 0.88
+                && c - b >= 0.22
+                && impact <= -0.04
+                && end <= -0.16
+                && start - end >= 0.12
+                && impact - end >= 0.08
+                && wrist_above_elbow >= 0.035
+                && release_above_elbow >= 0.035
+        });
+    if bilateral_extension {
+        return Some(ActionPrediction {
+            kind: ActionKind::OverheadPass,
+            method: PredictionMethod::PoseKeypointsMotionV1,
+            evidence_score: (geometry.evidence_score * cur[9][2].min(cur[10][2]) * (1.0 - near))
+                .clamp(0.0, 1.0),
+            ..geometry.clone()
+        });
+    }
     if near > 0.20
         || distance(left, right) > 0.30 * height
         || ball[1] > head[1] + 0.08 * height
@@ -1153,6 +1202,95 @@ mod tests {
         assert_ne!(
             refine_observed_pose_motion(&synthetic, 10, 3, &e, &geom()).map(|p| p.kind),
             Some(ActionKind::Attack)
+        );
+    }
+
+    #[test]
+    fn bilateral_flexed_elbows_extend_into_overhead_pass() {
+        let mut e = data();
+        e.video_width = 1000.0;
+        e.video_height = 1000.0;
+        e.player_bbox_norm = [0.30, 0.30, 0.70, 0.80];
+        e.keypoints[0] = [0.50, 0.39, 0.9];
+        e.keypoints[5] = [0.55, 0.45, 0.9];
+        e.keypoints[6] = [0.45, 0.45, 0.9];
+        e.keypoints[7] = [0.60, 0.46, 0.9];
+        e.keypoints[8] = [0.40, 0.46, 0.9];
+        e.keypoints[9] = [0.55, 0.41, 0.9];
+        e.keypoints[10] = [0.45, 0.41, 0.9];
+        e.ball_x_norm = 0.50;
+        e.ball_y_norm = 0.30;
+        let mut before = e.keypoints;
+        before[9][1] = 0.45;
+        before[10][1] = 0.45;
+        let mut after = e.keypoints;
+        after[7] = [0.55, 0.39, 0.9];
+        after[8] = [0.45, 0.39, 0.9];
+        after[9] = [0.54, 0.32, 0.9];
+        after[10] = [0.46, 0.32, 0.9];
+        assert_eq!(
+            refine_with_motion(&e, &geom(), &before, &after).map(|p| p.kind),
+            Some(ActionKind::OverheadPass)
+        );
+        assert_ne!(
+            refine_with_motion(&e, &geom(), &after, &before).map(|p| p.kind),
+            Some(ActionKind::OverheadPass)
+        );
+        assert!(refine_overhead_peak(&e, &geom(), &e.keypoints, &e.keypoints).is_none());
+        let mut one_arm = after;
+        one_arm[8] = e.keypoints[8];
+        one_arm[10] = e.keypoints[10];
+        assert!(refine_overhead_peak(&e, &geom(), &before, &one_arm).is_none());
+        let mut distant = e;
+        distant.ball_x_norm = 0.85;
+        assert!(refine_overhead_peak(&distant, &geom(), &before, &after).is_none());
+        let mut straight = e;
+        let mut straight_before = before;
+        let mut straight_after = after;
+        for (pose, y) in [
+            (&mut straight_before, 0.63),
+            (&mut straight.keypoints, 0.55),
+            (&mut straight_after, 0.36),
+        ] {
+            for (s, el, w) in [(5, 7, 9), (6, 8, 10)] {
+                pose[w] = [pose[s][0], y, 0.9];
+                pose[el] = [pose[s][0], (pose[s][1] + y) * 0.5, 0.9];
+            }
+        }
+        assert!(
+            refine_overhead_peak(&straight, &geom(), &straight_before, &straight_after).is_none()
+        );
+        use crate::touch_pipeline::{refine_observed_pose_motion, PoseFrame, PosePlayer};
+        let row = |frame_index, keypoints| PoseFrame {
+            frame_index,
+            players: vec![PosePlayer {
+                track_id: 3,
+                keypoints,
+                interpolated: false,
+            }],
+        };
+        let rows = [
+            row(6, before),
+            row(9, e.keypoints),
+            row(10, e.keypoints),
+            row(11, e.keypoints),
+            row(14, after),
+        ];
+        assert_eq!(
+            refine_observed_pose_motion(&rows, 10, 3, &e, &geom()).map(|p| p.kind),
+            Some(ActionKind::OverheadPass)
+        );
+        let mut synthetic = rows.clone();
+        synthetic[4].players[0].interpolated = true;
+        assert_ne!(
+            refine_observed_pose_motion(&synthetic, 10, 3, &e, &geom()).map(|p| p.kind),
+            Some(ActionKind::OverheadPass)
+        );
+        let mut unrelated = rows;
+        unrelated[4].players[0].track_id = 4;
+        assert_ne!(
+            refine_observed_pose_motion(&unrelated, 10, 3, &e, &geom()).map(|p| p.kind),
+            Some(ActionKind::OverheadPass)
         );
     }
 
