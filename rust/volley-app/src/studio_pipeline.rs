@@ -1726,7 +1726,17 @@ fn load_primary_rally_scope(
     let file = storage::safe_file(&root, "rally_mask.json", 64 * 1024 * 1024)
         .map_err(|_| "Для этого GPU-анализа нет первичных розыгрышей: повторите первичный анализ с включённым поиском по мячу")?;
     let bytes = fs::read(file).map_err(|e| format!("Чтение первичных розыгрышей: {e}"))?;
-    parse_primary_rally_scope(&bytes, ball_id, status)
+    let (scope, mask) = parse_primary_rally_scope(&bytes, ball_id, status)?;
+    if !primary_mask_current(&mask) {
+        return Err("First-phase algorithms changed; run the first analysis phase again".into());
+    }
+    if status["gpu_rally_mask_sha256"]
+        .as_str()
+        .is_some_and(|sha| sha != scope.sha256)
+    {
+        return Err("First-phase rally mask changed".into());
+    }
+    Ok((scope, mask))
 }
 
 fn require_id(response: &Value, field: &str) -> Result<String, String> {
@@ -1775,6 +1785,32 @@ fn shared_pose_source(pose: &Value) -> bool {
         Some("gpu_resident_nvdec_primary_v1" | "shared_primary_native_rgb_v2")
     )
 }
+fn primary_mask_current(mask: &Value) -> bool {
+    mask["schema"] == "volley-primary-rally-mask/1"
+        && mask["fallback_reason"].is_null()
+        && mask["rally_intervals"].is_array()
+        && mask["movement_filter_version"]
+            == crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION
+        && mask["min_rally_seconds"] == 5.0
+        && mask["ball_stabilizer"]["algorithm"]
+            == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+        && valid_sha(&mask["ball_stabilizer"]["trajectory_sha256"])
+        && mask["serve_flight_version"]
+            == volley_core::rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION
+        && mask["ball_hold_version"]
+            == volley_core::rally_reconstruction::ball_hold::BALL_HOLD_VERSION
+        && mask["under_net_version"]
+            == volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION
+        && mask["gameplay_contact_filter_version"]
+            == crate::inference_full::GAMEPLAY_CONTACT_FILTER_VERSION
+        && mask["ground_boundary_version"] == "ground_ends_rally_v10"
+        && mask["ground_detector"]["version"] == volley_core::motion::GROUND_DETECTOR_VERSION
+        && valid_sha(&mask["ground_detector"]["sha256"])
+        && mask["trajectory_detector_version"]
+            == volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
+        && valid_sha(&mask["touch_detector_sha256"])
+}
+
 fn gpu_lineage_valid(
     project: &Path,
     request: &StartRequest,
@@ -1787,58 +1823,20 @@ fn gpu_lineage_valid(
     let Some(ball_id) = saved["gpu_jobs"]["ball"].as_str().filter(|id| valid_id(id)) else {
         return false;
     };
-    if saved["gpu_rally_mask"]["schema"] != "volley-primary-rally-mask/1"
-        || saved["gpu_rally_mask"]["fallback_reason"]
-            .as_str()
-            .is_some()
-    {
-        return false;
-    }
-    if saved["gpu_rally_mask"]["schema"] == "volley-primary-rally-mask/1"
-        && (saved["gpu_rally_mask"]["min_trajectory_seconds"]
-            != json!(request.gpu.primary_rallies.min_trajectory_seconds)
-            || saved["gpu_rally_mask"]["merge_gap_seconds"]
-                != json!(request.gpu.primary_rallies.merge_gap_seconds)
-            || saved["gpu_rally_mask"]["stationary_ball_ms"]
-                != json!(request.gpu.primary_rallies.stationary_ball_ms)
-            || (request.mode.allows_gpu_execution()
-                && (saved["gpu_rally_mask"]["padding_before_ms"]
-                    != json!(request.gpu.primary_rallies.padding_before_ms)
-                    || saved["gpu_rally_mask"]["padding_after_ms"]
-                        != json!(request.gpu.primary_rallies.padding_after_ms)
-                    || !saved["gpu_rally_mask"]["rally_intervals"].is_array()))
-            || !crate::cpu_retrack::ball_track::movement_filter_supported(
-                saved["gpu_rally_mask"]["movement_filter_version"].as_str(),
-            )
-            || (request.mode.allows_gpu_execution()
-                && saved["gpu_rally_mask"]["movement_filter_version"]
-                    != crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION)
-            || saved["gpu_rally_mask"]["min_rally_seconds"] != 5.0)
-    {
+    let mask = &saved["gpu_rally_mask"];
+    if !primary_mask_current(mask) {
         return false;
     }
     if request.mode.allows_gpu_execution()
-        && (saved["gpu_rally_mask"]["ball_stabilizer"]["algorithm"]
-            != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
-            || saved["gpu_rally_mask"]["ball_stabilizer"]["settings"]
-                != json!(request.post.ball_stabilizer)
-            || saved["gpu_rally_mask"]["serve_flight_version"]
-                != volley_core::rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION
-            || saved["gpu_rally_mask"]["ball_hold_version"]
-                != volley_core::rally_reconstruction::ball_hold::BALL_HOLD_VERSION
-            || saved["gpu_rally_mask"]["under_net_version"]
-                != volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION
-            || saved["gpu_rally_mask"]["gameplay_contact_filter_version"]
-                != crate::inference_full::GAMEPLAY_CONTACT_FILTER_VERSION
-            || saved["gpu_rally_mask"]["ground_boundary_version"] != "ground_ends_rally_v10"
-            || saved["gpu_rally_mask"]["max_without_touch_frames"]
+        && (mask["min_trajectory_seconds"]
+            != json!(request.gpu.primary_rallies.min_trajectory_seconds)
+            || mask["merge_gap_seconds"] != json!(request.gpu.primary_rallies.merge_gap_seconds)
+            || mask["stationary_ball_ms"] != json!(request.gpu.primary_rallies.stationary_ball_ms)
+            || mask["padding_before_ms"] != json!(request.gpu.primary_rallies.padding_before_ms)
+            || mask["padding_after_ms"] != json!(request.gpu.primary_rallies.padding_after_ms)
+            || mask["max_without_touch_frames"]
                 != json!(request.gpu.primary_rallies.max_without_touch_frames)
-            || saved["gpu_rally_mask"]["ground_detector"]["version"]
-                != volley_core::motion::GROUND_DETECTOR_VERSION
-            || !valid_sha(&saved["gpu_rally_mask"]["ground_detector"]["sha256"])
-            || !saved["gpu_rally_mask"]["ball_stabilizer"]["trajectory_sha256"]
-                .as_str()
-                .is_some_and(volley_core::contracts::sha256))
+            || mask["ball_stabilizer"]["settings"] != json!(request.post.ball_stabilizer))
     {
         return false;
     }
@@ -2771,14 +2769,20 @@ async fn pipeline(
             .as_deref()
             .ok_or("Не выбран первичный GPU-анализ в верхней панели")?;
         let source = selected_gpu(app, request, &identity, source_id)?;
+        let mut scope_source = source.clone();
+        scope_source["original_source"] = original_source.clone();
+        let (primary, primary_mask) =
+            load_primary_rally_scope(app, &request.project_id, &scope_source)?;
+        if primary_mask["ground_detector"]["court_revision"] != json!(court_revision) {
+            return Err("Court calibration changed; run the first analysis phase again".into());
+        }
+        status["profile"]["post"]["ball_stabilizer"] =
+            primary_mask["ball_stabilizer"]["settings"].clone();
         let (gpu, _) = decode_profiles(source["profile"]["gpu"].clone(), empty_profile())?;
         if gpu.pose_enabled || request.post.touches.require_pose {
             let project = projects::project_root(app).join(&request.project_id);
             let fusion = saved_stage(&project, "native_gpu_fusions", source_id, "frames.jsonl")
                 .ok_or("Выбранный GPU-анализ не найден")?;
-            let mut scope_source = source.clone();
-            scope_source["original_source"] = original_source.clone();
-            let (primary, _) = load_primary_rally_scope(app, &request.project_id, &scope_source)?;
             if !cpu_retrack::has_refined_pose(
                 &project,
                 source_id,
@@ -3335,46 +3339,17 @@ async fn pipeline(
     if request.mode == PipelineMode::Gpu {
         return Ok(());
     }
-    if status["gpu_rally_mask"]["ball_stabilizer"]["trajectory_sha256"].is_null() {
-        progress(path, status, "ball_stabilizer", 90.0)?;
-    }
     let stabilized = tokio::task::block_in_place(|| {
-        cpu_touches::stabilize_primary_replay(
+        cpu_touches::load_primary_replay(
             app,
             &request.project_id,
             &request.video,
             &replay_id,
-            request.post.ball_stabilizer,
             cancel,
-            |done, total| {
-                progress_with_frames(
-                    path,
-                    status,
-                    "ball_stabilizer",
-                    90.0 + done as f64 / total.max(1) as f64,
-                    Some((done, total)),
-                )
-            },
         )
     })?;
     status["ball_stabilizer"] = stabilized.summary();
     save(path, status)?;
-    log_event(
-        path,
-        "ball_stabilizer",
-        "success",
-        &format!(
-            "Принято={} · отклонено={} · интерполировано={}",
-            stabilized.motion.observed_frames,
-            stabilized.motion.rejected_frames.len(),
-            stabilized
-                .motion
-                .interpolated
-                .iter()
-                .filter(|&&v| v)
-                .count(),
-        ),
-    )?;
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
@@ -7074,6 +7049,8 @@ mod branching_tests {
                 "ground_boundary_version":"ground_ends_rally_v10",
                 "max_without_touch_frames":request.gpu.primary_rallies.max_without_touch_frames,
                 "ground_detector":{"version":volley_core::motion::GROUND_DETECTOR_VERSION,"sha256":sha},
+                "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
+                "touch_detector_sha256":sha,
                 "ball_stabilizer":{
                     "algorithm":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
                     "trajectory_sha256":sha,

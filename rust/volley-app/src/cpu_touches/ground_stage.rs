@@ -351,18 +351,16 @@ pub(crate) fn prepare_touch_detection(
         return Err("Ground Detector source lineage mismatch".into());
     }
     let mask: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let saved_breaks = read_primary_touch_breaks(
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    let mut breaks = read_primary_touch_breaks(
         &stabilized.project_root,
         &replay,
         dim.width,
         dim.height,
         stabilized.frames,
     )?;
-    let primary_breaks_reused = saved_breaks.is_some();
-    let mut breaks = match saved_breaks {
-        Some(breaks) => breaks,
-        None => trajectory_breaks(&stabilized.motion, dimensions, cancel)?,
-    };
     breaks.retain(|impact| {
         impact.frame >= 0
             && impact.frame < stabilized.frames as i64
@@ -386,7 +384,13 @@ pub(crate) fn prepare_touch_detection(
         && primary["calibrated"] == court.as_ref().is_some_and(|c| c.transform.is_some());
     let intervals =
         align_primary_intervals(&scope.intervals, scope.source_frames, stabilized.frames)?;
-    let mut contacts = if reusable {
+    if !reusable {
+        return Err(
+            "Ground Detector or court calibration changed; run the first analysis phase again"
+                .into(),
+        );
+    }
+    let mut contacts = {
         let bytes = fs::read(safe_file(
             &mask_folder,
             FILE,
@@ -424,16 +428,6 @@ pub(crate) fn prepare_touch_detection(
             return Err("Invalid Ground Detector candidates".into());
         }
         rows
-    } else {
-        candidates(
-            &stabilized.motion,
-            &breaks,
-            &intervals,
-            court.as_ref().and_then(|c| c.transform.as_ref()),
-            dim.width,
-            dim.height,
-            cancel,
-        )?
     };
     contacts.retain(|c| c.frame < stabilized.frames);
     let folder = stabilized
@@ -448,8 +442,8 @@ pub(crate) fn prepare_touch_detection(
         stabilized.frames,
         court.as_ref(),
     )?;
-    summary["primary_reused"] = json!(reusable);
-    summary["primary_breaks_reused"] = json!(primary_breaks_reused);
+    summary["primary_reused"] = json!(true);
+    summary["primary_breaks_reused"] = json!(true);
     contacts.retain(|contact| {
         let index = intervals.partition_point(|&(_, end)| end < contact.frame);
         let Some(&(start, end)) = intervals.get(index) else {

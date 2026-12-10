@@ -1341,6 +1341,7 @@ fn process_inner(
                 let (pose_sha, _) = pose_refinement::refine(
                     &state.repository_root,
                     pose_refinement::Source {
+                        project_root: &project_root,
                         original: &plan.source,
                         replay: &part,
                         replay_sha: &digest,

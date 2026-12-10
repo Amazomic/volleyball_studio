@@ -623,38 +623,53 @@ pub(crate) fn trajectory_breaks_report(
     Ok(breaks)
 }
 
-fn read_primary_touch_breaks(
+pub(crate) fn publish_primary_touch_breaks(
+    folder: &Path,
+    impacts: &[volley_core::motion::TrajectoryBreak],
+    trajectory_sha: &str,
+    dimensions: (u32, u32),
+    frames: u64,
+) -> Result<String, String> {
+    let path = folder.join(PRIMARY_TOUCH_BREAKS_FILE);
+    if path.exists() {
+        return Err("Primary Touch Detector artifact already exists".into());
+    }
+    let artifact = json!({
+        "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
+        "source_trajectory_sha256":trajectory_sha,
+        "width":dimensions.0,"height":dimensions.1,"frames":frames,
+        "breaks":impacts
+    });
+    storage::write_json_atomic(&path, &artifact)
+        .map_err(|e| format!("Publish primary Touch Detector: {e:?}"))?;
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(fs::read(path).map_err(|e| e.to_string())?)
+    ))
+}
+
+pub(crate) fn read_primary_touch_breaks(
     project: &Path,
     replay: &Value,
     width: u32,
     height: u32,
     frames: u64,
-) -> Result<Option<Vec<volley_core::motion::TrajectoryBreak>>, String> {
-    let Some(job) = replay["player_frame_scope_ball_job_id"]
-        .as_str()
-        .filter(|id| opaque_id(id))
-    else {
-        return Ok(None);
-    };
-    let folder = project.join("native_gpu_runs").join(job);
-    let mask = fs::read(safe_file(
-        &folder,
-        "rally_mask.json",
-        PRIMARY_TOUCH_BREAKS_MAX_BYTES,
-    )?)
-    .map_err(|e| e.to_string())?;
-    if replay["player_frame_scope_sha256"] != format!("{:x}", Sha256::digest(&mask)) {
-        return Err("Primary rally mask changed before Touch Detector reuse".into());
-    }
-    let evidence: Value = serde_json::from_slice(&mask).map_err(|e| e.to_string())?;
+) -> Result<Vec<volley_core::motion::TrajectoryBreak>, String> {
+    let (folder, evidence) = verified_primary_ball_mask(project, replay)?
+        .ok_or("Missing first-phase Touch Detector source")?;
     if evidence["mask"]["ball_stabilizer"]["algorithm"]
         != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
     {
-        return Ok(None);
+        return Err("Ball Stabilizer version changed; run the first analysis phase again".into());
     }
     let checksum = &evidence["mask"]["touch_detector_sha256"];
-    if checksum.is_null() {
-        return Ok(None);
+    if !checksum
+        .as_str()
+        .is_some_and(volley_core::contracts::sha256)
+    {
+        return Err(
+            "Missing first-phase Touch Detector; run the first analysis phase again".into(),
+        );
     }
     let bytes = fs::read(safe_file(
         &folder,
@@ -668,8 +683,12 @@ fn read_primary_touch_breaks(
     let mut artifact: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if artifact["trajectory_detector_version"]
         != volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
+        || artifact["source_trajectory_sha256"]
+            != evidence["mask"]["ball_stabilizer"]["trajectory_sha256"]
     {
-        return Ok(None);
+        return Err(
+            "Incompatible first-phase Touch Detector; run the first analysis phase again".into(),
+        );
     }
     if artifact["width"] != width
         || artifact["height"] != height
@@ -687,7 +706,7 @@ fn read_primary_touch_breaks(
     {
         return Err("Primary Touch Detector frames out of order".into());
     }
-    Ok(Some(impacts))
+    Ok(impacts)
 }
 
 pub(crate) fn write_ball_trajectory(
@@ -803,59 +822,22 @@ fn verified_primary_ball_mask(
     Ok(Some((folder, evidence)))
 }
 
-fn load_primary_ball_trajectory(
+pub(crate) fn load_primary_ball_trajectory(
     project: &Path,
     replay: &Value,
     frames: u64,
 ) -> Result<
-    Option<(
+    (
         volley_core::ball_interpolation::StabilizedBallMotion,
         volley_core::ball_interpolation::BallStabilizerSettings,
-    )>,
+    ),
     String,
 > {
-    let Some((folder, evidence)) = verified_primary_ball_mask(project, replay)? else {
-        return Ok(None);
-    };
+    let (folder, evidence) = verified_primary_ball_mask(project, replay)?
+        .ok_or("Missing canonical Ball Stabilizer source; run the first analysis phase again")?;
     let source = &evidence["mask"]["ball_stabilizer"];
-    if source.is_null() {
-        return Ok(None);
-    }
     if source["algorithm"] != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION {
-        if matches!(
-            source["algorithm"].as_str(),
-            Some(
-                "ball_stabilizer_v1"
-                    | "ball_stabilizer_v2"
-                    | "ball_stabilizer_v3"
-                    | "ball_stabilizer_v4"
-                    | "ball_stabilizer_v5"
-                    | "ball_stabilizer_v6"
-                    | "ball_stabilizer_v7"
-                    | "ball_stabilizer_v8"
-                    | "ball_stabilizer_v9"
-                    | "ball_stabilizer_v10"
-                    | "ball_stabilizer_v11"
-                    | "ball_stabilizer_v12"
-                    | "ball_stabilizer_v13"
-                    | "ball_stabilizer_v14"
-                    | "ball_stabilizer_v15"
-                    | "ball_stabilizer_v16"
-                    | "ball_stabilizer_v17"
-                    | "ball_stabilizer_v18"
-                    | "ball_stabilizer_v19"
-                    | "ball_stabilizer_v20"
-                    | "ball_stabilizer_v21"
-                    | "ball_stabilizer_v22"
-                    | "ball_stabilizer_v23"
-                    | "ball_stabilizer_v24"
-                    | "ball_stabilizer_v25"
-                    | "ball_stabilizer_v26"
-            )
-        ) {
-            return Ok(None);
-        }
-        return Err("Incompatible primary Ball Stabilizer artifact".into());
+        return Err("Ball Stabilizer version changed; run the first analysis phase again".into());
     }
     let file_sha = source["trajectory_sha256"]
         .as_str()
@@ -898,19 +880,16 @@ fn load_primary_ball_trajectory(
         .filter(|(point, interpolated)| point.is_some() && !**interpolated)
         .count();
     motion.confidence_frames = motion.observed_frames + motion.rejected_frames.len();
-    Ok(Some((motion, settings)))
+    Ok((motion, settings))
 }
 
-pub(crate) fn stabilize_primary_replay(
+pub(crate) fn load_primary_replay(
     state: &AppState,
     project_id: &str,
     video: &str,
     replay_id: &str,
-    settings: volley_core::ball_interpolation::BallStabilizerSettings,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(u64, u64) -> Result<(), String>,
 ) -> Result<StabilizedReplay, String> {
-    settings.validate().map_err(str::to_owned)?;
     if !state.writes_enabled {
         return Err("Ball Stabilizer needs an isolated writable runtime".into());
     }
@@ -952,7 +931,7 @@ pub(crate) fn stabilize_primary_replay(
     {
         return Err("Incompatible CPU replay for Ball Stabilizer".into());
     }
-    let path = safe_file(&replay, "tracked_frames.jsonl", MAX_INPUT_BYTES)?;
+    safe_file(&replay, "tracked_frames.jsonl", MAX_INPUT_BYTES)?;
     let scope = verified_primary_ball_mask(&project, &manifest)?
         .and_then(|(_, evidence)| {
             evidence["mask"].get("merged").map(|intervals| {
@@ -971,17 +950,7 @@ pub(crate) fn stabilize_primary_replay(
             })
         })
         .transpose()?;
-    let (computed, settings) = match load_primary_ball_trajectory(&project, &manifest, frames)? {
-        Some((motion, primary_settings)) => (motion, primary_settings),
-        None => {
-            let mut motion =
-                stabilize_replay_rows(&path, &sha, frames, settings, cancel, &mut progress)?;
-            if let Some((intervals, timeout)) = &scope {
-                motion.complete_rally_gaps(intervals, settings, *timeout)?;
-            }
-            (motion, settings)
-        }
-    };
+    let (computed, settings) = load_primary_ball_trajectory(&project, &manifest, frames)?;
     let continuity = scope
         .as_ref()
         .map(|(intervals, _)| computed.rally_continuity(intervals, settings))
@@ -1016,52 +985,6 @@ pub(crate) fn stabilize_primary_replay(
         replay_id: replay_id.to_owned(),
         continuity,
     })
-}
-
-pub(crate) fn stabilize_replay_rows(
-    path: &Path,
-    sha: &str,
-    frames: u64,
-    settings: volley_core::ball_interpolation::BallStabilizerSettings,
-    cancel: &AtomicBool,
-    mut progress: impl FnMut(u64, u64) -> Result<(), String>,
-) -> Result<volley_core::ball_interpolation::StabilizedBallMotion, String> {
-    let mut reader = BoundedReader::open(path)?;
-    let mut samples = Vec::new();
-    progress(0, frames)?;
-    for index in 0..frames {
-        if cancel.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
-        let line = reader
-            .line()?
-            .ok_or("Truncated CPU replay for Ball Stabilizer")?;
-        let row: TrackedFrame = serde_json::from_slice(&line)
-            .map_err(|e| format!("Invalid CPU replay frame for stabilizer: {e}"))?;
-        let frame = transform_frame(row, index)?;
-        if let Some(ball) = frame.selected_ball {
-            let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
-            samples.push(volley_core::ball_interpolation::ScoredBallSample {
-                frame: index as usize,
-                point: [(x1 + x2) * 0.5, (y1 + y2) * 0.5],
-                confidence: ball.score as f32,
-            });
-        }
-        if (index + 1) % 4096 == 0 {
-            progress(index + 1, frames)?;
-        }
-    }
-    if reader.line()?.is_some() || reader.finish() != sha {
-        return Err("Changed or extra CPU replay frames during stabilization".into());
-    }
-    let motion =
-        volley_core::ball_interpolation::stabilize_ball_motion(&samples, frames as usize, settings)
-            .map_err(str::to_owned)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
-    progress(frames, frames)?;
-    Ok(motion)
 }
 
 /// Rewrite only the derived TouchFrame working copy. All accepted stabilized
@@ -1203,9 +1126,7 @@ mod ball_stabilizer_postprocessing_tests {
             "player_frame_scope_ball_job_id": job,
             "player_frame_scope_sha256": format!("{:x}", Sha256::digest(&evidence)),
         });
-        let (reused, _) = load_primary_ball_trajectory(&project, &replay, 2)
-            .unwrap()
-            .unwrap();
+        let (reused, _) = load_primary_ball_trajectory(&project, &replay, 2).unwrap();
         assert_eq!(reused.points, motion.points[..2]);
         assert_eq!(reused.interpolated, [false, true]);
         assert_eq!(reused.observed_frames, 1);
@@ -1220,7 +1141,7 @@ mod ball_stabilizer_postprocessing_tests {
     }
 
     #[test]
-    fn old_primary_ball_version_recomputes_without_reusing_old_impacts() {
+    fn old_primary_ball_version_requires_primary_phase_instead_of_recomputation() {
         let project =
             std::env::temp_dir().join(format!("volley-old-primary-ball-{}", Uuid::new_v4()));
         let job = Uuid::new_v4().simple().to_string();
@@ -1251,14 +1172,10 @@ mod ball_stabilizer_postprocessing_tests {
                 "player_frame_scope_sha256":format!("{:x}", Sha256::digest(&evidence))
             });
             assert!(
-                load_primary_ball_trajectory(&project, &replay, 30)
-                    .unwrap()
-                    .is_none(),
+                load_primary_ball_trajectory(&project, &replay, 30).is_err(),
                 "{algorithm}"
             );
-            assert!(read_primary_touch_breaks(&project, &replay, 1920, 1080, 30)
-                .unwrap()
-                .is_none());
+            assert!(read_primary_touch_breaks(&project, &replay, 1920, 1080, 30).is_err());
         }
         fs::remove_dir_all(project).unwrap();
     }
@@ -1303,9 +1220,7 @@ mod ball_stabilizer_postprocessing_tests {
             "player_frame_scope_ball_job_id": job,
             "player_frame_scope_sha256": format!("{:x}", Sha256::digest(&evidence)),
         });
-        let (reused, _) = load_primary_ball_trajectory(&project, &replay, frames as u64)
-            .unwrap()
-            .unwrap();
+        let (reused, _) = load_primary_ball_trajectory(&project, &replay, frames as u64).unwrap();
         assert_eq!(reused.points, motion.points);
         fs::remove_dir_all(project).unwrap();
     }
@@ -1350,17 +1265,51 @@ mod ball_stabilizer_postprocessing_tests {
             });
         }
         fs::write(&path, &bytes).unwrap();
-        let sha = format!("{:x}", Sha256::digest(&bytes));
-        let mut reported = Vec::new();
-        let stopped = AtomicBool::new(false);
-        let motion =
-            stabilize_replay_rows(&path, &sha, 63, Default::default(), &stopped, |a, b| {
-                reported.push((a, b));
-                Ok(())
+        let samples = block
+            .iter()
+            .filter_map(|row| {
+                let ball = row.selected_ball.as_ref()?;
+                let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
+                Some(volley_core::ball_interpolation::ScoredBallSample {
+                    frame: row.frame_index as usize,
+                    point: [(x1 + x2) * 0.5, (y1 + y2) * 0.5],
+                    confidence: ball.score as f32,
+                })
             })
-            .unwrap();
-        assert_eq!(reported.first(), Some(&(0, 63)));
-        assert_eq!(reported.last(), Some(&(63, 63)));
+            .collect::<Vec<_>>();
+        let source_folder = root.join("native_gpu_runs").join("a".repeat(32));
+        fs::create_dir_all(&source_folder).unwrap();
+        let original_motion = volley_core::ball_interpolation::stabilize_ball_motion(
+            &samples,
+            63,
+            Default::default(),
+        )
+        .unwrap();
+        let trajectory_sha =
+            write_ball_trajectory(&source_folder, &original_motion, &AtomicBool::new(false))
+                .unwrap();
+        let evidence = serde_json::to_vec(&json!({
+            "ball_job_id":"a".repeat(32),
+            "mask":{"source_frame_count":63,"ball_stabilizer":{
+                "algorithm":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+                "settings":volley_core::ball_interpolation::BallStabilizerSettings::default(),
+                "trajectory_sha256":trajectory_sha,"confidence_frames":original_motion.confidence_frames,
+                "observed_frames":original_motion.observed_frames
+            }}
+        })).unwrap();
+        fs::write(source_folder.join("rally_mask.json"), &evidence).unwrap();
+        let replay = json!({"player_frame_scope_ball_job_id":"a".repeat(32),
+            "player_frame_scope_sha256":format!("{:x}",Sha256::digest(&evidence))});
+        let (motion, _) = load_primary_ball_trajectory(&root, &replay, 63).unwrap();
+        for (loaded, saved) in motion.points.iter().zip(&original_motion.points) {
+            match (loaded, saved) {
+                (Some(a), Some(b)) => assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-12),
+                (None, None) => {}
+                _ => panic!("Canonical trajectory coverage changed"),
+            }
+        }
+        assert_eq!(motion.interpolated, original_motion.interpolated);
+        assert_eq!(motion.rejected_frames, original_motion.rejected_frames);
         assert!(motion.rejected_frames.contains(&20));
         assert!(motion.interpolated[20]);
         for frame in 42..=49 {
@@ -1416,18 +1365,10 @@ mod ball_stabilizer_postprocessing_tests {
             still_raw, bytes,
             "ball stabilizer must not mutate the replay"
         );
-        let mut changed = bytes;
+        let mut changed = fs::read(source_folder.join(BALL_TRAJECTORY_FILE)).unwrap();
         changed[25] = if changed[25] == b'a' { b'b' } else { b'a' };
-        fs::write(&path, changed).unwrap();
-        assert!(stabilize_replay_rows(
-            &path,
-            &sha,
-            63,
-            Default::default(),
-            &stopped,
-            |_, _| Ok(())
-        )
-        .is_err());
+        fs::write(source_folder.join(BALL_TRAJECTORY_FILE), changed).unwrap();
+        assert!(load_primary_ball_trajectory(&root, &replay, 63).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -5097,14 +5038,12 @@ fn process_with_ball_scope_and_rally_settings_report(
     let stabilized = match stabilized {
         Some(value) => value,
         None => {
-            owned_stabilized = stabilize_primary_replay(
+            owned_stabilized = load_primary_replay(
                 state,
                 &req.project_id,
                 &req.video,
                 &req.replay_id,
-                Default::default(),
                 cancel.unwrap_or(&local_cancel),
-                |_, _| Ok(()),
             )
             .map_err(storage::bad_request)?;
             &owned_stabilized

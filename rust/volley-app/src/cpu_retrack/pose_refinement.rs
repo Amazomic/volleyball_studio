@@ -263,7 +263,7 @@ pub(crate) fn sampling_contract(
     sampling: PoseSampling,
 ) -> Value {
     json!({
-        "version":"touch_guided_pose_sampling_v3",
+        "version":"touch_guided_pose_sampling_v4",
         "ball_stabilizer":settings,
         "ball_stabilizer_version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
         "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
@@ -340,18 +340,24 @@ fn touch_pose_schedule(
     cancelled: &AtomicBool,
 ) -> Result<PoseSchedule, String> {
     let dimensions = volley_media::probe(source.original)?;
-    let motion = crate::cpu_touches::stabilize_replay_rows(
-        source.replay,
-        source.replay_sha,
+    let reference = json!({
+        "player_frame_scope_ball_job_id":source.scope.ball_job_id,
+        "player_frame_scope_sha256":source.scope.mask_sha256
+    });
+    let (motion, saved_settings) = crate::cpu_touches::load_primary_ball_trajectory(
+        source.project_root,
+        &reference,
         source.frames,
-        settings,
-        cancelled,
-        |_, _| Ok(()),
     )?;
-    let impacts = crate::cpu_touches::trajectory_breaks(
-        &motion,
-        (dimensions.width, dimensions.height),
-        cancelled,
+    if saved_settings != settings {
+        return Err("RTMPose requires the canonical first-phase Ball Stabilizer settings".into());
+    }
+    let impacts = crate::cpu_touches::read_primary_touch_breaks(
+        source.project_root,
+        &reference,
+        dimensions.width,
+        dimensions.height,
+        source.frames,
     )?;
     let serve_points = initial_serve_pose_points(&motion, &source.scope.rallies);
     let width = f64::from(dimensions.width);
@@ -429,6 +435,7 @@ fn schedule_frame(
 }
 
 pub(super) struct Source<'a> {
+    pub project_root: &'a Path,
     pub original: &'a Path,
     pub replay: &'a Path,
     pub replay_sha: &'a str,
@@ -1365,6 +1372,7 @@ mod tests {
             mask_sha256: String::new(),
         };
         let source = Source {
+            project_root: &dir,
             original: &path,
             replay: &path,
             replay_sha: &sha,

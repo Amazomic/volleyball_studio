@@ -315,7 +315,7 @@ assert.ok(pipelineBody.lastIndexOf("populate_spatial(status, &rally_id")>pipelin
 assert.equal(stages.find(item=>item[0]==="spatial_reconstruction")[3],2);
 const primaryEnd=pipelineBody.indexOf("if request.mode == PipelineMode::Gpu {");
 assert.ok(replayStart>=0&&primaryEnd>replayStart,"standalone primary analysis must save boxes and pose before returning");
-assert.ok(primaryEnd<pipelineBody.indexOf("cpu_touches::stabilize_primary_replay"));
+assert.ok(primaryEnd<pipelineBody.indexOf("cpu_touches::load_primary_replay"));
 const detectorStart=pipelineBody.indexOf("ground_stage::prepare_touch_detection");
 assert.ok(detectorStart>=0&&detectorStart<pipelineBody.indexOf("cpu_touches::attribute_primary_with_progress_cancel"));
 assert.match(pipelineBody,/progress\(path, status, "Touch Attribution", 91\.5\)/);

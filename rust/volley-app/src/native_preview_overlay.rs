@@ -2175,10 +2175,6 @@ pub struct GpuOverlayQuery {
     count: u64,
     #[serde(default)]
     stabilizer: bool,
-    #[serde(default)]
-    stabilizer_gap: Option<usize>,
-    #[serde(default)]
-    stabilizer_max_step: Option<f64>,
 }
 
 fn gpu_raw_frame(frame: &Value, expected: u64) -> Result<Value, String> {
@@ -2239,24 +2235,9 @@ fn extract_gpu_frames(
     start: u64,
     end: u64,
 ) -> Result<Vec<Value>, String> {
-    extract_gpu_frames_with_stabilizer(path, sha, total, start, end, None)
-}
-
-fn extract_gpu_frames_with_stabilizer(
-    path: &Path,
-    sha: &str,
-    total: u64,
-    start: u64,
-    end: u64,
-    settings: Option<volley_core::ball_interpolation::BallStabilizerSettings>,
-) -> Result<Vec<Value>, String> {
     use crate::pose_inference::interpolation::{interpolate_boxes, FrameBoxes, MAX_GAP_FRAMES};
     use std::collections::VecDeque;
-    use volley_core::ball_interpolation::{stabilize_ball_motion, ScoredBallSample};
-
-    let margin = settings.map_or(MAX_GAP_FRAMES, |v| {
-        MAX_GAP_FRAMES.max((v.max_gap_frames + 18) as u64)
-    });
+    let margin = MAX_GAP_FRAMES;
     let context_start = start.saturating_sub(margin);
     let context_end = end.saturating_add(margin).min(total);
     let index = index_for(path, sha, total)?;
@@ -2268,7 +2249,6 @@ fn extract_gpu_frames_with_stabilizer(
     let mut reader = BufReader::new(file);
     let mut output = Vec::with_capacity((end - start) as usize);
     let mut measured = VecDeque::with_capacity((context_end - context_start) as usize);
-    let mut ball_samples = Vec::new();
     for i in anchor..context_end {
         let line = bounded_line(&mut reader)?.ok_or("GPU frame evidence truncated")?;
         if i < context_start {
@@ -2277,19 +2257,6 @@ fn extract_gpu_frames_with_stabilizer(
         let row: Value =
             serde_json::from_slice(&line).map_err(|_| "Malformed GPU frame evidence")?;
         let raw = gpu_raw_frame(&row, i)?;
-        if settings.is_some() {
-            for ball in raw["balls"].as_array().ok_or("Invalid GPU ball samples")? {
-                let point: [f64; 2] = serde_json::from_value(ball["point"].clone())
-                    .map_err(|_| "Invalid raw ball point")?;
-                let confidence: f32 = serde_json::from_value(ball["score"].clone())
-                    .map_err(|_| "Invalid raw ball confidence")?;
-                ball_samples.push(ScoredBallSample {
-                    frame: (i - context_start) as usize,
-                    point,
-                    confidence,
-                });
-            }
-        }
         measured.push_back(FrameBoxes {
             frame: i,
             boxes: crate::pose_inference::boxes(&row),
@@ -2298,26 +2265,8 @@ fn extract_gpu_frames_with_stabilizer(
             output.push(json!({"frame":i,"raw":raw}));
         }
     }
-    let stabilized = if let Some(settings) = settings {
-        Some(
-            stabilize_ball_motion(
-                &ball_samples,
-                (context_end - context_start) as usize,
-                settings,
-            )
-            .map_err(str::to_owned)?,
-        )
-    } else {
-        None
-    };
     for item in &mut output {
         let current = item["frame"].as_u64().ok_or("Invalid raw frame index")?;
-        if let Some(stabilized) = &stabilized {
-            let index = (current - context_start) as usize;
-            item["stabilized_ball"] = json!(stabilized.points[index]);
-            item["ball_interpolated"] = json!(stabilized.interpolated[index]);
-            item["ball_rejected"] = json!(stabilized.rejected_frames.binary_search(&index).is_ok());
-        }
         let original = measured
             .iter()
             .find(|v| v.frame == current)
@@ -2388,7 +2337,113 @@ fn gpu_person_detector(project_root: &Path, fusion: &Value) -> &'static str {
         _ => "unknown",
     }
 }
-type GpuSourceInspection = (PathBuf, String, u64, u32, u32, PathBuf, &'static str, f64);
+struct SavedGpuBall {
+    path: PathBuf,
+    sha: String,
+    frames: u64,
+    algorithm: String,
+    settings: Value,
+}
+
+fn saved_gpu_ball(root: &Path, fusion: &Value, total: u64) -> Result<SavedGpuBall, String> {
+    let job = fusion["sources"]["vballnet"]["job_id"]
+        .as_str()
+        .filter(|id| volley_core::contracts::job_id(id))
+        .ok_or("Missing primary ball source")?;
+    let folder = root.join("native_gpu_runs").join(job);
+    let raw: Value = serde_json::from_slice(
+        &fs::read(safe_file(&folder, "manifest.json", MAX_MANIFEST_BYTES)?)
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if raw["sha256"] != fusion["sources"]["vballnet"]["sha256"]
+        || raw["job_id"] != job
+        || raw["original_source"] != fusion["original_source"]
+        || raw["analysis_range"] != fusion["analysis_range"]
+    {
+        return Err("Primary ball source does not match the fusion".into());
+    }
+    let evidence: Value = serde_json::from_slice(
+        &fs::read(safe_file(&folder, "rally_mask.json", 64 * 1024 * 1024)?)
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let mask = &evidence["mask"];
+    let source = &mask["ball_stabilizer"];
+    if evidence["schema"] != "volley-primary-rally-mask-evidence/1"
+        || evidence["ball_job_id"] != job
+        || evidence["original_source"] != fusion["original_source"]
+        || evidence["analysis_range"] != fusion["analysis_range"]
+        || mask["schema"] != "volley-primary-rally-mask/1"
+    {
+        return Err("Primary ball trajectory does not match the fusion".into());
+    }
+    let frames = mask["source_frame_count"]
+        .as_u64()
+        .filter(|n| *n > 0 && n.abs_diff(total) <= 8 && raw["decoded_frames"] == *n)
+        .ok_or("Invalid primary ball trajectory frame count")?;
+    let sha = source["trajectory_sha256"]
+        .as_str()
+        .filter(|s| volley_core::contracts::sha256(s))
+        .ok_or("No saved Ball Stabilizer trajectory; run the first analysis phase")?
+        .to_owned();
+    let algorithm = source["algorithm"]
+        .as_str()
+        .filter(|v| v.starts_with("ball_stabilizer_v"))
+        .ok_or("Missing saved Ball Stabilizer version")?
+        .to_owned();
+    let settings =
+        serde_json::from_value::<volley_core::ball_interpolation::BallStabilizerSettings>(
+            source["settings"].clone(),
+        )
+        .map_err(|e| e.to_string())?;
+    settings.validate()?;
+    Ok(SavedGpuBall {
+        path: safe_file(&folder, "trajectory.jsonl", MAX_REPLAY_BYTES)?,
+        sha,
+        frames,
+        algorithm,
+        settings: source["settings"].clone(),
+    })
+}
+
+fn apply_saved_gpu_ball(
+    output: &mut [Value],
+    saved: &SavedGpuBall,
+    start: u64,
+    end: u64,
+) -> Result<(), String> {
+    let rows = if start < saved.frames {
+        canonical_ball_window(
+            &saved.path,
+            &saved.sha,
+            saved.frames,
+            start,
+            end.min(saved.frames),
+        )?
+    } else {
+        Vec::new()
+    };
+    for (i, item) in output.iter_mut().enumerate() {
+        let row = rows.get(i);
+        item["stabilized_ball"] = json!(row.and_then(|r| r.ball));
+        item["ball_interpolated"] = json!(row.is_some_and(|r| r.interpolated));
+        item["ball_rejected"] = json!(row.is_some_and(|r| r.rejected));
+    }
+    Ok(())
+}
+
+type GpuSourceInspection = (
+    PathBuf,
+    String,
+    u64,
+    u32,
+    u32,
+    PathBuf,
+    &'static str,
+    f64,
+    Option<SavedGpuBall>,
+);
 
 fn inspect_gpu_source(
     state: &AppState,
@@ -2478,6 +2533,11 @@ fn inspect_gpu_source(
         manifest["sources"]["vballnet"].get("sha256"),
         range.map_or(0.0, |r| r.start_sec),
     );
+    let canonical = query
+        .stabilizer
+        .then(|| saved_gpu_ball(&root, &manifest, total))
+        .transpose()
+        .map_err(storage::bad_request)?;
     Ok((
         path,
         sha,
@@ -2487,6 +2547,7 @@ fn inspect_gpu_source(
         root,
         person_detector,
         analysis_offset,
+        canonical,
     ))
 }
 
@@ -2497,15 +2558,7 @@ pub async fn gpu(
     if query.count == 0 || query.count > MAX_WINDOW {
         return Err(storage::bad_request("Invalid GPU overlay window"));
     }
-    let mut settings = volley_core::ball_interpolation::BallStabilizerSettings::default();
-    if query.stabilizer {
-        settings.max_gap_frames = query.stabilizer_gap.unwrap_or(settings.max_gap_frames);
-        settings.max_step_fraction = query
-            .stabilizer_max_step
-            .unwrap_or(settings.max_step_fraction);
-        settings.validate().map_err(storage::bad_request)?;
-    }
-    let (path, sha, total, width, height, root, person_detector, analysis_offset) =
+    let (path, sha, total, width, height, root, person_detector, analysis_offset, canonical) =
         tokio::task::spawn_blocking({
             let state = state.clone();
             let query = GpuOverlayQuery {
@@ -2515,8 +2568,6 @@ pub async fn gpu(
                 start_frame: query.start_frame,
                 count: query.count,
                 stabilizer: query.stabilizer,
-                stabilizer_gap: query.stabilizer_gap,
-                stabilizer_max_step: query.stabilizer_max_step,
             };
             move || inspect_gpu_source(&state, &query)
         })
@@ -2529,13 +2580,14 @@ pub async fn gpu(
     let end = start.saturating_add(query.count).min(total);
     let fusion = query.fusion_id.clone();
     let response_sha = sha.clone();
-    let stabilize = query.stabilizer;
+    let saved_metadata = canonical
+        .as_ref()
+        .map(|saved| json!({"version":saved.algorithm,"settings":saved.settings}));
     let (frames, pose_run_id) = tokio::task::spawn_blocking(move || {
-        let mut frames = if stabilize {
-            extract_gpu_frames_with_stabilizer(&path, &sha, total, start, end, Some(settings))?
-        } else {
-            extract_gpu_frames(&path, &sha, total, start, end)?
-        };
+        let mut frames = extract_gpu_frames(&path, &sha, total, start, end)?;
+        if let Some(saved) = &canonical {
+            apply_saved_gpu_ball(&mut frames, saved, start, end)?;
+        }
         let pose_run_id =
             native_preview_pose::raw_window(&root, &fusion, total, start, end, &mut frames)?;
         Ok::<_, String>((frames, pose_run_id))
@@ -2543,10 +2595,10 @@ pub async fn gpu(
     .await
     .map_err(|e| storage::internal(format!("GPU overlay task: {e}")))?
     .map_err(storage::bad_request)?;
-    let stabilizer_stats = if query.stabilizer {
+    let stabilizer_stats = if let Some(metadata) = saved_metadata {
         json!({
-            "version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
-            "settings":settings,
+            "version":metadata["version"],
+            "settings":metadata["settings"],
             "raw":frames.iter().map(|row| row["raw"]["balls"].as_array().map_or(0, Vec::len)).sum::<usize>(),
             "accepted":frames.iter().filter(|row| row["stabilized_ball"].is_array() && row["ball_interpolated"] == false).count(),
             "rejected":frames.iter().filter(|row| row["ball_rejected"] == true).count(),
@@ -3574,15 +3626,57 @@ mod tests {
         let sha = format!("{:x}", Sha256::digest(&evidence));
         let raw = extract_gpu_frames(&path, &sha, 63, 10, 45).unwrap();
         assert!(raw[10].get("stabilized_ball").is_none());
-        let result = extract_gpu_frames_with_stabilizer(
-            &path,
-            &sha,
+        let mut result = raw;
+        let samples = (0..63_usize)
+            .filter(|frame| !(31..=33).contains(frame))
+            .map(|frame| {
+                let x = if frame == 20 {
+                    0.92
+                } else {
+                    0.20 + frame as f64 * 0.003
+                };
+                volley_core::ball_interpolation::ScoredBallSample {
+                    frame,
+                    point: [x, 0.405],
+                    confidence: if frame == 6 { 0.49 } else { 0.93 },
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut motion = volley_core::ball_interpolation::stabilize_ball_motion(
+            &samples,
             63,
-            10,
-            45,
-            Some(volley_core::ball_interpolation::BallStabilizerSettings::default()),
+            Default::default(),
         )
         .unwrap();
+        motion.points[24] = Some([0.123, 0.456]);
+        let sha = cpu_touches::write_ball_trajectory(
+            &root,
+            &motion,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let saved = SavedGpuBall {
+            path: root.join("trajectory.jsonl"),
+            sha,
+            frames: 63,
+            algorithm: volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION.into(),
+            settings: json!(volley_core::ball_interpolation::BallStabilizerSettings::default()),
+        };
+        apply_saved_gpu_ball(&mut result, &saved, 10, 45).unwrap();
+        let mut overlapping = extract_gpu_frames(
+            &path,
+            &format!("{:x}", Sha256::digest(&evidence)),
+            63,
+            24,
+            30,
+        )
+        .unwrap();
+        apply_saved_gpu_ball(&mut overlapping, &saved, 24, 30).unwrap();
+        assert_eq!(result[14]["stabilized_ball"], json!([0.123, 0.456]));
+        assert_eq!(
+            overlapping[0]["stabilized_ball"],
+            result[14]["stabilized_ball"]
+        );
         assert_eq!(result[10]["frame"], 20);
         assert_eq!(result[10]["raw"]["balls"][0]["score"], 0.93);
         assert_eq!(result[10]["ball_rejected"], true);

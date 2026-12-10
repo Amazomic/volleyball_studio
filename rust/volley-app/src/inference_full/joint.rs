@@ -621,6 +621,17 @@ pub(crate) fn run_joint_pair(
         )?;
         let trajectory_sha =
             crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
+        let impacts = match impacts {
+            Some(impacts) => impacts,
+            None => crate::cpu_touches::trajectory_breaks(&trajectory, dimensions, cancelled)?,
+        };
+        let touch_detector_sha = crate::cpu_touches::publish_primary_touch_breaks(
+            &ball.folder,
+            &impacts,
+            &trajectory_sha,
+            dimensions,
+            trajectory.points.len() as u64,
+        )?;
         let ground_summary = crate::cpu_touches::ground_stage::publish(
             &ball.folder,
             &contacts,
@@ -644,6 +655,9 @@ pub(crate) fn run_joint_pair(
         mask_value["selected_frames"] = json!(selected_frames);
         mask_value["ground_boundary_version"] = json!("ground_ends_rally_v10");
         mask_value["ground_detector"] = ground_summary;
+        mask_value["touch_detector_sha256"] = json!(touch_detector_sha);
+        mask_value["trajectory_detector_version"] =
+            json!(volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION);
         mask_value["ball_stabilizer"]["trajectory_sha256"] = json!(trajectory_sha);
         mask_value["ball_stabilizer"]["confidence_frames"] = json!(trajectory.confidence_frames);
         mask_value["ball_stabilizer"]["observed_frames"] = json!(trajectory.observed_frames);
@@ -670,10 +684,6 @@ pub(crate) fn run_joint_pair(
             )),
         )?;
         report(0.39999975, 0, 0, None)?;
-        let impacts = match impacts {
-            Some(impacts) => impacts,
-            None => crate::cpu_touches::trajectory_breaks(&trajectory, dimensions, cancelled)?,
-        };
         let touch_count = crate::cpu_touches::confirmed_rally_touch_count(
             &mask_value,
             impacts.iter().map(|impact| impact.frame),
