@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_stats.js"),"utf8");
 const markup=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8");
+assert.doesNotMatch(markup,/id="studio-activity-legend"/);
 assert.match(markup,/id="studio-stats-recalculate"[^>]*>Пересчитать статистику<\/button>/);
 assert.doesNotMatch(markup,/studio-stats-unassigned|Без привязки|без привязанного Track ID/);
 assert.match(markup,/Самый длинный розыгрыш/);
@@ -37,7 +38,7 @@ class Element {
 }
 const ids=["studio-project","studio-stats-recalculate","studio-stats-status",
   "studio-stats-summary","studio-stats-total","studio-stats-rallies",
-  "studio-stats-max-duration","studio-stats-mean-duration","studio-stats-max-touches","studio-stats-mean-touches","studio-stats-players","studio-stats-player-detail","studio-activity-legend"];
+  "studio-stats-max-duration","studio-stats-mean-duration","studio-stats-max-touches","studio-stats-mean-touches","studio-stats-players","studio-stats-player-detail"];
 const nodes=new Map(ids.map(id=>[id,new Element()]));
 nodes.get("studio-project").value="1234abcdef01";
 const sha=c=>c.repeat(64);
@@ -188,12 +189,8 @@ const firstActivity=find(first,"report-player-activity");
 assert.equal(find(first,"report-player-footer").children[0],firstActivity);
 assert.equal(find(first,"report-player-header").children[1],find(first,"report-player-avatar"));
 assert.ok(firstActivity,"player card displays an activity indicator");
-assert.equal(firstActivity.style["--report-activity"],"1");
-for(const tier of ["very-low","low","medium","high","very-high"]){
-  const icon=find(firstActivity,"report-activity-"+tier);
-  assert.ok(icon,"activity displays a distinct figure for "+tier);
-  assert.equal(icon.tagName,"svg");
-}
+assert.deepEqual(firstActivity.children.map(n=>n.textContent),["Коэф. касаний","1×"]);
+assert.equal(find(firstActivity,"report-activity-icon"),undefined);
 assert.match(content(firstActivity),/1×/);
 assert.match(content(firstActivity),/Коэф\. касаний/);
 assert.deepEqual(find(first,"report-player-distance").children.map(n=>n.textContent),["Дистанция","846 м"]);

@@ -8,7 +8,7 @@
     rallies:get("studio-stats-rallies"),maxDuration:get("studio-stats-max-duration"),
     meanDuration:get("studio-stats-mean-duration"),maxTouches:get("studio-stats-max-touches"),
     meanTouches:get("studio-stats-mean-touches"),players:get("studio-stats-players"),
-    legend:get("studio-activity-legend"),recalculate:get("studio-stats-recalculate")};
+    recalculate:get("studio-stats-recalculate")};
   const state={token:0,project:"",selections:new Map(),savedRevision:"absent",photos:new Map()};
   const el=(tag,klass,value)=>{
     const n=document.createElement(tag);if(klass)n.className=klass;
@@ -53,30 +53,6 @@
     return new Map((Array.isArray(library.players)?library.players:[]).map(player=>
       [player.id,{cover:player.cover_reference_id,count:player.saved_photo_count}]));
   };
-  const activityFigures=[
-    {level:"very-low",range:"< 0,5×",head:[7,6],path:"M7 9 L8 14 L14 14 M8 10 L4 13 M9 10 L12 12 M14 14 L17 19 M8 14 L6 19"},
-    {level:"low",range:"0,5–<0,9×",head:[10,5],path:"M10 8 L11 14 M10 9 L7 12 M11 9 L14 12 M11 14 L8 20 M11 14 L15 19"},
-    {level:"medium",range:"0,9–1,1×",head:[12,4],path:"M12 7 L12 15 M12 9 L7 12 M12 9 L17 12 M12 15 L9 21 M12 15 L15 21"},
-    {level:"high",range:">1,1–1,5×",head:[15,4],path:"M14 7 L11 13 M13 8 L18 10 M13 8 L9 7 M11 13 L7 18 M11 13 L16 15 L18 20"},
-    {level:"very-high",range:">1,5×",head:[12,4],path:"M12 7 L12 14 M12 9 L6 5 M12 9 L18 5 M12 14 L7 20 M12 14 L17 20"}
-  ];
-  const activityFigure=figure=>{
-    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-    svg.setAttribute("class","report-activity-"+figure.level);
-    svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
-    const head=document.createElementNS("http://www.w3.org/2000/svg","circle");
-    head.setAttribute("cx",figure.head[0]);head.setAttribute("cy",figure.head[1]);head.setAttribute("r","2");
-    const body=document.createElementNS("http://www.w3.org/2000/svg","path");body.setAttribute("d",figure.path);
-    svg.append(head,body);return svg;
-  };
-  const renderActivityLegend=()=>{
-    ui.legend.replaceChildren(el("span","report-legend-label","Коэф. касаний относительно среднего"));
-    for(const figure of activityFigures){
-      const item=el("span","report-legend-item");
-      item.append(activityFigure(figure),el("span","",figure.range));ui.legend.append(item);
-    }
-  };
-  renderActivityLegend();
   const playerCard=(player,classification,distancePartial)=>{
     const card=el("article","report-player-card");
     const header=el("div","report-player-header");
@@ -135,12 +111,6 @@
     }
     const footer=el("div","report-player-footer");
     const activity=el("div","report-player-activity"+(player.activity===null?" is-unavailable":""));
-    if(player.activity!==null){
-      activity.style.setProperty("--report-activity",String(player.activity));
-      const icon=el("span","report-activity-icon");icon.setAttribute("aria-hidden","true");
-      icon.append(...activityFigures.map(activityFigure));
-      activity.append(icon);
-    }
     const ratio=player.activity===null?"—":Number(player.activity).toLocaleString("ru-RU",{maximumFractionDigits:4})+"×";
     activity.append(el("span","report-activity-caption","Коэф. касаний"),el("span","report-activity-value",ratio));
     activity.setAttribute("aria-label","Коэффициент касаний "+ratio+" от среднего по составу");

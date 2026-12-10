@@ -1512,9 +1512,6 @@ body[data-ui-theme="light"] #studio-preview-view .rally-card-progress-filled{
 .report-roster{margin-top:10px;min-width:0}
 .report-roster-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 20px;flex-wrap:wrap}
 .report-roster-heading h3{margin:0;font-size:1.2rem}
-.report-activity-legend{display:flex;gap:12px;flex-wrap:wrap;color:#b4c8dc;font-size:12px}
-.report-legend-item{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
-.report-legend-item svg{width:18px;height:18px;opacity:1;fill:currentColor;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .report-players{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding-top:7px;align-items:stretch}
 .report-player-card{flex:0 0 calc((100% - 16px)/3);min-width:0;margin-top:calc(var(--report-avatar-size)/2);overflow:visible;border:1px solid #3b5774;border-radius:14px;background:#15283c;box-shadow:0 12px 24px rgba(3,10,21,.18)}
 .report-player-header{display:grid;grid-template-columns:minmax(0,1fr) var(--report-avatar-size) minmax(0,1fr);align-items:center;gap:9px;padding:var(--report-header-padding) 10px}
@@ -1546,22 +1543,10 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-player-wins strong{font-size:15px;color:#a6e6a1}
 .report-player-distance{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;min-width:0;min-height:34px;padding:3px 4px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#a8bed5;white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-player-distance strong{font-size:12px;color:#dce9f8}
-.report-player-activity{--at-05:clamp(0,calc((var(--report-activity) - .5)*100000000 + 1),1);--at-09:clamp(0,calc((var(--report-activity) - .9)*100000000 + 1),1);--above-11:clamp(0,calc((var(--report-activity) - 1.1)*100000000),1);--above-15:clamp(0,calc((var(--report-activity) - 1.5)*100000000),1);display:grid;grid-template-columns:21px minmax(0,auto);grid-template-areas:"caption caption" "icon value";justify-content:center;align-items:center;gap:2px 3px;min-width:0;min-height:34px;padding:3px 3px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#dce9f8}
-.report-activity-icon{grid-area:icon;display:grid;place-items:center;width:21px;height:21px}
-.report-activity-icon svg{grid-area:1/1;width:21px;height:21px;fill:currentColor;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.report-activity-very-low{color:#b0bac9}
-.report-activity-low{color:#81b9f4}
-.report-activity-medium{color:#79dfc1}
-.report-activity-high{color:#f6cb75}
-.report-activity-very-high{color:#ff938c}
-.report-activity-icon .report-activity-very-low{opacity:calc(1 - var(--at-05))}
-.report-activity-icon .report-activity-low{opacity:calc(var(--at-05) - var(--at-09))}
-.report-activity-icon .report-activity-medium{opacity:calc(var(--at-09) - var(--above-11))}
-.report-activity-icon .report-activity-high{opacity:calc(var(--above-11) - var(--above-15))}
-.report-activity-icon .report-activity-very-high{opacity:var(--above-15)}
-.report-activity-value{grid-area:value;text-align:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
-.report-activity-caption{grid-area:caption;text-align:center;font-size:11px;white-space:nowrap;color:#a8bed5}
-.report-player-activity.is-unavailable{background:transparent;grid-template-columns:1fr;grid-template-areas:"caption" "value"}
+.report-player-activity{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;min-width:0;min-height:34px;padding:3px 4px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#dce9f8}
+.report-activity-value{text-align:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.report-activity-caption{text-align:center;font-size:11px;white-space:nowrap;color:#a8bed5}
+.report-player-activity.is-unavailable{background:transparent}
 @media(min-width:1100px) and (min-height:800px){
   #studio-report-view{--report-avatar-size:72px;--report-header-padding:8px;--report-metric-padding:4px;--report-footer-padding:7px}
 }
