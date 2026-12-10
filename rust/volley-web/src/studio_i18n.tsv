@@ -324,9 +324,9 @@ RTMPose · шаг кадров (1–9)	RTMPose · frame stride (1–9)
 ○ ниже 0,8×	○ below 0.8×
 ◈ 0,8–1,3×	◈ 0.8–1.3×
 ✦ от 1,3×	✦ from 1.3×
-Активность относительно среднего	Activity relative to the mean
+Коэффициент касаний относительно среднего	Touch ratio relative to the mean
 Следующее фото игрока	Next player photo
-Активность	Activity
+Коэф. касаний	Touch ratio
 Разметить сетку	Mark net
 Отметьте два конца верхней линии сетки	Mark both ends of the net top line
 Выберите оригинальные видео с диска	Choose original videos from disk
@@ -785,3 +785,7 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Касания без типа	Unclassified contacts
 Касания снизу	Low contacts
 Включать отчёт	Include report
+Коэф. касаний относительно среднего	Touch ratio relative to the mean
+Дистанция	Distance
+Оценка пройденного пути во время розыгрышей по геометрии площадки	Estimated distance during rallies based on court geometry
+Частичная дистанция: не все видео имеют калибровку площадки	Partial distance: not all videos have court calibration

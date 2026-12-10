@@ -51,7 +51,7 @@ const snapshot=(refreshed=false)=>({
     video,rally_run_id:run,source_replay_id:"b".repeat(32),
     source_replay_sha256:sha("c"),source_touch_id:"d".repeat(32),
     source_touch_sha256:sha("e"),source_rally_sha256:sha("1"),
-    identity_revision:"absent",total_touch_candidates:8,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,
+    identity_revision:"absent",distance_court_revision:sha("9"),total_touch_candidates:8,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,
     unassigned_touch_candidates:refreshed?0:2
   }],
   total_touch_candidates:8,assigned_touch_candidates:refreshed?8:6,
@@ -59,12 +59,12 @@ const snapshot=(refreshed=false)=>({
   estimated_hits:refreshed?2:1,
   unassigned_touch_candidates:refreshed?0:2,
   players:[{
-    player_id:"p1",name:"Player One",touches:6,activity:1,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,
+    player_id:"p1",name:"Player One",touches:6,activity:1,distance_m:846.4,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,
     identity_source:"manually_reviewed_native_track_ids",
     estimated_actions:{attack:1,block:1,dig:1,serve:1,overhead_pass:2}
   },{
     player_id:"p2",name:"Player Two",touches:refreshed?2:0,
-    activity:refreshed?0.8:0,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,
+    activity:refreshed?0.8:0,distance_m:refreshed?123.2:null,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,
     identity_source:"photo_auto_or_reviewed_native_track_ids",
     estimated_actions:refreshed?{block:1}:{}
   }],
@@ -192,6 +192,10 @@ for(const tier of ["very-low","low","medium","high","very-high"]){
   assert.equal(icon.tagName,"svg");
 }
 assert.match(content(firstActivity),/1×/);
+assert.match(content(firstActivity),/Коэф\. касаний/);
+assert.deepEqual(find(first,"report-player-distance").children.map(n=>n.textContent),["Дистанция","846 м"]);
+assert.deepEqual(find(second,"report-player-distance").children.map(n=>n.textContent),["Дистанция","—"]);
+assert.equal(find(first,"report-player-footer").children[2],find(first,"report-player-distance"));
 
 // Manual Track ID assignment does not silently change saved report figures.
 reassigned=true;onePhoto=true;

@@ -70,14 +70,14 @@
     svg.append(head,body);return svg;
   };
   const renderActivityLegend=()=>{
-    ui.legend.replaceChildren(el("span","report-legend-label","Активность относительно среднего"));
+    ui.legend.replaceChildren(el("span","report-legend-label","Коэф. касаний относительно среднего"));
     for(const figure of activityFigures){
       const item=el("span","report-legend-item");
       item.append(activityFigure(figure),el("span","",figure.range));ui.legend.append(item);
     }
   };
   renderActivityLegend();
-  const playerCard=(player,classification)=>{
+  const playerCard=(player,classification,distancePartial)=>{
     const card=el("article","report-player-card");
     const header=el("div","report-player-header");
     const photo=state.photos.get(player.player_id)||{};
@@ -142,11 +142,15 @@
       activity.append(icon);
     }
     const ratio=player.activity===null?"—":Number(player.activity).toLocaleString("ru-RU",{maximumFractionDigits:4})+"×";
-    activity.append(el("span","report-activity-caption","Активность"),el("span","report-activity-value",ratio));
-    activity.setAttribute("aria-label","Активность "+ratio+" от среднего по составу");
+    activity.append(el("span","report-activity-caption","Коэф. касаний"),el("span","report-activity-value",ratio));
+    activity.setAttribute("aria-label","Коэффициент касаний "+ratio+" от среднего по составу");
     const wins=el("div","report-player-wins");
     wins.append(el("span","","Победы"),el("strong","",player.won_rallies));
-    footer.append(wins,activity);
+    const distance=el("div","report-player-distance");
+    const distanceText=player.distance_m===null?"—":(distancePartial?"≈ ":"")+Math.round(player.distance_m).toLocaleString("ru-RU")+" м";
+    distance.append(el("span","","Дистанция"),el("strong","",distanceText));
+    distance.setAttribute("title",distancePartial?"Частичная дистанция: не все видео имеют калибровку площадки":"Оценка пройденного пути во время розыгрышей по геометрии площадки");
+    footer.append(wins,activity,distance);
     card.append(header,metrics,footer);
     return card;
   };
@@ -176,6 +180,7 @@
         !hash(src.source_replay_sha256)||!hash(src.source_touch_sha256)||
         !hash(src.source_rally_sha256)||
         !(hash(src.identity_revision)||src.identity_revision==="absent")||
+        !(src.distance_court_revision===null||hash(src.distance_court_revision))||
         !finiteCount(src.total_touch_candidates)||
         !finiteCount(src.unassigned_touch_candidates)||
         !finiteCount(src.initial_serve_candidates)||
@@ -202,6 +207,7 @@
       total!==assigned+unknown||total!==perSourceTotal||unknown!==perSourceUnknown||
       data.players.some(p=>!finiteCount(p.touches)||!finiteCount(p.unclassified_touches)||
         !finiteCount(p.won_rallies)||p.won_rallies>data.rally_candidates||
+        !(p.distance_m===null||(typeof p.distance_m==="number"&&Number.isFinite(p.distance_m)&&p.distance_m>=0))||
         !(p.activity===null||(typeof p.activity==="number"&&Number.isFinite(p.activity)&&p.activity>=0)))||
       data.players.reduce((sum,p)=>sum+p.touches,0)!==assigned)
       throw Error("Количество касаний не согласуется с проверенными источниками");
@@ -233,10 +239,11 @@
     ui.meanTouches.textContent=meanTouches===null?"—":meanTouches.toFixed(1);
     ui.summary.classList.remove("hidden");
     clear(ui.players);
+    const distancePartial=data.sources.some(src=>src.distance_court_revision===null);
     for(const player of data.players){
       if(!["manually_reviewed_native_track_ids","photo_auto_or_reviewed_native_track_ids"].includes(player.identity_source))
         throw Error("Отчёт содержит игрока без привязки к составу");
-      ui.players.append(playerCard(player,data.automatic_action_classification));
+      ui.players.append(playerCard(player,data.automatic_action_classification,distancePartial));
     }
     note(data.players.length?"Учтены касания игроков внутри розыгрышей. Для обновления после изменения привязок нажмите «Пересчитать статистику».":
       "Добавьте игроков и подтвердите их привязки, чтобы увидеть персональную статистику.");

@@ -1537,11 +1537,13 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-action-dig{--action-color:#7ad9bf;--action-bg:#254743}
 .report-action-overhead_pass{--action-color:#83c7ff;--action-bg:#263e56}
 .report-action-unknown{--action-color:#b0bac9;--action-bg:#2e3b4b}
-.report-player-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 18px 0;padding:12px 0 16px;border-top:1px solid #3b5774;color:#a8bed5;font-size:11px}
-.report-player-wins{display:flex;align-items:center;gap:9px;min-height:29px;padding:4px 8px;border:1px solid #496b57;border-radius:7px;background:#243c35;color:#d7e4f3;font-size:12px;font-variant-numeric:tabular-nums}
+.report-player-footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.2fr);align-items:stretch;gap:6px;margin:14px 18px 0;padding:12px 0 16px;border-top:1px solid #3b5774;color:#a8bed5;font-size:11px}
+.report-player-wins{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;min-width:0;min-height:40px;padding:5px 4px;border:1px solid #496b57;border-radius:7px;background:#243c35;color:#d7e4f3;font-size:12px;font-variant-numeric:tabular-nums}
 .report-player-wins strong{font-size:15px;color:#a6e6a1}
-.report-player-activity{--at-05:clamp(0,calc((var(--report-activity) - .5)*100000000 + 1),1);--at-09:clamp(0,calc((var(--report-activity) - .9)*100000000 + 1),1);--above-11:clamp(0,calc((var(--report-activity) - 1.1)*100000000),1);--above-15:clamp(0,calc((var(--report-activity) - 1.5)*100000000),1);display:flex;align-items:center;gap:5px;min-height:29px;padding:4px 8px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#dce9f8}
-.report-activity-icon{display:grid;place-items:center;width:21px;height:21px}
+.report-player-distance{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;min-width:0;min-height:40px;padding:5px 4px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#a8bed5;white-space:nowrap;font-variant-numeric:tabular-nums}
+.report-player-distance strong{font-size:12px;color:#dce9f8}
+.report-player-activity{--at-05:clamp(0,calc((var(--report-activity) - .5)*100000000 + 1),1);--at-09:clamp(0,calc((var(--report-activity) - .9)*100000000 + 1),1);--above-11:clamp(0,calc((var(--report-activity) - 1.1)*100000000),1);--above-15:clamp(0,calc((var(--report-activity) - 1.5)*100000000),1);display:grid;grid-template-columns:21px minmax(0,auto);grid-template-areas:"caption caption" "icon value";justify-content:center;align-items:center;gap:2px 3px;min-width:0;min-height:40px;padding:5px 3px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#dce9f8}
+.report-activity-icon{grid-area:icon;display:grid;place-items:center;width:21px;height:21px}
 .report-activity-icon svg{grid-area:1/1;width:21px;height:21px;fill:currentColor;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .report-activity-very-low{color:#b0bac9}
 .report-activity-low{color:#81b9f4}
@@ -1553,9 +1555,9 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-activity-icon .report-activity-medium{opacity:calc(var(--at-09) - var(--above-11))}
 .report-activity-icon .report-activity-high{opacity:calc(var(--above-11) - var(--above-15))}
 .report-activity-icon .report-activity-very-high{opacity:var(--above-15)}
-.report-activity-value{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
-.report-activity-caption{color:#a8bed5}
-.report-player-activity.is-unavailable{background:transparent}
+.report-activity-value{grid-area:value;text-align:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.report-activity-caption{grid-area:caption;text-align:center;font-size:11px;white-space:nowrap;color:#a8bed5}
+.report-player-activity.is-unavailable{background:transparent;grid-template-columns:1fr;grid-template-areas:"caption" "value"}
 @media(max-width:650px){
   .report-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .report-summary>div{padding:15px}

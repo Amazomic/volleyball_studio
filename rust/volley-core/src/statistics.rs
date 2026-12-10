@@ -45,6 +45,87 @@ impl RallyDurations {
     }
 }
 
+pub fn rally_track_distance_m(points: &[(u64, [f64; 2])]) -> Option<f64> {
+    let mut total = 0.0;
+    let mut measured = false;
+    for segment in points.chunk_by(|a, b| a.0.checked_add(1) == Some(b.0)) {
+        if segment.len() < 2 {
+            continue;
+        }
+        let smooth = |i: usize| {
+            let radius = 2.min(i).min(segment.len() - 1 - i);
+            let window = &segment[i - radius..=i + radius];
+            let mut x = [0.0; 5];
+            let mut y = [0.0; 5];
+            for (j, (_, point)) in window.iter().enumerate() {
+                x[j] = point[0];
+                y[j] = point[1];
+            }
+            x[..window.len()].sort_by(f64::total_cmp);
+            y[..window.len()].sort_by(f64::total_cmp);
+            [x[radius], y[radius]]
+        };
+        let mut anchor = smooth(0);
+        let mut previous = anchor;
+        let mut moving = false;
+        for i in 1..segment.len() {
+            let point = smooth(i);
+            let step = (point[0] - previous[0]).hypot(point[1] - previous[1]);
+            let delta = (point[0] - anchor[0]).hypot(point[1] - anchor[1]);
+            previous = point;
+            if !step.is_finite() || step > 12.0 / crate::rallies::FPS {
+                anchor = point;
+                moving = false;
+                continue;
+            }
+            measured = true;
+            if delta >= 0.10 {
+                total += delta;
+                anchor = point;
+                moving = true;
+            }
+        }
+        if moving {
+            total += (previous[0] - anchor[0]).hypot(previous[1] - anchor[1]);
+        }
+    }
+    measured.then_some(total)
+}
+
+#[cfg(test)]
+#[test]
+fn rally_distance_uses_metric_perspective_and_ignores_missing_intervals() {
+    use crate::court_geometry::CourtTransform;
+    let court =
+        CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]]).unwrap();
+    for x in [-6.0, 6.0] {
+        let path: Vec<_> = (0..=30)
+            .map(|frame| {
+                let physical = [x, -1.5 + frame as f64 * 0.1];
+                let projected = court.floor_to_image(physical).unwrap();
+                (frame, court.to_court(projected).unwrap())
+            })
+            .collect();
+        assert!((rally_track_distance_m(&path).unwrap() - 3.0).abs() < 1e-8);
+    }
+    let missing = [
+        (0, [0.0, 0.0]),
+        (1, [0.2, 0.0]),
+        (20, [5.0, 0.0]),
+        (21, [5.2, 0.0]),
+    ];
+    assert!((rally_track_distance_m(&missing).unwrap() - 0.4).abs() < 1e-8);
+    let jitter: Vec<_> = (0..30)
+        .map(|i| (i, [if i % 2 == 0 { 0.02 } else { -0.02 }, 0.0]))
+        .collect();
+    assert_eq!(rally_track_distance_m(&jitter), Some(0.0));
+    assert_eq!(rally_track_distance_m(&[(0, [0.0, 0.0])]), None);
+    let teleport: Vec<_> = (0..60)
+        .map(|i| (i, [if i < 30 { 0.0 } else { 5.0 }, 0.0]))
+        .collect();
+    assert_eq!(rally_track_distance_m(&teleport), Some(0.0));
+}
+
 pub fn activity_against_mean(touches: &[u64]) -> (f64, Vec<Option<f64>>) {
     let mean = if touches.is_empty() {
         0.0
