@@ -1186,6 +1186,16 @@ fn supported_fragment(
         .then_some(combined)
 }
 
+fn independent_roster_observation(row: &DirectFrame, index: usize) -> bool {
+    let candidate = row.strong[index];
+    !row.strong.iter().enumerate().any(|(i, other)| {
+        i != index
+            && candidate.score < 0.65 * other.score
+            && (box_coverage(candidate.bbox, other.bbox) >= 0.30
+                || box_coverage(other.bbox, candidate.bbox) >= 0.70)
+    })
+}
+
 type GroupedRoster = (Vec<DirectFrame>, Vec<Vec<usize>>, Vec<Vec<usize>>);
 
 fn group_rally_fragments(
@@ -1271,7 +1281,12 @@ fn group_rally_fragments(
         }
         grouped.push(output);
         mapping.push(owners);
-        grouped_eligible.push(seeds.into_iter().collect());
+        grouped_eligible.push(
+            seeds
+                .into_iter()
+                .filter(|&i| independent_roster_observation(&grouped[at], i))
+                .collect(),
+        );
     }
     Ok((grouped, mapping, grouped_eligible))
 }
@@ -2809,6 +2824,38 @@ mod tests {
         let owners = fixture_direct_plan(&frames, Some(&court));
         assert_eq!(owners[25][2], None);
         assert_eq!(owners[26][2], None);
+    }
+
+    #[test]
+    fn rally_roster_does_not_seed_a_low_score_fragment_between_two_players() {
+        let court = CourtTransform::new([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]).unwrap();
+        let frames = (0..100)
+            .map(|frame| {
+                let observation = |id, bbox, score| RosterObservation { id, bbox, score };
+                let mut row = vec![
+                    observation(1, [0.22, 0.40, 0.27, 0.52], 0.95),
+                    observation(2, [0.62, 0.40, 0.67, 0.52], 0.94),
+                    observation(3, [0.465, 0.369, 0.510, 0.461], 0.87),
+                    observation(4, [0.510, 0.353, 0.566, 0.478], 0.86),
+                ];
+                if (30..50).contains(&frame) {
+                    row.push(observation(5, [0.487, 0.351, 0.522, 0.399], 0.37));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let owners = fixture_direct_plan(&frames, Some(&court));
+        let ids = owners
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(ids.len(), 4, "{ids:?}");
+        for row in owners {
+            assert_ne!(row[2], row[3]);
+            assert!(row[2].is_some() && row[3].is_some());
+        }
     }
 
     #[test]

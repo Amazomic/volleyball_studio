@@ -2070,6 +2070,163 @@ mod source_track_integrity_tests {
         .is_none());
     }
     #[test]
+    fn overlapping_bent_arms_must_not_steal_an_extended_forearm_receive() {
+        let root = std::env::temp_dir().join(format!("volley-forearm-{}", uuid::Uuid::new_v4()));
+        let mut event = occluded_launch(10);
+        event.provisional_track_id = Some(7);
+        event.ball_x_px = 500.0;
+        event.ball_y_px = 500.0;
+        event.ball_occluded_at_contact = false;
+        event.direction_change_deg = 160.0;
+        event.velocity_residual_px_frame = 45.0;
+        let frames = (0u64..=20)
+            .map(|frame_index| {
+                let y = 0.50 - frame_index.abs_diff(10) as f64 * 0.015;
+                TouchFrame {
+                    frame_index,
+                    players: vec![
+                        TouchPlayer {
+                            track_id: 3,
+                            score: 0.9,
+                            touch_probability: None,
+                            bbox_xyxy_norm: [0.35, 0.34, 0.55, 0.62],
+                        },
+                        TouchPlayer {
+                            track_id: 7,
+                            score: 0.9,
+                            touch_probability: None,
+                            bbox_xyxy_norm: [0.48, 0.46, 0.62, 0.76],
+                        },
+                    ],
+                    selected_ball: Some(TouchBall {
+                        source_model: "vballnet".into(),
+                        score: 0.9,
+                        bbox_xyxy_norm: [0.488, y - 0.012, 0.512, y + 0.012],
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        let refined = (0u64..=20)
+            .map(|frame| {
+                let t = (frame as f64 - 10.0) / 10.0;
+                let mut active = [[0.0; 3]; 17];
+                let mut other = [[0.0; 3]; 17];
+                let wrist = [0.482 + t * 0.075, 0.477 - t * 0.025];
+                active[5] = [0.40, 0.40, 0.9];
+                active[7] = [(0.40 + wrist[0]) * 0.5, (0.40 + wrist[1]) * 0.5, 0.9];
+                active[9] = [wrist[0], wrist[1], 0.9];
+                for (j, x, y) in [
+                    (0, 0.40, 0.37),
+                    (6, 0.37, 0.40),
+                    (8, 0.38, 0.45),
+                    (10, 0.39, 0.50),
+                    (11, 0.40, 0.53),
+                    (12, 0.37, 0.53),
+                ] {
+                    active[j] = [x, y, 0.9];
+                }
+                for (j, x, y) in [
+                    (0, 0.54, 0.47),
+                    (5, 0.50, 0.503),
+                    (6, 0.57, 0.51),
+                    (7, 0.49, 0.55),
+                    (8, 0.59, 0.56),
+                    (9, 0.53 + t * 0.065, 0.53 + t * 0.045),
+                    (10, 0.55 - t * 0.070, 0.54),
+                    (11, 0.52, 0.63),
+                    (12, 0.57, 0.63),
+                ] {
+                    other[j] = [x, y, 0.9];
+                }
+                (
+                    frame,
+                    vec![
+                        PosePlayer {
+                            track_id: 3,
+                            keypoints: active,
+                            interpolated: false,
+                        },
+                        PosePlayer {
+                            track_id: 7,
+                            keypoints: other,
+                            interpolated: false,
+                        },
+                    ],
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let run = |refined: &BTreeMap<u64, Vec<PosePlayer>>, eligible: &BTreeMap<u64, Vec<u64>>| {
+            let mut events = vec![event.clone()];
+            refine_pose_events_policy(
+                &mut events,
+                &frames,
+                (1000, 1000),
+                &root,
+                "00000000000000000000000000000000",
+                TouchSettings::default(),
+                None,
+                refined,
+                eligible,
+                None,
+            )
+            .unwrap();
+            events.remove(0)
+        };
+        let result = run(&refined, &BTreeMap::new());
+        assert_eq!(result.provisional_track_id, Some(3));
+        assert_eq!(
+            result.action_prediction.unwrap().kind,
+            volley_core::action_prediction::ActionKind::Dig
+        );
+        assert!(result
+            .contact_landmark
+            .unwrap()
+            .joint_indices
+            .iter()
+            .all(|&j| j == 7 || j == 9));
+        let mut sparse = frames.clone();
+        for row in &mut sparse {
+            if row.frame_index == 10 {
+                row.selected_ball.as_mut().unwrap().score = 0.13;
+            } else {
+                row.selected_ball = None;
+            }
+        }
+        let mut events = vec![event.clone()];
+        refine_pose_events_policy(
+            &mut events,
+            &sparse,
+            (1000, 1000),
+            &root,
+            "00000000000000000000000000000000",
+            TouchSettings::default(),
+            None,
+            &refined,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(events[0].provisional_track_id, Some(3));
+        assert_eq!(
+            events[0].action_prediction.as_ref().unwrap().kind,
+            volley_core::action_prediction::ActionKind::Dig
+        );
+        let frozen = refined
+            .iter()
+            .map(|(&at, row)| {
+                let mut row = row.clone();
+                row[0].keypoints = refined[&10][0].keypoints;
+                (at, row)
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(run(&frozen, &BTreeMap::new()).provisional_track_id, Some(7));
+        assert_eq!(
+            run(&refined, &BTreeMap::from([(10, vec![7])])).provisional_track_id,
+            Some(7)
+        );
+    }
+
+    #[test]
     fn overlapping_passive_player_must_not_steal_bilateral_set() {
         let root = std::env::temp_dir().join(format!("volley-overlap-{}", uuid::Uuid::new_v4()));
         let mut event = occluded_launch(10);
@@ -3761,6 +3918,33 @@ fn refine_pose_events_policy(
             })
             .min_by(|a, b| a.2.priority_distance().total_cmp(&b.2.priority_distance()));
         let Some((mut selected_track, evidence, mut point, mut sample_frame)) = contact else {
+            let eligible = eligible_tracks.get(&event.frame_index).map(Vec::as_slice);
+            if let Some((track, point, sample, prediction)) = original_track_id
+                .filter(|id| eligible.is_none_or(|ids| ids.contains(id)))
+                .and_then(|id| {
+                    volley_core::touch_pipeline::overlapping_forearm_receive(
+                        event, frames, &poses, id, dimensions, settings, eligible,
+                    )
+                })
+            {
+                supported[index] = true;
+                event.provisional_track_id = Some(track);
+                event.body_contact_supported = true;
+                event.contact_landmark = Some(point);
+                event.contact_pose_sample_frame = Some(sample);
+                event.inferred_body_reach_supported = false;
+                event.action_prediction = None;
+                attach_touch_source_evidence(
+                    std::slice::from_mut(event),
+                    frames,
+                    video_width,
+                    video_height,
+                    settings.max_reach_ratio,
+                    |_, id| id == track,
+                );
+                event.action_prediction = prediction;
+                continue;
+            }
             if let Some(id) = original_track_id {
                 let measured = poses
                     .iter()
