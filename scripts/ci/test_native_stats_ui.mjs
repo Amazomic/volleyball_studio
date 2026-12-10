@@ -12,6 +12,7 @@ const markup=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"
 assert.match(markup,/id="studio-stats-recalculate"[^>]*>Пересчитать статистику<\/button>/);
 assert.doesNotMatch(markup,/studio-stats-unassigned|Без привязки|без привязанного Track ID/);
 assert.match(markup,/Самый длинный розыгрыш/);
+assert.match(markup,/<strong id="studio-stats-rallies">[^<]*<\/strong><small>3 и более касаний<\/small>/);
 assert.match(markup,/Среднее время розыгрыша/);
 assert.match(markup,/Макс\. касаний в розыгрыше/);
 assert.match(markup,/Среднее число касаний в розыгрыше/);
