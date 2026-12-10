@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v27";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v28";
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
@@ -618,6 +618,30 @@ fn reject_unlinked_motion(
                     (last_point[1] - previous_point[1]) / dt,
                 ]
             });
+        let velocity = velocity.map(|v| {
+            if delta_frames < 2 || v[0].hypot(v[1]) >= 0.004 || last_frame < 3 {
+                return v;
+            }
+            let history = &points[last_frame - 3..=last_frame];
+            let Some(first) = history[0] else { return v };
+            let average = [
+                (last_point[0] - first[0]) / 3.0,
+                (last_point[1] - first[1]) / 3.0,
+            ];
+            let speed = average[0].hypot(average[1]);
+            if !(0.008..=settings.max_step_fraction).contains(&speed)
+                || !history.iter().enumerate().all(|(i, point)| {
+                    point.is_some_and(|p| {
+                        (p[0] - first[0] - average[0] * i as f64)
+                            .hypot(p[1] - first[1] - average[1] * i as f64)
+                            <= 0.016
+                    })
+                })
+            {
+                return v;
+            }
+            average
+        });
         let dt = delta_frames as f64;
         let predicted = velocity.map_or(last_point, |v| {
             [last_point[0] + v[0] * dt, last_point[1] + v[1] * dt]
@@ -3593,6 +3617,58 @@ mod tests {
         assert!(result.rejected_frames.contains(&45));
         assert!(result.points[45].is_none());
     }
+    #[test]
+    fn quantized_incoming_flight_survives_dropout_before_observed_rebound() {
+        let coords = [
+            Some([0.40, 0.30]),
+            Some([0.40, 0.32]),
+            Some([0.40, 0.34]),
+            Some([0.40, 0.36]),
+            Some([0.40, 0.36]),
+            None,
+            Some([0.40, 0.414]),
+            Some([0.42, 0.445]),
+            Some([0.42, 0.465]),
+            Some([0.42, 0.482]),
+            Some([0.42, 0.488]),
+            Some([0.42, 0.49]),
+            Some([0.42, 0.488]),
+            Some([0.42, 0.486]),
+            Some([0.42, 0.462]),
+            Some([0.42, 0.438]),
+            Some([0.41, 0.415]),
+            Some([0.41, 0.39]),
+            Some([0.40, 0.37]),
+            Some([0.40, 0.35]),
+            Some([0.39, 0.33]),
+            Some([0.39, 0.31]),
+        ];
+        let samples = coords
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, point)| {
+                point.map(|point| ScoredBallSample {
+                    frame,
+                    point,
+                    confidence: if (1..=4).contains(&frame) || (6..=10).contains(&frame) {
+                        0.28
+                    } else {
+                        0.55
+                    },
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut points = coords;
+        reject_unlinked_motion(&coords, &mut points, BallStabilizerSettings::default());
+        assert_eq!(points[6], coords[6]);
+        assert_eq!(points[11], coords[11]);
+        let result =
+            stabilize_ball_motion(&samples, coords.len(), BallStabilizerSettings::default())
+                .unwrap();
+        assert_eq!(result.points[11], coords[11]);
+        assert!(!result.interpolated[11]);
+    }
+
     #[test]
     fn ball_stabilizer_keeps_lock_through_long_false_detection_burst() {
         let samples = (0..66)
