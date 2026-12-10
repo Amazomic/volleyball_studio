@@ -443,11 +443,66 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v28";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v29";
+
+fn two_sided_gap_join(
+    points: &[Option<[f64; 2]>],
+    left: usize,
+    right: usize,
+    max_step: f64,
+) -> Option<(usize, [f64; 2])> {
+    if left < 4 || right <= left + 1 || right + 4 >= points.len() {
+        return None;
+    }
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let project = |p: [f64; 2], v: [f64; 2], t: f64| [p[0] + v[0] * t, p[1] + v[1] * t];
+    let velocity = |a: [f64; 2], b: [f64; 2]| [(b[0] - a[0]) / 4.0, (b[1] - a[1]) / 4.0];
+    let (Some(first), Some(begin), Some(end), Some(last)) = (
+        points[left - 4],
+        points[left],
+        points[right],
+        points[right + 4],
+    ) else {
+        return None;
+    };
+    let incoming = velocity(first, begin);
+    let outgoing = velocity(end, last);
+    let span = (right - left) as f64;
+    if [incoming, outgoing]
+        .iter()
+        .any(|v| !(0.004..=max_step).contains(&v[0].hypot(v[1])))
+        || distance(begin, end) > max_step * span
+        || !points[left - 4..=left].iter().enumerate().all(|(i, p)| {
+            p.is_some_and(|p| distance(p, project(first, incoming, i as f64)) <= 0.020)
+        })
+        || !points[right..=right + 4]
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.is_some_and(|p| distance(p, project(end, outgoing, i as f64)) <= 0.015))
+    {
+        return None;
+    }
+    (1..right - left)
+        .filter_map(|offset| {
+            let t = offset as f64;
+            let a = project(begin, incoming, t);
+            let b = project(end, outgoing, t - span);
+            let error = distance(a, b);
+            let joint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            (error <= 0.035
+                && valid_point(joint)
+                && distance(joint, end) <= max_step * (span - t)
+                && distance(joint, begin) <= max_step * t)
+                .then_some((error, left + offset, joint))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, frame, point)| (frame, point))
+}
 
 fn reject_preexisting_remote_ball(
     points: &[Option<[f64; 2]>],
     max_step_fraction: f64,
+    max_gap_frames: usize,
 ) -> Vec<usize> {
     const HISTORY_FRAMES: usize = 600;
     const HISTORY_RADIUS: f64 = 0.045;
@@ -458,8 +513,13 @@ fn reject_preexisting_remote_ball(
     let mut latest: Option<(usize, [f64; 2])> = None;
     let mut foreign: Option<(usize, [f64; 2])> = None;
     let mut rejected = Vec::new();
+    let mut resume_at = 0;
     for (frame, &candidate) in points.iter().enumerate() {
         let Some(point) = candidate else { continue };
+        if frame < resume_at {
+            rejected.push(frame);
+            continue;
+        }
         foreign = foreign.filter(|(last_seen, _)| frame - last_seen <= EXCLUSION_TIMEOUT);
         if let Some((_, center)) = foreign {
             if distance(point, center) <= EXCLUSION_RADIUS {
@@ -495,6 +555,41 @@ fn reject_preexisting_remote_ball(
                     == 2
         });
         if impossible_switch {
+            let (left, begin_point) = latest.unwrap();
+            if let Some(right) = (frame + 1
+                ..=(left + max_gap_frames + 1).min(points.len().saturating_sub(5)))
+                .find(|&right| {
+                    let Some(end) = points[right] else {
+                        return false;
+                    };
+                    let Some((at, joint)) =
+                        two_sided_gap_join(points, left, right, max_step_fraction)
+                    else {
+                        return false;
+                    };
+                    points[left + 1..right].iter().enumerate().all(|(i, p)| {
+                        let frame = left + i + 1;
+                        let (start, stop, t) = if frame <= at {
+                            (
+                                begin_point,
+                                joint,
+                                (frame - left) as f64 / (at - left) as f64,
+                            )
+                        } else {
+                            (joint, end, (frame - at) as f64 / (right - at) as f64)
+                        };
+                        let expected = [
+                            start[0] + (stop[0] - start[0]) * t,
+                            start[1] + (stop[1] - start[1]) * t,
+                        ];
+                        p.is_none_or(|p| distance(p, expected) > max_step_fraction.max(0.09))
+                    })
+                })
+            {
+                resume_at = right;
+                rejected.push(frame);
+                continue;
+            }
             let begin = frame.saturating_sub(HISTORY_FRAMES);
             let end = frame.saturating_sub(12);
             let mut visits: Vec<(usize, [f64; 2])> = Vec::new();
@@ -619,7 +714,7 @@ fn reject_unlinked_motion(
                 ]
             });
         let velocity = velocity.map(|v| {
-            if delta_frames < 2 || v[0].hypot(v[1]) >= 0.004 || last_frame < 3 {
+            if delta_frames < 2 || last_frame < 3 {
                 return v;
             }
             let history = &points[last_frame - 3..=last_frame];
@@ -640,7 +735,14 @@ fn reject_unlinked_motion(
             {
                 return v;
             }
-            average
+            if v[0].hypot(v[1]) < 0.004
+                || two_sided_gap_join(points, last_frame, frame, settings.max_step_fraction)
+                    .is_some()
+            {
+                average
+            } else {
+                v
+            }
         });
         let dt = delta_frames as f64;
         let predicted = velocity.map_or(last_point, |v| {
@@ -1855,7 +1957,11 @@ pub fn stabilize_ball_motion(
     }
     let confidence_frames = points.iter().filter(|p| p.is_some()).count();
     let raw_points = points.clone();
-    let mut rejected_frames = reject_preexisting_remote_ball(&points, settings.max_step_fraction);
+    let mut rejected_frames = reject_preexisting_remote_ball(
+        &points,
+        settings.max_step_fraction,
+        settings.max_gap_frames,
+    );
     for &index in &rejected_frames {
         points[index] = None;
     }
@@ -2698,6 +2804,44 @@ fn interpolate_short_gaps_bounded(
                         .then_some(right + 1)
                         .and_then(|i| points[i].filter(|p| valid_point(*p)))
                         .map(|p| [p[0] - end[0], p[1] - end[1]]);
+                    let noisy_rebound = (missing <= 8
+                        && left >= 4
+                        && right + 4 < points.len()
+                        && !synthetic[left - 4..=left].iter().any(|&v| v)
+                        && left_velocity.is_some_and(|v| v[1] <= 0.002))
+                    .then(|| {
+                        let earlier = points[left - 4]?;
+                        let later = points[right + 4]?;
+                        if (begin[1] - earlier[1]) / 4.0 < 0.004
+                            || (later[1] - end[1]) / 4.0 > -0.004
+                        {
+                            return None;
+                        }
+                        let (at, joint) =
+                            two_sided_gap_join(points, left, right, MAX_DISPLACEMENT_PER_FRAME)?;
+                        (joint[1] > begin[1].max(end[1]) + 0.008
+                            && (begin[0] - end[0]).abs() <= 0.08
+                            && joint[0] >= begin[0].min(end[0])
+                            && joint[0] <= begin[0].max(end[0]))
+                        .then_some((at, joint))
+                    })
+                    .flatten();
+                    if let Some((at, joint)) = noisy_rebound {
+                        for i in left + 1..right {
+                            let (origin, target, t) = if i <= at {
+                                (begin, joint, (i - left) as f64 / (at - left) as f64)
+                            } else {
+                                (joint, end, (i - at) as f64 / (right - at) as f64)
+                            };
+                            points[i] = Some([
+                                origin[0] + (target[0] - origin[0]) * t,
+                                origin[1] + (target[1] - origin[1]) * t,
+                            ]);
+                            synthetic[i] = true;
+                        }
+                        previous = Some(right);
+                        continue;
+                    }
                     // Fit x(t), y(t) = P_left + v_left*t + 0.5*a*t^2,
                     // exactly constrained by the other observed endpoint.
                     let v_left =
@@ -3974,6 +4118,75 @@ mod tests {
         assert_eq!(result.points[140], Some([0.408, 0.94]));
         assert!(!result.interpolated[140]);
         assert!(!result.rejected_frames.contains(&140));
+    }
+
+    #[test]
+    fn gap_rebound_uses_both_flights_instead_of_last_noisy_incoming_step() {
+        let mut points = [
+            Some([0.52, 0.32]),
+            Some([0.516, 0.33]),
+            Some([0.504, 0.345]),
+            Some([0.50, 0.345]),
+            Some([0.48, 0.342]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some([0.456, 0.34]),
+            Some([0.452, 0.333]),
+            Some([0.448, 0.326]),
+            Some([0.444, 0.319]),
+            Some([0.440, 0.312]),
+        ];
+        let original = points;
+        let inferred = interpolate_short_gaps_bounded(&mut points, 15);
+        assert!(
+            points[5..10].iter().flatten().any(|p| p[1] > 0.353),
+            "{points:?}"
+        );
+        assert!(points[4..=10]
+            .windows(2)
+            .all(|p| p[1].unwrap()[0] <= p[0].unwrap()[0]));
+        assert!(inferred[5..10].iter().all(|v| *v));
+        assert_eq!(&points[..5], &original[..5]);
+        assert_eq!(&points[10..], &original[10..]);
+    }
+
+    #[test]
+    fn short_remote_burst_does_not_lock_out_supported_returning_flight() {
+        let mut points = vec![None; 130];
+        for i in [3, 5, 20, 22] {
+            points[i] = Some([0.45, 0.35]);
+        }
+        let coords = [
+            [0.55, 0.31],
+            [0.54, 0.32],
+            [0.53, 0.33],
+            [0.52, 0.34],
+            [0.51, 0.35],
+            [0.50, 0.35],
+            [0.49, 0.36],
+            [0.96, 0.88],
+            [0.96, 0.88],
+            [0.96, 0.88],
+            [0.96, 0.88],
+            [0.96, 0.80],
+            [0.45, 0.35],
+            [0.445, 0.343],
+            [0.44, 0.336],
+            [0.435, 0.329],
+            [0.43, 0.322],
+            [0.425, 0.315],
+            [0.42, 0.308],
+            [0.415, 0.301],
+        ];
+        for (i, point) in coords.into_iter().enumerate() {
+            points[80 + i] = Some(point);
+        }
+        let rejected = reject_preexisting_remote_ball(&points, 0.12, 15);
+        assert!(rejected.contains(&87));
+        assert!(!rejected.contains(&92), "{rejected:?}");
     }
 
     #[test]
