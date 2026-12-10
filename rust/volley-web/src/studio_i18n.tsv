@@ -771,6 +771,7 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Касания игроков	Player touches
 3 и более касаний	3 or more touches
 Самый длинный розыгрыш	Longest rally
+Общее время розыгрышей	Total rally duration
 Среднее время розыгрыша	Average rally duration
 Макс. касаний в розыгрыше	Max touches per rally
 Среднее число касаний в розыгрыше	Average touches per rally

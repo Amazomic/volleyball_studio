@@ -613,7 +613,8 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         ));
     }
     let has_predictions = !predicted_counts.is_empty();
-    let (max_rally_duration_sec, mean_rally_duration_sec) = rally_durations.seconds();
+    let (max_rally_duration_sec, mean_rally_duration_sec, total_rally_duration_sec) =
+        rally_durations.seconds();
     Ok(json!({
         "schema":"volley-native-player-statistics/1",
         "algorithm":REPORT_ALGORITHM,
@@ -626,6 +627,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         "mean_rally_touches":(rallies > 0).then(|| contacts as f64 / rallies as f64),
         "max_rally_duration_sec":max_rally_duration_sec,
         "mean_rally_duration_sec":mean_rally_duration_sec,
+        "total_rally_duration_sec":total_rally_duration_sec,
         "initial_serve_candidates":initial_serve_candidates,
         "unassigned_initial_serve_candidates":unassigned_initial_serve_candidates,
         "mean_player_touches":mean_touches,
@@ -734,6 +736,29 @@ fn matches_saved_report(snapshot: &Value, req: &Request, project: &Value) -> boo
         })
 }
 
+fn add_cached_rally_total(snapshot: &mut Value) {
+    if snapshot.get("total_rally_duration_sec").is_some() {
+        return;
+    }
+    let Some(count) = snapshot["rally_candidates"].as_u64() else {
+        return;
+    };
+    if count == 0 && snapshot["mean_rally_duration_sec"].is_null() {
+        snapshot["total_rally_duration_sec"] = json!(0.0);
+    } else if count > 0 {
+        if let Some(mean) = snapshot["mean_rally_duration_sec"]
+            .as_f64()
+            .filter(|mean| mean.is_finite() && *mean > 0.0)
+        {
+            let fps = volley_core::rallies::FPS;
+            let frames = (mean * count as f64 * fps).round();
+            if frames.is_finite() {
+                snapshot["total_rally_duration_sec"] = json!(frames / fps);
+            }
+        }
+    }
+}
+
 fn saved_distance_calibration_matches(
     state: &AppState,
     req: &Request,
@@ -784,6 +809,7 @@ fn run(state: &AppState, req: &Request) -> Result<Value, ApiError> {
             if matches_saved_report(&snapshot, req, &project_data)
                 && saved_distance_calibration_matches(state, req, &snapshot)?
             {
+                add_cached_rally_total(&mut snapshot);
                 snapshot["saved_revision"] = json!(previous_revision);
                 snapshot["snapshot_persisted"] = json!(true);
                 snapshot["reused_saved_snapshot"] = json!(true);
@@ -1385,6 +1411,27 @@ mod tests {
             request.expected_source_fingerprint.as_deref(),
             Some("f".repeat(64).as_str())
         );
+    }
+    #[test]
+    fn cached_total_duration_preserves_saved_roster_statistics() {
+        let mut snapshot = json!({
+            "rally_candidates":3,
+            "mean_rally_duration_sec":421.0 / 3.0 / 30.0,
+            "players":[{"player_id":"player1","touches":7}]
+        });
+        let players = snapshot["players"].clone();
+        add_cached_rally_total(&mut snapshot);
+        assert_eq!(snapshot["total_rally_duration_sec"], json!(421.0 / 30.0));
+        assert_eq!(snapshot["players"], players);
+        let mut empty = json!({"rally_candidates":0,"mean_rally_duration_sec":null});
+        add_cached_rally_total(&mut empty);
+        assert_eq!(empty["total_rally_duration_sec"], json!(0.0));
+        snapshot["total_rally_duration_sec"] = json!(15.0);
+        add_cached_rally_total(&mut snapshot);
+        assert_eq!(snapshot["total_rally_duration_sec"], json!(15.0));
+        let mut invalid = json!({"rally_candidates":3,"mean_rally_duration_sec":null});
+        add_cached_rally_total(&mut invalid);
+        assert!(invalid.get("total_rally_duration_sec").is_none());
     }
     #[test]
     fn report_snapshot_reuse_depends_on_roster_and_cpu_version_not_manual_identity() {

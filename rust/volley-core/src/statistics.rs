@@ -33,14 +33,15 @@ impl RallyDurations {
         self.max_frames = self.max_frames.max(frames);
     }
 
-    pub fn seconds(&self) -> (Option<f64>, Option<f64>) {
+    pub fn seconds(&self) -> (Option<f64>, Option<f64>, f64) {
         if self.count == 0 {
-            return (None, None);
+            return (None, None, 0.0);
         }
         let fps = crate::rallies::FPS;
         (
             Some(self.max_frames as f64 / fps),
             Some(self.total_frames as f64 / self.count as f64 / fps),
+            self.total_frames as f64 / fps,
         )
     }
 }
@@ -143,11 +144,11 @@ pub fn activity_against_mean(touches: &[u64]) -> (f64, Vec<Option<f64>>) {
 #[test]
 fn rally_duration_uses_all_inclusive_intervals_and_empty_is_unavailable() {
     let mut durations = RallyDurations::default();
-    assert_eq!(durations.seconds(), (None, None));
+    assert_eq!(durations.seconds(), (None, None, 0.0));
     durations.record(10, 69);
     durations.record(100, 399);
     durations.record(500, 559);
-    assert_eq!(durations.seconds(), (Some(10.0), Some(14.0 / 3.0)));
+    assert_eq!(durations.seconds(), (Some(10.0), Some(14.0 / 3.0), 14.0));
 }
 
 #[derive(Clone, Debug)]

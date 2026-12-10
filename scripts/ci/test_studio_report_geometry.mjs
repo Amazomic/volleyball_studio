@@ -48,7 +48,7 @@ try{
     report.classList.remove("hidden");
     const summary=document.querySelector("#studio-stats-summary");
     summary.classList.remove("hidden");
-    ["66","322","23.2 с","9.7 с","16","5.5"].forEach((value,i)=>summary.children[i].querySelector("strong").textContent=value);
+    ["66","322","10:40","23.2 с","9.7 с","16","5.5"].forEach((value,i)=>summary.children[i].querySelector("strong").textContent=value);
     document.querySelector("#studio-stats-status").textContent="";
     const card='<article class="report-player-card"><div class="report-player-header"><div class="report-player-identity"><h4 class="report-player-name">Александр</h4></div><button class="report-player-avatar">А</button><div class="report-player-touch-count"><strong>53</strong><span>Всего касаний</span></div></div><div class="report-player-metrics">'+["Атаки","≈ Подачи","Блоки","Приёмов снизу","Верхних передач","Не определён"].map((s,i)=>'<div class="report-player-metric report-action-'+["attack","serve","block","dig","overhead_pass","unknown"][i]+'"><span>'+s+'</span><strong>12</strong></div>').join("")+'</div><div class="report-player-footer"><div class="report-player-activity"><span class="report-activity-caption">Коэф. касаний</span><span class="report-activity-value">1,2345×</span></div><div class="report-player-wins"><span>Победы</span><strong>22</strong></div><div class="report-player-distance"><span>Дистанция</span><strong>≈ 1 234 м</strong></div></div></article>';
     window.fixtureCard=card;

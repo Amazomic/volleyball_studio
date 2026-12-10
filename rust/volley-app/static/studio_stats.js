@@ -5,7 +5,7 @@
   const get=id=>document.getElementById(id);
   const ui={project:get("studio-project"),status:get("studio-stats-status"),
     summary:get("studio-stats-summary"),total:get("studio-stats-total"),
-    rallies:get("studio-stats-rallies"),maxDuration:get("studio-stats-max-duration"),
+    rallies:get("studio-stats-rallies"),totalDuration:get("studio-stats-total-duration"),maxDuration:get("studio-stats-max-duration"),
     meanDuration:get("studio-stats-mean-duration"),maxTouches:get("studio-stats-max-touches"),
     meanTouches:get("studio-stats-mean-touches"),players:get("studio-stats-players"),
     recalculate:get("studio-stats-recalculate")};
@@ -192,12 +192,18 @@
     // unmatched source Track IDs remain internal diagnostics, never cards.
     ui.total.textContent=String(assigned);
     ui.rallies.textContent=String(data.rally_candidates);
-    const maxDuration=data.max_rally_duration_sec,meanDuration=data.mean_rally_duration_sec;
+    const maxDuration=data.max_rally_duration_sec,meanDuration=data.mean_rally_duration_sec,totalDuration=data.total_rally_duration_sec;
     if(data.rally_candidates===0
-      ? maxDuration!==null||meanDuration!==null
-      : !Number.isFinite(maxDuration)||!Number.isFinite(meanDuration)||meanDuration<=0||meanDuration>maxDuration)
+      ? maxDuration!==null||meanDuration!==null||totalDuration!==0
+      : !Number.isFinite(maxDuration)||!Number.isFinite(meanDuration)||meanDuration<=0||meanDuration>maxDuration||
+        !Number.isFinite(totalDuration)||totalDuration<maxDuration||
+        Math.abs(totalDuration-meanDuration*data.rally_candidates)>1e-6*Math.max(1,totalDuration))
       throw Error("Некорректная длительность розыгрышей");
     const duration=value=>value===null?"—":value.toFixed(1)+" с";
+    const totalSeconds=Math.round(totalDuration);
+    const hours=Math.floor(totalSeconds/3600),minutes=Math.floor(totalSeconds/60)%60;
+    const seconds=String(totalSeconds%60).padStart(2,"0");
+    ui.totalDuration.textContent=hours?hours+":"+String(minutes).padStart(2,"0")+":"+seconds:minutes+":"+seconds;
     ui.maxDuration.textContent=duration(maxDuration);
     ui.meanDuration.textContent=duration(meanDuration);
     const maxTouches=data.max_rally_touches,meanTouches=data.mean_rally_touches;
