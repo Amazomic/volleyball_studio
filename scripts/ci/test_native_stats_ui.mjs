@@ -178,8 +178,8 @@ assert.ok(find(first,"report-action-attack"),"each player card shows attack stat
 assert.match(content(find(first,"report-action-attack")),/Атаки\s+1/);
 assert.match(content(find(first,"report-action-block")),/Блоки\s+1/);
 assert.match(content(find(first,"report-action-serve")),/≈ Подачи\s+1/);
-assert.match(content(find(first,"report-action-dig")),/Приёмы\s+1/);
-assert.match(content(find(first,"report-action-overhead_pass")),/Передачи\s+2/);
+assert.match(content(find(first,"report-action-dig")),/Приёмов снизу\s+1/);
+assert.match(content(find(first,"report-action-overhead_pass")),/Верхних передач\s+2/);
 assert.deepEqual(find(first,"report-player-touch-count").children.map(n=>n.textContent),["6","Всего касаний"]);
 assert.deepEqual(find(first,"report-action-unknown").children.map(n=>n.textContent),["Не определён","0"]);
 assert.match(content(find(second,"report-player-touch-count")),/0/);
