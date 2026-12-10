@@ -1085,7 +1085,249 @@ fn direct_seed_indices(
 type DirectPlan = Vec<Vec<Option<u64>>>;
 type DirectPlanResult = (DirectPlan, Vec<Vec<Value>>, Option<usize>);
 
+fn box_union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+fn box_coverage(part: [f64; 4], full: [f64; 4]) -> f64 {
+    let [w, h] = box_size(part);
+    let x = (part[2].min(full[2]) - part[0].max(full[0])).max(0.0);
+    let y = (part[3].min(full[3]) - part[1].max(full[1])).max(0.0);
+    x * y / (w * h).max(f64::EPSILON)
+}
+
+fn fragment_union(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let [aw, ah] = box_size(a);
+    let [bw, bh] = box_size(b);
+    let union = box_union(a, b);
+    let [uw, uh] = box_size(union);
+    let horizontal = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+    let gap = (a[1].max(b[1]) - a[3].min(b[3])).max(0.0);
+    let contained = (aw * ah).min(bw * bh) <= 0.75 * (aw * ah).max(bw * bh)
+        && box_coverage(a, b).max(box_coverage(b, a)) >= 0.70;
+    let vertical = ah.max(bh) <= 0.78 * uh
+        && horizontal >= 0.65 * aw.min(bw)
+        && gap <= 0.20 * uh
+        && uw <= 1.4 * aw.max(bw);
+    let edge = a[3].min(b[3]) >= 0.975 || a[1].max(b[1]) <= 0.025;
+    let vertical_overlap = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let horizontal_gap = (a[0].max(b[0]) - a[2].min(b[2])).max(0.0);
+    let side_parts = edge
+        && aw.max(bw) <= 0.82 * uw
+        && vertical_overlap >= 0.80 * ah.min(bh)
+        && ah.min(bh) >= 0.65 * ah.max(bh)
+        && horizontal_gap <= 0.08 * uw;
+    (aw.min(bw) >= 0.003
+        && ah.min(bh) >= 0.008
+        && ((box_center_x(a) - box_center_x(b)).abs() <= 0.40 * aw.max(bw)
+            && (contained || vertical)
+            || side_parts))
+        .then_some(union)
+}
+
+fn supported_fragment(
+    frames: &[DirectFrame],
+    at: usize,
+    a: [f64; 4],
+    b: [f64; 4],
+    limit: usize,
+) -> Option<[f64; 4]> {
+    let combined = fragment_union(a, b)?;
+    let [w, h] = box_size(combined);
+    let supported = |index: usize| {
+        let mut matches = frames[index].strong.iter().filter(|o| {
+            let full = o.bbox;
+            let [fw, fh] = box_size(full);
+            fh >= 0.70 * h
+                && fh <= 1.65 * h
+                && fw >= 0.65 * w
+                && fw <= 1.65 * w
+                && (box_center_x(full) - box_center_x(combined)).abs() <= 0.40 * w.max(fw)
+                && volley_core::bbox_iou(full, combined) >= 0.42
+                && box_coverage(a, full) >= 0.35
+                && box_coverage(b, full) >= 0.35
+        });
+        let Some(full) = matches.next() else {
+            return false;
+        };
+        matches.next().is_none()
+            && !frames[index].strong.iter().any(|o| {
+                o.id != full.id
+                    && box_coverage(o.bbox, full.bbox) < 0.60
+                    && (volley_core::bbox_iou(o.bbox, a) >= 0.50
+                        || volley_core::bbox_iou(o.bbox, b) >= 0.50)
+            })
+    };
+    let before = (at.saturating_sub(limit)..at)
+        .rev()
+        .filter(|&i| supported(i))
+        .take(3)
+        .count();
+    let after = (at + 1..frames.len().min(at + limit + 1))
+        .filter(|&i| supported(i))
+        .take(3)
+        .count();
+    let nested = box_coverage(a, b).max(box_coverage(b, a)) >= 0.85;
+    let edge = a[3].min(b[3]) >= 0.975 || a[1].max(b[1]) <= 0.025;
+    let bridge = frames[at].candidates.iter().any(|candidate| {
+        let bbox = candidate.bbox_xyxy_norm;
+        bbox != a
+            && bbox != b
+            && volley_core::bbox_iou(bbox, combined) >= 0.70
+            && box_coverage(a, bbox) >= 0.85
+            && box_coverage(b, bbox) >= 0.85
+    });
+    (before >= 2 && after >= 2 || (nested || edge && bridge) && (before >= 3 || after >= 3))
+        .then_some(combined)
+}
+
+type GroupedRoster = (Vec<DirectFrame>, Vec<Vec<usize>>, Vec<Vec<usize>>);
+
+fn group_rally_fragments(
+    frames: &[DirectFrame],
+    eligible: &[Vec<usize>],
+    config: TrackingOptions,
+    cancel: Option<&AtomicBool>,
+) -> Result<GroupedRoster, String> {
+    let limit = (config.max_gap_frames as usize).min(30);
+    let mut grouped = Vec::with_capacity(frames.len());
+    let mut mapping = Vec::with_capacity(frames.len());
+    let mut grouped_eligible = Vec::with_capacity(frames.len());
+    for (at, row) in frames.iter().enumerate() {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("cancelled".into());
+        }
+        let observations = row.strong.iter().chain(&row.weak).collect::<Vec<_>>();
+        let mut partners = vec![Vec::<(usize, [f64; 4])>::new(); observations.len()];
+        for (i, a) in observations.iter().enumerate() {
+            for (j, b) in observations.iter().enumerate().skip(i + 1) {
+                if i >= row.strong.len() {
+                    break;
+                }
+                if let Some(full) = supported_fragment(frames, at, a.bbox, b.bbox, limit) {
+                    partners[i].push((j, full));
+                    partners[j].push((i, full));
+                }
+            }
+        }
+        let mut output = DirectFrame {
+            diagnostics: row.diagnostics.clone(),
+            ..Default::default()
+        };
+        let mut owners = vec![usize::MAX; observations.len()];
+        let mut seeds = BTreeSet::new();
+        for (i, &observation) in observations.iter().enumerate() {
+            if owners[i] != usize::MAX {
+                continue;
+            }
+            let index = output.candidates.len();
+            owners[i] = index;
+            let mut merged = *observation;
+            if !partners[i].is_empty() {
+                let mut component = BTreeSet::from([i]);
+                let mut pending = vec![i];
+                let mut best = observation.bbox;
+                while let Some(member) = pending.pop() {
+                    for &(other, full) in &partners[member] {
+                        if owners[other] == usize::MAX && component.insert(other) {
+                            pending.push(other);
+                        }
+                        let [w, h] = box_size(full);
+                        let [bw, bh] = box_size(best);
+                        if w * h > bw * bh {
+                            best = full;
+                        }
+                    }
+                }
+                let union = component.iter().fold(observation.bbox, |bbox, &member| {
+                    box_union(bbox, observations[member].bbox)
+                });
+                if volley_core::bbox_iou(best, union) >= 0.85 {
+                    for member in component {
+                        owners[member] = index;
+                        if eligible[at].contains(&member) {
+                            seeds.insert(index);
+                        }
+                    }
+                    merged.bbox = union;
+                }
+            }
+            let mut candidate = row.candidates[i].clone();
+            candidate.bbox_xyxy_norm = merged.bbox;
+            output.candidates.push(candidate);
+            if i < row.strong.len() {
+                if eligible[at].contains(&i) {
+                    seeds.insert(index);
+                }
+                output.strong.push(merged);
+            } else {
+                output.weak.push(merged);
+            }
+        }
+        grouped.push(output);
+        mapping.push(owners);
+        grouped_eligible.push(seeds.into_iter().collect());
+    }
+    Ok((grouped, mapping, grouped_eligible))
+}
+
 fn direct_roster_plan(
+    frames: &[DirectFrame],
+    eligible: &[Vec<usize>],
+    interval: (usize, usize),
+    config: TrackingOptions,
+    calibrated: bool,
+    next_id: &mut u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<DirectPlanResult, String> {
+    let (grouped, mapping, seeds) = group_rally_fragments(frames, eligible, config, cancel)?;
+    let (owners, mut diagnostics, seed) = plan_grouped_roster(
+        &grouped, &seeds, interval, config, calibrated, next_id, cancel,
+    )?;
+    let plan = owners
+        .into_iter()
+        .zip(&mapping)
+        .map(|(row, indices)| indices.iter().map(|&i| row[i]).collect::<Vec<_>>())
+        .collect();
+    for (records, indices) in diagnostics.iter_mut().zip(&mapping) {
+        for record in records {
+            if let Some(i) = record["observation_index"].as_u64() {
+                if let Some(original) = indices.iter().position(|&index| index == i as usize) {
+                    record["observation_index"] = json!(original);
+                }
+            }
+        }
+    }
+    Ok((plan, diagnostics, seed))
+}
+
+fn has_roster_support(
+    frames: &[DirectFrame],
+    at: usize,
+    observation: RosterObservation,
+    config: TrackingOptions,
+) -> bool {
+    let required = config.min_track_observations.min(3) as usize;
+    let radius = (config.max_gap_frames as usize).min(6);
+    (at.saturating_sub(radius)..frames.len().min(at + radius + 1))
+        .filter(|&frame| {
+            frame == at
+                || frames[frame].strong.iter().any(|other| {
+                    RosterSlot::continuation_box_cost(observation.bbox, other.bbox).is_some()
+                        || volley_core::bbox_iou(observation.bbox, other.bbox) >= 0.45
+                })
+        })
+        .take(required)
+        .count()
+        >= required
+}
+
+fn plan_grouped_roster(
     frames: &[DirectFrame],
     eligible: &[Vec<usize>],
     interval: (usize, usize),
@@ -1198,7 +1440,10 @@ fn direct_roster_plan(
                                 && (compatible_boxes(observation.bbox, other.bbox)
                                     || roster_fragment(observation.bbox, other.bbox))
                         });
-                if compatible || overlapping {
+                if compatible
+                    || overlapping
+                    || !has_roster_support(frames, frame, observation, config)
+                {
                     continue;
                 }
                 if slots
@@ -2486,6 +2731,109 @@ mod tests {
         )
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn rally_roster_combines_separated_body_parts_with_temporal_full_box() {
+        let court = CourtTransform::new([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]).unwrap();
+        let frames = (0..70)
+            .map(|frame| {
+                let observation = |id, bbox, score| RosterObservation { id, bbox, score };
+                let mut row = vec![observation(1, [0.65, 0.30, 0.70, 0.50], 0.95)];
+                if (25..45).contains(&frame) {
+                    row.push(observation(2, [0.45, 0.30, 0.50, 0.392], 0.89));
+                    row.push(observation(3, [0.453, 0.405, 0.497, 0.50], 0.88));
+                } else {
+                    row.push(observation(2, [0.45, 0.30, 0.50, 0.50], 0.90));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let owners = fixture_direct_plan(&frames, Some(&court));
+        let id = owners[0][1].unwrap();
+        for (frame, row) in owners.iter().enumerate() {
+            assert_eq!(row[1], Some(id), "frame {frame}");
+            if (25..45).contains(&frame) {
+                assert_eq!(row[2], Some(id), "fragment at frame {frame}");
+            }
+            assert_ne!(row[0], Some(id));
+        }
+    }
+
+    #[test]
+    fn rally_roster_merges_three_edge_fragments_before_seeding() {
+        let court = CourtTransform::new([[0.01, 0.01], [0.99, 0.01], [0.99, 0.999], [0.01, 0.999]])
+            .unwrap();
+        let frames = (0..70)
+            .map(|frame| {
+                let observation = |id, bbox, score| RosterObservation { id, bbox, score };
+                let mut row = vec![observation(1, [0.30, 0.30, 0.35, 0.50], 0.95)];
+                if (25..45).contains(&frame) {
+                    row.push(observation(2, [0.72, 0.81, 0.94, 0.997], 0.89));
+                    row.push(observation(3, [0.60, 0.81, 0.78, 0.995], 0.88));
+                    row.push(observation(4, [0.60, 0.81, 0.94, 0.997], 0.22));
+                } else {
+                    row.push(observation(2, [0.60, 0.81, 0.94, 0.997], 0.90));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let owners = fixture_direct_plan(&frames, Some(&court));
+        let id = owners[0][1].unwrap();
+        for (frame, row) in owners.iter().enumerate() {
+            assert_eq!(row[1], Some(id), "frame {frame}");
+            if (25..45).contains(&frame) {
+                assert_eq!(row[2], Some(id), "strong fragment at frame {frame}");
+                assert_eq!(row[3], Some(id), "weak full box at frame {frame}");
+            }
+            assert_ne!(row[0], Some(id));
+        }
+    }
+
+    #[test]
+    fn rally_roster_does_not_create_slot_for_two_isolated_fragments() {
+        let court = CourtTransform::new([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]).unwrap();
+        let frames = (0..70)
+            .map(|frame| {
+                let observation = |id, bbox, score| RosterObservation { id, bbox, score };
+                let mut row = vec![
+                    observation(1, [0.2, 0.3, 0.25, 0.5], 0.95),
+                    observation(2, [0.4, 0.3, 0.45, 0.5], 0.94),
+                ];
+                if (25..27).contains(&frame) {
+                    row.push(observation(3, [0.7, 0.3, 0.73, 0.35], 0.4));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let owners = fixture_direct_plan(&frames, Some(&court));
+        assert_eq!(owners[25][2], None);
+        assert_eq!(owners[26][2], None);
+    }
+
+    #[test]
+    fn rally_roster_preserves_two_independent_vertically_aligned_players() {
+        let frames = (0..60)
+            .map(|_| {
+                vec![
+                    RosterObservation {
+                        id: 1,
+                        bbox: [0.45, 0.15, 0.50, 0.31],
+                        score: 0.93,
+                    },
+                    RosterObservation {
+                        id: 2,
+                        bbox: [0.45, 0.33, 0.50, 0.50],
+                        score: 0.91,
+                    },
+                ]
+            })
+            .collect::<Vec<_>>();
+        let owners = fixture_direct_plan(&frames, None);
+        for row in owners {
+            assert!(row[0].is_some() && row[1].is_some());
+            assert_ne!(row[0], row[1]);
+        }
     }
 
     #[test]

@@ -36,7 +36,7 @@ const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
 pub(crate) const PLAYER_INTERPOLATION_VERSION: &str = "bounded_same_track_shared_gap_v3";
-pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "direct_rally_roster_v36";
+pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "direct_rally_roster_v37";
 pub(crate) mod ball_track;
 mod gap_interpolation;
 mod occlusion;

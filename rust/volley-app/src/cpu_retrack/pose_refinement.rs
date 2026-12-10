@@ -86,6 +86,68 @@ pub(super) fn stabilize_crops(tracked: &mut [Value], raw: &[Candidate]) -> u64 {
     combined
 }
 
+fn restore_partial_box(row: &mut Value, id: u64, estimate: [f64; 4]) {
+    let Some(players) = row["tracked_players"].as_array_mut() else {
+        return;
+    };
+    let Some(index) = players
+        .iter()
+        .position(|p| p["track_id"].as_u64() == Some(id))
+    else {
+        return;
+    };
+    if players[index]["pose_crop_origin"] == "restored_partial_track_box" {
+        return;
+    }
+    let Ok(part) =
+        serde_json::from_value::<[f64; 4]>(players[index]["detection"]["bbox_xyxy_norm"].clone())
+    else {
+        return;
+    };
+    let height = part[3] - part[1];
+    let area = (part[2] - part[0]) * height;
+    let overlap = (part[2].min(estimate[2]) - part[0].max(estimate[0])).max(0.0)
+        * (part[3].min(estimate[3]) - part[1].max(estimate[1])).max(0.0);
+    if height > (estimate[3] - estimate[1]) * 0.80 || overlap < 0.75 * area {
+        return;
+    }
+    if players.iter().enumerate().any(|(j, p)| {
+        j != index
+            && serde_json::from_value::<[f64; 4]>(p["detection"]["bbox_xyxy_norm"].clone())
+                .is_ok_and(|b| bbox_iou(b, estimate) > 0.25)
+    }) {
+        return;
+    }
+    players[index]["detection"]["bbox_xyxy_norm"] = json!([
+        part[0].min(estimate[0]),
+        part[1].min(estimate[1]),
+        part[2].max(estimate[2]),
+        part[3].max(estimate[3])
+    ]);
+    players[index]["pose_crop_origin"] = json!("restored_partial_track_box");
+}
+
+type EdgeCropEstimates = BTreeMap<u64, BTreeMap<u64, (u64, [f64; 4])>>;
+const ONE_SIDED_CROP_LIMIT: u64 = 12;
+
+fn offer_edge_crop(
+    estimates: &mut EdgeCropEstimates,
+    at: u64,
+    id: u64,
+    anchor: u64,
+    bbox: [f64; 4],
+) {
+    let distance = at.abs_diff(anchor);
+    let slot = estimates
+        .entry(at)
+        .or_default()
+        .entry(id)
+        .or_insert((distance, bbox));
+    if distance < slot.0 {
+        *slot = (distance, bbox);
+    }
+}
+
 pub(super) fn restore_partial_crops(
     source: &Path,
     expected_sha: &str,
@@ -106,10 +168,19 @@ pub(super) fn restore_partial_crops(
         let mut hash = Sha256::new();
         let mut queue = VecDeque::<Value>::new();
         let mut anchors = BTreeMap::<u64, (u64, [f64; 4])>::new();
-        let write = |row: Value,
+        let mut edge_estimates = EdgeCropEstimates::new();
+        let write = |mut row: Value,
                      writer: &mut BufWriter<fs::File>,
-                     hash: &mut Sha256|
+                     hash: &mut Sha256,
+                     estimates: &mut EdgeCropEstimates|
          -> Result<(), String> {
+            if let Some(frame) = row["frame_index"].as_u64() {
+                if let Some(crops) = estimates.remove(&frame) {
+                    for (id, (_, bbox)) in crops {
+                        restore_partial_box(&mut row, id, bbox);
+                    }
+                }
+            }
             let mut bytes = serde_json::to_vec(&row).map_err(|e| e.to_string())?;
             bytes.push(b'\n');
             if bytes.len() > MAX_ROW_BYTES {
@@ -138,14 +209,32 @@ pub(super) fn restore_partial_crops(
                 let current: [f64; 4] =
                     serde_json::from_value(player["detection"]["bbox_xyxy_norm"].clone())
                         .map_err(|e| e.to_string())?;
-                if player["detection"]["score"].as_f64().unwrap_or(0.0) < 0.35 {
-                    continue;
-                }
+                let reliable = player["detection"]["score"].as_f64().unwrap_or(0.0) >= 0.35;
                 if let Some(&(left, prior)) = anchors.get(&id) {
-                    if height(current) < height(prior) * 0.72 {
+                    let dt = frame - left;
+                    if height(current) < height(prior) * 0.80 {
+                        if dt <= ONE_SIDED_CROP_LIMIT
+                            && scope.is_none_or(|s| s.same_interval(left, frame))
+                        {
+                            offer_edge_crop(&mut edge_estimates, frame, id, left, prior);
+                        }
+                        if !reliable || height(current) < height(prior) * 0.72 {
+                            continue;
+                        }
+                    }
+                    if !reliable {
                         continue;
                     }
-                    let dt = frame - left;
+                    if height(prior) < height(current) * 0.80 {
+                        for pending in queue.iter().rev().take(ONE_SIDED_CROP_LIMIT as usize) {
+                            let Some(at) = pending["frame_index"].as_u64() else {
+                                continue;
+                            };
+                            if scope.is_none_or(|s| s.same_interval(at, frame)) {
+                                offer_edge_crop(&mut edge_estimates, at, id, frame, current);
+                            }
+                        }
+                    }
                     if dt >= 2
                         && height(current).min(height(prior))
                             >= 0.75 * height(current).max(height(prior))
@@ -161,48 +250,13 @@ pub(super) fn restore_partial_crops(
                             let t = (at - left) as f64 / dt as f64;
                             let estimate: [f64; 4] =
                                 std::array::from_fn(|i| prior[i] * (1.0 - t) + current[i] * t);
-                            let Some(players) = pending["tracked_players"].as_array_mut() else {
-                                continue;
-                            };
-                            let Some(index) = players
-                                .iter()
-                                .position(|p| p["track_id"].as_u64() == Some(id))
-                            else {
-                                continue;
-                            };
-                            let Ok(part) = serde_json::from_value::<[f64; 4]>(
-                                players[index]["detection"]["bbox_xyxy_norm"].clone(),
-                            ) else {
-                                continue;
-                            };
-                            let area = (part[2] - part[0]) * height(part);
-                            let overlap = (part[2].min(estimate[2]) - part[0].max(estimate[0]))
-                                .max(0.0)
-                                * (part[3].min(estimate[3]) - part[1].max(estimate[1])).max(0.0);
-                            if height(part) > height(estimate) * 0.80 || overlap < 0.75 * area {
-                                continue;
-                            }
-                            if players.iter().enumerate().any(|(j, p)| {
-                                j != index
-                                    && serde_json::from_value::<[f64; 4]>(
-                                        p["detection"]["bbox_xyxy_norm"].clone(),
-                                    )
-                                    .is_ok_and(|b| bbox_iou(b, estimate) > 0.25)
-                            }) {
-                                continue;
-                            }
-                            players[index]["detection"]["bbox_xyxy_norm"] = json!([
-                                part[0].min(estimate[0]),
-                                part[1].min(estimate[1]),
-                                part[2].max(estimate[2]),
-                                part[3].max(estimate[3])
-                            ]);
-                            players[index]["pose_crop_origin"] =
-                                json!("restored_partial_track_box");
+                            restore_partial_box(pending, id, estimate);
                         }
                     }
                 }
-                anchors.insert(id, (frame, current));
+                if reliable {
+                    anchors.insert(id, (frame, current));
+                }
             }
             queue.push_back(row);
             if queue.len() > 90 {
@@ -210,11 +264,12 @@ pub(super) fn restore_partial_crops(
                     queue.pop_front().ok_or("Missing crop row")?,
                     &mut writer,
                     &mut hash,
+                    &mut edge_estimates,
                 )?;
             }
         }
         for row in queue {
-            write(row, &mut writer, &mut hash)?;
+            write(row, &mut writer, &mut hash, &mut edge_estimates)?;
         }
         if reader.line()?.is_some() || reader.finish() != expected_sha {
             return Err("Crop plan SHA mismatch".into());
@@ -1504,6 +1559,36 @@ mod tests {
             if (1..=3).contains(&frame) {
                 assert_eq!(crops[0].2, "interpolated_track_box");
             }
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn crop_plan_restores_leading_and_trailing_body_fragments() {
+        let path =
+            std::env::temp_dir().join(format!("volley-crop-edges-{}.jsonl", uuid::Uuid::new_v4()));
+        let full = [0.2, 0.3, 0.3, 0.7];
+        let part = [0.21, 0.5, 0.29, 0.7];
+        let mut raw = Vec::new();
+        for frame in 0..7 {
+            let bbox = if (2..=4).contains(&frame) { full } else { part };
+            let players = vec![json!({"track_id":1,"detection":{
+                "frame_index":frame,"class_name":"player","score":0.8,"query_index":0,"bbox_xyxy_norm":bbox
+            }})];
+            serde_json::to_writer(
+                &mut raw,
+                &json!({"frame_index":frame,"tracked_players":players}),
+            )
+            .unwrap();
+            raw.push(b'\n');
+        }
+        fs::write(&path, &raw).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&raw));
+        restore_partial_crops(&path, &sha, 7, None, None).unwrap();
+        for line in fs::read_to_string(&path).unwrap().lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let crops = proposals(row["tracked_players"].as_array().unwrap());
+            assert_eq!(crops[0].1, full, "frame {}", row["frame_index"]);
         }
         fs::remove_file(path).unwrap();
     }
