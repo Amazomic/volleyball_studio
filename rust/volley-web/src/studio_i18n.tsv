@@ -769,6 +769,9 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Касания игроков	Player touches
 Самый длинный розыгрыш	Longest rally
 Среднее время розыгрыша	Average rally duration
+Макс. касаний в розыгрыше	Max touches per rally
+Среднее число касаний в розыгрыше	Average touches per rally
+Некорректное количество касаний в розыгрышах	Invalid rally touch counts
 Без привязки	Unassigned
 СДВГ	ADHD
 Клип для нижней части	Bottom video clip

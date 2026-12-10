@@ -6,7 +6,8 @@
   const ui={project:get("studio-project"),status:get("studio-stats-status"),
     summary:get("studio-stats-summary"),total:get("studio-stats-total"),
     rallies:get("studio-stats-rallies"),maxDuration:get("studio-stats-max-duration"),
-    meanDuration:get("studio-stats-mean-duration"),players:get("studio-stats-players"),
+    meanDuration:get("studio-stats-mean-duration"),maxTouches:get("studio-stats-max-touches"),
+    meanTouches:get("studio-stats-mean-touches"),players:get("studio-stats-players"),
     legend:get("studio-activity-legend"),recalculate:get("studio-stats-recalculate")};
   const state={token:0,project:"",selections:new Map(),savedRevision:"absent",photos:new Map()};
   const el=(tag,klass,value)=>{
@@ -223,6 +224,13 @@
     const duration=value=>value===null?"—":value.toFixed(1)+" с";
     ui.maxDuration.textContent=duration(maxDuration);
     ui.meanDuration.textContent=duration(meanDuration);
+    const maxTouches=data.max_rally_touches,meanTouches=data.mean_rally_touches;
+    if(data.rally_candidates===0
+      ? maxTouches!==null||meanTouches!==null
+      : !finiteCount(maxTouches)||!Number.isFinite(meanTouches)||meanTouches<0||meanTouches>maxTouches||maxTouches>total)
+      throw Error("Некорректное количество касаний в розыгрышах");
+    ui.maxTouches.textContent=maxTouches===null?"—":String(maxTouches);
+    ui.meanTouches.textContent=meanTouches===null?"—":meanTouches.toFixed(1);
     ui.summary.classList.remove("hidden");
     clear(ui.players);
     for(const player of data.players){

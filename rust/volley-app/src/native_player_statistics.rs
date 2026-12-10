@@ -20,7 +20,7 @@ use std::{
 };
 const MAX_SOURCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_STATS: u64 = 8 * 1024 * 1024;
-const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v8";
+const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v9";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatsSource {
@@ -59,6 +59,7 @@ pub(crate) struct MontageContact {
 #[derive(Default, Debug)]
 struct ContactCounts {
     montage_contacts: Vec<MontageContact>,
+    rally_touches: Vec<u64>,
     per_track: BTreeMap<u64, u64>,
     estimated_actions: BTreeMap<String, u64>,
     estimated_per_track: BTreeMap<u64, BTreeMap<String, u64>>,
@@ -151,7 +152,10 @@ fn count_native_contacts(
         })
         .transpose()?;
     let mut before = None::<u64>;
-    let mut total = ContactCounts::default();
+    let mut total = ContactCounts {
+        rally_touches: vec![0; windows.intervals.len()],
+        ..ContactCounts::default()
+    };
     let mut verified_touches = 0_u64;
     let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); windows.intervals.len()];
     for frame in 0..run.frames {
@@ -216,6 +220,7 @@ fn count_native_contacts(
                         &mut outside
                     },
                 )?;
+                let previous_candidates = total.report_candidates();
                 if !windows.contains(frame) {
                     total.outside_rally_proposals += 1;
                 } else if let Some(id) = track {
@@ -256,6 +261,10 @@ fn count_native_contacts(
                 } else {
                     total.unassigned += 1;
                     total.unverified_proposals += 1;
+                }
+                if windows.contains(frame) {
+                    total.rally_touches[interval] +=
+                        total.report_candidates() - previous_candidates;
                 }
                 before = Some(contact_frame);
                 next = contacts
@@ -336,6 +345,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
     let mut automatic_identity_ids = BTreeSet::<String>::new();
     let mut automatically_linked_tracks = 0u64;
     let mut rallies = 0u64;
+    let mut max_rally_touches = None::<u64>;
     let mut rally_durations = volley_core::statistics::RallyDurations::default();
     let mut sources = Vec::new();
     let mut track_breakdown = Vec::new();
@@ -409,6 +419,9 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             .map_err(storage::bad_request)?;
         let report_candidates = subtotal.report_candidates();
         contacts += report_candidates;
+        if let Some(maximum) = subtotal.rally_touches.iter().copied().max() {
+            max_rally_touches = Some(max_rally_touches.unwrap_or(0).max(maximum));
+        }
         unknown += subtotal.unassigned;
         unverified += subtotal.unverified_proposals;
         generic += subtotal.generic_touches;
@@ -532,6 +545,8 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         "sources":sources,"video_count":selected.len(),
         "roster_player_ids":names.keys().collect::<Vec<_>>(),
         "rally_candidates":rallies,
+        "max_rally_touches":max_rally_touches,
+        "mean_rally_touches":(rallies > 0).then(|| contacts as f64 / rallies as f64),
         "max_rally_duration_sec":max_rally_duration_sec,
         "mean_rally_duration_sec":mean_rally_duration_sec,
         "initial_serve_candidates":initial_serve_candidates,
@@ -892,11 +907,31 @@ mod tests {
         .unwrap();
         assert_eq!(counted.touches, 4);
         assert_eq!(counted.unassigned, 1);
+        assert_eq!(counted.rally_touches, vec![5]);
         assert_eq!(counted.report_candidates(), 5);
         assert_eq!(
             counted.per_track.values().sum::<u64>() + counted.unassigned,
             counted.report_candidates()
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rally_touch_counts_include_empty_rallies_and_exclude_outside_events() {
+        let (root, run, replay, owners) = fixture();
+        let counted = count_native_contacts(
+            &run,
+            &replay,
+            &owners,
+            &native_rally_evidence::RallyWindows {
+                intervals: vec![(0, 25), (30, 45), (70, 79)],
+                contexts: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(counted.rally_touches, vec![2, 1, 0]);
+        assert_eq!(counted.report_candidates(), 3);
+        assert_eq!(counted.outside_rally_proposals, 2);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -931,6 +966,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(counted.unassigned, 1);
+        assert_eq!(counted.rally_touches, vec![5]);
         assert!(!counted
             .montage_contacts
             .iter()
