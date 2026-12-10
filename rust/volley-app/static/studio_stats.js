@@ -123,7 +123,7 @@
     identity.append(el("h4","report-player-name",player.name));
     const touches=el("div","report-player-touch-count");
     touches.append(el("strong","",player.touches),el("span","","Всего касаний"));
-    header.append(avatar,identity,touches);
+    header.append(identity,avatar,touches);
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
     for(const [key,label] of [["attack","Атаки"],["serve","≈ Подачи"],["block","Блоки"],
@@ -150,7 +150,7 @@
     const distanceText=player.distance_m===null?"—":(distancePartial?"≈ ":"")+Math.round(player.distance_m).toLocaleString("ru-RU")+" м";
     distance.append(el("span","","Дистанция"),el("strong","",distanceText));
     distance.setAttribute("title",distancePartial?"Частичная дистанция: не все видео имеют калибровку площадки":"Оценка пройденного пути во время розыгрышей по геометрии площадки");
-    footer.append(wins,activity,distance);
+    footer.append(activity,wins,distance);
     card.append(header,metrics,footer);
     return card;
   };

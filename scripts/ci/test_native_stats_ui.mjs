@@ -153,7 +153,7 @@ assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(second),/Player Two/);
 assert.equal(find(find(first,"report-player-metrics"),"report-player-wins"),undefined);
 assert.equal(find(first,"report-player-metrics").children.length,6,"only contact metrics belong in the actions grid");
-assert.equal(find(first,"report-player-footer").children[0],find(first,"report-player-wins"),"wins belong in their own result block");
+assert.equal(find(first,"report-player-footer").children[1],find(first,"report-player-wins"),"wins belong in the centered result block");
 assert.deepEqual(find(first,"report-player-wins").children.map(n=>n.textContent),["Победы","2"]);
 assert.deepEqual(find(second,"report-player-wins").children.map(n=>n.textContent),["Победы","0"]);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
@@ -184,6 +184,8 @@ assert.deepEqual(find(first,"report-action-unknown").children.map(n=>n.textConte
 assert.match(content(find(second,"report-player-touch-count")),/0/);
 assert.match(content(find(second,"report-action-serve")),/≈ Подачи\s+0/);
 const firstActivity=find(first,"report-player-activity");
+assert.equal(find(first,"report-player-footer").children[0],firstActivity);
+assert.equal(find(first,"report-player-header").children[1],find(first,"report-player-avatar"));
 assert.ok(firstActivity,"player card displays an activity indicator");
 assert.equal(firstActivity.style["--report-activity"],"1");
 for(const tier of ["very-low","low","medium","high","very-high"]){
