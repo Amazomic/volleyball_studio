@@ -137,6 +137,7 @@ const $=id=>nodes.get("studio-stats-"+id);
 await flush();
 assert.equal(loaded,1,"first report visit calculates and saves");
 assert.equal($("recalculate").disabled,false);
+assert.equal($("status").textContent,"","complete report has no explanatory status");
 assert.equal($("total").textContent,"6","only named players appear in summary");
 assert.equal($("rallies").textContent,"2");
 assert.equal($("max-duration").textContent,"12.5 с");
@@ -224,6 +225,7 @@ assert.match(content(find($("players").children[1],"report-action-serve")),/≈ 
 assert.deepEqual(find($("players").children[1],"report-player-wins").children.map(n=>n.textContent),["Победы","1"]);
 assert.match($("status").textContent,/пересчитана/);
 assert.equal($("recalculate").disabled,false);
+
 
 // Reload reuses saved results, and tampered totals fail closed.
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});

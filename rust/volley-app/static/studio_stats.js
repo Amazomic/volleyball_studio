@@ -245,7 +245,7 @@
         throw Error("Отчёт содержит игрока без привязки к составу");
       ui.players.append(playerCard(player,data.automatic_action_classification,distancePartial));
     }
-    note(data.players.length?"Учтены касания игроков внутри розыгрышей. Для обновления после изменения привязок нажмите «Пересчитать статистику».":
+    note(data.players.length?"":
       "Добавьте игроков и подтвердите их привязки, чтобы увидеть персональную статистику.");
   };
   const discover=async()=>{

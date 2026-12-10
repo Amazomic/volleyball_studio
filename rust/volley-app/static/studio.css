@@ -1497,9 +1497,11 @@ body[data-ui-theme="light"] #studio-preview-view .rally-card-progress-filled{
 .report-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .report-toolbar h2{margin:0;font-size:1.6rem;letter-spacing:-.02em}
 .report-toolbar button{width:auto;padding:6px 10px}
-#studio-report-view{container-type:inline-size}
+#studio-report-view{container-type:inline-size;--report-avatar-size:48px;--report-header-padding:5px;--report-metric-padding:3px;--report-footer-padding:5px}
 #studio-report-view:not(.hidden) ~ .footer{display:none}
 #studio-stats-status{margin:5px 0 8px}
+#studio-stats-status:empty{display:none}
+#studio-stats-status:empty+#studio-native-stats-panel{margin-top:8px}
 .report-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;overflow:hidden;margin:0 0 6px;background:#36516e;border:1px solid #36516e;border-radius:12px}
 .report-summary>div{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:7px 10px;background:#172b40;min-width:0}
 .report-summary span,.report-summary strong{display:block}
@@ -1515,8 +1517,8 @@ body[data-ui-theme="light"] #studio-preview-view .rally-card-progress-filled{
 .report-legend-item svg{width:18px;height:18px;opacity:1;fill:currentColor;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .report-players{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding-top:7px;align-items:stretch}
 .report-player-card{flex:0 0 calc((100% - 16px)/3);min-width:0;overflow:hidden;border:1px solid #3b5774;border-radius:14px;background:#15283c;box-shadow:0 12px 24px rgba(3,10,21,.18)}
-.report-player-header{display:grid;grid-template-columns:minmax(0,1fr) 36px minmax(0,1fr);align-items:center;gap:9px;padding:5px 10px}
-.report-player-avatar{display:grid;place-items:center;overflow:hidden;flex:0 0 36px;width:36px;height:36px;border:2px solid #6685a3;border-radius:50%;background:#263f59;color:#e5f0fb;font-size:23px;font-weight:700}
+.report-player-header{display:grid;grid-template-columns:minmax(0,1fr) var(--report-avatar-size) minmax(0,1fr);align-items:center;gap:9px;padding:var(--report-header-padding) 10px}
+.report-player-avatar{display:grid;place-items:center;overflow:hidden;width:var(--report-avatar-size);height:var(--report-avatar-size);border:2px solid #6685a3;border-radius:50%;background:#263f59;color:#e5f0fb;font-size:23px;font-weight:700}
 .report-player-avatar img{width:100%;height:100%;object-fit:cover}
 button.report-player-avatar{position:relative;padding:0;cursor:pointer}
 button.report-player-avatar:hover:not(:disabled){border-color:#a8d7ff}
@@ -1530,7 +1532,7 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-player-touch-count strong{color:#fff;font-size:1.45rem;line-height:1}
 .report-player-touch-count span{margin-top:2px;color:#a8bed5;font-size:11px}
 .report-player-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:0 10px}
-.report-player-metric{display:flex;justify-content:space-between;align-items:center;gap:5px;min-width:0;padding:3px 7px;line-height:1.15;border-left:3px solid var(--action-color);border-radius:6px;background:var(--action-bg);font-variant-numeric:tabular-nums}
+.report-player-metric{display:flex;justify-content:space-between;align-items:center;gap:5px;min-width:0;padding:var(--report-metric-padding) 7px;line-height:1.15;border-left:3px solid var(--action-color);border-radius:6px;background:var(--action-bg);font-variant-numeric:tabular-nums}
 .report-player-metric span{color:#d7e4f3;font-size:12px}
 .report-player-metric strong{color:var(--action-color);font-size:15px}
 .report-action-attack{--action-color:#ff9d82;--action-bg:#493134}
@@ -1539,7 +1541,7 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-action-dig{--action-color:#7ad9bf;--action-bg:#254743}
 .report-action-overhead_pass{--action-color:#83c7ff;--action-bg:#263e56}
 .report-action-unknown{--action-color:#b0bac9;--action-bg:#2e3b4b}
-.report-player-footer{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.4fr);align-items:stretch;gap:4px;margin:4px 10px 0;padding:4px 0 5px;line-height:1.15;border-top:1px solid #3b5774;color:#a8bed5;font-size:11px}
+.report-player-footer{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1.4fr);align-items:stretch;gap:4px;margin:4px 10px 0;padding:4px 0 var(--report-footer-padding);line-height:1.15;border-top:1px solid #3b5774;color:#a8bed5;font-size:11px}
 .report-player-wins{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;min-width:0;min-height:34px;padding:3px 4px;border:1px solid #496b57;border-radius:7px;background:#243c35;color:#d7e4f3;font-size:12px;font-variant-numeric:tabular-nums}
 .report-player-wins strong{font-size:15px;color:#a6e6a1}
 .report-player-distance{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;min-width:0;min-height:34px;padding:3px 4px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#a8bed5;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -1560,6 +1562,16 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-activity-value{grid-area:value;text-align:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
 .report-activity-caption{grid-area:caption;text-align:center;font-size:11px;white-space:nowrap;color:#a8bed5}
 .report-player-activity.is-unavailable{background:transparent;grid-template-columns:1fr;grid-template-areas:"caption" "value"}
+@media(min-width:1100px) and (min-height:800px){
+  #studio-report-view{--report-avatar-size:72px;--report-header-padding:8px;--report-metric-padding:4px;--report-footer-padding:7px}
+}
+@media(min-width:1100px) and (min-height:900px){
+  #studio-report-view{--report-avatar-size:88px;--report-metric-padding:5px}
+}
+@media(min-width:1100px) and (min-height:1050px){
+  #studio-report-view{--report-avatar-size:120px;--report-header-padding:11px;--report-metric-padding:6px;--report-footer-padding:10px}
+}
+
 @container (max-width:899px){
   .report-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
   .report-player-card{flex-basis:calc((100% - 8px)/2)}
