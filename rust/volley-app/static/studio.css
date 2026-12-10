@@ -1136,7 +1136,8 @@ body[data-ui-theme="light"] #studio-preview-view .rallies-panel-head span{color:
 }
 #studio-players-view .track-card-title{display:flex;justify-content:space-between;align-items:center;gap:7px}
 #studio-players-view .track-id-label{display:inline-flex;align-items:baseline;gap:7px;flex-wrap:wrap;min-width:0}
-#studio-players-view .track-time-mark{font-size:12px;font-weight:600;color:#a6c6e8;font-variant-numeric:tabular-nums;white-space:nowrap}
+#studio-players-view .track-time-mark{font-size:12px;font-weight:600;color:#a6c6e8;font-variant-numeric:tabular-nums;white-space:nowrap;background:none;border:0;padding:0;min-height:0;min-width:0;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+#studio-players-view .track-time-mark:hover,#studio-players-view .track-time-mark:focus-visible{color:#fff}
 #studio-players-view .track-card-title strong,
 #studio-players-view .native-track-group-meta strong{
   font-size:14px;font-weight:750;color:#edf4ff;line-height:1.3;

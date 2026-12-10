@@ -905,7 +905,7 @@ pub(super) fn filtered_page(
         };
         rows.push(json!({
             "track_id":id,"first_frame":info.first,"last_frame":info.last,
-            "observations":info.observed,"best_frame":info.best_frame,
+            "observations":info.observed,"best_frame":info.best_frame,"best_time_sec":ctx.analysis_offset_sec + info.best_frame as f64 / 30.0,
             "best_score":info.best_score,"bbox_xyxy_norm":info.best_box,
             "assigned_player_id":owner,
             "assigned_player_name":owner.and_then(|v|ctx.roster.get(v)),

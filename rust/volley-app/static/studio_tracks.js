@@ -705,6 +705,16 @@
       if(before)container.insertBefore(card,retained);else container.append(card);
     }
   };
+  const trackTimeMark=row=>{
+    if(!Number.isFinite(row.best_time_sec)||row.best_time_sec<0)return null;
+    const target={project_id:state.project,video:state.video,rally_run_id:state.rallyRun,
+      seconds:row.best_time_sec};
+    const time=node("button","track-time-mark",window.VolleyballStudioTimeLabel(target.seconds));
+    time.type="button";
+    time.title="Открыть кадр в предпросмотре";
+    time.addEventListener("click",()=>void Promise.resolve(window.VolleyballStudioOpenTrackTime(target)).catch(error=>note(error.message,true)));
+    return time;
+  };
   const renderRows=()=>{
     const cards=[];
     ui.page.textContent=state.filteredTotal?
@@ -742,15 +752,8 @@
       const heading=node("div","track-card-title");
       const idLabel=node("span","track-id-label");
       idLabel.append(node("strong","","ID "+id));
-      // The initial portrait comes from the best measured frame of this Track ID.
-      // Show that video's timestamp only for IDs awaiting assignment.
-      if(!row.assigned_player_id&&!row.excluded&&
-          Number.isSafeInteger(row.best_frame)&&row.best_frame>=0){
-        const seconds=(row.best_frame/30).toFixed(1).replace(".",",")+"с";
-        const time=node("span","track-time-mark",seconds);
-        time.title="Момент кадра на фото";
-        idLabel.append(time);
-      }
+      const time=trackTimeMark(row);
+      if(time)idLabel.append(time);
       heading.append(idLabel,
         node("span","track-owner"+(row.assigned_player_name?" assigned":""),
           row.excluded?"Исключён":row.assigned_player_name?(row.assigned_player_name+(row.identity_source==="automatic_photo"?" · авто":"")+(row.identity_conflict?" · конфликт ID":"")):row.identity_conflict?"Конфликт одновременной видимости":"Не привязан"));

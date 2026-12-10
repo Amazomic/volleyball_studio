@@ -3297,6 +3297,10 @@
       String(minutes%60).padStart(2,"0")+":"+s:
       String(minutes).padStart(2,"0")+":"+s;
   };
+  const preciseTimeLabel=value=>{
+    const tenths=Math.floor(Math.max(0,Number(value)||0)*10);
+    return timeLabel(tenths/10)+"."+String(tenths%10);
+  };
   const timelineDuration=()=>{
     const data=timeline.data;
     const actual=s.videoKey===s.project+":"+s.video?ui.video.duration:0;
@@ -3314,8 +3318,7 @@
       Number.isFinite(ui.video.currentTime)&&s.videoKey===s.project+":"+s.video?
         ui.video.currentTime:s.seekAt));
     timeline.playhead.style.left=duration?(100*position/duration)+"%":"0%";
-    const tenths=Math.floor(position*10);
-    timeline.middle.textContent=timeLabel(tenths/10)+"."+String(tenths%10);
+    timeline.middle.textContent=preciseTimeLabel(position);
     timeline.track.setAttribute("aria-valuemax",String(Math.ceil(duration)));
     timeline.track.setAttribute("aria-valuenow",String(Math.floor(position)));
     timeline.track.setAttribute("aria-valuetext",
@@ -5963,5 +5966,31 @@
   window.addEventListener("volley:tab-change",event=>{
     if(event.detail?.tab==="preview"&&s.projectRallies?.size)refreshProjectCardNames();
   });
+  window.VolleyballStudioTimeLabel=preciseTimeLabel;
+  const openTrackTime=async target=>{
+    const {project_id:project,video,rally_run_id:run,seconds}=target;
+    if(project!==s.project||!Number.isFinite(seconds)||seconds<0)
+      throw Error("Источник Track ID изменился");
+    const analysis=s.chain?.runToAnalysis.get(run);
+    if(!analysis)throw Error("CPU-версия Track ID недоступна");
+    if(s.run!==run||s.video!==video){
+      ui.analysis.value=analysis;
+      refreshPicker(ui.analysis);
+      await setAnalysis(run,true,video);
+    }
+    if(s.project!==project||s.run!==run||s.video!==video)
+      throw Error("Источник Track ID изменился");
+    if(!timeline.data)await loadTimeline();
+    if(s.project!==project||s.run!==run||s.video!==video)
+      throw Error("Источник Track ID изменился");
+    if(!timeline.data)throw Error("Временная шкала Track ID недоступна");
+    $("studio-nav-preview").click();
+    await Promise.resolve();
+    if(s.project!==project||s.run!==run||s.video!==video)return;
+    ui.video.pause();
+    previewLoad.autoplay=false;
+    seekTimeline(seconds,false,true);
+  };
+  window.VolleyballStudioOpenTrackTime=openTrackTime;
   projects().catch(failed);
 })();

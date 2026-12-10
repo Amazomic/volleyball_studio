@@ -1276,6 +1276,18 @@ fn fixture() -> (PathBuf, Vec<u8>, String) {
     (root, data, digest)
 }
 #[test]
+fn track_preview_timestamp_uses_original_video_offset() {
+    let (root, _, sha) = fixture();
+    let tracks = index_replay(&root.join("tracked_frames.jsonl"), &sha, 18).unwrap();
+    let mut ctx = context(&root, sha, tracks);
+    ctx.analysis_offset_sec = 5413.0;
+    ctx.tracks.get_mut(&7).unwrap().best_frame = 3;
+    let response = page(&ctx, &base_document(&ctx), "rev", 0, 20).unwrap();
+    assert_eq!(response["tracks"][0]["best_time_sec"], json!(5413.1));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reference_request_accepts_selected_rally_scope() {
     let request = json!({
         "project_id":"123456abcdef", "player_id":"abcdef012345", "action":"enroll",

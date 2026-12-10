@@ -3,7 +3,7 @@ import {runInNewContext} from "node:vm";
 import assert from "node:assert/strict";
 
 const source=readFileSync(new URL("../../rust/volley-app/static/studio_tracks.js",import.meta.url),"utf8");
-const start=source.indexOf("  const renderRows=()=>{");
+const start=source.indexOf("  const trackTimeMark=row=>{");
 const end=source.indexOf("  const edit=async",start);
 const make=(tag,klass,text)=>({tag,klass,text,children:[],dataset:{},events:{},classList:{add(){},remove(){}},
   append(...items){this.children.push(...items);},setAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
