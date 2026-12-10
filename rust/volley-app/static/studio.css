@@ -1516,9 +1516,9 @@ body[data-ui-theme="light"] #studio-preview-view .rally-card-progress-filled{
 .report-legend-item{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
 .report-legend-item svg{width:18px;height:18px;opacity:1;fill:currentColor;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .report-players{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding-top:7px;align-items:stretch}
-.report-player-card{flex:0 0 calc((100% - 16px)/3);min-width:0;overflow:hidden;border:1px solid #3b5774;border-radius:14px;background:#15283c;box-shadow:0 12px 24px rgba(3,10,21,.18)}
+.report-player-card{flex:0 0 calc((100% - 16px)/3);min-width:0;margin-top:calc(var(--report-avatar-size)/2);overflow:visible;border:1px solid #3b5774;border-radius:14px;background:#15283c;box-shadow:0 12px 24px rgba(3,10,21,.18)}
 .report-player-header{display:grid;grid-template-columns:minmax(0,1fr) var(--report-avatar-size) minmax(0,1fr);align-items:center;gap:9px;padding:var(--report-header-padding) 10px}
-.report-player-avatar{display:grid;place-items:center;overflow:hidden;width:var(--report-avatar-size);height:var(--report-avatar-size);border:2px solid #6685a3;border-radius:50%;background:#263f59;color:#e5f0fb;font-size:23px;font-weight:700}
+.report-player-avatar{position:relative;z-index:1;align-self:start;margin-top:calc(-1 * (var(--report-avatar-size)/2 + var(--report-header-padding) + 1px));display:grid;place-items:center;overflow:hidden;width:var(--report-avatar-size);height:var(--report-avatar-size);border:2px solid #6685a3;border-radius:50%;background:#263f59;color:#e5f0fb;font-size:23px;font-weight:700}
 .report-player-avatar img{width:100%;height:100%;object-fit:cover}
 button.report-player-avatar{position:relative;padding:0;cursor:pointer}
 button.report-player-avatar:hover:not(:disabled){border-color:#a8d7ff}
