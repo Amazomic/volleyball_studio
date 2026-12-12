@@ -95,7 +95,9 @@ function Get-LiveSha {
         if($response.StatusCode -ne 200){return ""}
         $match=[regex]::Match($response.Content,'class="studio-build-commit"\s+title="[^"]*?([0-9a-fA-F]{40})"')
         if($match.Success){return $match.Groups[1].Value.ToLowerInvariant()}
-    }catch [System.Net.WebException]{
+    }catch {
+        if($_.Exception -isnot [System.Net.WebException] -and
+           $_.Exception.GetType().FullName -notin @("System.Net.Http.HttpRequestException", "Microsoft.PowerShell.Commands.HttpResponseException")){throw}
         return ""
     }
     return ""
@@ -128,7 +130,9 @@ function Wait-For-Idle {
     while($true){
         try{
             $status=Invoke-RestMethod -Uri "$bindUrl/internal/rewrite-status" -TimeoutSec 5
-        }catch [System.Net.WebException]{
+        }catch {
+        if($_.Exception -isnot [System.Net.WebException] -and
+           $_.Exception.GetType().FullName -notin @("System.Net.Http.HttpRequestException", "Microsoft.PowerShell.Commands.HttpResponseException")){throw}
             return
         }
         if($status.name -notin @("Volleyball Studio - development instance","Volleyball Studio - standalone Rust rewrite (development only)")){
@@ -162,7 +166,9 @@ function Get-LivePid {
     try{
         $status=Invoke-RestMethod -Uri "$bindUrl/internal/rewrite-status" -TimeoutSec 5
         return [int]$status.pid
-    }catch [System.Net.WebException]{
+    }catch {
+        if($_.Exception -isnot [System.Net.WebException] -and
+           $_.Exception.GetType().FullName -notin @("System.Net.Http.HttpRequestException", "Microsoft.PowerShell.Commands.HttpResponseException")){throw}
         return 0
     }
 }

@@ -16,7 +16,7 @@ const segment=(from,to)=>{
 };
 const helpers=segment("  const length=item=>","  const valid=id=>");
 const playback=segment("  const rallyClipFrames=item=>","  const view=(item,requestedTime=null)=>");
-const renderer=segment("  const cards=()=>{","  const uploadAudio=async()=>{");
+const renderer=segment("  const cards=()=>{","  const favoriteMontageSelection=()=>{");
 const element=(tag,klass,text)=>({
   tag,klass,textContent:text===undefined?"":String(text),children:[],listeners:{},
   append(...parts){this.children.push(...parts);},

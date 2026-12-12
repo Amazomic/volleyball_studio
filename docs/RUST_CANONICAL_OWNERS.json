@@ -632,6 +632,7 @@
                         "adapters":  [
                                          "scripts/volley-rust.sh",
                                          "scripts/start-volley-rust-dev.ps1",
+        "scripts/deploy-volley-queue.ps1",
                                          "start-volley-ui.cmd",
                                          "Dockerfile",
                                          "scripts/ci/build_rust_docker_local.sh"

@@ -22,10 +22,7 @@
     emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),rallyFavoriteTotal:$("studio-rally-favorite-total"),
     viewTitle:$("studio-view-title"),viewDescription:$("studio-view-description"),
     events:$("studio-event-summary"),selectionText:$("studio-selection-text"),
-    picked:$("studio-picked"),encoder:$("studio-encoder"),music:$("studio-music"),
-    layout:$("studio-layout"),volume:$("studio-volume"),
-    render:$("studio-render"),job:$("studio-job"),cancel:$("studio-cancel"),
-    download:$("studio-download")
+    picked:$("studio-picked")
   };
   const previewIsVisible=()=>!document.hidden&&
     !$("studio-preview-view").classList.contains("hidden");
@@ -35,7 +32,7 @@
     pipelineBlocks:new Map(),pipelineCompleted:new Map(),projectRallies:new Map(),queueRallyUpdates:new Map(),
     filtered:0,gold:new Set(),revision:"absent",writable:false,marksLoaded:false,selected:new Map(),
     current:"",videoKey:"",seekAt:0,stopAt:null,clipStart:null,clipEnd:null,analysisOffset:0,
-    playbackMode:"sequence",generation:0,busy:false,jobId:"",timer:null,
+    playbackMode:"sequence",generation:0,busy:false,
     loadingMore:false,canLoadMore:true,pageLoading:false,pageError:""
   };
   const previewLoad={key:"",epoch:0,pending:false,retries:0,timer:null,sourceFps:0,autoplay:false};
@@ -93,6 +90,8 @@
   })();
   const url=(path,params)=>path+(params?"?"+new URLSearchParams(params).toString():"");
   const request=async(path,opts={})=>{
+    if(!opts.method&&path.startsWith("/api/studio/pipeline/status?")&&window.VolleyballStudioActivity.statusJson)
+      return window.VolleyballStudioActivity.statusJson(path);
     const res=await window.VolleyballStudioActivity.fetch(path,{cache:"no-store",credentials:"same-origin",...opts});
     let data={};try{data=await res.json();}catch{}
     if(!res.ok)throw Error(typeof data.message==="string"?data.message:
@@ -3845,7 +3844,6 @@
     ui.videoTime.textContent="—";wipe(ui.events);
     updateTimelineProgress();
   };
-  const stopPoll=()=>{if(s.timer)clearInterval(s.timer);s.timer=null;};
   // Persisted favorites are the only source of montage candidates. WebAssembly
   // remains the bounded (80 IDs) source-order selection engine, never a second
   // user-facing toggle. A timeline index supplies labels for all preview pages.
@@ -3887,10 +3885,6 @@
       count?
         "В избранном "+count+" розыгрышей. Добавьте нужные эпизоды в монтажную ленту и настройте порядок.":
         "Отмечайте розыгрыши как «Избранное» в предпросмотре — они появятся здесь для монтажа.";
-    const draft=window.VolleyballMontageDraft?.ids(s.project,s.run)||[];
-    ui.render.disabled=!wasmReady||s.busy||!s.run||!s.marksLoaded||
-      count===0||count>80||s.selected.size!==count||
-      draft.length===0||draft.some(id=>!s.selected.has(id));
     const material=timeline.data?.project_id===s.project&&
       timeline.data?.rally_run_id===s.run?timeline.data:null;
     const verified=new Map((Array.isArray(material?.montage_plan)?material.montage_plan:[])
@@ -3920,9 +3914,8 @@
     s.generation++;s.run="";s.video="";s.items=[];s.total=0;s.filtered=0;s.offset=0;s.analysisOffset=0;
     s.loadingMore=false;s.canLoadMore=true;s.pageLoading=false;s.pageError="";s.fps=0;
     s.gold=new Set();s.revision="absent";s.writable=false;s.marksLoaded=false;s.selected.clear();
-    s.jobId="";stopPoll();clearVideo(keepFrame);clearTimeline();wipe(ui.list);
-    ui.job.textContent="";ui.cancel.classList.add("hidden");
-    ui.download.classList.add("hidden");renderSelection();
+    clearVideo(keepFrame);clearTimeline();wipe(ui.list);
+    renderSelection();
   };
   const options=(select,rows,value,label,placeholder,allowEmpty=true)=>{
     wipe(select);
@@ -5181,97 +5174,14 @@
     s.loadingMore=pending;
     try{await pending;}finally{if(s.loadingMore===pending)s.loadingMore=false;}
   };
-  const uploadAudio=async()=>{
-    const file=ui.music.files&&ui.music.files[0];
-    if(!file)return null;
-    if(file.size>90*1024*1024)throw Error("Файл музыки превышает 90 МиБ.");
-    const form=new FormData();form.append("file",file,file.name);
-    const data=await request("/api/montage/native/audio",{method:"POST",body:form});
-    const name=data.audio_file||data.file||data.filename;
-    if(typeof name!=="string"||!name)throw Error("Сервер не вернул имя аудиотрека.");
-    if(document.getElementById("studio-montage-audio-fit")?.checked&&
-      Number.isFinite(Number(data.duration_sec))&&Number(data.duration_sec)>0){
-      const limit=document.getElementById("studio-montage-duration");
-      if(limit)limit.value=String(Math.min(600,Math.max(8,Math.round(Number(data.duration_sec)))));
-    }
-    return name;
-  };
-  const updateJob=async()=>{
-    if(!s.jobId)return;
-    try{
-      const result=await request("/api/montage/native/status");
-      if(result.id!==s.jobId){
-        stopPoll();ui.cancel.classList.add("hidden");ui.render.disabled=false;
-        ui.job.textContent=result.state==="idle"?
-          "Монтаж не найден на сервере. Запустите его повторно.":"Запущен другой монтаж.";return;
-      }
-      const percentage=Number(result.overall_percent);
-      ui.job.textContent=(result.stage||result.state||"Монтаж")+
-        " · "+(Number.isFinite(percentage)?percentage.toFixed(0)+"%":"—");
-      if(["complete","completed","done"].includes(result.state)){
-        stopPoll();ui.cancel.classList.add("hidden");ui.render.disabled=false;
-        if(typeof result.media_url==="string"&&
-          result.media_url.startsWith("/api/montage/native/media?")){
-          ui.download.href=result.media_url;ui.download.classList.remove("hidden");
-          window.dispatchEvent(new CustomEvent("volley:montage-complete",{detail:result}));
-        }else{
-          ui.job.textContent="Монтаж завершён, но сервер не вернул готовое видео.";
-          message(ui.job.textContent,"error");return;
-        }
-        const archive=document.getElementById("studio-download-archive");
-        if(archive&&typeof result.archive_url==="string"&&
-          result.archive_url.startsWith("/api/montage/native/media?")&&
-          result.archive_url.endsWith("&archive=1")){
-          archive.href=result.archive_url;archive.classList.remove("hidden");
-        }
-        message("Монтаж завершён. Видео доступно для просмотра и скачивания.","ok");
-      }else if(["cancelled","failed","error"].includes(result.state)){
-        stopPoll();ui.cancel.classList.add("hidden");ui.render.disabled=false;
-        message(result.error||"Ошибка монтажа.","error");
-      }
-    }catch(e){failed(e);}
-  };
-  const startMontage=async()=>{
+  const favoriteMontageSelection=()=>{
     const ids=window.VolleyballMontageDraft?.ids(s.project,s.run)||[];
     if(!wasmReady||s.busy||!s.run||!s.marksLoaded||!s.gold.size||
       s.gold.size>80||s.selected.size!==s.gold.size||!ids.length||
-      ids.some(id=>!s.selected.has(id))){
-      ui.job.textContent="Монтаж не запущен: проверьте монтажную ленту и выбранный анализ.";
-      return;
-    }
-    const project=s.project,run=s.run;
-    s.busy=true;ui.render.disabled=true;ui.download.classList.add("hidden");
-    document.getElementById("studio-download-archive")?.classList.add("hidden");
-    try{
-      ui.job.textContent="Загрузка музыки и проверка исходников…";
-      const layout=ui.layout.value==="vertical"&&
-        document.getElementById("studio-montage-camera")?.value==="on"?
-        "vertical_follow":ui.layout.value;
-      const camera_zoom=Number(document.getElementById("studio-montage-zoom")?.value)||1.25;
-      const volume=Number(ui.volume.value);
-      const encoder=ui.encoder.value;
-      const music=await uploadAudio();
-      const result=await post("/api/montage/native/start-from-rally-candidates",{
-        project_id:project,rally_run_id:run,candidate_ids:ids,
-        audio_file:music,audio_volume:volume,
-        target_duration_sec:Number(document.getElementById("studio-montage-duration")?.value)||60,
-        layout,camera_zoom,encoder,
-        include_recognition_data:document.getElementById("studio-montage-recognition")?.checked===true
-      });
-      const id=result.id||result.job_id;
-      if(typeof id!=="string"||!id)throw Error("Сервер не вернул ID монтажа.");
-      s.jobId=id;ui.cancel.classList.remove("hidden");
-      window.VolleyballTasks?.set("montage",{label:"Монтаж",stage:"В очереди",progress:0});
-      window.VolleyballTasks?.refresh();
-      ui.job.textContent="Монтаж запущен.";
-      message("Сборка избранных розыгрышей из оригинального видео.","ok");
-      stopPoll();await updateJob();
-      if(s.jobId&&!ui.cancel.classList.contains("hidden")){
-        s.timer=setInterval(updateJob,1500);
-      }
-    }catch(e){failed(e);ui.job.textContent="Монтаж не запущен.";ui.render.disabled=false;}
-    finally{s.busy=false;}
+      ids.some(id=>!s.selected.has(id)))return null;
+    return {project_id:s.project,rally_run_id:s.run,candidate_ids:ids};
   };
+  window.VolleyballFavoriteMontageSelection=favoriteMontageSelection;
   // The project dialog accepts browser-owned drop/chooser uploads and athlete links.
   // Both use the existing Rust API and isolated storage; never infer local file paths.
   if(ui.projectNew){
@@ -5618,14 +5528,6 @@
     if(ui.list.scrollTop+ui.list.clientHeight>=ui.list.scrollHeight-240)
       void loadMore();
   },{passive:true});
-  ui.render.addEventListener("click",startMontage);
-  ui.cancel.addEventListener("click",async()=>{
-    if(!s.jobId)return;
-    try{
-      await post("/api/montage/native/cancel",{job_id:s.jobId});
-      message("Отмена отправлена.","ok");await updateJob();
-    }catch(e){failed(e);}
-  });
   ui.video.addEventListener("loadedmetadata",()=>{
     if(s.videoKey)try{
       const duration=ui.video.duration;

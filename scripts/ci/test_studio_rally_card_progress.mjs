@@ -237,7 +237,7 @@ assert.equal(selectedVideo.currentTime,8);
 assert.equal(rail.scrollTop,230,"Clicking a different card timeline must preserve scroll");
 
 const moreStart=source.indexOf("  const loadMore=async()=>",viewEnd);
-const moreEnd=source.indexOf("  const uploadAudio=",moreStart);
+const moreEnd=source.indexOf("  const favoriteMontageSelection=",moreStart);
 const moreState={project:"p",run:"r",items:[],canLoadMore:true,filtered:2,generation:1,limit:1,current:"c"};
 rail.getBoundingClientRect=()=>({top:100,bottom:400});
 const moreContext={s:moreState,ui:{list:rail},reference:{active:false},training:{active:false},

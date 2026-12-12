@@ -74,6 +74,8 @@
   };
   const clear=node=>{while(node.firstChild)node.firstChild.remove();};
   const api=async(path,opts={})=>{
+    if(!opts.method&&path.startsWith("/api/studio/pipeline/status?")&&window.VolleyballStudioActivity.statusJson)
+      return window.VolleyballStudioActivity.statusJson(path);
     const res=await window.VolleyballStudioActivity.fetch(path,{cache:"no-store",credentials:"same-origin",...opts});
     const data=await res.json().catch(()=>({}));
     if(!res.ok){

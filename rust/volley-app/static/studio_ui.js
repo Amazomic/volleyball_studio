@@ -162,6 +162,39 @@
       if(started){pending=Math.max(0,pending-1);ensure();}
     };
   };
+  const statusEntries=new Map(),statusVersions=new Map();
+  const statusFamily=path=>path.startsWith("/api/montage/native/")?"montage":
+    path.startsWith("/api/studio/pipeline/")?"pipeline":null;
+  const invalidateStatus=path=>{
+    const family=statusFamily(path);
+    if(family)statusVersions.set(family,(statusVersions.get(family)||0)+1);
+  };
+  const statusJson=async path=>{
+    const family=statusFamily(path),version=statusVersions.get(family)||0;
+    let entry=statusEntries.get(path);
+    if(entry?.version===version&&entry.data&&Date.now()-entry.at<750)return entry.data;
+    if(!entry?.pending){
+      entry={version,pending:null,data:null,at:0};
+      statusEntries.set(path,entry);
+      const current=entry;
+      current.pending=window.VolleyballStudioActivity.fetch(path,{cache:"no-store",credentials:"same-origin"})
+        .then(async response=>{
+          const data=await response.json();
+          if(!response.ok)throw Error(data.message||data.error||"HTTP "+response.status);
+          current.data=data;current.at=Date.now();return data;
+        }).finally(()=>{
+          current.pending=null;
+          for(const [key,value] of statusEntries)
+            if(!value.pending&&Date.now()-value.at>30000)statusEntries.delete(key);
+        });
+    }
+    const observed=entry;
+    try{
+      const data=await observed.pending;
+      if(observed.version===(statusVersions.get(family)||0))return data;
+    }catch(error){if(observed.version===(statusVersions.get(family)||0))throw error;}
+    return statusJson(path);
+  };
   window.VolleyballStudioActivity={
     begin,
     hasActiveTasks:()=>activeTasks.size>0,
@@ -170,10 +203,14 @@
       else activeTasks.delete(kind);
       ensure();
     },
+    statusJson,
     fetch(...args){
-      const end=begin();
-      try{return window.fetch(...args).finally(end);}
-      catch(error){end();throw error;}
+      const end=begin(),path=typeof args[0]==="string"?args[0]:"",
+        mutation=String(args[1]?.method||"GET").toUpperCase()!=="GET";
+      if(mutation)invalidateStatus(path);
+      const finish=()=>{if(mutation)invalidateStatus(path);end();};
+      try{return window.fetch(...args).finally(finish);}
+      catch(error){finish();throw error;}
     }
   };
 })();

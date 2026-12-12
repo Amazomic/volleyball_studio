@@ -2112,8 +2112,9 @@ mod highlight_cancellation_tests {
             .output()
             .is_ok_and(|r| r.status.success())
         {
-            eprintln!("SKIP FFmpeg cancellation: executable unavailable");
-            return;
+            panic!(
+                "Required test dependency unavailable: FFmpeg cancellation: executable unavailable"
+            );
         }
         let root =
             std::env::temp_dir().join(format!("volley-ffmpeg-kill-{}", uuid::Uuid::new_v4()));

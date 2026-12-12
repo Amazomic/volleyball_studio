@@ -5,6 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use volley_media::{
@@ -81,13 +82,17 @@ fn extract(clip: &OriginalClip, target: &Path) -> (u32, u32, String, f64) {
     format
 }
 fn temp_root() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     let ticks = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("volley-montage-75-{}-{ticks}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "volley-montage-75-{}-{ticks}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).unwrap();
     root
 }
 
@@ -122,10 +127,7 @@ fn encoder_profile_never_downscales_mixed_portrait_and_landscape() {
 
 #[test]
 fn original_source_clips_and_mixed_orientation_export_preserve_dimensions_and_quality() {
-    if !ffmpeg_ready() {
-        eprintln!("SKIP original FFmpeg video-export fixture: ffmpeg/ffprobe unavailable");
-        return;
-    }
+    assert!(ffmpeg_ready(), "FFmpeg fixture requires codec tools");
     let root = temp_root();
     let original_native = source(&root, "original_native.mp4", 640, 360, 30);
     let original_legacy = source(&root, "original_legacy.mp4", 360, 640, 25);
@@ -218,10 +220,7 @@ fn original_source_clips_and_mixed_orientation_export_preserve_dimensions_and_qu
 
 #[test]
 fn identical_native_fps_and_size_uses_lossless_stream_copy_for_concat_stage() {
-    if !ffmpeg_ready() {
-        eprintln!("SKIP original FFmpeg stream-copy fixture: ffmpeg/ffprobe unavailable");
-        return;
-    }
+    assert!(ffmpeg_ready(), "FFmpeg fixture requires codec tools");
     let root = temp_root();
     let original = source(&root, "same_source.mp4", 320, 240, 30);
     let a = OriginalClip::from_analysis(&original, 0, 29, 0.0).unwrap();
@@ -310,10 +309,7 @@ fn assert_portrait_background(layout: VideoLayout) {
 
 #[test]
 fn vertical_rally_export_and_looped_music_preserve_original_full_frame_and_audio_sync() {
-    if !ffmpeg_ready() {
-        eprintln!("SKIP stage77 vertical/audio FFmpeg integration: codec tools unavailable");
-        return;
-    }
+    assert!(ffmpeg_ready(), "FFmpeg fixture requires codec tools");
     let root = temp_root();
     let wide = source(&root, "original_wide.mp4", 640, 360, 30);
     let tall = source(&root, "original_tall.mp4", 360, 640, 25);
@@ -484,9 +480,7 @@ fn follow_camera_keeps_chroma_subsampling_aligned_for_both_encoders() {
 
 #[test]
 fn verified_moving_ball_camera_crops_landscape_to_portrait() {
-    if !ffmpeg_ready() {
-        return;
-    }
+    assert!(ffmpeg_ready(), "FFmpeg fixture requires codec tools");
     let root = temp_root();
     let original = source(&root, "follow-original.mp4", 640, 360, 30);
     let clip = OriginalClip::from_analysis(&original, 0, 44, 0.0).unwrap();

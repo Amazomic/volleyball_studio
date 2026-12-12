@@ -25,10 +25,14 @@ Push-Location (Join-Path $root "rust")
 try {
     # The WASM UI module is a build product (not committed); volley-app
     # embeds it via include_bytes!, so it must exist before any cargo gate.
+    $metadata = cargo metadata --format-version 1 --no-deps --offline --locked
+    if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
+    $targetDir = ($metadata | ConvertFrom-Json).target_directory
+    if (-not $targetDir) { throw "Cargo target directory is missing" }
     Invoke-Gate "build wasm" {
         cargo build -p volley-web --target wasm32-unknown-unknown --release --offline --locked
         if ($LASTEXITCODE -eq 0) {
-            Copy-Item "target/wasm32-unknown-unknown/release/volley_web.wasm" `
+            Copy-Item (Join-Path $targetDir "wasm32-unknown-unknown/release/volley_web.wasm") `
                 "volley-app/static/volley_web.wasm" -Force
         }
     }
@@ -37,6 +41,10 @@ try {
         cargo clippy --workspace --all-targets --offline --locked -- -D warnings
     }
     if (-not $SkipRustTests) {
+        foreach ($dependency in @("ffmpeg", "ffprobe")) {
+            & $dependency -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Required media test dependency failed: $dependency" }
+        }
         Invoke-Gate "cargo test" { cargo test --workspace --offline --locked }
     }
 } finally {

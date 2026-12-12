@@ -663,8 +663,8 @@ mod tests {
         let js = get(addr, "/studio/app.js").await;
         assert!(js.starts_with("HTTP/1.1 200 OK"));
         assert!(js.contains("rallies/marks"));
-        assert!(js.contains("layout:") || js.contains("layout,"));
-        assert!(js.contains("audio_volume:"));
+        assert!(!js.contains("/api/montage/native/cancel"));
+        assert!(!html.contains("id=\"studio-render\""));
         let runtime = get(addr, "/studio/ui.js").await;
         assert!(runtime.starts_with("HTTP/1.1 200 OK"));
         assert!(runtime.contains("volley_ui_api_version"));
@@ -701,6 +701,8 @@ mod tests {
         assert!(highlights.contains("expected_source_fingerprint"));
         assert!(highlights.contains("/api/montage/native/game-report"));
         assert!(highlights.contains("camera_zoom"));
+        assert!(highlights.contains("layout:") || highlights.contains("layout,"));
+        assert!(highlights.contains("audio_volume:"));
         assert!(highlights.contains("target_duration_sec"));
         let quick = get(addr, "/studio/quick-reel.js").await;
         assert!(quick.starts_with("HTTP/1.1 200 OK"));

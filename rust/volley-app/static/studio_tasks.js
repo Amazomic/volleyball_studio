@@ -28,7 +28,7 @@
   let pollTimer=null;
   const preparationProjects=new Set();
   const labels={analysis:"Полный анализ",gpu:"1 фаза",cpu:"2 фаза",quick:"Быстрый рилс",montage:"Монтаж"};
-  let trackedGpuProject="",trackedAnalysisProject="",polling=false,refreshPending=false;
+  let trackedGpuProject="",trackedAnalysisProject="",trackedAnalysisQueue="",trackedAnalysisRun="",polling=false,refreshPending=false;
   const clamp=p=>Math.max(0,Math.min(100,p));
   const create=(tag,css,text)=>{
     const el=document.createElement(tag);
@@ -106,6 +106,7 @@
       trackedGpuProject=detail.projectId;
     }
     if(kind==="analysis"&&typeof detail.projectId==="string"&&detail.projectId){
+      if(trackedAnalysisProject!==detail.projectId){trackedAnalysisQueue="";trackedAnalysisRun="";}
       trackedAnalysisProject=detail.projectId;
     }
     render();
@@ -130,6 +131,8 @@
     },tasks.size?2600:30000);
   }
   const api=async url=>{
+    if((url.startsWith("/api/studio/pipeline/status?")||url==="/api/montage/native/status")&&window.VolleyballStudioActivity.statusJson)
+      return window.VolleyballStudioActivity.statusJson(url);
     const res=await window.VolleyballStudioActivity.fetch(url,{cache:"no-store",credentials:"same-origin"});
     if(!res.ok)throw Error("HTTP "+res.status);
     return res.json();
@@ -156,13 +159,21 @@
     const current=$("studio-project")?.value||"";
     const project=trackedAnalysisProject||current;
     if(!project){clear("analysis");return;}
-    const data=await api(query("/api/studio/pipeline/status",{project_id:project}));
+    const params={project_id:project};
+    if(project===trackedAnalysisProject){
+      if(trackedAnalysisQueue)params.queue_id=trackedAnalysisQueue;
+      else if(trackedAnalysisRun)params.id=trackedAnalysisRun;
+    }
+    const data=await api(query("/api/studio/pipeline/status",params));
+    if(project!==(trackedAnalysisProject||$("studio-project")?.value||""))return;
     if(data.schema!=="volley-studio-pipeline/1"||data.project_id!==project)return;
     window.dispatchEvent?.(new CustomEvent("volley:pipeline-status",{detail:data}));
     if(!data.project_queue?.active&&!["queued","running","cancelling"].includes(data.status)){
-      if(project===trackedAnalysisProject)trackedAnalysisProject="";
+      if(project===trackedAnalysisProject){trackedAnalysisProject="";trackedAnalysisQueue="";trackedAnalysisRun="";}
       clear("analysis");return;
     }
+    trackedAnalysisQueue=String(data.queue_id||"");
+    trackedAnalysisRun=String(data.id||"");
     const currentStage=Array.isArray(data.stages)?data.stages.at(-1):null;
     const done=Number(currentStage?.frames_processed);
     const total=Number(currentStage?.frames_total);
@@ -234,6 +245,7 @@
   }
   async function readMontage(){
     const data=await api("/api/montage/native/status");
+    window.dispatchEvent?.(new CustomEvent("volley:montage-status",{detail:data}));
     if(!["queued","running"].includes(data.state)){
       clear("montage");
       return;
@@ -338,7 +350,14 @@
     }
   };
   restartButton?.addEventListener("click",restart);
-  window.VolleyballTasks={set,clear,refresh};
+  window.VolleyballTasks={set,clear,refresh,refreshMontage:readMontage};
+  window.addEventListener("volley:pipeline-status",event=>{
+    const data=event.detail;
+    if(!data?.project_id||!["queued","running","cancelling"].includes(data.status)&&!data.project_queue?.active)return;
+    trackedAnalysisProject=data.project_id;
+    trackedAnalysisQueue=String(data.queue_id||"");
+    trackedAnalysisRun=String(data.id||"");
+  });
   const wake=()=>{
     const current=$("studio-project")?.value||"";
     if(current)preparationProjects.add(current);

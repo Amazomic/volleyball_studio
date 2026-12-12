@@ -1056,13 +1056,12 @@ mod tests {
     async fn real_ffmpeg_preparation_sha_receipt_bitflip_and_cancel_fail_closed() {
         use super::*;
         use sha2::{Digest, Sha256};
-        if std::process::Command::new("ffmpeg")
+        if !std::process::Command::new("ffmpeg")
             .arg("-version")
             .output()
-            .is_err()
+            .is_ok_and(|output| output.status.success())
         {
-            eprintln!("SKIP real FFmpeg preparation SHA test without FFmpeg");
-            return;
+            panic!("Required test dependency unavailable: real FFmpeg preparation SHA test without FFmpeg");
         }
         let sandbox =
             std::env::temp_dir().join(format!("volley-prep-fault83-{}", Uuid::new_v4().simple()));

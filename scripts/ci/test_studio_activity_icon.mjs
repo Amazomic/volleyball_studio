@@ -54,3 +54,28 @@ for(let i=0;i<140&&frames.length;i++)frames.shift()(time+=16);
 assert.equal(frames.length,0,"rotation must finish once work completes");
 assert.equal(favicon.href.startsWith("data:image/png"),true,"last favicon frame is kept");
 console.log("studio activity icon: OK");
+
+const activity=window.VolleyballStudioActivity;
+const endpoint="/api/montage/native/status";
+const pending=[];
+let requests=0;
+window.fetch=(path,opts)=>{
+  if(opts?.method==="POST")return Promise.resolve({ok:true});
+  requests++;
+  return new Promise(resolve=>pending.push(resolve));
+};
+const oldA=activity.statusJson(endpoint);
+const oldB=activity.statusJson(endpoint);
+assert.equal(requests,1,"Concurrent subscribers share one HTTP request");
+await activity.fetch("/api/montage/native/cancel",{method:"POST"});
+const newA=activity.statusJson(endpoint);
+assert.equal(requests,1,"A stale request must finish before the next request starts");
+pending.shift()({ok:true,json:async()=>({state:"running"})});
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(requests,2,"Invalidated responses must be refreshed exactly once");
+pending.shift()({ok:true,json:async()=>({state:"cancelled"})});
+const results=await Promise.all([oldA,oldB,newA]);
+assert.ok(results.every(data=>data.state==="cancelled"),"No subscriber receives a pre-cancel response");
+assert.equal((await activity.statusJson(endpoint)).state,"cancelled");
+assert.equal(requests,2,"A shared fresh snapshot avoids an immediate redundant poll");
+console.log("studio status single-flight and mutation invalidation: OK");

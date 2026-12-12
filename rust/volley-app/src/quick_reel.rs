@@ -1767,8 +1767,7 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success())
         {
-            eprintln!("SKIP stage78 Quick Reel pipeline isolation: FFmpeg not installed");
-            return;
+            panic!("Required test dependency unavailable: stage78 Quick Reel pipeline isolation: FFmpeg not installed");
         }
         let base = std::env::temp_dir().join(format!("quick-reel-78-{}", Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
@@ -2048,8 +2047,7 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success())
         {
-            eprintln!("SKIP HTTP browser drop integration without FFmpeg");
-            return;
+            panic!("Required test dependency unavailable: HTTP browser drop integration without FFmpeg");
         }
         let root = std::env::temp_dir().join(format!("quick-http-79-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
