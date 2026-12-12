@@ -47,7 +47,7 @@ const fetch=async(url,options={})=>{
   const body=typeof options.body==="string"?JSON.parse(options.body):null;
   requests.push({url,body});
   if(url==="/api/projects")return reply({projects:[{
-    id:"1234abcdef01",videos:creativeSourcesExpanded?["match.mp4","second.mp4"]:["match.mp4"],player_ids:["athlete1"]
+    id:"1234abcdef01",name:"13.12.26",videos:creativeSourcesExpanded?["match.mp4","second.mp4"]:["match.mp4"],player_ids:["athlete1"]
   }]});
   if(url==="/api/players/library/native")return reply({players:[
     {id:"athlete1",name:"Athlete 1"},{id:"other",name:"Other athlete"}
@@ -197,9 +197,20 @@ assert.equal(starts().at(-1).body.player_id,undefined);
 assert.equal(starts().at(-1).body.include_statistics,false);
 assert.equal(starts().at(-1).body.target_duration_sec,30);
 assert.ok(!montage("preview-list").children.some(row=>row.textContent.includes("финальная статистика")));
+assert.equal(montage("report-date-field").classList.contains("hidden"),true);
+assert.equal(starts().at(-1).body.game_date,undefined);
 montage("statistics").checked=true;await montage("statistics").fire("change");
+assert.equal(montage("report-date-field").classList.contains("hidden"),false);
+assert.equal(montage("report-date").value,"2026-12-13");
+montage("report-date").value="";
+const beforeDate=starts().length;
+await montage("start").fire("click");
+assert.equal(starts().length,beforeDate);
+montage("report-date").value="2026-12-12";
+await montage("report-date").fire("change");
 await montage("start").fire("click");
 assert.equal(starts().at(-1).body.include_statistics,true);
+assert.equal(starts().at(-1).body.game_date,"2026-12-12");
 jobState="cancelled";await get("studio-cancel").fire("click");
 montage("recognition").checked=true;
 await montage("recognition").fire("change");

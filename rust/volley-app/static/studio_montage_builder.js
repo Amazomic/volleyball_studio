@@ -7,6 +7,7 @@
     settingsLabel:$("studio-montage-settings-label"),settingsHint:$("studio-montage-settings-hint"),
     player:$("studio-montage-player"),action:$("studio-montage-action"),
     run:$("studio-run"),statistics:$("studio-montage-statistics"),
+    reportDate:$("studio-montage-report-date"),reportDateField:$("studio-montage-report-date-field"),
     statisticsField:$("studio-montage-statistics-field"),
     sdvgClip:$("studio-montage-sdvg-clip"),sdvgDate:$("studio-montage-sdvg-date"),
     sdvgAction:$("studio-montage-sdvg-action"),sdvgActionField:$("studio-montage-sdvg-action-field"),
@@ -75,6 +76,7 @@
     project:st.project,profile:ui.profile.value,mode:mode(),player:ui.player.value,action:ui.action.value,
     context:ui.context.value,duration:lengthSec(),runs:selectedRuns(),layout:ui.layout.value,
     camera:ui.camera.value,zoom:ui.zoom.value,encoder:ui.encoder.value,
+    game_date:mode()==="report"&&ui.statistics.checked?ui.reportDate.value:null,
     include_statistics:mode()==="report"&&ui.statistics.checked,
     include_report:mode()==="sdvg"&&ui.sdvgReport.checked,
     include_recognition_data:ui.recognition.checked,
@@ -127,6 +129,9 @@
     ui.musicLabel.textContent=sdvg?"Отдельная музыка (по умолчанию звук клипа)":"Аудиодорожка (необязательно)";
     if(!creative)cancelCreativePlayback();
     syncCreative();
+    const withStats=mode()==="report"&&ui.statistics.checked;
+    ui.reportDateField.classList.toggle("hidden",!withStats);
+    ui.reportDate.required=withStats;
     ui.statisticsField.classList.toggle("hidden",mode()!=="report");
     ui.favorites.classList.toggle("hidden",!favorite);
     ui.assembly.classList.toggle("hidden",!favorite);
@@ -139,7 +144,7 @@
       "Избранные розыгрыши собираются из оригинального видео.":
       person?"В рилс входят только фрагменты вокруг проверенных касаний выбранного игрока.":
       "Лучшие и длинные розыгрыши."+
-        (ui.statistics.checked?" В конце — подтверждённая статистика по игрокам.":"");
+        (ui.statistics.checked?" Вверху видео появятся итоги игры и показатели игроков. На каждый показатель — 3 секунды.":"");
   };
   const chooseProfile=profile=>{
     if(!profiles[profile])return;
@@ -581,6 +586,8 @@
   window.addEventListener("volley:montage-favorites",acceptFavorites);
   renderAssembly();
   const load=async()=>{
+    const changedProject=st.project!==ui.project.value;
+    if(changedProject)ui.reportDate.value="";
     const token=++st.token;st.project=ui.project.value;st.runs.clear();
     st.available.clear();
     if(st.creativeProject!==st.project){
@@ -607,6 +614,10 @@
       const project=(Array.isArray(projects.projects)?projects.projects:[])
         .find(item=>item.id===st.project);
       if(!project)throw Error("Проект не найден");
+      if(!ui.reportDate.value){
+        const date=String(project.name||"").match(/^(\d{2})\.(\d{2})\.(\d{4}|\d{2})$/);
+        if(date)ui.reportDate.value=date[3].padStart(4,"20")+"-"+date[2]+"-"+date[1];
+      }
       const roster=Array.isArray(project.player_ids)?new Set(project.player_ids):null;
       const players=(Array.isArray(registry.players)?registry.players:[])
         .filter(row=>typeof row.id==="string"&&typeof row.name==="string"&&
@@ -658,7 +669,13 @@
       encoder:ui.encoder.value,audio_volume:Number(ui.volume.value),
       include_recognition_data:ui.recognition.checked
     };
-    if(mode()==="report")value.include_statistics=ui.statistics.checked;
+    if(mode()==="report"){
+      value.include_statistics=ui.statistics.checked;
+      if(ui.statistics.checked){
+        if(!ui.reportDate.value)throw Error("Укажите дату отчётной игры");
+        value.game_date=ui.reportDate.value;
+      }
+    }
     if(mode()==="player")Object.assign(value,{
       player_id:ui.player.value,action_kind:ui.action.value,
       clip_context_sec:Number(ui.context.value),selection_mode:"auto",max_clips:80
@@ -704,7 +721,7 @@
     }else{
       const intro=document.createElement("p");
       intro.textContent="Игра: около "+Number(result.selected_content_sec||0).toFixed(1)+
-        " сек."+(ui.statistics.checked?" + финальная статистика 5 сек.":"");
+        " сек."+(ui.statistics.checked?" Статистика поверх видео.":"");
       ui.previewList.append(intro);
       if(ui.statistics.checked&&Array.isArray(result.statistics))for(const line of result.statistics.slice(0,15)){
         const node=document.createElement("div");node.className="montage-builder-item";
@@ -917,7 +934,7 @@
   });
   ui.profile.addEventListener("change",()=>chooseProfile(ui.profile.value));
   for(const input of [ui.player,ui.action,ui.context,ui.duration,ui.layout,ui.encoder,
-    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction,ui.sdvgReport])input.addEventListener("change",()=>{invalidate();sync();});
+    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.reportDate,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction,ui.sdvgReport])input.addEventListener("change",()=>{invalidate();sync();});
   ui.music.addEventListener("change",audioChanged);
   ui.audioFit.addEventListener("change",()=>{
     if(ui.audioFit.checked&&st.audioSeconds){

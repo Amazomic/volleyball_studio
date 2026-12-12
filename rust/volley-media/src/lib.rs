@@ -7,6 +7,7 @@ pub mod nvdec;
 pub mod preparation;
 pub mod preview;
 pub mod raw_decoder;
+pub mod report_cards;
 pub mod sdvg;
 
 use serde::Serialize;

@@ -648,42 +648,24 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         "fallback_touch_candidates":generic
     }))
 }
-/// One source of truth for report-montage and Report-tab player totals:
-/// only pose-confirmed, source-bound Touch events in verified rally windows.
-pub(crate) fn rally_report_counts(
+pub(crate) fn montage_statistics(
     state: &AppState,
-    run: &ValidatedRun,
-    owners: &NativeReviewedOwners,
-) -> Result<BTreeMap<String, (u64, u64, u64)>, ApiError> {
-    let root = projects::project_root(state)
-        .join(&run.project_id)
-        .join("native_cpu_replays")
-        .join(&run.replay_id);
-    let replay =
-        safe_file(&root, "tracked_frames.jsonl", MAX_SOURCE).map_err(storage::bad_request)?;
-    let windows =
-        native_rally_evidence::verified_track_windows(run).map_err(storage::bad_request)?;
-    let counts =
-        count_native_contacts(run, &replay, owners, &windows).map_err(storage::bad_request)?;
-    let mut result = BTreeMap::<String, (u64, u64, u64)>::new();
-    for (track, touches) in counts.per_track {
-        let Some(name) = owners
-            .owners
-            .get(&track)
-            .and_then(|owner| owners.roster.get(owner))
-            .cloned()
-        else {
-            continue;
-        };
-        let actions = counts.estimated_per_track.get(&track);
-        let attacks = actions.and_then(|a| a.get("attack")).copied().unwrap_or(0);
-        let blocks = actions.and_then(|a| a.get("block")).copied().unwrap_or(0);
-        let entry = result.entry(name).or_default();
-        entry.0 += touches;
-        entry.1 += attacks;
-        entry.2 += blocks;
-    }
-    Ok(result)
+    project_id: &str,
+    ids: &[String],
+) -> Result<Value, ApiError> {
+    let request = Request {
+        project_id: project_id.into(),
+        sources: ids
+            .iter()
+            .map(|id| StatsSource {
+                rally_run_id: id.clone(),
+            })
+            .collect(),
+        mode: preview(),
+        expected_revision: None,
+        expected_source_fingerprint: None,
+    };
+    read_or_calculate(state, &request, true)
 }
 
 /// Exact selected CPU-rally versions and project roster define the report
@@ -783,6 +765,10 @@ fn saved_distance_calibration_matches(
 
 fn run(state: &AppState, req: &Request) -> Result<Value, ApiError> {
     let _guard = project_guard::write_guard(state, &req.project_id)?;
+    read_or_calculate(state, req, req.mode == "open")
+}
+
+fn read_or_calculate(state: &AppState, req: &Request, use_saved: bool) -> Result<Value, ApiError> {
     if !matches!(req.mode.as_str(), "preview" | "open" | "recalculate") {
         return Err(storage::bad_request(
             "Native stats mode must be preview, open or recalculate",
@@ -801,7 +787,7 @@ fn run(state: &AppState, req: &Request) -> Result<Value, ApiError> {
     let raw =
         versioned_store::read_optional_bounded(&file, MAX_STATS).map_err(storage::bad_request)?;
     let previous_revision = revision(raw.as_deref());
-    if req.mode == "open" {
+    if use_saved {
         if let Some(saved) = raw.as_deref() {
             let mut snapshot: Value = serde_json::from_slice(saved).map_err(|e| {
                 storage::bad_request(format!("Invalid native statistics snapshot: {e}"))

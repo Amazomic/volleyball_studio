@@ -1,5 +1,3 @@
-//! Source-verified game report: rank long, eventful rallies and append a
-//! human-review-only athlete statistics slate. No Track ID guesses or proxy pixels.
 use crate::{
     montage, native_action_review, native_player_tracks, native_rally_evidence, project_guard,
     projects,
@@ -32,6 +30,8 @@ pub struct ReportRequest {
     #[serde(default)]
     include_statistics: bool,
     #[serde(default)]
+    game_date: Option<String>,
+    #[serde(default)]
     include_recognition_data: bool,
     #[serde(default = "default_duration")]
     target_duration_sec: f64,
@@ -52,12 +52,18 @@ fn default_operation() -> String {
 fn default_duration() -> f64 {
     60.0
 }
-fn statistics_outro_seconds(enabled: bool) -> f64 {
-    if enabled {
-        5.0
-    } else {
-        0.0
+fn game_date(req: &ReportRequest) -> Result<Option<String>, ApiError> {
+    if !req.include_statistics {
+        return Ok(None);
     }
+    let date = match req.game_date.as_deref() {
+        Some(raw) => chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .ok()
+            .filter(|d| raw.len() == 10 && !raw.starts_with("0000") && d.to_string() == raw)
+            .ok_or_else(|| storage::bad_request("Укажите дату отчётной игры"))?,
+        None => chrono::Local::now().date_naive(),
+    };
+    Ok(Some(date.format("%d.%m.%Y").to_string()))
 }
 fn default_zoom() -> f64 {
     1.25
@@ -100,7 +106,7 @@ fn report_plan(state: &AppState, req: &ReportRequest) -> Result<ReportPlan, ApiE
     let mut videos = HashSet::new();
     let mut runs = BTreeMap::new();
     let mut ranked = Vec::<Ranked>::new();
-    let mut stats = BTreeMap::<String, (u64, u64, u64)>::new();
+    let date = game_date(req)?;
     let mut ids = req.rally_run_ids.clone();
     ids.sort();
     for id in &ids {
@@ -152,14 +158,6 @@ fn report_plan(state: &AppState, req: &ReportRequest) -> Result<ReportPlan, ApiE
                     "Метки действий принадлежат другой CPU-версии",
                 ));
             }
-            for (name, (touches, attacks, blocks)) in
-                crate::native_player_statistics::rally_report_counts(state, &run, &owners)?
-            {
-                let entry = stats.entry(name).or_default();
-                entry.0 += touches;
-                entry.1 += attacks;
-                entry.2 += blocks;
-            }
             source["identity_revision"] = json!(owners.revision);
             source["resolved_identity_mapping"] = json!(owners.owners);
             source["action_revision"] = reviewed["revision"].clone();
@@ -179,7 +177,7 @@ fn report_plan(state: &AppState, req: &ReportRequest) -> Result<ReportPlan, ApiE
     });
     let mut chosen = Vec::new();
     let mut length = 0.0;
-    let budget = req.target_duration_sec - statistics_outro_seconds(req.include_statistics);
+    let budget = req.target_duration_sec;
     for row in ranked {
         let seconds = (row.end - row.start + 1) as f64 / 30.0;
         if length >= budget || chosen.len() == MAX_CLIPS {
@@ -236,29 +234,15 @@ fn report_plan(state: &AppState, req: &ReportRequest) -> Result<ReportPlan, ApiE
     } else {
         None
     };
+    let mut cards = Vec::new();
+    let mut stats_sha = Value::Null;
     let mut lines = Vec::new();
-    if req.include_statistics {
-        lines.extend([
-            "СТАТИСТИКА МАТЧА".to_owned(),
-            format!("Розыгрышей в ролике: {}", chosen.len()),
-            "Оценочные действия внутри розыгрышей:".to_owned(),
-        ]);
-    }
-    if req.include_statistics && stats.is_empty() {
-        lines.push("Не обнаружены касания с подтверждённой точкой тела".into());
-    } else if req.include_statistics {
-        let mut rows = stats.iter().collect::<Vec<_>>();
-        rows.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(b.0)));
-        for (name, (total, attacks, blocks)) in rows.into_iter().take(9) {
-            let clean = name.replace(['\n', '\r'], " ");
-            let name: String = clean.chars().take(26).collect();
-            lines.push(format!(
-                "{name}: {total} кас., {attacks} атак, {blocks} блоков"
-            ));
-        }
-    }
-    if req.include_statistics {
-        lines.push("Подтверждены контакты тела; неподписанные игроки обозначены Track ID".into());
+    if let Some(date) = &date {
+        let data =
+            crate::native_player_statistics::montage_statistics(state, &req.project_id, &ids)?;
+        stats_sha = data["source_fingerprint"].clone();
+        cards = volley_media::report_cards::deck(&data, date);
+        lines = volley_media::report_cards::preview(&cards, length);
     }
     let source_fingerprint = format!(
         "{:x}",
@@ -267,6 +251,7 @@ fn report_plan(state: &AppState, req: &ReportRequest) -> Result<ReportPlan, ApiE
                 "project_id":req.project_id,
                 "target_duration_sec":req.target_duration_sec,
                 "include_statistics":req.include_statistics,
+                "game_date":date,"cards":cards,"statistics_fingerprint":stats_sha,
                 "sources":sources,
             }))
             .map_err(|e| storage::internal(format!("Report fingerprint: {e}")))?
@@ -280,7 +265,8 @@ fn report_plan(state: &AppState, req: &ReportRequest) -> Result<ReportPlan, ApiE
         ));
     }
     let outro = json!({
-        "schema":"volley-native-reviewed-report/1",
+        "schema":"volley-native-reviewed-report/2",
+        "cards":cards,"game_date":date,"statistics_fingerprint":stats_sha,
         "lines":lines,"sources":sources,"source_fingerprint":source_fingerprint,
         "statistics_source":"verified_rally_pose_contacts_and_reviewed_track_links",
     });
@@ -379,12 +365,15 @@ mod tests {
         });
         let absent: ReportRequest = serde_json::from_value(base.clone()).unwrap();
         assert!(!absent.include_statistics);
-        assert_eq!(statistics_outro_seconds(absent.include_statistics), 0.0);
+        assert_eq!(game_date(&absent).unwrap(), None);
 
         let mut opted_in = base;
         opted_in["include_statistics"] = json!(true);
-        let enabled: ReportRequest = serde_json::from_value(opted_in).unwrap();
+        opted_in["game_date"] = json!("2026-12-12");
+        let mut enabled: ReportRequest = serde_json::from_value(opted_in).unwrap();
         assert!(enabled.include_statistics);
-        assert_eq!(statistics_outro_seconds(enabled.include_statistics), 5.0);
+        assert_eq!(game_date(&enabled).unwrap().as_deref(), Some("12.12.2026"));
+        enabled.game_date = Some("2026-02-29".into());
+        assert!(game_date(&enabled).is_err());
     }
 }
