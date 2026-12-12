@@ -27,7 +27,7 @@
     audioLength:$("studio-montage-audio-length"),camera:$("studio-montage-camera"),
     cameraField:$("studio-montage-camera-field"),zoom:$("studio-montage-zoom"),
     zoomField:$("studio-montage-zoom-field"),previewList:$("studio-montage-preview-list"),
-    refresh:$("studio-montage-refresh"),preview:$("studio-montage-preview"),
+    preview:$("studio-montage-preview"),
     start:$("studio-montage-start"),legacyStart:$("studio-render"),job:$("studio-job"),
     cancel:$("studio-cancel"),download:$("studio-download"),help:$("studio-montage-help"),
     assembly:$("studio-montage-assembly"),library:$("studio-montage-library"),
@@ -139,7 +139,7 @@
     ui.restart.disabled=st.busy||!favorite||!st.order.length;
     ui.cameraField.classList.toggle("hidden",creative||sdvg||ui.layout.value==="original");
     ui.zoomField.classList.toggle("hidden",creative||sdvg||ui.layout.value==="original"||ui.camera.value!=="on");
-    ui.start.disabled=st.busy;ui.preview.disabled=st.busy;ui.refresh.disabled=st.busy;
+    ui.start.disabled=st.busy;ui.preview.disabled=st.busy;
     ui.help.textContent=sdvg?"Длительность задаёт музыка. Используются сохранённые версии анализа всех видео проекта.":creative?"Монтаж сохраняет порядок добавленных фрагментов.":favorite?
       "Избранные розыгрыши собираются из оригинального видео.":
       person?"В рилс входят только фрагменты вокруг проверенных касаний выбранного игрока.":
@@ -645,7 +645,7 @@
         const caption=document.createElement("span");caption.textContent=video;
         row.append(caption);ui.sourceList.append(row);
       }
-      show("Найдено CPU-версий: "+selectedRuns().length+
+      show(mode()==="report"?"":"Найдено CPU-версий: "+selectedRuns().length+
         "; игроков: "+players.length+". Можно создавать варианты монтажа.");
     }catch(e){if(token===st.token)show(e.message,true);}
     finally{if(token===st.token){st.busy=false;sync();if(mode()==="creative")void loadCreativeCatalog();}}
@@ -690,6 +690,10 @@
     const person=mode()==="player";
     const clips=Number(person?result.selected_clips:result.selected_rallies);
     if(!Number.isInteger(clips)||clips<0)throw Error("Подборка недостоверна");
+    if(mode()==="report"){
+      if(!clips)show("Нет подходящих розыгрышей.",true);
+      return clips>0;
+    }
     const head=document.createElement("strong");
     head.textContent=person?"Коротких фрагментов: "+clips:"Розыгрышей: "+clips;
     ui.previewList.append(head);
@@ -718,15 +722,6 @@
         result.selected_manually_reviewed_actions+
         "). В рилс входят только короткие фрагменты.";
       ui.previewList.append(row);
-    }else{
-      const intro=document.createElement("p");
-      intro.textContent="Игра: около "+Number(result.selected_content_sec||0).toFixed(1)+
-        " сек."+(ui.statistics.checked?" Статистика поверх видео.":"");
-      ui.previewList.append(intro);
-      if(ui.statistics.checked&&Array.isArray(result.statistics))for(const line of result.statistics.slice(0,15)){
-        const node=document.createElement("div");node.className="montage-builder-item";
-        node.textContent=String(line);ui.previewList.append(node);
-      }
     }
     return clips>0;
   };
@@ -942,8 +937,11 @@
       invalidate();
     }
   });
-  ui.refresh.addEventListener("click",load);
-  ui.preview.addEventListener("click",()=>preview().catch(e=>show(e.message,true)));
+  ui.preview.addEventListener("click",async()=>{
+    try{
+      if(await preview()&&mode()==="report")show("Подборка проверена.");
+    }catch(e){show(e.message,true);}
+  });
   ui.start.addEventListener("click",start);
   ui.cancel.addEventListener("click",async()=>{
     if(!st.jobId)return;

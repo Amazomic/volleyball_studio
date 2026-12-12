@@ -6084,3 +6084,7 @@ Base: f30d75cc7bdbc1ba0e45d494a1ccda08acf94a39. Geometry adapter `rust/volley-ap
 ### 2026-12-13 - Animated game report in montage
 
 Base 4ad840cb. Native report planning reuses the Report snapshot for the selected CPU runs or computes it read-only. The montage builder supplies a game date. volley-media/report_cards renders dated titles, project totals and player cards over the joined video with a rotating ball and stationary progress segments. Short selections condense the report and preview states the duration needed for all metrics. No five-second slate or audio duration change. Windows check-all.ps1 passed (fmt, clippy, Rust, 132 Node gates, release tooling), plus synthetic 30 s NVENC landscape and CPU portrait compositions. No new inference or user project export. Pending develop deployment through the queue.
+
+### 2026-12-13 - Compact montage settings
+
+Base 9da7c63b. The montage builder no longer lists report statistics or offers manual source refresh. Automatic discovery, selection validation, date and export remain intact. The UI regression failed on the previous summary and passed after the change. Windows check-all.ps1 passed including Rust, 132 Node gates and release tests. No media changes or user export. Deployment follows the develop queue.

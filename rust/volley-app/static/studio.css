@@ -1699,7 +1699,6 @@ body[data-ui-theme="light"] .analysis-history-eta{color:#285e9a!important}
 .montage-builder-check{display:flex;gap:10px;align-items:center;font-size:12px;color:#c0cee2;margin-top:14px}
 .montage-builder-check input{accent-color:#5794f5}
 .montage-builder-preview{margin-top:16px;font-size:12px;color:#9eb2cf;line-height:1.6}
-.montage-builder-preview .montage-builder-item{border:1px solid #33445e;background:#172539;border-radius:7px;padding:8px;margin-top:7px}
 .montage-builder-side{border-left:1px solid #2c3c54;padding-left:24px}
 .montage-builder-side .primary{justify-content:center;gap:16px}
 @media(max-width:1050px){.montage-builder-grid{grid-template-columns:1fr}.montage-builder-side{border-left:0;border-top:1px solid #2c3c54;padding:17px 0 0}}
