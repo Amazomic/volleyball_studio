@@ -89,6 +89,21 @@ class ReleaseTests(unittest.TestCase):
                 server.server_close()
                 thread.join()
 
+    def test_published_release_records_only_versioned_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            record = root / "docs" / "releases" / "v1.03.md"
+            record.parent.mkdir(parents=True)
+            assets = root / "assets"
+            assets.mkdir()
+            (assets / "fixture.zip").write_bytes(b"fixture")
+            with patch.object(release, "git") as git_call:
+                release.record_published_release(root, record, "v1.03", "Verified notes", assets, ["fixture.zip"])
+            git_call.assert_called_once_with(root, "add", str(record.relative_to(root)))
+            self.assertIn("Verified notes", record.read_text(encoding="utf-8"))
+            self.assertIn(hashlib.sha256(b"fixture").hexdigest(), record.read_text(encoding="utf-8"))
+            self.assertEqual(list((root / "docs").rglob("*.md")), [record])
+
     def test_publish_refuses_incomplete_receipts(self):
         with self.assertRaises(ValueError):
             release.require_receipts({"windows":"PASS"})

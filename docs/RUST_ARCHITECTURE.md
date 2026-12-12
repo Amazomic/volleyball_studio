@@ -77,7 +77,7 @@ Machine-readable ledger: docs/RUST_CANONICAL_OWNERS.json; mandatory audit: scrip
 
 ## Mandatory workflow for EVERY new stage / every AI handoff
 
-**0. INVENTORY FIRST.** Read this file, docs/RUST_ROADMAP.md (current X / total Y and numbered remaining stages), docs/RUST_REWRITE_SCOPE.md, last 5 sections of docs/RUST_MIGRATION.md and inspect git log --all for the feature. Search all Rust modules, routes, event structs and stores for related functionality. Run both the ownership audit and roadmap consistency gate. Classify the request as EXISTS / LEGACY-ADAPTER-ONLY / PARTIAL-NATIVE / MISSING. If it already exists: extend its canonical owner or create only a typed source adapter. Do not implement a parallel module.
+**0. INVENTORY FIRST.** Read this file, docs/RUST_REWRITE_SCOPE.md only if a historical adapter is relevant, and inspect git log --all for the feature. Search all Rust modules, routes, event structs and stores for related functionality. Run both the ownership audit and roadmap consistency gate. Classify the request as EXISTS / LEGACY-ADAPTER-ONLY / PARTIAL-NATIVE / MISSING. If it already exists: extend its canonical owner or create only a typed source adapter. Do not implement a parallel module.
 
 **1. CONTRACT BEFORE CODE.** Identify owner ledger row; input source kind, schema, version and time coordinates; immutable input and mutable sidecar path; exactly which stages are provisional; consumer list, old-project compatibility and tested migrations. Any new endpoint or schema must update the machine ledger in the SAME commit. If functionality crosses two stores, define the adapter boundary explicitly.
 
@@ -85,7 +85,7 @@ Machine-readable ledger: docs/RUST_CANONICAL_OWNERS.json; mandatory audit: scrip
 
 **3. VERIFY.** Run cargo fmt --all -- --check, cargo test --workspace --offline, cargo check --workspace --offline -q, node scripts/ci/check_rust_ownership.mjs, and targeted Rust/WASM + JavaScript checks for UI modifications. For inference changes run real CUDA smoke; for storage changes use an isolated real-MP4 integration fixture. Check source bytes and invariant statuses, not just HTTP 200. Final full match/benchmark comparison is only after whole rewrite per owner decision.
 
-**4. COMMIT AND PUBLISH EVERY COHERENT STAGE.** Commit code + test + ownership ledger + migration diary + updated 1-to-N roadmap together; the closed migration roadmap stays at 85/85; subsequent work is recorded in the unnumbered migration journal, not a new numbered migration stage. Run node scripts/ci/check_rust_roadmap.mjs --check --self-test. Record SHA and active branch. Verify published Git tree exactly matches local tree before advancing the migration ref. Never alter master, production port 8765 or original user video/cache. Do not let later agents repeat work only because the diary says PARTIAL.
+**4. COMMIT AND PUBLISH EVERY COHERENT CHANGE.** Follow the delivery contract in AGENT_DELIVERY_POLICY.md; commit code, tests and affected ownership records. Record checks and limitations in commit details or the task record. The closed migration roadmap remains historical. Verify the published Git tree and deployed SHA. Never alter master without owner authorization, production port 8765 or original user video/cache.
 
 **5. MARK COMPLETENESS HONESTLY.** COMPLETE means canonical service works on new native evidence, preserves previously saved projects with a tested adapter, connects all consumers and UI, and passes focused tests. Otherwise PARTIAL. Handoff must name tested commit SHA, affected paths, open adapters, and next step.
 
@@ -105,7 +105,7 @@ Machine-readable ledger: docs/RUST_CANONICAL_OWNERS.json; mandatory audit: scrip
 4. Give provisional native and legacy annotated rally candidates a common typed selection and bookmark interface without converting IDs or marking provisional contacts authoritative.
 5. Integrate athlete stats, Quick Reel, end-to-end UI and real-match validation. Switch production only after full parity comparison with immutable Python checkpoint.
 
-**Progress must be measured against missing behaviors and number of duplicate authorities, never number of commits or stages.** For performance work, measure a representative workload before porting and compare equivalent outputs and latency afterwards. The 2026-11-27 preview profiling in RUST_MIGRATION.md did not justify another Rust port for that workload; reuse and browser-native optimizations remain valid.
+**Progress must be measured against missing behaviors and number of duplicate authorities, never number of commits or stages.** For performance work, measure a representative workload before porting and compare equivalent outputs and latency afterwards. The 2026-11-27 preview profiling did not justify another Rust port for that workload; reuse and browser-native optimizations remain valid.
 
 ### Stage 81: compiled Rust/WASM UI, not a JavaScript business-policy fork
 

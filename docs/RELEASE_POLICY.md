@@ -9,7 +9,7 @@ Every owner-authorized version is delivered using [scripts/release-volley.ps1](.
     powershell -ExecutionPolicy Bypass -File scripts/release-volley.ps1 -Version 1.03 -Plan
     powershell -ExecutionPolicy Bypass -File scripts/release-volley.ps1 -Version 1.03 -NotesFile C:/release-notes/v1.03.md
 
-The first command reads the actual latest stable GitHub release in Amazomic/volleyball_studio and reports the full previous-to-develop delta, commit log, files and migration journal. The agent reviews net user-visible changes, compatibility and known limitations. The notes file is English Markdown; its first line must be Reviewed develop: followed by the full SHA printed by Plan, then sections What's new and Compatibility. The script refuses stale notes or a divergent master and records the reviewed notes before merging. Notes are not raw commit subjects. The version is the next user-requested version, never inferred from date or another repository.
+The first command reads the actual latest stable GitHub release in Amazomic/volleyball_studio and reports the full previous-to-develop delta, commit log and changed files. The agent reviews net user-visible changes, compatibility and known limitations. The notes file is English Markdown; its first line must be Reviewed develop: followed by the full SHA printed by Plan, then sections What's new and Compatibility. The script refuses stale notes or a divergent master and records the reviewed notes before merging. Notes are not raw commit subjects. The version is the next user-requested version, never inferred from date or another repository.
 
 The second command uses an isolated source clone and external work/cache directories; runs check-all; merges the reviewed develop into master and atomically pushes both branches before building platform artifacts; builds Windows EXE, Linux DEB and Snap from that frozen master commit. Existing Windows project data root and launch mutex are retained. The stable predecessor supplies hash-verified model/CUDA/runtime inputs only; application binaries are always rebuilt. Changed tracked models or a changed model archive pin block reuse until explicitly refreshed. It exercises Windows clean installation, upgrade, guarded uninstall, online range/resume and verified cache; Linux clean installation, upgrade, GPU inference and export, uninstall/data preservation; Snap metadata, packaging and refresh/rollback guards. It requires all gate receipts, checks nine exact asset names and SHA-256 values, creates an annotated tag and GitHub draft, verifies uploaded digests, publishes stable Latest, probes the actual public download ranges and reads back the release. A failed gate does not create a tag or publish. A failed post-publication range check attempts to return the release to draft and reports failure. Published tags are never moved. After publication it records evidence in develop and applies the current develop using the deployment queue.
 
@@ -17,7 +17,7 @@ Use -Rehearse with a clean task checkout and reviewed notes to run the same loca
 
 ## 1. Track changes during development
 
-- Every accepted user-visible increment must have a clear commit subject and an entry in [RUST_MIGRATION.md](RUST_MIGRATION.md) describing the outcome, affected area, evidence and limitations. The integrator owns this journal; do not maintain a second mutable development changelog.
+- Every accepted user-visible increment must have a clear commit subject and commit details or a task record describing the outcome, affected area, evidence and limitations.
 - Record breaking changes, required reanalysis/data migration, installation or update behavior, dependency/model changes and known regressions explicitly. Internal refactors and verification-only commits are not features.
 - The release coordinator owns one versioned record at `docs/releases/<tag>.md`. Create it on develop before preparing the release. Preserve previous records; corrections must be dated and distinguish original release contents from later asset revisions.
 
@@ -37,7 +37,7 @@ Use -Rehearse with a clean task checkout and reviewed notes to run the same loca
    git diff --name-status <base-sha> <candidate-sha>
    ```
 
-4. Cross-check merge resolutions, reverts, actual code and the migration journal. Group net user-visible outcomes; omit reverted work, duplicates, test-only and internal housekeeping unless they affect users. Do not list features that exist only in develop or in a different platform build.
+4. Cross-check merge resolutions, reverts, actual code and commit history. Group net user-visible outcomes; omit reverted work, duplicates, test-only and internal housekeeping unless they affect users. Do not list features that exist only in develop or in a different platform build.
 5. Freeze the reviewed candidate after the release record is integrated. Avoid self-referential SHA fields: the source record can identify its previous tag and reviewed feature range, while the actual final tagged source SHA is recorded in build provenance and verified at publication. If the candidate advances, repeat the comparison and review.
 
 ## 3. Prepare the versioned release record and public notes

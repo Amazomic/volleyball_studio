@@ -24,7 +24,7 @@ Keep shared rules here and details in linked documents. Follow the requested sco
 ## Spend context on evidence
 
 - Find paths (`rg --files` or `git ls-files`), scope symbols with `rg -n`, read bounded excerpts. Batch independent reads. Narrow truncated queries; do not repeat full dumps.
-- Exclude local data, weights, media, build outputs and `*.bak*`. Read `docs/RUST_MIGRATION.md` by topic or short tail, never in full. Open historical reports only to resolve specific uncertainty.
+- Exclude local data, weights, media, build outputs and `*.bak*`. Open historical reports only to resolve specific uncertainty.
 - Current evidence is code, schemas and fresh checks. Documents state contracts; historical diagnoses, stage counts, owner status and earlier PASS reports do not prove readiness.
 - Return relevant matches, totals and failures. Keep large logs outside the repository; cite paths/excerpts. Reuse findings until files, HEAD or assumptions change.
 
@@ -71,7 +71,7 @@ Load only applicable references and sections:
 - Build-cache inventory and retention: follow [docs/BUILD_CACHE_POLICY.md](docs/BUILD_CACHE_POLICY.md). Inspect your own target, not every other agent cache at each task boundary.
 
 - Parallel work is optional. Each writer needs a separate worktree/branch, fixed SHA, write paths and isolated runtime/build outputs. Send focused briefs, not full histories. One coordinator assigns ownership/resources; one integrator owns shared entries, integrates reviewed commits sequentially and applies the result. Never run concurrent writers in one checkout.
-- Review the diff. Record the problem, base SHA, changed paths, checks and limits in Git commit details or the unique task handoff. Keep the migration diary historical; do not append routine changes to it.
+- Review the diff. Record the problem, base SHA, changed paths, checks and limits in Git commit details or the unique task handoff.
 - Commit: one short Russian sentence on the task branch. A single integrator merges accepted changes to `develop` and pushes only `origin/develop`. Never modify or push `master` without direct user instruction, even for a ready release or its documentation. Never rewrite the protected Python checkpoint. Stage only your paths; no repository backup copies. Do not retain retired experiment implementations or timestamped source backups in the project; use Git history or an external verified archive. Keep required data adapters, model installation and current training/benchmark tools.
 - Delivery and cleanup are mandatory for accepted changes; [docs/AGENT_DELIVERY_POLICY.md](docs/AGENT_DELIVERY_POLICY.md) is the authoritative contract. Read-only diagnostics do not create a commit or deploy.
 - Final deployment uses only `scripts/deploy-volley-queue.ps1 -DeploymentRoot <absolute-clean-develop-clone>` per the delivery contract.

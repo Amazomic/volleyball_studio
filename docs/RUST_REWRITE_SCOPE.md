@@ -1,6 +1,6 @@
 > Historical migration inventory begun 2026-11-09. The Python paths below describe an immutable reference, not the currently running application. **The feature-status rows are historical snapshots**; do not treat their older "pending" statements as an up-to-date feature list.
 
-**Current branch and release (2026-11-19):** `develop` is the development branch; `master` is reserved for tested release snapshots. The first public pre-release is [v0.1.0-beta.1](releases/v0.1.0-beta.1.md), from Rust commit `437b446` (release commit `ddb2a82`). The published tag must not move. The published beta remains **not production-ready**. Stage 85 was subsequently closed by the owner on 2026-11-27 for the changed Rust architecture, not by certifying historical parity. Later `develop` commits are not part of this beta; consult current Rust code and `docs/RUST_MIGRATION.md` for their actual scope.
+**Current branch and release (2026-11-19):** `develop` is the development branch; `master` is reserved for tested release snapshots. The first public pre-release is [v0.1.0-beta.1](releases/v0.1.0-beta.1.md), from Rust commit `437b446` (release commit `ddb2a82`). The published tag must not move. The published beta remains **not production-ready**. Stage 85 was subsequently closed by the owner on 2026-11-27 for the changed Rust architecture, not by certifying historical parity. Later `develop` commits are not part of this beta; consult current Rust code and Git history for their actual scope.
 
 # Volleyball Studio — complete Rust rewrite coverage
 
@@ -14,7 +14,7 @@ Never overwrite the published `master` release branch during ordinary developmen
 
 ## Source-to-target inventory (historical implementation snapshot)
 
-This section was captured during early Rust migration; its "pending" and "not implemented" entries have **not** been rewritten to imply a new audit. For current behavior verify `rust/volley-app/src/main.rs`, the UI and source-specific schemas; for a frozen build use the [beta release notes](releases/v0.1.0-beta.1.md), and for later changes use `docs/RUST_MIGRATION.md`. A working beta UI does not make the stage-85 production/parity criteria complete.
+This section was captured during early Rust migration; its "pending" and "not implemented" entries have **not** been rewritten to imply a new audit. For current behavior verify `rust/volley-app/src/main.rs`, the UI and source-specific schemas; for a frozen build use the [beta release notes](releases/v0.1.0-beta.1.md), and for later changes use Git history. A working beta UI does not make the stage-85 production/parity criteria complete.
 
 | Domain | Historical Python implementation | Rust destination | Historical migration state (NOT current acceptance) |
 |---|---|---|---|

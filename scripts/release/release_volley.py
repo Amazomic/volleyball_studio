@@ -320,6 +320,11 @@ def ensure_compiler(compiler,work):
         raise ValueError("Inno Setup portable compiler unavailable")
     return compiler
 
+def record_published_release(candidate, record, tag, final_notes, publish, names):
+    record.write_text(f"# Volleyball Studio {tag}\n\n"+final_notes+"\n\n## Published SHA-256\n\n"
+                      +"\n".join(f"- {n}: {digest(publish/n)}" for n in names)+"\n",encoding="utf-8")
+    git(candidate,"add",str(record.relative_to(candidate)))
+
 def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, rehearse=False, cache=None):
     check_origin(repo)
     git(repo,"fetch","origin","--tags")
@@ -343,7 +348,6 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     print(git(repo,"log","--no-merges","--format=%h %s",f"{base}..{develop}"))
     print(git(repo,"diff","--stat",base,develop))
     print(git(repo,"diff","--name-status",base,develop))
-    print(git(repo,"diff",base,develop,"--","docs/RUST_MIGRATION.md"))
     if plan:
         print("PLAN ONLY: no merge, tag, asset upload or publication.")
         return
@@ -501,16 +505,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         gh("release","edit",tag,"--draft=true","--latest=false")
         raise
     print("PUBLISHED "+result["url"],flush=True)
-    record.write_text(f"# Volleyball Studio {tag}\n\n"+final_notes+"\n\n## Published SHA-256\n\n"
-                      +"\n".join(f"- {n}: {digest(publish/n)}" for n in names)+"\n",encoding="utf-8")
-    journal=candidate/"docs/RUST_MIGRATION.md"
-    with journal.open("a",encoding="utf-8") as f:
-        f.write(f"\n\n### {tag} — stable local release\n\n"
-                f"- Published master {sha}; local application, Windows install/upgrade/downloader, "
-                f"Linux DEB install/CUDA/export and Snap package gates passed. "
-                f"See [release record](releases/{tag}.md). GitHub Actions not used. "
-                "Strict native Snap runtime and Store promotion not certified.\n")
-    git(candidate,"add",str(record.relative_to(candidate)),"docs/RUST_MIGRATION.md")
+    record_published_release(candidate, record, tag, final_notes, publish, names)
     git(candidate,"commit","-m",f"Зафиксировать опубликованный релиз {tag}")
     git(candidate,"push","origin","HEAD:refs/heads/develop")
     powershell(candidate/"scripts/deploy-volley-queue.ps1","-DeploymentRoot",deployment_root,cwd=candidate)

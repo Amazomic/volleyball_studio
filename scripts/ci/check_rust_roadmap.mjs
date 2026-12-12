@@ -1,46 +1,25 @@
-// Verify the full Rust migration stage map against the append-only diary.
 // Node is only a local CI tool; the Rust application has no Node runtime dependency.
 import {readFileSync,writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const roadmapFile=join(root,"docs/RUST_ROADMAP.json");
-const diaryFile=join(root,"docs/RUST_MIGRATION.md");
 const outputFile=join(root,"docs/RUST_ROADMAP.md");
 const data=JSON.parse(readFileSync(roadmapFile,"utf8"));
-const diary=readFileSync(diaryFile,"utf8");
 const fail=message=>{throw Error(message);};
 const q=String.fromCharCode(96);
-function diaryStages(text) {
-  const result=new Map();
-  for(const line of text.split(/\r?\n/)){
-    const match=line.match(/^## (\d+)\. (.*)$/);
-    if(!match)continue;
-    const n=Number(match[1]);
-    if(result.has(n))fail("Duplicate numbered diary entry: "+n);
-    result.set(n,match[2].trim().replace(/\s+—\s+2026-\d{2}-\d{2}$/,""));
-  }
-  return result;
-}
-function check(roadmap,log){
+function check(roadmap){
   if(roadmap.schema!=="volley-rust-stage-roadmap/1" ||
     !Number.isSafeInteger(roadmap.plannedTotal) ||
     roadmap.plannedTotal<=0 || !Array.isArray(roadmap.stages) ||
     roadmap.plannedTotal!==roadmap.stages.length) {
     fail("Invalid total stage count or schema");
   }
-  const actual=diaryStages(log);
-  const last=Math.max(...actual.keys());
-  if(actual.get(0)!=="Immutable checkpoint and repository state") {
-    fail("Migration diary checkpoint 0 missing");
+  const last=roadmap.plannedTotal;
+  if(last!==85 || roadmap.lastRecorded!==last || roadmap.nextStage!==null) {
+    fail("Closed migration must remain 85/85 with no next stage");
   }
-  if(actual.size!==last+1)fail("Migration diary has missing stages");
-  const closed=last===roadmap.plannedTotal;
-  if(roadmap.lastRecorded!==last || roadmap.nextStage!==(closed?null:last+1)) {
-    fail("Stale stage counter: diary ends at "+last+
-      ", roadmap at "+roadmap.lastRecorded+"/"+roadmap.plannedTotal);
-  }
-  if(last>roadmap.plannedTotal)fail("Diary exceeds the roadmap");
+  const titles=new Set();
   for(let i=0;i<roadmap.stages.length;i++){
     const item=roadmap.stages[i],n=i+1;
     if(item.number!==n || typeof item.title!=="string" || !item.title.trim() ||
@@ -48,7 +27,9 @@ function check(roadmap,log){
       typeof item.acceptance!=="string" || !item.acceptance.trim()) {
       fail("Missing or duplicate roadmap stage "+n);
     }
-    const expected=n<=6?"foundation":n<=last?"recorded":"planned";
+    if(titles.has(item.title))fail("Duplicate stage title: "+item.title);
+    titles.add(item.title);
+    const expected=n<=6?"foundation":"recorded";
     if(item.status!==expected)fail("Incorrect completion status at stage "+n);
     if(n===84 && n<=last &&
       !["NO_GO","GO_CANDIDATE","ACCEPTED"].includes(item.acceptanceVerdict)){
@@ -56,13 +37,6 @@ function check(roadmap,log){
     }
     if(n===85 && n<=last && item.acceptanceVerdict!=="OWNER_ACCEPTED_ARCHITECTURE"){
       fail("Stage85 explicit architecture acceptance is required");
-    }
-    if(n<=last){
-      if(item.journalSection!==n || actual.get(n)!==item.title){
-        fail("Roadmap stage "+n+" does not match append-only diary title");
-      }
-    }else if("journalSection" in item){
-      fail("Future stage falsely claims existing journal record: "+n);
     }
   }
   if(!roadmap.estimateNote?.includes("ориентир")){
@@ -86,7 +60,7 @@ function render(roadmap){
     "**Последний записанный этап: "+last+" / "+total+". "+
       (roadmap.nextStage===null?"Миграция закрыта.":"Следующий: "+roadmap.nextStage+" / "+total+".")+"**",
     "",
-    "В журнале: "+recorded+" практических этапов и 6 начальных архитектурных разделов. "+
+    "Исторически зафиксировано: "+recorded+" практических этапов и 6 начальных архитектурных разделов. "+
       "Осталось по текущему плану: "+planned+".",
     "",
     "**Важно:** счётчик описывает покрытие дорожной карты, "+
@@ -95,18 +69,12 @@ function render(roadmap){
     "",
     roadmap.estimateNote,
     "",
-    roadmap.nextStage===null?
-      "Историческая приёмка миграции закрыта по решению владельца. Старый NO-GO остаётся результатом своего измерения; готовность к production и качество текущей архитектуры оцениваются отдельно. Новые задачи не увеличивают счётчик миграции.":
-    "После тестов и коммита следующего этапа добавьте запись в "+
-      q+"docs/RUST_MIGRATION.md"+q+", переведите соответствующий JSON-пункт в "+
-      q+"recorded"+q+", обновите "+q+"lastRecorded"+q+"/"+q+"nextStage"+q+
-      " и повторно сгенерируйте карту. Изменение числа этапов "+
-      "требует явного пересмотра плана и общей проверки.",
+    "Историческая приёмка миграции закрыта по решению владельца. Старый NO-GO остаётся результатом своего измерения; готовность к production и качество текущей архитектуры оцениваются отдельно. Новые задачи не увеличивают счётчик миграции.",
     "",
     "## Все 85 этапов",
     "",
     "Статусы: **Основа** = архитектурная запись, **Записан** = результат/"+
-      "частичный шаг в журнале, **План** = ещё не реализовано.",
+      "частичный шаг, зафиксированный исторически.",
     ""
   ];
   let lastArea=null;
@@ -133,14 +101,14 @@ function render(roadmap){
     "- Перед каждым этапом проверять Git-историю, владельцев функций и уже написанный код.",
     "- Нельзя создавать второго владельца ReID, привязок, золотых отметок или монтажа.",
     "- Новые/старые форматы поддерживаются адаптерами, а не двумя бизнес-реализациями.",
-    "- Завершение этапа требует тестов, коммита, записи в журнале и обновлённой карты.",
+    "- Новые изменения проходят действующий контракт доставки, а не этапы завершённой миграции.",
     "- The Python baseline is preserved only by the immutable Git checkpoint. Active application, launcher and UI are Rust-only; original recordings and user caches remain untouched.",
     "- Закрытие миграции не подтверждает качество модели или готовность к production; проверяйте текущую архитектуру на реальных матчах.",
     "");
   return result.join("\n");
 }
 try {
-  const last=check(data,diary);
+  const last=check(data);
   const readme=readFileSync(join(root,"docs","README.md"),"utf8");
   const summary="План разработки: "+last+"/"+data.plannedTotal+
     (data.nextStage===null?"; миграция завершена":"; следующий "+data.nextStage+"/"+data.plannedTotal);
@@ -148,7 +116,7 @@ try {
   const generated=render(data);
   if(process.argv.includes("--self-test")){
     const rejects=(mutated,label)=>{
-      try{check(mutated,diary);}catch{return;}
+      try{check(mutated);}catch{return;}
       fail("Stage guard missed "+label);
     };
     rejects({...data,plannedTotal:84},"denominator mismatch");
@@ -158,20 +126,17 @@ try {
     const duplicate=structuredClone(data);duplicate.stages[12].number=12;
     rejects(duplicate,"duplicate number");
     const falseCompletion=structuredClone(data);
-    if(data.nextStage===null){
-      falseCompletion.nextStage=data.plannedTotal+1;
-      rejects(falseCompletion,"next stage after closure");
-      const missingDecision=structuredClone(data);
-      delete missingDecision.stages[84].acceptanceVerdict;
-      rejects(missingDecision,"stage85 omitted owner decision");
-      const falsePending=structuredClone(data);
-      falsePending.stages[84].status="planned";
-      rejects(falsePending,"stage85 falsely pending");
-    }else{
-      falseCompletion.stages[data.nextStage-1].status="recorded";
-      rejects(falseCompletion,"false completion");
-      rejects({...data,nextStage:null},"premature closure");
-    }
+    falseCompletion.nextStage=data.plannedTotal+1;
+    rejects(falseCompletion,"next stage after closure");
+    const missingDecision=structuredClone(data);
+    delete missingDecision.stages[84].acceptanceVerdict;
+    rejects(missingDecision,"stage85 omitted owner decision");
+    const falsePending=structuredClone(data);
+    falsePending.stages[84].status="planned";
+    rejects(falsePending,"stage85 falsely pending");
+    const duplicateTitle=structuredClone(data);
+    duplicateTitle.stages[12].title=duplicateTitle.stages[11].title;
+    rejects(duplicateTitle,"duplicate title");
     if(last>=84){
       const missingVerdict=structuredClone(data);
       delete missingVerdict.stages[83].acceptanceVerdict;
