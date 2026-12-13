@@ -587,7 +587,7 @@
     return items;
   };
 
-  const attachSuggestions=(card,ids)=>{
+  const attachSuggestions=(card,ids,showDiagnostics=true)=>{
     const panel=node("div","track-link-suggestions");
     const candidates=playerCandidates(ids);
     const controls=node("div","track-card-link-actions");
@@ -611,15 +611,6 @@
       select.append(option);
     }
     if(candidates.length&&reliableDefault)select.value=candidates[0].playerId;
-    const kind=candidates[0]?.referenceKind==="reviewed_track"?
-      " · с подтверждённым ID":" · с фото";
-    const emptySimilarity=state.similarityStatus==="no_reference_photos"?
-      "Нет эталонных фото игроков":state.similarityStatus==="calculated"?
-      "Совпадений с игроками не найдено":"Не рассчитано при постобработке · проверьте журнал";
-    const similarity=node("small","track-match-score",candidates.length?
-      "Сходство: "+candidates[0].name+" · "+(candidates[0].score*100).toFixed(1)+"%"+
-      (ids.length>1?" · по "+candidates[0].supported+" из "+ids.length+" ID":"")+kind:
-      emptySimilarity);
     const link=node("button","primary","Добавить игроку");
     link.type="button";
     const updateLink=()=>updateCardLink(controls);
@@ -636,6 +627,20 @@
     link.addEventListener("click",()=>bindSelected(ids,select.value));
     controls.append(select,link);
     updateLink();
+    if(!showDiagnostics){
+      panel.append(controls);
+      card.append(panel);
+      return;
+    }
+    const kind=candidates[0]?.referenceKind==="reviewed_track"?
+      " · с подтверждённым ID":" · с фото";
+    const emptySimilarity=state.similarityStatus==="no_reference_photos"?
+      "Нет эталонных фото игроков":state.similarityStatus==="calculated"?
+      "Совпадений с игроками не найдено":"Не рассчитано при постобработке · проверьте журнал";
+    const similarity=node("small","track-match-score",candidates.length?
+      "Сходство: "+candidates[0].name+" · "+(candidates[0].score*100).toFixed(1)+"%"+
+      (ids.length>1?" · по "+candidates[0].supported+" из "+ids.length+" ID":"")+kind:
+      emptySimilarity);
     const blocked=ids.flatMap(id=>{
       const row=(state.rows||[]).find(item=>Number(item.track_id)===Number(id));
       return Array.isArray(row?.automatic_conflicting_track_ids)?
@@ -1433,7 +1438,7 @@
         reviewNote("Выбрана группа из "+ids.length+" ID. Назначение требует подтверждения.");
       });
       item.append(mosaics,meta);
-      attachSuggestions(item,ids);
+      attachSuggestions(item,ids,false);
       item.append(choose);
       cards.push(item);
     }
