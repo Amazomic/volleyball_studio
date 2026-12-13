@@ -2,7 +2,7 @@ use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
 pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v19";
-pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v3";
+pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v4";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -199,6 +199,102 @@ pub fn terminal_net_return_contacts(
     None
 }
 
+fn glancing_tape_impulse(points: &[Option<[f64; 2]>], court: &CourtTransform, at: usize) -> bool {
+    let Some([a, b, c, d]) = court.zones().and_then(|zones| zones.net_surface) else {
+        return false;
+    };
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length = dx.hypot(dy);
+    if length <= 0.01 {
+        return false;
+    }
+    let signed = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+    let ground = signed([(c[0] + d[0]) * 0.5, (c[1] + d[1]) * 0.5]);
+    if ground.abs() <= 0.02 {
+        return false;
+    }
+    let depth = |p| signed(p) * ground.signum();
+    let along = |p: [f64; 2]| ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
+    let Some(start) = at.checked_sub(4) else {
+        return false;
+    };
+    let Some(samples) = points.get(start..=at.saturating_add(4)) else {
+        return false;
+    };
+    let Some(samples) = samples.iter().copied().collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    if samples
+        .iter()
+        .any(|p| !p.iter().all(|v| (0.0..=1.0).contains(v)))
+    {
+        return false;
+    }
+    let p = samples[4];
+    let h = depth(p);
+    let incoming = along(p) - along(samples[0]);
+    let outgoing = along(samples[8]) - along(p);
+    (-0.008..=0.012).contains(&h)
+        && (0.02..=length - 0.02).contains(&along(p))
+        && depth(samples[0]) - h >= 0.022
+        && depth(samples[3]) - h >= 0.003
+        && depth(samples[5]) - h >= 0.014
+        && depth(samples[8]) - h >= 0.009
+        && samples[5..].iter().all(|&q| depth(q) >= 0.006)
+        && incoming.abs() >= 0.015
+        && outgoing.abs() >= 0.015
+        && incoming.signum() == outgoing.signum()
+}
+
+fn terminal_glancing_net_contact(
+    points: &[Option<[f64; 2]>],
+    court: &CourtTransform,
+    touch: usize,
+    floor: &GroundContact,
+) -> Option<NetContact> {
+    use crate::{court_geometry::CourtSide, rally_score::terminal_flight_stayed_on_side};
+    let end = usize::try_from(floor.frame).ok()?;
+    let flight = points.get(touch..=end)?;
+    if ![CourtSide::Near, CourtSide::Far].into_iter().any(|side| {
+        matches!(
+            (floor.landing.as_str(), side),
+            ("line_uncertain", _) | ("near_half", CourtSide::Near) | ("far_half", CourtSide::Far)
+        ) && terminal_flight_stayed_on_side(court, flight, floor.position, side)
+    }) {
+        return None;
+    }
+    for at in touch.saturating_add(6)..=touch.saturating_add(30).min(end.saturating_sub(12)) {
+        if end - at > 45 || !glancing_tape_impulse(points, court, at) {
+            continue;
+        }
+        let after = at + 1;
+        let from = end.saturating_sub(30).max(after);
+        if !crate::rally_score::failed_net_return(court, points.get(from..=end)?) {
+            continue;
+        }
+        let [a, b, c, d] = court.zones()?.net_surface?;
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let length = dx.hypot(dy);
+        let signed = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+        let ground = signed([(c[0] + d[0]) * 0.5, (c[1] + d[1]) * 0.5]);
+        if points.get(after..=end)?.iter().any(|p| {
+            p.is_none_or(|q| {
+                let along = ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / length;
+                signed(q) * ground.signum() < 0.005 || !(0.0..=length).contains(&along)
+            })
+        }) {
+            continue;
+        }
+        return Some(NetContact {
+            frame: at as u64,
+            position: points[at]?,
+        });
+    }
+    None
+}
+
 pub fn terminal_net_contact_with_floor(
     points: &[Option<[f64; 2]>],
     court: &CourtTransform,
@@ -266,7 +362,7 @@ pub fn terminal_net_contact_with_floor(
             position: p,
         });
     }
-    None
+    terminal_glancing_net_contact(points, court, touch, floor)
 }
 
 pub fn classify_ground_contact(
@@ -1604,6 +1700,38 @@ mod tests {
         }
         assert!(terminal_net_return_contacts(&smooth, &court, 0, 29).is_none());
         assert!(terminal_net_return_contacts(&points, &court, 0, 22).is_none());
+    }
+
+    #[test]
+    fn glancing_tape_impulse_detects_direction_change_without_horizontal_stall() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let points = (0..9)
+            .map(|i| {
+                Some([
+                    0.40 + 0.012 * i as f64,
+                    [
+                        0.300, 0.287, 0.273, 0.259, 0.249, 0.275, 0.274, 0.273, 0.271,
+                    ][i],
+                ])
+            })
+            .collect::<Vec<_>>();
+        assert!(glancing_tape_impulse(&points, &court, 4));
+        let mut smooth = points.clone();
+        for (i, p) in smooth.iter_mut().enumerate() {
+            p.as_mut().unwrap()[1] = 0.249 + 0.0025 * (i as f64 - 4.0).powi(2);
+        }
+        assert!(!glancing_tape_impulse(&smooth, &court, 4));
+        let mut over = points.clone();
+        for p in over.iter_mut().flatten() {
+            p[1] -= 0.04;
+        }
+        assert!(!glancing_tape_impulse(&over, &court, 4));
+        let mut missing = points.clone();
+        missing[5] = None;
+        assert!(!glancing_tape_impulse(&missing, &court, 4));
     }
 
     #[test]
