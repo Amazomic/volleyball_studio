@@ -1107,6 +1107,19 @@ fn publish_primary_from_touches(
             .zip(side_source.and_then(|(_, _, snapshot)| snapshot.transform.as_ref()))
             .and_then(|(motion, court)| {
                 rally_metadata::net_return_winner(&rally_surfaces, &observed, &sides, court, motion)
+                    .or_else(|| {
+                        if metadata["winning_team"].is_null() {
+                            rally_metadata::uncertain_floor_no_crossing_winner(
+                                &rally_surfaces,
+                                &observed,
+                                &sides,
+                                court,
+                                motion,
+                            )
+                        } else {
+                            None
+                        }
+                    })
             })
         {
             metadata["winning_team"] = json!(winner);

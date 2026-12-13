@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v11";
+pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v12";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -164,6 +164,109 @@ pub fn failed_net_return(court: &CourtTransform, points: &[Option<[f64; 2]>]) ->
         .is_some_and(|(end, start)| end - start >= 0.015)
 }
 
+pub fn terminal_flight_stayed_on_side(
+    court: &CourtTransform,
+    points: &[Option<[f64; 2]>],
+    floor_position: [f64; 2],
+    side: CourtSide,
+) -> bool {
+    use crate::ball_flight::{fit_projected_ballistic_flight, GRAVITY_HALF};
+    if !(25..=91).contains(&points.len()) || points.iter().any(Option::is_none) {
+        return false;
+    }
+    let Some(projection) = court.flight_projection(2.43) else {
+        return false;
+    };
+    let Some(last) = points.last().copied().flatten() else {
+        return false;
+    };
+    if (last[0] - floor_position[0]).hypot(last[1] - floor_position[1]) > 0.006 {
+        return false;
+    }
+    let sign = match side {
+        CourtSide::Near => -1.0,
+        CourtSide::Far => 1.0,
+    };
+    let same_half = |x: f64| x * sign >= 0.15;
+    let in_court = |[x, y]: [f64; 2]| x.abs() <= 9.0 && y.abs() <= 4.5;
+    let Some(floor) = ball_center_footprint(court, floor_position) else {
+        return false;
+    };
+    let Some(last_floor) = ball_center_footprint(court, last) else {
+        return false;
+    };
+    if ![floor, last_floor]
+        .into_iter()
+        .all(|p| in_court(p) && same_half(p[0]))
+    {
+        return false;
+    }
+    let end = points.len() - 1;
+    let mut supported = false;
+    for first in 0..=4 {
+        for last in end.saturating_sub(10).max(first + 24)..=end {
+            let segment = &points[first..=last];
+            let Some([x, y, z, vx, vy, vz]) = fit_projected_ballistic_flight(
+                &projection,
+                segment
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| Some((i as f64 / 30.0, (*p)?))),
+            ) else {
+                continue;
+            };
+            if !(0.105..=4.5).contains(&z) || vx.hypot(vy) > 20.0 || vz.abs() > 15.0 {
+                continue;
+            }
+            let discriminant = vz * vz + 4.0 * GRAVITY_HALF * (z - 0.105);
+            let impact = (vz + discriminant.sqrt()) / (2.0 * GRAVITY_HALF);
+            let duration = (last - first) as f64 / 30.0;
+            let floor_time = (end - first) as f64 / 30.0;
+            if !impact.is_finite()
+                || (impact - duration).abs() > 3.0 / 30.0
+                || impact < floor_time - 10.0 / 30.0
+                || impact > floor_time + 2.0 / 30.0
+            {
+                continue;
+            }
+            let landing = [x + vx * impact, y + vy * impact];
+            if !in_court(landing) || (landing[0] - floor[0]).hypot(landing[1] - floor[1]) > 1.5 {
+                continue;
+            }
+            let mut error_sq = 0.0;
+            let mut valid = true;
+            for (i, point) in segment.iter().enumerate() {
+                let t = i as f64 / 30.0;
+                let xyz = [
+                    x + vx * t,
+                    y + vy * t,
+                    z + vz * t - GRAVITY_HALF * t * t,
+                    1.0,
+                ];
+                let q = projection.map(|row| row.iter().zip(xyz).map(|(a, b)| a * b).sum::<f64>());
+                let Some(point) = point else {
+                    valid = false;
+                    break;
+                };
+                let error = (q[0] / q[2] - point[0]).hypot(q[1] / q[2] - point[1]);
+                if q[2] <= 0.0 || !error.is_finite() || error > 0.035 || xyz[2] < -0.15 {
+                    valid = false;
+                    break;
+                }
+                error_sq += error * error;
+            }
+            if !valid || (error_sq / segment.len() as f64).sqrt() > 0.012 {
+                continue;
+            }
+            if !same_half(x) || !same_half(landing[0]) {
+                return false;
+            }
+            supported = true;
+        }
+    }
+    supported
+}
+
 pub fn terminal_loss_landing(
     court: &CourtTransform,
     points: &[Option<[f64; 2]>],
@@ -228,6 +331,65 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn terminal_flight_distinguishes_same_half_from_crossing_without_net_event() {
+        let court = CourtTransform::new([[0.1, 0.9], [0.35, 0.3], [0.65, 0.3], [0.9, 0.9]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let projection = court.flight_projection(2.43).unwrap();
+        let flight = |start: f64, end: f64| {
+            (0..=30)
+                .map(|i| {
+                    let t = f64::from(i) / 30.0;
+                    let xyz = [
+                        start + (end - start) * t,
+                        0.5,
+                        1.5 + 3.51 * t - 4.905 * t * t,
+                        1.0,
+                    ];
+                    let q =
+                        projection.map(|row| row.iter().zip(xyz).map(|(a, b)| a * b).sum::<f64>());
+                    Some([q[0] / q[2], q[1] / q[2]])
+                })
+                .collect::<Vec<_>>()
+        };
+        let same = flight(-3.0, -0.35);
+        assert!(terminal_flight_stayed_on_side(
+            &court,
+            &same,
+            same[30].unwrap(),
+            CourtSide::Near
+        ));
+        assert!(!terminal_flight_stayed_on_side(
+            &court,
+            &same,
+            same[30].unwrap(),
+            CourtSide::Far
+        ));
+        let cross = flight(-3.0, 0.35);
+        assert!(!terminal_flight_stayed_on_side(
+            &court,
+            &cross,
+            cross[30].unwrap(),
+            CourtSide::Near
+        ));
+        let mut missing = same.clone();
+        missing[15] = None;
+        assert!(!terminal_flight_stayed_on_side(
+            &court,
+            &missing,
+            same[30].unwrap(),
+            CourtSide::Near
+        ));
+        assert!(!terminal_flight_stayed_on_side(
+            &court,
+            &same,
+            [0.9, 0.9],
+            CourtSide::Near
+        ));
+    }
 
     #[test]
     fn terminal_loss_inside_court_scores_as_floor_only_on_descent() {
