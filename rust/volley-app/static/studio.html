@@ -165,16 +165,20 @@
                   <strong>Добавить видео для рилса</strong>
                 </div>
                 <div id="studio-quick-music-drop" class="quick-drop" role="button" tabindex="0" aria-label="Добавить музыку для рилса">
-                  <strong>Добавить музыку для рилса</strong>
-                  <span id="studio-quick-music-name" class="quick-music-name hidden"></span>
+                  <strong>Добавить<br>музыку для рилса</strong>
                 </div>
               </div>
               <input id="studio-quick-files" type="file" accept=".mp4,.mov,.mkv,.avi,.webm,.m4v,.mts,video/*" multiple class="sr-only" tabindex="-1" aria-label="Файлы для Quick Reel">
-              <ol id="studio-quick-sources" class="quick-sources" aria-label="Видео для рилса">
-                <li>Видео ещё не выбраны</li>
-              </ol>
-              <div class="quick-actions">
-                <span id="studio-quick-selection-count" class="panel-note">0 / 30</span>
+              <div class="quick-drop-grid quick-file-lists">
+                <div class="quick-file-list">
+                  <h3 id="studio-quick-sources-label">Добавленные видео</h3>
+                  <ol id="studio-quick-sources" class="quick-sources" aria-labelledby="studio-quick-sources-label"></ol>
+                  <span id="studio-quick-selection-count" class="panel-note hidden">0 / 30</span>
+                </div>
+                <div class="quick-file-list">
+                  <h3 id="studio-quick-music-label">Добавленная музыка</h3>
+                  <ul id="studio-quick-music-name" class="quick-sources" aria-labelledby="studio-quick-music-label"></ul>
+                </div>
               </div>
               <input id="studio-quick-music" class="sr-only" tabindex="-1" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus,audio/*" aria-label="Добавить музыку для рилса">
               <button id="studio-quick-start" type="button" class="primary full" disabled>Создать быстрый рилс</button>

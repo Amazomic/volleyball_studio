@@ -50,7 +50,8 @@ try{
   await evaluate("("+setup+")()");
   const scenario=(state,count)=>{
     const $=id=>document.getElementById("studio-quick-"+id);
-    $("sources").innerHTML=Array.from({length:count},(_,i)=>'<li><div class="quick-source-row"><span>match_'+i+'.mp4 · 2.0 GB</span><button class="quick-source-remove" type="button">×</button></div></li>').join("")||"<li>Видео ещё не выбраны</li>";
+    $("music-name").replaceChildren();
+    $("sources").innerHTML=Array.from({length:count},(_,i)=>'<li><div class="quick-source-row"><span>match_'+i+'.mp4 · 2.0 GB</span><button class="quick-source-remove" type="button">×</button></div></li>').join("");
     $("videos").innerHTML=state==="idle"?"":Array.from({length:count},(_,i)=>"<li>match_"+i+".mp4: cpu_complete · 100%</li>").join("");
     $("status").textContent=state==="complete"?"Quick Reel готов. Розыгрышей не хватило на всю музыку (3.2 с). Скачайте MP4.":state==="running"?"GPU VballNetV4c: 1":"Выберите видео и музыку.";
     $("cancel").classList.toggle("hidden",state!=="running");
@@ -59,8 +60,18 @@ try{
     const videoDrop=$("drop").getBoundingClientRect(),musicDrop=$("music-drop").getBoundingClientRect();
     if(Math.abs(videoDrop.width/(videoDrop.width+musicDrop.width)-0.7)>0.005||videoDrop.right>musicDrop.left||Math.abs(videoDrop.top-musicDrop.top)>1||Math.abs(videoDrop.height-musicDrop.height)>1)throw Error("Invalid side-by-side drop zones");
     if($("drop").textContent.trim()!=="Добавить видео для рилса")throw Error("Unexpected video drop text");
-    $("music-name").textContent=state==="idle"?"":"a_very_long_music_filename_".repeat(12)+".mp3";
-    $("music-name").classList.toggle("hidden",state==="idle");
+    const musicList=$("music-name"),videoList=$("sources");
+    if($("music-drop").contains(musicList)||$("drop").contains(videoList))throw Error("Files must be outside drop zones");
+    if($("music-drop").querySelector("strong br")===null)throw Error("Music drop label must have two lines");
+    if($("music-label").textContent!=="Добавленная музыка"||$("sources-label").textContent!=="Добавленные видео")throw Error("Missing file list labels");
+    if(state==="idle"&&(videoList.children.length||musicList.children.length))throw Error("Initial lists must be empty");
+    for(const [list,drop] of [[videoList,videoDrop],[musicList,musicDrop]]){
+      const col=list.parentElement,rect=col.getBoundingClientRect();
+      if(Math.abs(rect.left-drop.left)>1||Math.abs(rect.width-drop.width)>1||rect.top<drop.bottom||getComputedStyle(col).borderTopWidth==="0px")throw Error("File list alignment");
+    }
+    musicList.replaceChildren();
+    if(state!=="idle"){const item=document.createElement("li");item.textContent="a_very_long_music_filename_".repeat(12)+".mp3";musicList.append(item);}
+    $("selection-count").classList.toggle("hidden",count===0);
     const musicAfter=$("music-drop").getBoundingClientRect();
     if(Math.abs(musicDrop.width-musicAfter.width)>1||Math.abs(musicDrop.height-musicAfter.height)>1)throw Error("Music name changes layout");
     const button=$("sources").querySelector(".quick-source-remove");
