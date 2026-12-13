@@ -59,7 +59,11 @@ try{
     $("download").classList.toggle("hidden",state!=="complete");
     const videoDrop=$("drop").getBoundingClientRect(),musicDrop=$("music-drop").getBoundingClientRect();
     if(Math.abs(videoDrop.width/(videoDrop.width+musicDrop.width)-0.7)>0.005||videoDrop.right>musicDrop.left||Math.abs(videoDrop.top-musicDrop.top)>1||Math.abs(videoDrop.height-musicDrop.height)>1)throw Error("Invalid side-by-side drop zones");
-    if($("drop").textContent.trim()!=="Добавить видео для рилса")throw Error("Unexpected video drop text");
+    if($("drop").querySelector("strong").textContent.trim()!=="Добавить видео для рилса")throw Error("Unexpected video drop text");
+    for(const zone of [$("drop"),$("music-drop")]){
+      const hint=zone.querySelector(".quick-drop-hint"),title=zone.querySelector("strong");
+      if(!hint||hint.textContent!=="Перетащи или нажми"||parseFloat(getComputedStyle(hint).fontSize)>=parseFloat(getComputedStyle(title).fontSize)||hint.getBoundingClientRect().bottom>zone.getBoundingClientRect().bottom)throw Error("Missing or clipped drop hint");
+    }
     const musicList=$("music-name"),videoList=$("sources");
     if($("music-drop").contains(musicList)||$("drop").contains(videoList))throw Error("Files must be outside drop zones");
     if($("music-drop").querySelector("strong br")===null)throw Error("Music drop label must have two lines");
