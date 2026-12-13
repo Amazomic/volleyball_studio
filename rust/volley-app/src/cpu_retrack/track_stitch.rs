@@ -1398,11 +1398,105 @@ fn observed_fragment_boundary(
     Some(scores.iter().sum::<f64>() / scores.len() as f64)
 }
 
+fn shares_clipped_edge(a: [f64; 4], b: [f64; 4]) -> bool {
+    [0, 1, 2, 3].into_iter().any(|edge| {
+        if edge < 2 {
+            a[edge] <= 0.005 && b[edge] <= 0.005
+        } else {
+            a[edge] >= 0.995 && b[edge] >= 0.995
+        }
+    })
+}
+
+fn observed_edge_split_link(
+    a: &RosterMeasurements,
+    b: &RosterMeasurements,
+    config: TrackingOptions,
+) -> Option<f64> {
+    let (&a_start, _) = a.first_key_value()?;
+    let (&b_start, _) = b.first_key_value()?;
+    let (early, late) = if a_start < b_start { (a, b) } else { (b, a) };
+    let (&start, _) = late.first_key_value()?;
+    let (&end, _) = early.last_key_value()?;
+    if early.first_key_value()?.0 >= &start
+        || late.last_key_value()?.0 <= &end
+        || end.checked_sub(start)? >= 3
+    {
+        return None;
+    }
+    let splits = early
+        .range(start..=end)
+        .filter_map(|(&frame, part)| late.get(&frame).map(|other| (part.bbox, other.bbox)))
+        .collect::<Vec<_>>();
+    if splits.is_empty()
+        || !splits
+            .iter()
+            .all(|&(left, right)| shares_clipped_edge(left, right))
+        || splits
+            .iter()
+            .all(|&(left, right)| compatible_boxes(left, right) || roster_fragment(left, right))
+    {
+        return None;
+    }
+    let radius = (config.max_gap_frames as usize).min(24);
+    let previous = early
+        .range(start.saturating_sub(radius)..start)
+        .map(|(_, sample)| sample)
+        .collect::<Vec<_>>();
+    let subsequent = late
+        .range(end.saturating_add(1)..=end.saturating_add(radius))
+        .map(|(_, sample)| sample)
+        .collect::<Vec<_>>();
+    if previous.len() < 2 || subsequent.len() < 2 {
+        return None;
+    }
+    let supported = |full: &RosterObservation| {
+        let bbox = full.bbox;
+        let [w, h] = box_size(bbox);
+        full.score >= volley_core::tracker::bytetrack::HIGH_DETECTION_SCORE
+            && splits.iter().all(|&(left, right)| {
+                let union = box_union(left, right);
+                let [uw, uh] = box_size(union);
+                shares_clipped_edge(union, bbox)
+                    && w * h <= 5.0 * uw * uh
+                    && box_coverage(left, bbox) >= 0.85
+                    && box_coverage(right, bbox) >= 0.85
+                    && [left, right].into_iter().all(|part| {
+                        let [pw, ph] = box_size(part);
+                        pw * ph <= 0.5 * w * h
+                    })
+            })
+    };
+    let witnessed = |full_side: &[&RosterObservation], partial_side: &[&RosterObservation]| {
+        full_side
+            .iter()
+            .filter(|full| {
+                supported(full)
+                    && partial_side
+                        .iter()
+                        .filter(|part| {
+                            shares_clipped_edge(part.bbox, full.bbox)
+                                && box_coverage(part.bbox, full.bbox) >= 0.85
+                        })
+                        .take(2)
+                        .count()
+                        == 2
+            })
+            .take(2)
+            .count()
+            == 2
+    };
+    (witnessed(&subsequent, &previous) || witnessed(&previous, &subsequent)).then_some(0.65)
+}
+
 fn roster_fragment_link(
     a: &RosterMeasurements,
     b: &RosterMeasurements,
     config: TrackingOptions,
 ) -> Option<f64> {
+    if let Some(score) = observed_edge_split_link(a, b, config) {
+        return Some(score);
+    }
     let mut events = BTreeMap::new();
     for (&frame, sample) in a {
         events.insert(frame, 1u8);
@@ -2810,6 +2904,59 @@ mod tests {
         assert!(roster_fragment_link(&old, &too_late, config).is_none());
         let other_edge = samples(2 + gap, [0.98, 0.53, 1.0, 0.61]);
         assert!(roster_fragment_link(&old, &other_edge, config).is_none());
+    }
+
+    #[test]
+    fn roster_links_clipped_server_parts_using_full_rally_observations() {
+        let config = TrackingOptions::default();
+        let samples = |rows: &[(usize, [f64; 4], f64)]| {
+            rows.iter()
+                .map(|&(frame, bbox, score)| {
+                    (
+                        frame,
+                        RosterObservation {
+                            id: frame as u64,
+                            bbox,
+                            score,
+                        },
+                    )
+                })
+                .collect::<RosterMeasurements>()
+        };
+        let early = samples(&[
+            (0, [0.0, 0.875, 0.064, 0.936], 0.53),
+            (1, [0.0, 0.873, 0.064, 0.929], 0.47),
+            (2, [0.0, 0.872, 0.057, 0.911], 0.39),
+            (3, [0.0, 0.873, 0.041, 0.899], 0.38),
+            (4, [0.0, 0.873, 0.031, 0.896], 0.35),
+        ]);
+        let late = samples(&[
+            (4, [0.0, 0.982, 0.080, 1.0], 0.34),
+            (5, [0.0, 0.980, 0.082, 1.0], 0.31),
+            (6, [0.0, 0.978, 0.083, 1.0], 0.31),
+            (15, [0.0, 0.944, 0.106, 1.0], 0.20),
+            (18, [0.0, 0.806, 0.132, 1.0], 0.50),
+            (19, [0.0, 0.803, 0.159, 1.0], 0.62),
+            (20, [0.0, 0.803, 0.175, 1.0], 0.82),
+        ]);
+        assert!(roster_fragment_link(&early, &late, config).is_some());
+        assert!(roster_fragment_link(&late, &early, config).is_some());
+
+        let mut distinct = early.clone();
+        distinct.extend(samples(&[
+            (18, [0.0, 0.60, 0.08, 0.75], 0.91),
+            (19, [0.0, 0.60, 0.08, 0.75], 0.92),
+        ]));
+        assert!(roster_fragment_link(&distinct, &late, config).is_none());
+        let mut unsupported = late.clone();
+        unsupported.retain(|&frame, _| frame < 18);
+        assert!(roster_fragment_link(&early, &unsupported, config).is_none());
+        let mut interior = early.clone();
+        for observation in interior.values_mut() {
+            observation.bbox[0] += 0.2;
+            observation.bbox[2] += 0.2;
+        }
+        assert!(roster_fragment_link(&interior, &late, config).is_none());
     }
 
     #[test]
