@@ -2,9 +2,11 @@
 Данные исходного анализа не изменяются. Классификация игровых действий требует ручного подтверждения.	Existing analysis data remain untouched. Game actions require manual verification.
 БЫСТРЫЙ РИЛС / ОТДЕЛЬНЫЙ АНАЛИЗ	QUICK REEL / INDEPENDENT ANALYSIS
 Каждый запуск выполняет новый GPU и CPU анализ. Результаты проектов не переиспользуются. Только подготовленные видео могут быть взяты из общего кэша. Формат: вертикальный 9:16 с музыкой.	Every run performs fresh GPU and CPU analysis. Project inference is never reused; only video preparation may be cached. Output is vertical 9:16 with music.
-Нажмите для выбора видео на устройстве	Click to select videos on your device
-Или перетащите файлы сюда	Or drag files here
-Выбор оригиналов в Windows и WSL. До 30 файлов.	Select originals on Windows and WSL. Up to 30 files.
+Добавить видео для рилса	Add videos for the reel
+Добавить музыку для рилса	Add music for the reel
+Выберите один аудиофайл.	Select one audio file.
+Неподдерживаемый формат музыки.	Unsupported audio format.
+Музыка выбрана.	Music selected.
 Видео ещё не выбраны	No videos selected
 Ожидание выбора видео.	Waiting for video selection.
 Состояние последнего запуска восстанавливается при обновлении страницы. Для отменённого или ошибочного запуска MP4 недоступен.	The last run is restored on reload. Cancelled or failed runs cannot download an MP4.

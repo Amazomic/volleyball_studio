@@ -160,10 +160,14 @@
           <div class="quick-layout">
             <section class="quick-card">
               <h2>Исходные видео</h2>
-              <div id="studio-quick-drop" class="quick-drop" role="button" tabindex="0" aria-label="Открыть выбор видеозаписей на устройстве">
-                <strong>Нажмите для выбора видео на устройстве</strong>
-                <span>Или перетащите файлы сюда</span>
-                <small>Выбор оригиналов в Windows и WSL. До 30 файлов.</small>
+              <div class="quick-drop-grid">
+                <div id="studio-quick-drop" class="quick-drop" role="button" tabindex="0" aria-label="Добавить видео для рилса">
+                  <strong>Добавить видео для рилса</strong>
+                </div>
+                <div id="studio-quick-music-drop" class="quick-drop" role="button" tabindex="0" aria-label="Добавить музыку для рилса">
+                  <strong>Добавить музыку для рилса</strong>
+                  <span id="studio-quick-music-name" class="quick-music-name hidden"></span>
+                </div>
               </div>
               <input id="studio-quick-files" type="file" accept=".mp4,.mov,.mkv,.avi,.webm,.m4v,.mts,video/*" multiple class="sr-only" tabindex="-1" aria-label="Файлы для Quick Reel">
               <ol id="studio-quick-sources" class="quick-sources" aria-label="Видео для рилса">
@@ -172,8 +176,7 @@
               <div class="quick-actions">
                 <span id="studio-quick-selection-count" class="panel-note">0 / 30</span>
               </div>
-              <label class="field-label" for="studio-quick-music">Музыка для рилса (10–600 секунд)</label>
-              <input id="studio-quick-music" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus,audio/*">
+              <input id="studio-quick-music" class="sr-only" tabindex="-1" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus,audio/*" aria-label="Добавить музыку для рилса">
               <label class="field-label" for="studio-quick-layout">Формат вертикального кадра</label>
               <select id="studio-quick-layout">
                 <option value="vertical_blur" selected>Весь кадр · размытый фон</option>

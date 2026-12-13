@@ -6,7 +6,8 @@
     drop:el("studio-quick-drop"),
     files:el("studio-quick-files"),sources:el("studio-quick-sources"),
     count:el("studio-quick-selection-count"),
-    music:el("studio-quick-music"),layout:el("studio-quick-layout"),start:el("studio-quick-start"),
+    music:el("studio-quick-music"),musicDrop:el("studio-quick-music-drop"),musicName:el("studio-quick-music-name"),
+    layout:el("studio-quick-layout"),start:el("studio-quick-start"),
     cancel:el("studio-quick-cancel"),
     progress:el("studio-quick-progress"),percent:el("studio-quick-percent"),
     status:el("studio-quick-status"),
@@ -14,7 +15,7 @@
     elapsed:el("studio-quick-elapsed"),preview:el("studio-quick-preview"),result:el("studio-quick-result"),
     error:el("studio-quick-error"),launch:el("studio-quick-open")
   };
-  const s={sources:[],jobId:"",active:false,busy:false,polling:false,
+  const s={sources:[],musicFile:null,jobId:"",active:false,busy:false,polling:false,
     timer:null,cancelRequested:false,transfer:null,elapsedBase:null,elapsedAt:0,elapsedRunning:false,previewUrl:""};
   const valid=id=>typeof id==="string"&&/^[a-f0-9]{32}$/.test(id);
   const make=(tag,text)=>{const n=document.createElement(tag);n.textContent=String(text);return n;};
@@ -34,10 +35,11 @@
   const stop=()=>{if(s.timer!==null)clearInterval(s.timer);s.timer=null;};
   const controls=()=>{
     const blocked=s.busy||s.active;
-    ui.start.disabled=blocked||!s.sources.length||!ui.music.files?.length;
+    ui.start.disabled=blocked||!s.sources.length||!s.musicFile;
     for(const button of ui.sources.querySelectorAll(".quick-source-remove"))button.disabled=blocked;
     ui.files.disabled=blocked;ui.music.disabled=blocked;ui.layout.disabled=blocked;
     ui.drop.setAttribute("aria-disabled",blocked?"true":"false");
+    ui.musicDrop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.cancel.classList.toggle("hidden",!s.active&&!s.transfer);
     ui.cancel.disabled=s.cancelRequested;
   };
@@ -108,8 +110,25 @@
     }catch(e){note("Загрузка видео: "+msg(e),true);}
     finally{s.transfer=null;s.busy=false;ui.files.value="";controls();}
   };
+  const selectMusic=list=>{
+    if(s.busy||s.active)return;
+    const files=[...list].filter(Boolean);
+    if(!files.length)return;
+    if(files.length!==1){note("Выберите один аудиофайл.",true);return;}
+    const file=files[0];
+    if(!/\.(mp3|wav|m4a|flac|aac|ogg|opus)$/i.test(file.name)){
+      note("Неподдерживаемый формат музыки.",true);return;
+    }
+    if(!file.size||file.size>90*1024*1024){note("Музыка: от 1 байта до 90 МиБ",true);return;}
+    s.musicFile=file;
+    ui.musicName.textContent=file.name;
+    ui.musicName.setAttribute("title",file.name);
+    ui.musicName.classList.remove("hidden");
+    note("Музыка выбрана.");
+    controls();
+  };
   const uploadMusic=async()=>{
-    const file=ui.music.files?.[0];
+    const file=s.musicFile;
     if(!file)throw Error("Для Quick Reel нужна музыка");
     if(!file.size||file.size>90*1024*1024)throw Error("Музыка: от 1 байта до 90 МиБ");
     const form=new FormData();form.append("file",file,file.name);
@@ -264,7 +283,23 @@
     }catch(error){note("Удаление видео: "+msg(error),true);}
     finally{s.busy=false;controls();}
   };
-  ui.music.addEventListener("change",controls);
+  const openMusicPicker=()=>{if(!s.busy&&!s.active)ui.music.click();};
+  ui.musicDrop.addEventListener("click",openMusicPicker);
+  ui.musicDrop.addEventListener("keydown",e=>{
+    if(e.key==="Enter"||e.key===" "){e.preventDefault();openMusicPicker();}
+  });
+  ui.musicDrop.addEventListener("dragover",e=>{
+    e.preventDefault();if(!s.busy&&!s.active)ui.musicDrop.classList.add("drag-over");
+  });
+  ui.musicDrop.addEventListener("dragleave",()=>ui.musicDrop.classList.remove("drag-over"));
+  ui.musicDrop.addEventListener("drop",e=>{
+    e.preventDefault();ui.musicDrop.classList.remove("drag-over");
+    selectMusic(e.dataTransfer?.files||[]);
+  });
+  ui.music.addEventListener("change",()=>{
+    selectMusic(ui.music.files||[]);
+    ui.music.value="";
+  });
   ui.start.addEventListener("click",start);
   ui.cancel.addEventListener("click",cancel);
   ui.launch.addEventListener("click",()=>{if(!s.active)poll().catch(e=>note(msg(e),true));});
