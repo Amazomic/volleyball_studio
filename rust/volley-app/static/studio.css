@@ -1576,10 +1576,11 @@ button.report-player-avatar::after{content:"↻";position:absolute;right:2px;bot
 .report-action-unknown{--action-color:#b0bac9;--action-bg:#2e3b4b}
 .report-player-footer{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:stretch;gap:4px;margin:4px 10px 0;padding:4px 0 var(--report-footer-padding);line-height:1.15;border-top:1px solid #3b5774;color:#a8bed5;font-size:11px}
 .report-player-wins{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;min-width:0;min-height:34px;padding:3px 4px;border:1px solid #496b57;border-radius:7px;background:#243c35;color:#d7e4f3;font-size:12px;font-variant-numeric:tabular-nums}
-.report-player-wins strong{font-size:15px;color:#a6e6a1}
+.report-player-wins strong,.report-win-contribution b{font-size:15px;font-weight:700}
+.report-player-wins strong{color:#a6e6a1}
 .report-win-counts{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;column-gap:5px;row-gap:1px;max-width:100%}
 .report-win-contribution{display:inline-flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:3px;max-width:100%;font-size:10px;color:#b5cfe3}
-.report-win-contribution b{color:#8abfff;font-weight:700}
+.report-win-contribution b{color:#8abfff}
 .report-player-distance{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;min-width:0;min-height:34px;padding:3px 4px;border:1px solid #49627c;border-radius:7px;background:#1b324a;color:#a8bed5;white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-player-distance strong{font-size:12px;color:#dce9f8}
 @media(max-height:799px){
