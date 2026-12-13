@@ -116,7 +116,7 @@
     contribution.append(el("span","","из них"),el("b","",player.winning_touches),el("span","","от касания игрока"));
     contribution.setAttribute("title","Победные касания");
     winCounts.append(el("strong","",player.won_rallies),contribution);
-    wins.append(el("span","","Победы"),winCounts);
+    wins.append(el("span","","Побед команды в розыгрышах"),winCounts);
     const distance=el("div","report-player-distance");
     const distanceText=player.distance_m===null?"—":(distancePartial?"≈ ":"")+Math.round(player.distance_m).toLocaleString("ru-RU")+" м";
     distance.append(el("span","","Дистанция"),el("strong","",distanceText));

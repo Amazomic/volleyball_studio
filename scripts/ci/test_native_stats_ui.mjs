@@ -158,8 +158,8 @@ assert.match(content(second),/Player Two/);
 assert.equal(find(find(first,"report-player-metrics"),"report-player-wins"),undefined);
 assert.equal(find(first,"report-player-metrics").children.length,6,"only contact metrics belong in the actions grid");
 assert.equal(find(first,"report-player-footer").children[0],find(first,"report-player-wins"),"wins belong in the result block");
-assert.match(content(find(first,"report-player-wins")),/Победы\s+2\s+из них\s+1\s+от касания игрока/);
-assert.match(content(find(second,"report-player-wins")),/Победы\s+0\s+из них\s+0\s+от касания игрока/);
+assert.match(content(find(first,"report-player-wins")),/Побед команды в розыгрышах\s+2\s+из них\s+1\s+от касания игрока/);
+assert.match(content(find(second,"report-player-wins")),/Побед команды в розыгрышах\s+0\s+из них\s+0\s+от касания игрока/);
 assert.equal(find(first,"report-action-winning"),undefined);
 assert.equal(find(second,"report-action-winning"),undefined);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
@@ -218,7 +218,7 @@ assert.match(content(find($("players").children[1],"report-player-touch-count"))
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
 assert.deepEqual(find($("players").children[1],"report-action-unknown").children.map(n=>n.textContent),["Не определён","1"]);
 assert.match(content(find($("players").children[1],"report-action-serve")),/^\s*Подачи\s+1/);
-assert.match(content(find($("players").children[1],"report-player-wins")),/Победы\s+1\s+из них\s+0\s+от касания игрока/);
+assert.match(content(find($("players").children[1],"report-player-wins")),/Побед команды в розыгрышах\s+1\s+из них\s+0\s+от касания игрока/);
 assert.match($("status").textContent,/пересчитана/);
 assert.equal($("recalculate").disabled,false);
 
@@ -232,7 +232,7 @@ classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.match(content(find($("players").children[0],"report-action-attack")),/Атаки\s+—/);
-assert.match(content(find($("players").children[0],"report-player-wins")),/Победы\s+2\s+из них\s+1\s+от касания игрока/);
+assert.match(content(find($("players").children[0],"report-player-wins")),/Побед команды в розыгрышах\s+2\s+из них\s+1\s+от касания игрока/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 invalidCounts=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
