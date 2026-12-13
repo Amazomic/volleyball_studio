@@ -25,7 +25,7 @@ assert.match(playersCss,/@media\(max-width:650px\)\{\s*#studio-players-view \.pl
   "Narrow Players layout must render the roster above the Track ID gallery");
 assert.match(playersCss,/grid-area:roster;position:sticky;top:18px;align-self:start/,
   "Desktop roster must align with the gallery top and stick near the viewport top");
-assert.deepEqual(navOrder,["players","analysis","preview","report","montage"],
+assert.deepEqual(navOrder,["analysis","players","preview","report","montage"],
   "Sidebar must omit the removed Debug tab");
 const reportStart=markup.indexOf('id="studio-report-view"');
 const statsStart=markup.indexOf('id="studio-native-stats-panel"');

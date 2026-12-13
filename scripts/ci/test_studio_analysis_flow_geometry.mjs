@@ -10,6 +10,9 @@ const rule=selector=>{
   assert.ok(match,"Missing CSS rule "+selector);
   return match[1];
 };
+assert.match(rule('.analysis-flow-edge[data-edge-condition]:not([data-edge-condition=""]):not([data-edge-target="tracking"])'),/stroke-dasharray:4 4/);
+assert.doesNotMatch(rule(".analysis-flow-edge"),/stroke-dasharray/);
+assert.match(rule(".analysis-flow-edge.is-active"),/stroke-dasharray:6 5;opacity:1;animation:analysis-flow-move .8s linear infinite/);
 assert.match(rule(".analysis-flow-diagram"),/container-type:inline-size/);
 assert.match(rule(".analysis-flow-node"),/min-height:76px/);
 for(const selector of [".analysis-flow-node-title",".analysis-flow-node-stats"]){
