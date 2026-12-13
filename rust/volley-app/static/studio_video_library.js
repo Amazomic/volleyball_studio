@@ -136,8 +136,6 @@
         download.append(icon("download"));actions.append(download);
         actions.append(button("trash","Удалить видео",async()=>{
           const quick=item.kind==="quick_reel";
-          if(!window.confirm(quick?"Удалить быстрый рилс?":"Удалить готовое видео «"+(item.label||item.name)+"» из проекта «"+
-             (item.project_name||project)+"»?"))return;
           ui.status.textContent="Удаляем видео…";
           try{
             const result=await request("/api/montage/native/delete",{

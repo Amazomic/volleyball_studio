@@ -29,7 +29,7 @@ const reel="2".repeat(32),reelUrl="/api/quick-reel/native/media?id="+reel;
 let deleted=null;
 runInNewContext(source,{
   document:{getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),addEventListener(){}},
-  window:{confirm:()=>true,addEventListener:(name,fn)=>windowEvents.set(name,fn),VolleyballStudioActivity:{fetch:async(path,options)=>({ok:true,json:async()=>{
+  window:{confirm:()=>{throw Error("Library deletion must not ask for confirmation");},addEventListener:(name,fn)=>windowEvents.set(name,fn),VolleyballStudioActivity:{fetch:async(path,options)=>({ok:true,json:async()=>{
     if(path.endsWith("/delete")){deleted=JSON.parse(options.body);return {deleted:true};}
     return {videos:[{project_id:project,id:job,url,label:"Test",source_run_ids:["3".repeat(32)]},{kind:"quick_reel",project_id:null,id:reel,url:reelUrl,label:"Быстрый рилс",project_name:"Быстрые рилсы"}]};
   }})}}
@@ -74,4 +74,7 @@ reelEntry.children[1].children[0].fire("click");
 assert.equal(media.src,reelUrl);
 await reelEntry.children[1].children[2].fire("click");
 assert.deepEqual(deleted,{job_id:reel});
+const montageEntry=get("studio-video-library-list").children[0].children[1];
+await montageEntry.children[1].children[2].fire("click");
+assert.deepEqual(deleted,{project_id:project,job_id:job});
 console.log("Library playback: single-click start, Space toggle, repeat, close and completion: PASS");
