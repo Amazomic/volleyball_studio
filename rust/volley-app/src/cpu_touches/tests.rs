@@ -1416,10 +1416,15 @@ fn saved_pose_refines_motion_touch_without_rerunning_gpu() {
         .into_iter()
         .map(|frame| {
             let mut sample_points = points;
+            sample_points[0] = [0.50, 0.32, 0.95];
             if frame >= 234 {
                 sample_points[9] = [0.47 + (frame - 234) as f64 / 150.0, 0.375, 0.95];
+            } else if frame == 24 {
+                sample_points[9][1] = 0.34;
+                sample_points[10][1] = 0.34;
             } else if frame == 36 {
-                sample_points[9][1] = 0.35;
+                sample_points[9][1] = 0.235;
+                sample_points[10][1] = 0.235;
             }
             let bbox = if frame >= 234 {
                 [0.27, 0.15, 0.47, 0.65]

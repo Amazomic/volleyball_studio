@@ -513,6 +513,74 @@ pub(super) fn resolve_nearest_occluded_track(
     }
 }
 
+pub(super) fn finalize_contact_type(
+    event: &mut PhysicalTouchCandidate,
+    frames: &[TouchFrame],
+    poses: &[PoseFrame],
+    dimensions: (u32, u32),
+    settings: TouchSettings,
+) {
+    use volley_core::action_prediction::{self, ActionKind, CourtContext, PositionEvidence};
+    use volley_core::pose_classification::PoseEvidence;
+
+    let prior = event.action_prediction.take();
+    if !event.physical_motion_supported {
+        return;
+    }
+    let Some(id) = event.provisional_track_id else {
+        return;
+    };
+    let Some(row) = frames.iter().find(|f| f.frame_index == event.frame_index) else {
+        return;
+    };
+    let Some(player) = row.players.iter().find(|p| p.track_id == id) else {
+        return;
+    };
+    let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+    let bbox = player.bbox_xyxy_norm;
+    let evidence = PoseEvidence {
+        keypoints: [[0.0; 3]; 17],
+        ball_x_norm: event.ball_x_px / w,
+        ball_y_norm: event.ball_y_px / h,
+        video_width: w,
+        video_height: h,
+        player_bbox_norm: bbox,
+    };
+    if let Some(contextual) = prior
+        .as_ref()
+        .filter(|p| matches!(p.kind, ActionKind::Serve | ActionKind::Block))
+    {
+        event.action_prediction =
+            refine_observed_pose_motion(poses, event.frame_index, id, &evidence, contextual);
+        return;
+    }
+    let radius = row
+        .selected_ball
+        .as_ref()
+        .filter(|b| b.is_trajectory_point())
+        .map(|b| {
+            let [x1, y1, x2, y2] = b.bbox_xyxy_norm;
+            ((x2 - x1) * w + (y2 - y1) * h) * 0.25
+        })
+        .or_else(|| nearby_event_ball_radius(event, frames, dimensions, settings));
+    let geometry = radius
+        .and_then(|radius| {
+            action_prediction::predict(PositionEvidence {
+                ball_y_px: event.ball_y_px,
+                ball_radius_px: radius,
+                player_bbox_px: [bbox[0] * w, bbox[1] * h, bbox[2] * w, bbox[3] * h],
+                standing_height_px: (bbox[3] - bbox[1]) * h,
+                touch_score: event.probability,
+                track_score: player.score,
+                context: CourtContext::Unavailable,
+            })
+        })
+        .or(prior);
+    if let Some(geometry) = geometry {
+        event.action_prediction =
+            refine_observed_pose_motion(poses, event.frame_index, id, &evidence, &geometry);
+    }
+}
 pub(super) fn resolve_motion_attribution(
     event: &PhysicalTouchCandidate,
     frames: &[TouchFrame],

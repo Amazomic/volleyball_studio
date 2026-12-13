@@ -565,6 +565,27 @@ pub(super) fn detect_stream_with_pose(
             if ground_contacts.len() + possible_ground.len() + net_contacts.len() > 30_000 {
                 return Err("Ground contact count exceeds limit".into());
             }
+            let classification_poses = if events.is_empty() {
+                Vec::new()
+            } else if let Some((root, fusion, _)) = pose_source {
+                if !refined.is_empty() || native_preview_pose::source_info(root, fusion)?.is_some()
+                {
+                    pose_frames_policy(root, fusion, evidence_frames, Some(false), refined)?
+                } else {
+                    Vec::new()
+                }
+            } else {
+                refined
+                    .range(
+                        evidence_frames[0].frame_index
+                            ..=evidence_frames.last().unwrap().frame_index,
+                    )
+                    .map(|(&frame_index, players)| PoseFrame {
+                        frame_index,
+                        players: players.clone(),
+                    })
+                    .collect()
+            };
             ground_contacts.extend(possible_ground);
             for mut event in events {
                 let at = event.frame_index;
@@ -659,7 +680,7 @@ pub(super) fn detect_stream_with_pose(
                 }
                 motion_candidates += 1;
 
-                let resolved = if settings.algorithm == TouchAlgorithm::BallTrajectory
+                let mut resolved = if settings.algorithm == TouchAlgorithm::BallTrajectory
                     && (event.provisional_track_id.is_some()
                         || (!ground_contacts.iter().any(|c| c.frame.abs_diff(at) <= 10)
                             && !net_contacts.iter().any(|c| c.frame.abs_diff(at) <= 3)))
@@ -709,6 +730,13 @@ pub(super) fn detect_stream_with_pose(
                 } else {
                     event.clone()
                 };
+                finalize_contact_type(
+                    &mut resolved,
+                    evidence_frames,
+                    &classification_poses,
+                    (width, height),
+                    settings,
+                );
                 if let Some((_, last)) =
                     select_pending_touch_by(&mut pending, (event, resolved), separation, |p| &p.0)
                 {

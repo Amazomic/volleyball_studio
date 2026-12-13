@@ -70,6 +70,14 @@ for(const c of controls){
     assert.match(view,/id="studio-gpu-stride"[^>]*readonly/);
     continue;
   }
+  if(c.id==="studio-gpu-touch-pose-stride"){
+    assert.equal(c.baseline,"1");
+    assert.match(view,/id="studio-gpu-touch-pose-stride"[^>]*readonly/);
+    state.set(c.id,"2");
+    assert.equal(snapshot(),original,"TD-003 must always sample every contact frame");
+    state.set(c.id,c.baseline);
+    continue;
+  }
   const next=c.id==="studio-post-reid-device"?"cpu":c.id==="studio-gpu-person-detector"?"rfdetr-large":c.check?(c.baseline==="1"?"0":"1"):
     c.kind==="select"?(c.baseline==="1"?"0":"1"):
     Number.isFinite(c.max)&&c.max!==Number(c.baseline)?String(c.max):

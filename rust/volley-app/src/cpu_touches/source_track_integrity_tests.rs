@@ -64,6 +64,47 @@ fn occluded_launch(frame: u64) -> PhysicalTouchCandidate {
 }
 
 #[test]
+fn td003_type_without_motion_evidence_is_unknown_without_losing_touch() {
+    use volley_core::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
+    let mut event = occluded_launch(20);
+    event.action_prediction = Some(ActionPrediction {
+        kind: ActionKind::Attack,
+        method: PredictionMethod::PoseKeypointsV1,
+        evidence_score: 0.8,
+        depth_ratio: 0.1,
+        posture_ratio: 0.4,
+    });
+    let frames = vec![TouchFrame {
+        frame_index: 20,
+        players: vec![TouchPlayer {
+            track_id: 12,
+            score: 0.9,
+            touch_probability: None,
+            bbox_xyxy_norm: [0.2, 0.2, 0.5, 0.8],
+        }],
+        selected_ball: None,
+    }];
+    let original = event.clone();
+    finalize_contact_type(
+        &mut event,
+        &frames,
+        &[],
+        (1920, 1080),
+        TouchSettings::default(),
+    );
+    assert!(event.action_prediction.is_none());
+    assert_eq!(event.provisional_track_id, original.provisional_track_id);
+    assert_eq!(event.frame_index, original.frame_index);
+    assert_eq!(
+        event.physical_motion_supported,
+        original.physical_motion_supported
+    );
+    assert_eq!(
+        event.inferred_body_reach_supported,
+        original.inferred_body_reach_supported
+    );
+}
+#[test]
 fn occluded_rebound_with_unique_forearm_motion_is_dig() {
     let root = std::env::temp_dir().join(format!("volley-touch-pose-{}", uuid::Uuid::new_v4()));
     let mut event = occluded_launch(10);

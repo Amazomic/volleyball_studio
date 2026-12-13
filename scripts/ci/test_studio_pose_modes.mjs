@@ -8,7 +8,7 @@ assert.match(html,/id="studio-gpu-person-stride"[^>]*min="1"[^>]*max="30"[^>]*va
 assert.match(html,/30 кадров в секунду \(30 FPS\)/);
 assert.match(html,/Каждый кадр → 30 раз\/с/);
 assert.doesNotMatch(html,/id="studio-gpu-pose-mode"/);
-assert.match(html,/id="studio-gpu-touch-pose-stride"[^>]*min="1"[^>]*max="30"[^>]*value="1"[^>]*data-default="1"/);
+assert.match(html,/id="studio-gpu-touch-pose-stride"[^>]*min="1"[^>]*max="1"[^>]*value="1"[^>]*data-default="1"[^>]*readonly/);
 assert.match(html,/id="studio-gpu-background-pose-stride"[^>]*min="1"[^>]*max="30"[^>]*value="10"[^>]*data-default="10"/);
 
 const start=source.indexOf("  const refreshPersonSamplingRate=()=>");
@@ -48,6 +48,6 @@ assert.match(display.textContent,/от 1 до 30/);
 values["studio-gpu-person-stride"]=10;
 fields["studio-gpu-pose-enabled"].value="0";
 assert.equal(api.gpuProfile().pose_enabled,false);
-assert.equal(api.gpuProfile().touch_pose_stride,2);
+assert.equal(api.gpuProfile().touch_pose_stride,1);
 assert.equal(api.gpuProfile().background_pose_stride,15);
 console.log("Studio shared RF-DETR/RTMPose sampling: steps 1–30, displayed rates and GPU payload passed.");

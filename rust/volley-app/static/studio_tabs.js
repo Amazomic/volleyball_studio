@@ -221,7 +221,7 @@
       pose_enabled:$("studio-gpu-pose-enabled").value==="1",
       pose_mode:"photo",
       pose_stride:inputValue("studio-gpu-person-stride"),
-      touch_pose_stride:inputValue("studio-gpu-touch-pose-stride"),
+      touch_pose_stride:1,
       background_pose_stride:inputValue("studio-gpu-background-pose-stride"),
       primary_rallies:{
         min_trajectory_seconds:inputValue("studio-gpu-rally-min-seconds"),
@@ -282,7 +282,8 @@
   const allProfileFields=()=>[...ui.analysis.querySelectorAll("input[data-default],select[data-default]")];
   const fieldValue=input=>input.type==="checkbox"?(input.checked?"1":"0"):input.value;
   const applyFieldValue=(input,value)=>{
-    if(input.type==="checkbox")input.checked=value==="1";
+    if(input.id==="studio-gpu-touch-pose-stride")input.value="1";
+    else if(input.type==="checkbox")input.checked=value==="1";
     else input.value=value;
   };
   const saveAnalysisSettings=()=>{

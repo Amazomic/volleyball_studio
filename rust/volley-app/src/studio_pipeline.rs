@@ -113,7 +113,7 @@ impl Default for GpuProfile {
 impl GpuProfile {
     fn pose_sampling(&self) -> cpu_retrack::PoseSampling {
         cpu_retrack::PoseSampling {
-            touch_stride: self.touch_pose_stride,
+            touch_stride: 1,
             background_stride: self.background_pose_stride,
         }
     }

@@ -323,7 +323,7 @@ pub(crate) fn sampling_contract(
         "ball_stabilizer_version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
         "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
         "background_period_frames":sampling.background_stride,
-        "touch_period_frames":sampling.touch_stride,
+        "touch_period_frames":1,
         "touch_window_frames":TOUCH_WINDOW,
         "serve_search_frames":crate::cpu_touches::INITIAL_SERVE_SEARCH_FRAMES,
         "serve_contact_frames":crate::cpu_touches::INITIAL_SERVE_CONTACT_FRAMES,
@@ -350,7 +350,7 @@ impl PoseSchedule {
 
     fn select(&mut self, center: u64, track_id: u64, frames: u64) {
         for frame in center.saturating_sub(TOUCH_WINDOW)..=(center + TOUCH_WINDOW).min(frames - 1) {
-            let measured = frame.abs_diff(center).is_multiple_of(self.1.touch_stride);
+            let measured = true;
             let selected = self
                 .0
                 .entry(frame)
@@ -1323,7 +1323,7 @@ mod tests {
         assert!(!schedule.0.contains_key(&60));
     }
     #[test]
-    fn configurable_pose_schedule_keeps_touch_center_and_independent_background() {
+    fn td003_pose_schedule_measures_every_contact_frame_and_keeps_background_stride() {
         let mut schedule = PoseSchedule::new(PoseSampling {
             touch_stride: 3,
             background_stride: 5,
@@ -1332,7 +1332,7 @@ mod tests {
         assert!(schedule.measure(31, 7));
         assert!(schedule.measure(28, 7));
         assert!(schedule.measure(34, 7));
-        assert!(!schedule.measure(30, 7));
+        assert!((23..=39).all(|frame| schedule.measure(frame, 7)));
         assert!(schedule.measure(30, 8));
         assert!(!schedule.measure(31, 8));
         assert!(schedule.measure(20, 7));

@@ -1560,7 +1560,7 @@ fn configurable_pose_sampling_changes_gpu_profile_and_evidence_identity() {
     assert!(!compatible_version(&saved, &request, &identity));
     let contract =
         cpu_retrack::pose_sampling_contract(Default::default(), request.gpu.pose_sampling());
-    assert_eq!(contract["touch_period_frames"], 2);
+    assert_eq!(contract["touch_period_frames"], 1);
     request.gpu.touch_pose_stride = 1;
     request.gpu.background_pose_stride = 15;
     assert!(!compatible_version(&saved, &request, &identity));
