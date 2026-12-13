@@ -186,6 +186,29 @@ pub(crate) fn net_return_winner(
     Some(team_label(volley_core::rally_score::opponent(side)))
 }
 
+pub(crate) fn below_tape_floor_winner(
+    surfaces: &std::collections::VecDeque<volley_core::rally_reconstruction::SurfaceEventProposal>,
+    observed: &[(u64, Option<u64>, &str)],
+    sides: &BTreeMap<u64, CourtSide>,
+    court: &CourtTransform,
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+) -> Option<&'static str> {
+    let floor = surfaces.iter().find(|event| event.surface == "floor")?;
+    if !matches!(floor.outcome, "near_half" | "far_half" | "line_uncertain") {
+        return None;
+    }
+    let &(touch, id, _) = observed
+        .iter()
+        .rev()
+        .find(|(frame, _, _)| *frame < floor.frame_index)?;
+    let side = *sides.get(&id?)?;
+    let points = motion
+        .points
+        .get(usize::try_from(touch).ok()?..=usize::try_from(floor.frame_index).ok()?)?;
+    volley_core::rally_score::terminal_below_tape_no_crossing(court, points, floor.position?)
+        .then(|| team_label(volley_core::rally_score::opponent(side)))
+}
+
 pub(crate) fn uncertain_floor_no_crossing_winner(
     surfaces: &std::collections::VecDeque<volley_core::rally_reconstruction::SurfaceEventProposal>,
     observed: &[(u64, Option<u64>, &str)],
@@ -325,6 +348,57 @@ mod tests {
             net_return_winner(&surfaces, &[(2, Some(1), "attack")], &sides, &court, &clear),
             None
         );
+    }
+
+    #[test]
+    fn below_tape_floor_without_net_contact_does_not_award_last_hitter() {
+        use volley_core::{
+            ball_interpolation::StabilizedBallMotion, rally_reconstruction::SurfaceEventProposal,
+        };
+        let court = CourtTransform::new([[0.1, 0.9], [0.35, 0.3], [0.65, 0.3], [0.9, 0.9]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let floor_position = court.floor_to_image([-0.2, 0.0]).unwrap();
+        let points = (0..=9)
+            .map(|i| {
+                Some([
+                    floor_position[0],
+                    floor_position[1] - 0.005 * f64::from(9 - i),
+                ])
+            })
+            .collect::<Vec<_>>();
+        let surfaces = std::collections::VecDeque::from([SurfaceEventProposal {
+            frame_index: 9,
+            surface: "floor",
+            outcome: "near_half",
+            evidence: "trajectory_ground_contact_v3",
+            position: Some(floor_position),
+            provisional: true,
+        }]);
+        let motion = StabilizedBallMotion {
+            points,
+            interpolated: vec![false; 10],
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 10,
+            observed_frames: 10,
+        };
+        let sides = BTreeMap::from([(1, CourtSide::Far), (2, CourtSide::Near)]);
+        let winner = |observed: &[(u64, Option<u64>, &str)], motion: &StabilizedBallMotion| {
+            below_tape_floor_winner(&surfaces, observed, &sides, &court, motion)
+        };
+        assert_eq!(winner(&[(0, Some(1), "dig")], &motion), Some("team_1"));
+        assert_eq!(winner(&[(0, Some(2), "dig")], &motion), Some("team_2"));
+        assert_eq!(
+            winner(&[(0, Some(1), "dig"), (3, None, "unknown_touch")], &motion),
+            None
+        );
+        let mut clear = motion.clone();
+        clear.points[3] = Some([0.5, 0.24]);
+        assert_eq!(winner(&[(0, Some(1), "dig")], &clear), None);
+        clear.points[3] = None;
+        assert_eq!(winner(&[(0, Some(1), "dig")], &clear), None);
     }
 
     #[test]

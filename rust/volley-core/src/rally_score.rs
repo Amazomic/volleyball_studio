@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v12";
+pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v13";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -162,6 +162,26 @@ pub fn failed_net_return(court: &CourtTransform, points: &[Option<[f64; 2]>]) ->
     }
     last.zip(first)
         .is_some_and(|(end, start)| end - start >= 0.015)
+}
+
+pub fn terminal_below_tape_no_crossing(
+    court: &CourtTransform,
+    points: &[Option<[f64; 2]>],
+    floor_position: [f64; 2],
+) -> bool {
+    if points.len() > 16 {
+        return false;
+    }
+    let Some(last) = points.last().copied().flatten() else {
+        return false;
+    };
+    let Some([x, y]) = court.to_court(floor_position) else {
+        return false;
+    };
+    x.abs() <= 1.2
+        && y.abs() <= crate::court_geometry::COURT_WIDTH_M / 2.0
+        && (last[0] - floor_position[0]).hypot(last[1] - floor_position[1]) <= 0.015
+        && failed_net_return(court, points)
 }
 
 pub fn terminal_flight_stayed_on_side(

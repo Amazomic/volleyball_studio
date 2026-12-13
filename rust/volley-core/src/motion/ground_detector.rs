@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v20";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v21";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v5";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1377,9 +1377,15 @@ pub fn rolling_ground_contacts(
         {
             continue;
         }
-        if let Some(contact) =
-            rolling_transition(before, after, court, width, height, gap, rally_end_frame)
-        {
+        if let Some(contact) = rolling_transition(
+            before,
+            after,
+            &points[split..],
+            court,
+            (width, height),
+            gap,
+            rally_end_frame,
+        ) {
             if rally_end_frame.saturating_sub(contact.frame) > 45
                 && rebound_followed_by_stronger_impulse(points, contact.frame as i64, width, height)
             {
@@ -1665,12 +1671,75 @@ fn terminal_rolling_transition(
     })
 }
 
+fn terminal_perspective_roll(
+    following: &[BallObservation],
+    court: &CourtTransform,
+    [w, h]: [f64; 2],
+    frame: u64,
+    origin: [f64; 2],
+    rally_end_frame: u64,
+) -> bool {
+    let Some(first) = following.first() else {
+        return false;
+    };
+    let n = following
+        .windows(2)
+        .position(|p| p[1].frame - p[0].frame > 3)
+        .map_or(following.len(), |i| i + 1);
+    let tail = &following[..n];
+    let Some(last) = tail.last() else {
+        return false;
+    };
+    if first.frame - frame as i64 > 2
+        || last.frame - (frame as i64) < 24
+        || last.frame - frame as i64 > 48
+        || tail.len() < 20
+        || following.get(n).map_or_else(
+            || rally_end_frame.saturating_sub(last.frame as u64) < 10,
+            |next| next.frame - last.frame < 12,
+        )
+    {
+        return false;
+    }
+    let Some(projected) = tail
+        .iter()
+        .map(|p| court.to_court([p.x / w, p.y / h]))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let end = projected[projected.len() - 1];
+    let direction = [end[0] - origin[0], end[1] - origin[1]];
+    let length = direction[0].hypot(direction[1]);
+    if length < 1.0 {
+        return false;
+    }
+    let mut previous_progress = 0.0_f64;
+    for p in &projected {
+        let delta = [p[0] - origin[0], p[1] - origin[1]];
+        let progress = (delta[0] * direction[0] + delta[1] * direction[1]) / length;
+        let lateral = (delta[0] * direction[1] - delta[1] * direction[0]).abs() / length;
+        if lateral > 0.65 || progress + 0.25 < previous_progress {
+            return false;
+        }
+        previous_progress = previous_progress.max(progress);
+    }
+    let mid = tail.partition_point(|p| p.frame < frame as i64 + 12);
+    let Some(p) = projected.get(mid) else {
+        return false;
+    };
+    let first_speed =
+        (p[0] - origin[0]).hypot(p[1] - origin[1]) / (tail[mid].frame - frame as i64) as f64;
+    let last_speed = (end[0] - p[0]).hypot(end[1] - p[1]) / (last.frame - tail[mid].frame) as f64;
+    first_speed > 0.015 && first_speed < 0.4 && last_speed <= first_speed * 1.25
+}
+
 fn rolling_transition(
     before: &[BallObservation],
     after: &[BallObservation],
+    following: &[BallObservation],
     court: &CourtTransform,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     gap: i64,
     rally_end_frame: u64,
 ) -> Option<GroundContact> {
@@ -1687,8 +1756,17 @@ fn rolling_transition(
     let outgoing = slope(right, last);
     let incoming_speed = incoming[0].hypot(incoming[1]);
     let outgoing_speed = outgoing[0].hypot(outgoing[1]);
+    let perspective_roll = outgoing_speed > incoming_speed * 0.45;
     if incoming[1] < 0.006
-        || outgoing_speed > incoming_speed * 0.45
+        || (perspective_roll
+            && (gap > 1
+                || outgoing_speed > incoming_speed * 0.85
+                || outgoing[1].abs() > incoming[1] * 0.45
+                || incoming[1] < 0.008
+                || slope(left, after[2])[1] > incoming[1] * 0.55
+                || after[..4]
+                    .windows(2)
+                    .any(|p| slope(p[0], p[1])[1] > incoming[1] * 0.8)))
         || before.windows(2).any(|p| p[1].y + h * 0.003 < p[0].y)
     {
         return None;
@@ -1727,7 +1805,17 @@ fn rolling_transition(
         .collect::<Option<Vec<_>>>()?;
     let end = *projected.last()?;
     let frame = (left.frame + offset.round() as i64) as u64;
-    if rally_end_frame.saturating_sub(frame) > 45
+    if perspective_roll
+        && (origin[0].abs() > 1.2
+            || distance_m > 0.0
+            || rally_end_frame.saturating_sub(frame) > 60
+            || !terminal_perspective_roll(following, court, [w, h], frame, origin, rally_end_frame)
+            || rebound_followed_by_stronger_impulse(following, right.frame, width, height))
+    {
+        return None;
+    }
+    if !perspective_roll
+        && rally_end_frame.saturating_sub(frame) > 45
         && (distance_m.abs() > 0.8 || boundary_distance(end) < -0.8)
     {
         return None;
@@ -2740,5 +2828,30 @@ mod tests {
             y: (0.25 - (frame - 35) as f64 * 0.008) * 2160.0,
         }));
         assert!(classify_ground_contact(&continuing, &impact, &court, 3840, 2160, 200).is_none());
+    }
+
+    #[test]
+    fn descending_ball_transitions_to_perspective_roll_before_tracking_loss() {
+        let court = CourtTransform::new([[-0.45, 0.99], [0.26, 0.35], [0.67, 0.35], [1.35, 0.97]])
+            .unwrap()
+            .with_net(Some([[0.03, 0.36], [0.87, 0.35]]))
+            .unwrap();
+        let points = (0..=43)
+            .map(|frame| {
+                let t = (frame - 12) as f64;
+                let (x, y) = if t <= 0.0 {
+                    (0.50 + 0.0015 * t, 0.465 + 0.011 * t)
+                } else {
+                    (0.50 - 0.008 * t + 0.00006 * t * t, 0.465 + 0.0045 * t)
+                };
+                BallObservation {
+                    frame,
+                    x: x * 2160.0,
+                    y: y * 3840.0,
+                }
+            })
+            .collect::<Vec<_>>();
+        let hits = rolling_ground_contacts(&points, &court, 2160, 3840, 60);
+        assert!(hits.iter().any(|c| c.frame.abs_diff(12) <= 2), "{hits:?}");
     }
 }
