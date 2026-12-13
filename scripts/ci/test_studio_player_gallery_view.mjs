@@ -85,7 +85,11 @@ assert.doesNotMatch(hover[1],/\b(?:padding|margin|border-width|transform|width|h
 
 const pickerRule=css.match(/#studio-players-view \.players-sidebar-picker:not\(\[hidden\]\)\{([^}]+)\}/)?.[1]??"";
 assert.match(css,/#studio-players-view \.players-sidebar-heading\{[^}]*position:relative/,"The picker is anchored to the add button heading");
-assert.match(tracks,/heading\.append\(title,add,picker\)/,"The picker belongs to the add button heading");
+assert.match(tracks,/heading\.append\(title,transferTools,picker\)/,"The picker belongs to the add button heading");
+assert.match(tracks,/transferTools\.append\(exportPlayers,importPlayers,add,importFile\)/);
+assert.doesNotMatch(tracks,/Выберите игрока на карточке Track ID/);
+assert.match(tracks,/\/api\/players\/library\/export/);
+assert.match(tracks,/\/api\/players\/library\/import/);
 assert.match(pickerRule,/position:absolute;right:0;top:calc\(100% \+ 6px\);width:100%/,"The menu expands left and below the add button without reflow");
 assert.doesNotMatch(pickerRule,/\bbottom:/,"The menu must not open above the sidebar");
 assert.match(pickerRule,/overflow-y:auto/,"Long player lists remain scrollable");

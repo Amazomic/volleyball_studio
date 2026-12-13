@@ -1634,7 +1634,7 @@ body[data-ui-theme="light"] .analysis-history-run{border-color:#bfd4ec}
 body[data-ui-theme="light"] .analysis-history-run summary span{color:#4d6885}
 body[data-ui-theme="light"] .analysis-history-tabs button[aria-selected="true"]{background:#d8eaff;color:#163d66}
 #studio-players-view .players-sidebar-heading{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px}
-#studio-players-view .players-sidebar-heading h3{margin:0 0 3px 3px;font-size:14px;color:#e3eefe}
+#studio-players-view .players-sidebar-heading h3{margin:0 0 3px 3px;font-size:14px;color:#e3eefe;flex:1;min-width:0;overflow-wrap:anywhere}
 #studio-players-view .players-sidebar-add{width:30px;height:30px;padding:0;border:1px solid #49617c;border-radius:7px;background:#1a2a41;color:#e7f0fd;font-size:22px;line-height:1;cursor:pointer}
 #studio-players-view .players-sidebar-picker{display:grid;gap:4px;margin-bottom:10px}
 #studio-players-view .players-sidebar-picker[hidden]{display:none}
@@ -2411,3 +2411,8 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
   #studio-preview-view:not(.training-workspace) .viewer-head{flex:0 0 auto}
   #studio-preview-view:not(.training-workspace) .video-wrap:not(:fullscreen){flex:1 1 0;min-height:0;max-height:none;aspect-ratio:auto}
 }
+
+#studio-players-view .players-sidebar-transfer{display:flex;align-items:center;gap:4px;flex-shrink:0}
+#studio-players-view .players-sidebar-transfer .players-sidebar-add{display:grid;place-items:center}
+#studio-players-view .players-sidebar-transfer .players-sidebar-add:disabled{opacity:.5;cursor:default}
+#studio-players-view .players-sidebar-transfer input[hidden]{display:none!important}
