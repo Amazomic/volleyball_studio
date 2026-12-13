@@ -2403,6 +2403,7 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
   #studio-preview-view:not(.training-workspace) .rallies-panel{height:auto;max-height:none;align-self:stretch;contain:size}
 }
 @media(min-width:781px) and (min-height:540px){
+  .content:has(>#studio-preview-view:not(.hidden):not(.training-workspace)){overflow:clip;scrollbar-gutter:auto}
   #studio-preview-view:not(.training-workspace){height:100%;min-height:0}
   #studio-preview-view:not(.training-workspace) .workspace{height:100%;min-height:0}
   #studio-preview-view:not(.training-workspace) .viewer-layout{height:100%;grid-template-rows:minmax(0,1fr) auto}

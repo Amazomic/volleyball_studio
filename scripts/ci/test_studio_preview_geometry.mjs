@@ -51,6 +51,38 @@ try{
     list.innerHTML=card.repeat(30);
   };
   await evaluate("("+setup+")()");
+  for(const [width,height,deviceScaleFactor] of [[2514,1332,1],[1734,919,1.45],[1676,888,1.5],[1440,900,1],[1280,720,1]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor,mobile:false});
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+    await evaluate('document.querySelector(".content").scrollTop=0;document.querySelector("#studio-preview-view").style.marginBottom="2px";document.querySelector("#studio-rallies").scrollTop=0');
+    const fixedGeometry=()=>Object.fromEntries([".topbar",".sidebar",".content","#studio-preview-view",".viewer-layout",".viewer-head",".video-wrap","#studio-video","#studio-video-overlay",".viewer-playback-controls",".rallies-panel-head",".video-timeline"].map(selector=>{
+      const r=document.querySelector(selector).getBoundingClientRect();
+      return [selector,[r.x,r.y,r.width,r.height]];
+    }));
+    const baseline=await evaluate("("+fixedGeometry+")()");
+    const viewport=await evaluate('(()=>{const c=document.querySelector(".content");c.scrollTop=2;return {scroll:c.scrollTop,overflow:getComputedStyle(c).overflowY};})()');
+    assert.equal(viewport.scroll,0,"Desktop preview must never scroll the outer workspace "+width+" "+JSON.stringify(viewport));
+    assert.deepEqual(await evaluate("("+fixedGeometry+")()"),baseline,"A 2px outer overflow must not move any preview element "+width);
+    await evaluate("window.fixtureGeometry="+fixedGeometry.toString()+";window.fixtureFrames=[];window.fixtureSampling=true;requestAnimationFrame(function sample(){if(window.fixtureSampling){window.fixtureFrames.push(window.fixtureGeometry());requestAnimationFrame(sample);}})");
+    const points=await evaluate('(()=>{const list=document.querySelector("#studio-rallies"),r=list.getBoundingClientRect();return [...list.children].map(c=>c.getBoundingClientRect()).filter(c=>c.top+12<r.bottom&&c.top>=r.top).map(c=>({x:c.x+12,y:c.y+12}));})()');
+    assert.ok(points.length>=2,"Multiple visible rallies "+width);
+    for(const point of points.slice(0,4)){
+      await call("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+      await delay(45);
+      await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+      await delay(45);
+    }
+    await call("Input.dispatchMouseEvent",{type:"mouseWheel",...points[0],deltaX:0,deltaY:180});
+    await delay(200);
+    const railScroll=await evaluate('document.querySelector("#studio-rallies").scrollTop');
+    assert.ok(railScroll>0,"Rally list must remain independently scrollable "+width);
+    const samples=await evaluate("window.fixtureSampling=false;window.fixtureFrames");
+    assert.ok(samples.length>=5,"Sample actual animation frames "+width);
+    for(const sample of samples)assert.deepEqual(sample,baseline,"Transient layout shift at "+width+" / "+deviceScaleFactor);
+    await evaluate('document.querySelector("#studio-preview-view").style.removeProperty("margin-bottom");document.querySelector("#studio-rallies").scrollTop=0');
+  }
+  console.log("Desktop preview: zero outer scrolling and zero frame-by-frame movement while hovering and scrolling rallies at five viewport scales: PASS");
+
   assert.doesNotMatch(html,/Архивные розыгрыши|Касания CPU \(автоматические\)|Клик или перетаскивание — переход/);
   assert.equal(await evaluate('getComputedStyle(document.querySelector(".video-timeline-legend")).display'),"none","Normal preview has no empty legend row");
   const legend=await evaluate(`(()=>{const preview=document.querySelector("#studio-preview-view");preview.classList.add("training-workspace");const legend=document.querySelector(".video-timeline-legend");const result={display:getComputedStyle(legend).display,keys:[...legend.querySelectorAll("span")].map(node=>node.id)};preview.classList.remove("training-workspace");return result;})()`);
