@@ -51,6 +51,16 @@ try{
     list.innerHTML=card.repeat(30);
   };
   await evaluate("("+setup+")()");
+  const sortSrc=readFileSync(new URL("studio.js",root),"utf8");
+  const sortBinding=sortSrc.slice(sortSrc.indexOf("  const refreshRallySort="),sortSrc.indexOf('  ui.list.addEventListener("scroll"'));
+  await evaluate(`(()=>{const s={rallySortReversed:false},ui={filter:document.querySelector("#studio-filter"),sortDirection:document.querySelector("#studio-sort-direction"),list:document.querySelector("#studio-rallies")};const releaseRallyWarm=()=>{},cards=()=>{},failed=()=>{},loadPage=async()=>{};`+sortBinding+`})()`);
+  for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const result=await evaluate(`(()=>{const select=document.querySelector("#studio-filter"),button=document.querySelector("#studio-sort-direction"),head=button.closest(".rallies-panel-head"),r=select.getBoundingClientRect(),b=button.getBoundingClientRect(),h=head.getBoundingClientRect();const states=[];for(const value of ["all","duration_desc","touches_desc","marked"]){select.value=value;select.dispatchEvent(new Event("change"));const before=button.dataset.descending;button.click();states.push([value,before,button.dataset.descending,button.getAttribute("aria-pressed")]);button.click();}select.value="all";select.dispatchEvent(new Event("change"));return {gap:b.left-r.right,dy:Math.abs((b.top+b.bottom-r.top-r.bottom)/2),inside:b.right<=h.right&&r.left>=h.left,states};})()`);
+    assert.ok(result.gap>=0&&result.gap<=8&&result.dy<=1&&result.inside,"Sort control adjacency "+width+" "+JSON.stringify(result));
+    assert.deepEqual(result.states,[["all","false","true","true"],["duration_desc","true","false","true"],["touches_desc","true","false","true"],["marked","false","true","true"]]);
+  }
+  console.log("PASS: button adjacent to dropdown in five viewports; actual DOM click changes direction for all filters");
   await evaluate("window.VolleyballStudioActivity={fetch:async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,80));return {ok:true,json:async()=>({state:\"pending\"})}}};window.fixtureWarmRequests=0");
   await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
   const source=readFileSync(new URL("studio.js",root),"utf8");

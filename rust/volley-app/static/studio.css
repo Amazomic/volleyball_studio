@@ -784,7 +784,7 @@ body[data-ui-theme="light"] #studio-preview-view #studio-timeline-middle{color:#
   flex-wrap:wrap;gap:8px 5px;
 }
 #studio-preview-view .rallies-panel-titles{
-  display:grid;gap:3px;flex:1 1 114px;min-width:110px;
+  display:grid;gap:3px;flex:1 1 85px;min-width:85px;
 }
 #studio-preview-view .rallies-panel-head select{
   width:130px;max-width:100%;flex:0 0 130px;min-width:0;
@@ -1956,8 +1956,13 @@ html:lang(en) #studio-analysis-view .analysis-setting-help:is(:hover,:focus-visi
 #studio-preview-view.training-workspace .studio-training-video-actions .primary{padding:8px 11px;font-size:12px;justify-content:center;white-space:normal}
 #studio-simulation-summary{font-size:11px;color:#f5cc78}
 #studio-preview-view .video-wrap.training-annotation #studio-video-overlay{pointer-events:auto;cursor:crosshair}
-#studio-preview-view .studio-rallies-sort-control{flex:0 0 130px;min-width:0}
-#studio-preview-view .studio-rallies-sort-control select{width:100%}
+#studio-preview-view .studio-rallies-sort-control{display:flex;align-items:center;gap:4px;flex:0 1 167px;min-width:0;max-width:100%}
+#studio-preview-view .studio-rallies-sort-control select{width:100%;flex:1 1 130px;min-width:0}
+#studio-preview-view .studio-sort-direction{display:grid;place-items:center;flex:0 0 33px;width:33px;height:33px;padding:0;border-radius:8px;background:#1c2e46;border:1px solid #445e7a;color:#e6f0ff}
+#studio-preview-view .studio-sort-direction:hover{background:#2c4360}
+#studio-preview-view .studio-sort-direction[data-descending="true"] svg{transform:scaleY(-1)}
+body[data-ui-theme="light"] #studio-preview-view .studio-sort-direction{color:#264664;background:#f5f9ff;border-color:#b4c6dd}
+body[data-ui-theme="light"] #studio-preview-view .studio-sort-direction:hover{background:#e5edf8}
 #studio-preview-view.training-workspace .studio-rallies-sort-control{display:none}
 #studio-preview-view .studio-training-rally-visibility{display:none;min-width:0;gap:8px;align-items:center}
 #studio-preview-view.training-workspace .rallies-panel-head{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px}

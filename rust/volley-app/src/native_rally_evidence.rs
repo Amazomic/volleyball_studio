@@ -718,7 +718,15 @@ fn generate_inner(
                 || limit > MAX_PREVIEW
                 || offset > MAX_RALLIES
                 || !matches!(filter.as_str(), "all" | "marked" | "unmarked")
-                || !matches!(sort_by.as_str(), "time" | "duration_desc" | "touches_desc")
+                || !matches!(
+                    sort_by.as_str(),
+                    "time"
+                        | "time_desc"
+                        | "duration_desc"
+                        | "duration_asc"
+                        | "touches_desc"
+                        | "touches_asc"
+                )
             {
                 return Err("Invalid preview page, gold filter or sort order".into());
             }
@@ -921,13 +929,20 @@ fn generate_inner(
     }
     if sorting {
         // Rank the whole SHA-verified snapshot before paging, never just the
-        // currently displayed cards. Ties retain original chronological order.
+        // currently displayed cards.
         match sort_by.as_str() {
-            "duration_desc" => {
-                ranks.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)))
+            "time_desc" => ranks.reverse(),
+            "duration_desc" | "duration_asc" => {
+                ranks.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                if sort_by == "duration_asc" {
+                    ranks.reverse();
+                }
             }
-            "touches_desc" => {
-                ranks.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)))
+            "touches_desc" | "touches_asc" => {
+                ranks.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+                if sort_by == "touches_asc" {
+                    ranks.reverse();
+                }
             }
             _ => unreachable!("sort_by was validated"),
         }

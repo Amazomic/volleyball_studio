@@ -16,7 +16,7 @@
     projectCreateStatus:$("studio-project-create-status"),
     projectCancel:$("studio-project-cancel"),projectClose:$("studio-project-close"),
 
-    list:$("studio-rallies"),filter:$("studio-filter"),
+    list:$("studio-rallies"),filter:$("studio-filter"),sortDirection:$("studio-sort-direction"),
     selectedCount:$("studio-selected-count"),banner:$("studio-banner"),
     video:$("studio-video"),
     emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),rallyFavoriteTotal:$("studio-rally-favorite-total"),
@@ -30,7 +30,7 @@
     project:"",analysis:"",run:"",video:"",items:[],total:0,offset:0,limit:24,
     projectCatalog:[],projectVideos:[],chain:null,chainEpoch:0,catalogEpoch:0,
     pipelineBlocks:new Map(),pipelineCompleted:new Map(),projectRallies:new Map(),queueRallyUpdates:new Map(),
-    filtered:0,gold:new Set(),revision:"absent",writable:false,marksLoaded:false,selected:new Map(),
+    rallySortReversed:false,filtered:0,gold:new Set(),revision:"absent",writable:false,marksLoaded:false,selected:new Map(),
     current:"",videoKey:"",seekAt:0,stopAt:null,clipStart:null,clipEnd:null,analysisOffset:0,
     playbackMode:"sequence",generation:0,busy:false,
     loadingMore:false,canLoadMore:true,pageLoading:false,pageError:""
@@ -4267,7 +4267,7 @@
     const choice=ui.filter.value;
     return {
       gold_filter:choice==="marked"||choice==="unmarked"?choice:"all",
-      sort_by:choice==="duration_desc"||choice==="touches_desc"?choice:"time"
+      sort_by:choice==="duration_desc"?(s.rallySortReversed?"duration_asc":"duration_desc"):choice==="touches_desc"?(s.rallySortReversed?"touches_asc":"touches_desc"):(s.rallySortReversed?"time_desc":"time")
     };
   };
   const loadPage=async()=>{
@@ -4765,13 +4765,13 @@
       }
     }
   };
-  const projectRallyEntries=(sources,activeRun,items,activeMarks,filter)=>{
+  const projectRallyEntries=(sources,activeRun,items,activeMarks,filter,reversed=false)=>{
     const detailed=new Map(items.map(item=>[item.candidate_id,item]));
     const entries=[];
     for(const source of sources){
       const active=source.run===activeRun;
       const marked=(active?activeMarks:null)||source.marked;
-      for(const row of source.rows||(active?items:[])){
+      for(const row of source.rows||(active?[...items].sort((a,b)=>rallyClipFrames(a).start-rallyClipFrames(b).start):[])){
         const id=row.candidate_id;
         if(filter==="marked"&&!(marked?.has(id)||active&&!marked&&detailed.has(id)))continue;
         if(filter==="unmarked"&&(marked?.has(id)||!marked&&!active))continue;
@@ -4788,7 +4788,7 @@
     });
     if(filter==="touches_desc")entries.sort((a,b)=>
       (b.item.motion_event_count||0)-(a.item.motion_event_count||0));
-    return entries;
+    return reversed?entries.reverse():entries;
   };
   const openProjectRally=async(source,item,follow=false,requestedTime=null)=>{
     if(source.analysis!==s.analysis||!s.chain?.byAnalysis.get(source.analysis)?.some(row=>row.rally_run_id===source.run))return;
@@ -4805,7 +4805,7 @@
   const nextListedRally=()=>{
     const entries=s.projectRallies?.size?
       projectRallyEntries(s.projectRallies.values(),s.run,s.items,
-        s.marksLoaded?s.gold:null,ui.filter.value):
+        s.marksLoaded?s.gold:null,ui.filter.value,s.rallySortReversed):
       s.items.map(item=>({item}));
     if(!s.current){
       const active=entries.filter(entry=>!entry.source||entry.source.run===s.run);
@@ -4909,7 +4909,7 @@
         kind:"ball",item:group,start:group.start
       })):
       s.projectRallies?.size?projectRallyEntries(s.projectRallies.values(),s.run,cpuItems,
-        s.marksLoaded?s.gold:null,ui.filter.value):cpuItems.map(item=>({kind:"touch",item}));
+        s.marksLoaded?s.gold:null,ui.filter.value,s.rallySortReversed):cpuItems.map(item=>({kind:"touch",item}));
     if(!visible.length){
       const text=trainingList&&!timelineRallyLayers.ball.checked?
         "Включите розыгрыши по траектории мяча.":
@@ -5148,7 +5148,7 @@
   // Fetch next rally pages when the right-hand list is scrolled to its end.
   const loadMore=async()=>{
     if(s.loadingMore)return s.loadingMore;
-    if(reference.active||!s.canLoadMore||!s.project||!s.run||
+    if(s.pageLoading||reference.active||!s.canLoadMore||!s.project||!s.run||
        (training.active&&!timelineRallyLayers.touches.checked))return;
     const token=s.generation,project=s.project,run=s.run;
     const offset=s.items.length;
@@ -5521,10 +5521,18 @@
       document.getElementById("studio-nav-preview").click();
     }catch(e){failed(e);}
   });
-  ui.filter.addEventListener("change",()=>{
+  const refreshRallySort=()=>{
+    const metric=ui.filter.value==="duration_desc"||ui.filter.value==="touches_desc";
+    ui.sortDirection.setAttribute("aria-pressed",String(s.rallySortReversed));
+    ui.sortDirection.dataset.descending=String(metric!==s.rallySortReversed);
     ui.list.scrollTop=0;
     releaseRallyWarm();
     cards();void loadPage().catch(failed);
+  };
+  ui.filter.addEventListener("change",refreshRallySort);
+  ui.sortDirection.addEventListener("click",()=>{
+    s.rallySortReversed=!s.rallySortReversed;
+    refreshRallySort();
   });
   ui.list.addEventListener("scroll",()=>{
     if(ui.list.scrollTop+ui.list.clientHeight>=ui.list.scrollHeight-240)

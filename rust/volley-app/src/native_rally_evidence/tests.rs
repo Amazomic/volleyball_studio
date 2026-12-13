@@ -1040,6 +1040,30 @@ fn global_rally_sort_respects_pagination_and_verified_touch_counts() {
     assert_eq!(by_touches.value["items"][1]["motion_event_count"], 2);
     assert_eq!(by_touches.value["items"][2]["detected_start_frame"], 30);
     assert_eq!(by_touches.value["items"][2]["motion_event_count"], 1);
+    let first = expected_id(&run.replay_id, &run.touch_id, 30, 80);
+    let last = expected_id(&run.replay_id, &run.touch_id, 310, 380);
+    for (sort, filter, expected) in [
+        ("time_desc", "all", vec![310, 95, 30]),
+        ("duration_asc", "all", vec![30, 95, 310]),
+        ("touches_asc", "all", vec![30, 310, 95]),
+        ("time_desc", "marked", vec![310, 30]),
+    ] {
+        for (offset, start) in expected.iter().enumerate() {
+            let page = generate(
+                &run,
+                Choice::Page {
+                    offset,
+                    limit: 1,
+                    filter: filter.into(),
+                    sort_by: sort.into(),
+                    marked: BTreeSet::from([first.clone(), last.clone()]),
+                },
+            )
+            .unwrap();
+            assert_eq!(page.value["filtered_candidates"], expected.len());
+            assert_eq!(page.value["items"][0]["detected_start_frame"], *start);
+        }
+    }
     assert!(generate(
         &run,
         Choice::Page {
