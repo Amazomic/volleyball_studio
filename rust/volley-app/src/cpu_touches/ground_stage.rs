@@ -244,10 +244,11 @@ pub(crate) fn reconcile_terminal_net_returns(
         let net_frame = existing_net.map_or(contact.frame, |c| c.frame);
         if floor_frame >= motion.points.len() as u64
             || net.iter().any(|c| c.frame == floor_frame)
-            || !volley_core::rally_score::failed_net_return(
-                court,
-                &motion.points[net_frame as usize..=floor_frame as usize],
-            )
+            || ((existing_net.is_some() || existing_floor.is_none_or(|c| c.frame != floor.frame))
+                && !volley_core::rally_score::failed_net_return(
+                    court,
+                    &motion.points[net_frame as usize..=floor_frame as usize],
+                ))
         {
             continue;
         }
