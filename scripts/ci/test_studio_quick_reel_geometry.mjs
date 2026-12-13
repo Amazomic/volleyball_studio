@@ -56,6 +56,13 @@ try{
     $("cancel").classList.toggle("hidden",state!=="running");
     $("result").classList.toggle("hidden",state!=="complete");
     $("download").classList.toggle("hidden",state!=="complete");
+    const videoDrop=$("drop").getBoundingClientRect(),musicDrop=$("music-drop").getBoundingClientRect();
+    if(Math.abs(videoDrop.width/(videoDrop.width+musicDrop.width)-0.7)>0.005||videoDrop.right>musicDrop.left||Math.abs(videoDrop.top-musicDrop.top)>1||Math.abs(videoDrop.height-musicDrop.height)>1)throw Error("Invalid side-by-side drop zones");
+    if($("drop").textContent.trim()!=="Добавить видео для рилса")throw Error("Unexpected video drop text");
+    $("music-name").textContent=state==="idle"?"":"a_very_long_music_filename_".repeat(12)+".mp3";
+    $("music-name").classList.toggle("hidden",state==="idle");
+    const musicAfter=$("music-drop").getBoundingClientRect();
+    if(Math.abs(musicDrop.width-musicAfter.width)>1||Math.abs(musicDrop.height-musicAfter.height)>1)throw Error("Music name changes layout");
     const button=$("sources").querySelector(".quick-source-remove");
     const text=button?.previousElementSibling;
     if(button&&text){

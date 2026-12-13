@@ -41,7 +41,7 @@ class Element {
   click(){this.clickCount=(this.clickCount||0)+1;return this.dispatch("click");}
 }
 const ids=[
-  "drop","files","sources","selection-count","music",
+  "drop","files","sources","selection-count","music","music-drop","music-name",
   "layout","start","cancel","progress","percent","status",
   "videos","download","error","elapsed","preview","result"
 ];
@@ -141,9 +141,28 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   assert.match($("sources").children[0].children[0].children[0].textContent,/match.mp4/);
   assert.match($("sources").children[0].children[0].children[0].textContent,/ссылка на оригинал/);
   assert.equal($("start").disabled,true,"Quick Reel requires soundtrack");
+  $("music-drop").dispatch("click");
+  assert.equal($("music").clickCount,1);
+  $("music-drop").dispatch("keydown",{key:"Enter"});
+  assert.equal($("music").clickCount,2);
   $("music").files=[{name:"music.wav",size:1500}];
   $("music").dispatch("change");
+  assert.equal($("music-name").textContent,"music.wav");
   assert.equal($("start").disabled,false);
+  const dropped={name:"replacement.mp3",size:2500};
+  $("music-drop").dispatch("dragover");
+  assert.equal($("music-drop").classList.contains("drag-over"),true);
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[dropped]}});
+  assert.equal($("music-drop").classList.contains("drag-over"),false);
+  assert.equal($("music-name").textContent,dropped.name);
+  assert.equal($("start").disabled,false);
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"wrong.mp4",size:2500}]}});
+  assert.equal($("music-name").textContent,dropped.name);
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[dropped,dropped]}});
+  assert.equal($("music-name").textContent,dropped.name);
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"big.wav",size:90*1024**2+1}]}});
+  assert.equal($("music-name").textContent,dropped.name);
+  assert.equal(a.requestLog.filter(r=>r.url==="/api/montage/native/audio").length,0);
   $("layout").value="vertical_follow";
   await $("start").dispatch("click");
   $("layout").value="vertical_follow";
@@ -153,6 +172,13 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/pick").length,1);
   assert.equal($("cancel").classList.contains("hidden"),false);
   assert.equal($("layout").disabled,true);
+  assert.equal($("music-drop").attributes.get("aria-disabled"),"true");
+  $("music-drop").dispatch("click");
+  assert.equal($("music").clickCount,2);
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"blocked.wav",size:20}]}});
+  assert.equal($("music-name").textContent,"replacement.mp3");
+  const audio=a.requestLog.find(r=>r.url==="/api/montage/native/audio");
+  assert.deepEqual(audio.opts.body.items[0].slice(0,3),["file",dropped,dropped.name]);
   const remove=$("sources").querySelectorAll(".quick-source-remove")[0];
   assert.equal(remove.disabled,true);
   await remove.click();
@@ -257,8 +283,8 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
 {
   const a=await scene();
   await a.$("drop").dispatch("click");
-  a.$("music").files=[{name:"track.wav",size:20}];
-  a.$("music").dispatch("change");
+  a.$("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"track.wav",size:20}]}});
+  assert.equal(a.$("start").disabled,false);
   await a.$("start").dispatch("click");
   assert.equal(JSON.parse(a.requestLog.find(r=>r.url==="/api/quick-reel/native/start").opts.body).layout,"vertical_blur");
 }
