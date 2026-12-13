@@ -109,16 +109,18 @@
         key==="serve"?player.initial_serve_candidates:key==="unknown"?player.unclassified_touches:(classification?(actions[key]??0):"—")));
       metrics.append(metric);
     }
-    const winning=el("div","report-player-metric report-action-winning");
-    winning.append(el("span","","Победные касания"),el("strong","",player.winning_touches));
-    metrics.append(winning);
     const footer=el("div","report-player-footer");
     const activity=el("div","report-player-activity"+(player.activity===null?" is-unavailable":""));
     const ratio=player.activity===null?"—":Number(player.activity).toLocaleString("ru-RU",{maximumFractionDigits:4})+"×";
     activity.append(el("span","report-activity-caption","Коэф. касаний"),el("span","report-activity-value",ratio));
     activity.setAttribute("aria-label","Коэффициент касаний "+ratio+" от среднего по составу");
     const wins=el("div","report-player-wins");
-    wins.append(el("span","","Победы"),el("strong","",player.won_rallies));
+    const winCounts=el("div","report-win-counts");
+    const contribution=el("span","report-win-contribution");
+    contribution.append(el("span","","из них"),el("b","",player.winning_touches));
+    contribution.setAttribute("title","Победные касания");
+    winCounts.append(el("strong","",player.won_rallies),contribution);
+    wins.append(el("span","","Победы"),winCounts);
     const distance=el("div","report-player-distance");
     const distanceText=player.distance_m===null?"—":(distancePartial?"≈ ":"")+Math.round(player.distance_m).toLocaleString("ru-RU")+" м";
     distance.append(el("span","","Дистанция"),el("strong","",distanceText));
