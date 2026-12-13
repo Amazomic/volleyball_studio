@@ -232,6 +232,8 @@ pub struct ReidReviewRequest {
     pub(crate) expected_source_sha256: String,
     #[serde(default)]
     pub(crate) rally_run_id: Option<String>,
+    #[serde(skip)]
+    pub(crate) primary_scope: Option<crate::cpu_touches::PrimaryRallyScope>,
     pub(crate) action: String,
     #[serde(default)]
     pub(crate) track_ids: Vec<u64>,
@@ -750,6 +752,75 @@ pub async fn reid_review(
     Json(req): Json<ReidReviewRequest>,
 ) -> ApiResult<Value> {
     reid_review_with_crops(State(state), headers, Json(req), None).await
+}
+
+pub(crate) async fn compare_primary_reid(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    req: ReidReviewRequest,
+    shared: &SharedReidCrops,
+) -> Result<Value, ApiError> {
+    storage::validate_origin(&headers)?;
+    let progress = Arc::new(super::reference_refresh::RefreshProgress::start(&headers)?);
+    super::photo_comparison::compare_with_crops(state, headers, req, Some(shared), &progress).await
+}
+
+pub(crate) fn commit_primary_reid(
+    state: &AppState,
+    mut req: ReidReviewRequest,
+    rally_run_id: String,
+    comparison: &Value,
+) -> Result<Value, ApiError> {
+    let primary = req
+        .primary_scope
+        .take()
+        .ok_or_else(|| storage::bad_request("Missing primary ReID scope"))?;
+    let run = crate::native_rally_evidence::inspect_project(state, &req.project_id, &rally_run_id)?;
+    if run.replay_id != req.replay_id
+        || run.video != req.video
+        || run.replay_sha != req.expected_source_sha256
+    {
+        return Err(storage::conflict("Published ReID source changed"));
+    }
+    let windows =
+        crate::native_rally_evidence::verified_track_windows(&run).map_err(storage::bad_request)?;
+    verify_primary_reid_windows(&primary, run.frames, &windows.intervals)?;
+    req.rally_run_id = Some(rally_run_id);
+    save_automatic_photo_links(state, &req, comparison)
+}
+
+fn verify_primary_reid_windows(
+    primary: &crate::cpu_touches::PrimaryRallyScope,
+    frames: u64,
+    published: &[(u64, u64)],
+) -> Result<(), ApiError> {
+    let expected = crate::cpu_touches::align_primary_intervals(
+        &primary.intervals,
+        primary.source_frames,
+        frames,
+    )
+    .map_err(storage::bad_request)?;
+    if published != expected.as_slice() {
+        return Err(storage::conflict(
+            "Published rally windows differ from primary ReID scope",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn early_reid_requires_exact_published_rally_windows() {
+    let primary = crate::cpu_touches::PrimaryRallyScope {
+        intervals: vec![(3, 10), (15, 20)],
+        source_frames: 21,
+        ball_job_id: "1".repeat(32),
+        sha256: "2".repeat(64),
+    };
+    assert!(verify_primary_reid_windows(&primary, 18, &[(3, 10), (15, 17)]).is_ok());
+    assert!(verify_primary_reid_windows(&primary, 18, &[(3, 10)]).is_err());
+    assert!(verify_primary_reid_windows(&primary, 18, &[(2, 10), (15, 17)]).is_err());
+    assert!(verify_primary_reid_windows(&primary, 18, &[(3, 10), (15, 20)]).is_err());
 }
 
 pub(crate) async fn reid_review_with_crops(

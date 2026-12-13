@@ -470,11 +470,11 @@
     ["boxes","Стабилизация рамок","cpu",1],
     ["pose","Позы по стабилизированным рамкам","gpu",1],
     ["tracking","Трекинг ID","cpu",2],
+    ["identity","Привязка игроков","mixed",2],
     ["touches","Touch Attribution","cpu",2],
     ["rally_score","Rally Score","cpu",2],
     ["publish","Публикация розыгрышей","output",2],
     ["spatial_reconstruction","Пространственная реконструкция","cpu",2],
-    ["identity","Привязка игроков","mixed",2],
   ];
   const pipelineNames=new Map(pipelineStages.map(item=>[item[0],item[1]]));
   pipelineNames.set("fusion","Данные GPU");
@@ -673,6 +673,7 @@
     ["ball_stabilizer","touch_detector"],
     ["ball_stabilizer","touches"],
     ["tracking","touches"],
+    ["identity","touches"],
     ["rallies","touches"],
     ["touch_detector","touches"],
     ["pose","touches","pose"],
@@ -682,7 +683,7 @@
     ["rally_score","publish"],
     ["video","identity"],
     ["tracking","identity"],
-    ["publish","identity"],
+    ["rallies","identity"],
     ["video","spatial_reconstruction"],
     ["ball_stabilizer","spatial_reconstruction"],
     ["tracking","spatial_reconstruction"],
@@ -724,7 +725,7 @@
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
     publish:"Сохраняет готовые границы, касания, команды и результаты розыгрышей без повторного анализа.",
     spatial_reconstruction:"После публикации розыгрышей независимо восстанавливает координаты мяча, игроков и суставов. Сохранённые касания используются только для сравнения и подсветки, без подгонки координат или изменения игрового анализа.",
-    identity:"Подготавливает фотографии игроков из исходных кадров, сравнивает признаки внешности с библиотекой и автоматически привязывает Track ID к игрокам внутри опубликованных розыгрышей.",
+    identity:"Подготавливает фотографии игроков из исходных кадров и сравнивает признаки внешности с библиотекой сразу после Track ID. Привязки сохраняются после проверки опубликованных розыгрышей.",
     cache:"Готовый GPU-анализ переиспользуется при совместимых настройках."
   };
   const graphHoverDescriptions={

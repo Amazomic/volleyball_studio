@@ -488,6 +488,7 @@ pub async fn refresh_reference_features(
                 video: req.video.clone(),
                 replay_id: req.replay_id.clone(),
                 rally_run_id: req.rally_run_id.clone(),
+                primary_scope: None,
                 expected_source_sha256: req.expected_source_sha256.clone(),
                 track_ids: batch.iter().map(|(id, _)| *id).collect(),
                 transient: false,

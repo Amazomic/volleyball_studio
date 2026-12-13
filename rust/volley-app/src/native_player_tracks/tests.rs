@@ -2550,6 +2550,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
                     track_ids: vec![7],
                     transient: false,
                     reid_device: Default::default(),
+                    primary_scope: None,
                     expected_source_sha256: source_sha.clone(),
                 }),
             )
@@ -2581,6 +2582,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
                     track_ids: vec![7],
                     transient: false,
                     reid_device: Default::default(),
+                    primary_scope: None,
                     expected_source_sha256: source_sha.clone(),
                 }),
             )
@@ -2608,6 +2610,7 @@ fn isolated_project_edits_reject_stale_revision_reassignment_and_excluded_track(
                     track_ids: vec![7],
                     transient: false,
                     reid_device: Default::default(),
+                    primary_scope: None,
                     expected_source_sha256: "0".repeat(64),
                 })
             )

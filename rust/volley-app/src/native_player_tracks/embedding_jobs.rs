@@ -7,6 +7,8 @@ pub struct EmbeddingRequest {
     pub(super) replay_id: String,
     #[serde(default)]
     pub(super) rally_run_id: Option<String>,
+    #[serde(skip)]
+    pub(super) primary_scope: Option<crate::cpu_touches::PrimaryRallyScope>,
     pub(super) expected_source_sha256: String,
     pub(super) track_ids: Vec<u64>,
     #[serde(default)]
@@ -207,17 +209,19 @@ pub(super) async fn embeddings_with_crops(
     // must decode a real frame within play, even if a legacy vector is cached.
     let transient = req.transient;
     let reid_device = req.reid_device;
-    let scope_requires_new_embedding = req.rally_run_id.is_some() || transient;
+    let scope_requires_new_embedding =
+        req.rally_run_id.is_some() || req.primary_scope.is_some() || transient;
     let planned_state = state.clone();
     let (source_file, source_stamp, replay_file, replay_stamp, crops, evidence, analysis_offset) =
         tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             let _guard = project_guard::write_guard(&planned_state, &req.project_id)?;
-            let ctx = source_for_rallies(
+            let ctx = source_for_reid(
                 &planned_state,
                 &req.project_id,
                 &req.video,
                 &req.replay_id,
                 req.rally_run_id.as_deref(),
+                req.primary_scope.as_ref(),
             )?;
             if ctx.source_sha != req.expected_source_sha256 {
                 return Err(storage::conflict(
