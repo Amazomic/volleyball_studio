@@ -12,7 +12,7 @@ class Element {
   constructor(tag="div"){
     this.tagName=tag;this.listeners=new Map();this.children=[];
     this.textContent="";this.disabled=false;this.value="";this.files=[];this.dataset={};
-    this.attributes=new Map();
+    this.attributes=new Map();this.src="";this.paused=true;
     this.classList={members:new Set(),
       add:key=>this.classList.members.add(key),
       remove:key=>this.classList.members.delete(key),
@@ -28,12 +28,15 @@ class Element {
   replaceChildren(...nodes){this.children=[...nodes];}
   append(...nodes){this.children.push(...nodes);}
   setAttribute(name,value){this.attributes.set(name,value);}
+  removeAttribute(name){this.attributes.delete(name);if(name==="src")this.src="";}
+  pause(){this.paused=true;}
+  load(){this.loadCount=(this.loadCount||0)+1;}
   click(){this.clickCount=(this.clickCount||0)+1;return this.dispatch("click");}
 }
 const ids=[
   "drop","browser","files","sources","selection-count","clear","music",
   "layout","start","cancel","progress","percent","status","stages",
-  "videos","download","error"
+  "videos","download","error","elapsed","preview","result"
 ];
 const job="c".repeat(32), linked="a".repeat(32), copied="b".repeat(32);
 const body=(data,status=200)=>({ok:status<400,status,json:async()=>data});
@@ -52,15 +55,15 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
       if(failStatus>0){failStatus--;return body({error:"temporary unavailable"},503);}
       if(state==="idle")return body({status:"idle",stage_total:4});
       if(state==="running")return body({id:job,status:"running",stage_index:2,
-        stage:"GPU VballNetV4c: 1",progress:33,videos:[{video:"rally.mp4",state:"gpu",gpu_percent:40}]});
+        stage:"GPU VballNetV4c: 1",elapsed_sec:65,progress:33,videos:[{video:"rally.mp4",state:"gpu",gpu_percent:40}]});
       if(state==="complete")return body({
-        id:job,status:"complete",stage_index:4,progress:100,
+        id:job,status:"complete",stage_index:4,elapsed_sec:125,progress:100,
         output:invalidOutput?{file:"quick_reel.mp4",mp4_quality:{has_audio:false}}:{
           file:"quick_reel.mp4",native_original_clips_verified:true,
           mp4_quality:{has_audio:true},shortage_sec:3.2
         }
       });
-      return body({id:job,status:"cancelled",stage_index:2,progress:34});
+      return body({id:job,status:"cancelled",stage_index:2,elapsed_sec:70,progress:34});
     }
     if(url==="/api/quick-reel/native/pick"){
       return body({videos:[{id:linked,name:"match.mp4",size_gb:0.01,copied:false}]});
@@ -142,6 +145,8 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   assert.equal($("cancel").classList.contains("hidden"),false);
   assert.equal($("layout").disabled,true);
   assert.equal($("progress").value,33);
+  assert.equal($("elapsed").textContent,"00:01:05");
+  assert.equal($("result").classList.contains("hidden"),true);
   assert.match(a.launch.attributes.get("aria-label"),/GPU/);
   assert.equal(a.launch.dataset.reelState,"running");
   assert.equal($("percent").textContent,"33.0%");
@@ -177,17 +182,31 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   assert.equal($("cancel").classList.contains("hidden"),false,
     "Reopening a page resumes the previously running job");
   assert.equal($("progress").value,33);
+  assert.equal($("elapsed").textContent,"00:01:05");
+  assert.equal($("result").classList.contains("hidden"),true);
   assert.match(a.launch.attributes.get("aria-label"),/GPU/);
   assert.equal(a.launch.dataset.reelState,"running");
   a.setState("complete");
   await a.pulse();
   assert.equal($("download").classList.contains("hidden"),false);
+  assert.equal($("result").classList.contains("hidden"),false);
+  assert.equal($("preview").src,"/api/quick-reel/native/media?id="+job);
+  assert.equal($("elapsed").textContent,"00:02:05");
   assert.equal($("download").href,
     "/api/quick-reel/native/media?id="+job);
   assert.equal(a.timers.size,0);
   assert.deepEqual(a.events,["volley:quick-reel-complete"]);
   assert.match($("status").textContent,/Розыгрышей не хватило.*3.2/);
+  const loads=$("preview").loadCount||0;
+  await a.launch.dispatch("click");await tick();
+  assert.equal($("preview").loadCount||0,loads);
+  assert.equal($("preview").src,"/api/quick-reel/native/media?id="+job);
+  a.setState("cancelled");await a.launch.dispatch("click");await tick();
+  assert.equal($("result").classList.contains("hidden"),true);
+  assert.equal($("preview").src,"");
+  assert.equal($("elapsed").textContent,"00:01:10");
   const invalid=await scene("complete",true);
+  assert.equal(invalid.$("result").classList.contains("hidden"),true);
   assert.equal(invalid.$("download").classList.contains("hidden"),true,
     "No completed audio/source verification means no download");
 }

@@ -1538,6 +1538,23 @@ fn status_in_folder(folder: &Path, id: &str) -> Result<Value, ApiError> {
     }
     Ok(status)
 }
+fn elapsed_seconds(folder: &Path, active: bool) -> Option<f64> {
+    let modified = |name: &str| {
+        let meta = fs::symlink_metadata(folder.join(name)).ok()?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return None;
+        }
+        meta.modified().ok()
+    };
+    let start = modified("request.json")?;
+    let end = if active {
+        std::time::SystemTime::now()
+    } else {
+        modified("status.json")?
+    };
+    Some(end.duration_since(start).ok()?.as_secs_f64())
+}
+
 pub async fn status(
     State(state): State<Arc<AppState>>,
     Query(query): Query<StatusQuery>,
@@ -1589,6 +1606,8 @@ pub async fn status(
             );
         }
     }
+    let active = matches!(result["status"].as_str(), Some("queued" | "running"));
+    result["elapsed_sec"] = json!(elapsed_seconds(&run_folder(&state, &id)?, active));
     Ok(Json(result))
 }
 pub async fn cancel(
@@ -1665,6 +1684,24 @@ mod tests {
             inference_limit: tokio::sync::Semaphore::new(1),
             full_inference: inference_full::FullInferenceManager::new(),
         }
+    }
+    #[test]
+    fn elapsed_time_uses_persisted_request_and_terminal_status() {
+        let temp = std::env::temp_dir().join(format!("quick-elapsed-{}", Uuid::new_v4()));
+        fs::create_dir(&temp).unwrap();
+        assert_eq!(elapsed_seconds(&temp, false), None);
+        let start = std::time::SystemTime::now() - Duration::from_secs(125);
+        let request = File::create(temp.join("request.json")).unwrap();
+        request.set_modified(start).unwrap();
+        let status = File::create(temp.join("status.json")).unwrap();
+        status
+            .set_modified(start + Duration::from_secs(65))
+            .unwrap();
+        assert_eq!(elapsed_seconds(&temp, false), Some(65.0));
+        assert!(elapsed_seconds(&temp, true).unwrap() >= 125.0);
+        drop(request);
+        drop(status);
+        fs::remove_dir_all(&temp).unwrap();
     }
     #[test]
     fn new_reel_collects_only_stale_browser_upload_copies() {

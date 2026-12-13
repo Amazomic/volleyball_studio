@@ -110,25 +110,38 @@
 .montage-controls input[type=range]{display:block;width:100%;accent-color:#4989fa}
 /* Quick Reel is independent from project tabs and never stretches videos. */
 .quick-workspace{max-width:1350px;margin:auto}
-.quick-layout{display:grid;grid-template-columns:minmax(300px,1.15fr) minmax(300px,1fr);gap:18px;margin-top:24px}
-.quick-card{background:#101b2d;border:1px solid #2b3d59;border-radius:14px;padding:20px;min-width:0}
-.quick-card h2{margin:2px 0 16px;font-size:18px}
-.quick-drop{display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;text-align:center;min-height:155px;padding:20px;border:2px dashed #496b99;background:#14253a;border-radius:12px;color:#dce9ff;cursor:pointer}
+.quick-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;margin-top:12px;align-items:start}
+.quick-card{background:#101b2d;border:1px solid #2b3d59;border-radius:14px;padding:16px;min-width:0}
+.quick-card h2{margin:2px 0 12px;font-size:18px}
+.quick-card .field-label{margin:10px 1px 5px}
+.quick-drop{display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center;text-align:center;min-height:95px;padding:10px;border:2px dashed #496b99;background:#14253a;border-radius:12px;color:#dce9ff;cursor:pointer}
 .quick-drop:hover,.quick-drop.drag-over,.quick-drop:focus-visible{border-color:#80b6ff;background:#1c3856;outline:none}
 .quick-drop strong{font-size:15px}.quick-drop span{font-size:13px}.quick-drop small{color:#a1b7d3}
-.quick-sources,.quick-video-status{margin:13px 0;padding-left:22px;display:grid;gap:8px;max-height:215px;overflow:auto}
+.quick-sources,.quick-video-status{margin:8px 0;padding-left:22px;display:grid;gap:5px;max-height:100px;overflow:auto}
 .quick-sources li,.quick-video-status li{overflow-wrap:anywhere;padding:6px 5px}
-.quick-actions{display:flex;gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.quick-actions{display:flex;gap:12px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.quick-actions:has(>button.hidden:only-child){display:none}
 .quick-progress-head{display:flex;justify-content:space-between;align-items:center}
 .quick-progress-head span{font-variant-numeric:tabular-nums;font-weight:700}
+.quick-progress-head h2{margin-bottom:8px}
+.quick-progress-values{display:flex;align-items:center;gap:14px}
+#studio-quick-elapsed{font-size:13px;font-weight:500;white-space:nowrap}
+.quick-result{display:grid;justify-items:stretch;gap:8px;margin-top:8px}
+.quick-result video{display:block;width:100%;height:min(30dvh,320px);object-fit:contain;background:#05090e;border-radius:8px}
+.quick-result video:fullscreen{height:100%;max-height:100%;object-fit:contain}
+.quick-result .download{margin:0;padding:9px}
+.quick-card:has(.quick-result:not(.hidden)) .quick-video-status{max-height:75px}
 #studio-quick-progress{width:100%;height:15px;accent-color:#4b99ff}
-.quick-stages{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:20px 0}
+.quick-stages{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:12px 0}
 .quick-stages span{font-size:11px;padding:10px 5px;text-align:center;background:#19283c;border:1px solid #31445e;border-radius:7px;line-height:1.4}
 .quick-stages span.current{border-color:#76b0ff;background:#24436b;color:#fff;font-weight:700}
 .quick-stages span.finished{border-color:#368c75;background:#133f36;color:#c1f0e1}
 .quick-error{color:#ffaaa9;white-space:pre-wrap}
-#studio-quick-browser{margin-top:12px}
+#studio-quick-browser{margin-top:8px}
+#studio-quick-view:not(.hidden) ~ .footer{display:none}
 @media(max-width:940px){.quick-layout{grid-template-columns:1fr}.quick-stages{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:941px) and (max-height:850px){.quick-result video{height:min(25dvh,250px)}.quick-card{padding:12px}.quick-sources,.quick-video-status{max-height:80px}}
+@media(min-width:941px) and (max-height:760px){.quick-card .field-label{margin:6px 1px 4px}.quick-drop{min-height:80px;padding:8px;gap:4px}.quick-card .primary,.quick-card .secondary{padding:8px 10px}.quick-card .full{margin-top:8px}.quick-sources,.quick-video-status,.quick-card:has(.quick-result:not(.hidden)) .quick-video-status{max-height:52px}.quick-result video{height:min(21dvh,190px)}.quick-stages{margin:8px 0}.quick-stages span{padding:6px 4px}}
 
 /* Stage81 Rust/WASM-owned browser preferences; videos/photos never filtered. */
 body[data-ui-density="compact"] .rally-card{min-height:135px;padding:10px;gap:7px}

@@ -146,7 +146,6 @@
               </div>
               <button id="studio-quick-browser" class="secondary" type="button">Открыть выбор файлов</button>
               <input id="studio-quick-files" type="file" accept=".mp4,.mov,.mkv,.avi,.webm,.m4v,.mts,video/*" multiple class="sr-only" tabindex="-1" aria-label="Файлы для Quick Reel">
-              <p class="panel-note">Через выбор файлов добавляется ссылка на оригинал. При перетаскивании браузер создаёт временную копию (до 32 ГиБ на файл).</p>
               <ol id="studio-quick-sources" class="quick-sources" aria-label="Видео для рилса">
                 <li>Видео ещё не выбраны</li>
               </ol>
@@ -156,7 +155,6 @@
               </div>
               <label class="field-label" for="studio-quick-music">Музыка для рилса (10–600 секунд)</label>
               <input id="studio-quick-music" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus,audio/*">
-              <p class="panel-note">Загрузите музыку перед запуском. Используются параметры профиля по умолчанию, без повторного использования GPU-результатов.</p>
               <label class="field-label" for="studio-quick-layout">Формат вертикального кадра</label>
               <select id="studio-quick-layout">
                 <option value="vertical_blur" selected>Весь кадр · размытый фон</option>
@@ -167,7 +165,7 @@
             <section class="quick-card" aria-label="Ход создания рилса">
               <div class="quick-progress-head">
                 <h2>Обработка</h2>
-                <span id="studio-quick-percent">0%</span>
+                <div class="quick-progress-values"><span id="studio-quick-elapsed" aria-label="Время обработки" title="Время обработки">00:00:00</span><span id="studio-quick-percent">0%</span></div>
               </div>
               <progress id="studio-quick-progress" max="100" value="0" aria-label="Общий прогресс рилса"></progress>
               <p id="studio-quick-status" role="status" aria-live="polite">Ожидание выбора видео.</p>
@@ -178,7 +176,10 @@
               <div class="quick-actions">
                 <button id="studio-quick-cancel" class="secondary hidden" type="button">Отменить обработку</button>
               </div>
-              <a id="studio-quick-download" class="download hidden" download="quick_reel.mp4" href="#">Скачать готовый MP4</a>
+              <div id="studio-quick-result" class="quick-result hidden">
+                <video id="studio-quick-preview" controls playsinline preload="metadata" aria-label="Предпросмотр"></video>
+                <a id="studio-quick-download" class="download hidden" download="quick_reel.mp4" href="#">Скачать готовый MP4</a>
+              </div>
               <p id="studio-quick-error" class="panel-note quick-error hidden" role="alert"></p>
               <p class="panel-note">Состояние последнего запуска восстанавливается при обновлении страницы. Для отменённого или ошибочного запуска MP4 недоступен.</p>
             </section>

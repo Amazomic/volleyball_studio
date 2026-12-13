@@ -11,10 +11,11 @@
     progress:el("studio-quick-progress"),percent:el("studio-quick-percent"),
     status:el("studio-quick-status"),stages:el("studio-quick-stages"),
     videos:el("studio-quick-videos"),download:el("studio-quick-download"),
+    elapsed:el("studio-quick-elapsed"),preview:el("studio-quick-preview"),result:el("studio-quick-result"),
     error:el("studio-quick-error"),launch:el("studio-quick-open")
   };
   const s={sources:[],jobId:"",active:false,busy:false,polling:false,
-    timer:null,cancelRequested:false,transfer:null};
+    timer:null,cancelRequested:false,transfer:null,elapsedBase:null,elapsedAt:0,elapsedRunning:false,previewUrl:""};
   const valid=id=>typeof id==="string"&&/^[a-f0-9]{32}$/.test(id);
   const make=(tag,text)=>{const n=document.createElement(tag);n.textContent=String(text);return n;};
   const api=async(url,options={})=>{
@@ -110,6 +111,21 @@
     return result.audio_file;
   };
   const names=["Подготовка","GPU","CPU","Монтаж"];
+  const updateElapsed=()=>{
+    const seconds=s.elapsedBase===null?null:Math.floor(s.elapsedBase+(s.elapsedRunning?Math.max(0,Date.now()-s.elapsedAt)/1000:0));
+    ui.elapsed.textContent=seconds===null?"—":[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,"0")).join(":");
+  };
+  const showResult=url=>{
+    if(s.previewUrl!==url){
+      if(s.previewUrl){ui.preview.pause();ui.preview.removeAttribute("src");ui.preview.load();}
+      if(url)ui.preview.src=url;
+      s.previewUrl=url;
+    }
+    ui.result.classList.toggle("hidden",!url);
+    ui.download.classList.toggle("hidden",!url);
+    if(url)ui.download.href=url;
+    else ui.download.removeAttribute("href");
+  };
   const renderStatus=result=>{
     const progress=Math.max(0,Math.min(100,Number(result.progress)||0));
     const phase=Number(result.stage_index)||0;
@@ -127,6 +143,9 @@
         String(item.model||item.state||"ожидание")+amount));
     }
     const status=String(result.status||"idle");
+    s.elapsedRunning=status==="queued"||status==="running";
+    s.elapsedBase=typeof result.elapsed_sec==="number"&&Number.isFinite(result.elapsed_sec)&&result.elapsed_sec>=0?result.elapsed_sec:status==="idle"||status==="queued"?0:null;
+    s.elapsedAt=Date.now();updateElapsed();
     const summary=status==="complete"?"готово":
       status==="running"?(progress.toFixed(0)+"% · "+names[Math.max(0,Math.min(3,phase-1))]):
       status==="queued"?"в очереди":status==="failed"?"ошибка":
@@ -140,25 +159,25 @@
     if(status==="queued"||status==="running"){
       window.VolleyballTasks?.set("quick",{label:"Быстрый рилс",stage,progress});
     }else window.VolleyballTasks?.clear("quick");
-    ui.download.classList.add("hidden");
     if(status==="complete"){
       if(valid(result.id)&&result.output?.file==="quick_reel.mp4"&&
         result.output?.native_original_clips_verified===true&&
         result.output?.mp4_quality?.has_audio===true){
-        ui.download.href="/api/quick-reel/native/media?"+
-          new URLSearchParams({id:result.id}).toString();
-        ui.download.classList.remove("hidden");
+        showResult("/api/quick-reel/native/media?"+new URLSearchParams({id:result.id}).toString());
         if(s.jobId!==result.id||s.active)window.dispatchEvent(new CustomEvent("volley:quick-reel-complete"));
         const shortage=Number(result.output?.shortage_sec??0);
         note(shortage>0.04
           ? `Quick Reel готов. Розыгрышей не хватило на всю музыку (${shortage.toFixed(1)} с). Скачайте MP4.`
           : "Quick Reel готов. Скачайте проверенный MP4.");
-      }else note("Готовый MP4 не прошёл проверку качества.",true);
-    }else if(status==="failed"||status==="interrupted")
-      note(stage+". "+String(result.error||"Обработка не завершена"),true);
-    else if(status==="cancelled")note("Quick Reel отменён. MP4 не опубликован.");
-    else note(status==="idle"?"Выберите видео и музыку.":stage+
-      (s.cancelRequested?" · отмена запрошена":""));
+      }else{showResult("");note("Готовый MP4 не прошёл проверку качества.",true);}
+    }else{
+      showResult("");
+      if(status==="failed"||status==="interrupted")
+        note(stage+". "+String(result.error||"Обработка не завершена"),true);
+      else if(status==="cancelled")note("Quick Reel отменён. MP4 не опубликован.");
+      else note(status==="idle"?"Выберите видео и музыку.":stage+
+        (s.cancelRequested?" · отмена запрошена":""));
+    }
     s.jobId=valid(result.id)?result.id:"";
     s.active=status==="queued"||status==="running";
     if(s.active&&["vertical_blur","vertical_follow"].includes(result.layout))ui.layout.value=result.layout;
@@ -168,8 +187,10 @@
     if(!s.active)stop();
   };
   const ensurePolling=()=>{
-    if(s.timer===null)s.timer=setInterval(()=>
-      poll().catch(e=>note("Ошибка обновления: "+msg(e),true)),1600);
+    if(s.timer===null)s.timer=setInterval(()=>{
+      updateElapsed();
+      return poll().catch(e=>note("Ошибка обновления: "+msg(e),true));
+    },1000);
   };
   const poll=async()=>{
     if(s.polling)return;
