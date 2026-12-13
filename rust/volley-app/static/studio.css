@@ -118,7 +118,11 @@
 .quick-drop{display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center;text-align:center;height:95px;min-width:0;padding:10px;border:2px dashed #496b99;background:#14253a;border-radius:12px;color:#dce9ff;cursor:pointer}
 .quick-drop:hover,.quick-drop.drag-over,.quick-drop:focus-visible{border-color:#80b6ff;background:#1c3856;outline:none}
 .quick-drop strong{font-size:15px;overflow-wrap:anywhere;line-height:1.2}
-.quick-music-name{font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2}
+.quick-file-lists{margin-top:12px;align-items:start}
+.quick-file-list{min-width:0;border-top:1px solid currentColor;padding-top:7px}
+.quick-file-list h3{margin:0;font-size:12px;font-weight:500;overflow-wrap:anywhere}
+.quick-file-list .quick-sources:empty{margin:0}
+#studio-quick-music-name{list-style:none;padding-left:0}
 .quick-drop[aria-disabled="true"]{cursor:default;opacity:.65}
 .quick-sources,.quick-video-status{margin:8px 0;padding-left:22px;display:grid;gap:5px;max-height:100px;overflow:auto}
 .quick-sources li,.quick-video-status li{overflow-wrap:anywhere;padding:6px 5px}
@@ -167,7 +171,7 @@ body[data-ui-theme="light"] :is(.rally-card,.viewer-panel,.montage-panel,.stage-
 body[data-ui-theme="light"] :is(.rally-card:hover){background:#f1f6fd}
 body[data-ui-theme="light"] :is(.secondary,.toolbar button,.gold-toggle){background:#eef4fd;border-color:#c8d8ed;color:#224569}
 body[data-ui-theme="light"] :is(select,input[type=file],input[type=number],input[type=text]){background:#fff;border-color:#c7d6e9;color:#213651}
-body[data-ui-theme="light"] :is(.rally-card .card-stats,.rally-card .card-timespan,.sidebar-foot,.quick-music-name){color:#425c7b}
+body[data-ui-theme="light"] :is(.rally-card .card-stats,.rally-card .card-timespan,.sidebar-foot){color:#425c7b}
 body[data-ui-theme="light"] :is(.rally-card strong,.overview strong,.card-stats strong,.viewer-panel strong){color:#233b58}
 body[data-ui-theme="light"] .quick-drop{background:#eef5ff;color:#24405d;border-color:#a7bddb}
 body[data-ui-theme="light"] .studio-ui-settings-popover .panel-note{color:#536982}

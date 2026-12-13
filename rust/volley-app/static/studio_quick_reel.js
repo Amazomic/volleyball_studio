@@ -46,7 +46,7 @@
   const renderSources=()=>{
     ui.sources.replaceChildren();
     ui.count.textContent=s.sources.length+" / 30";
-    if(!s.sources.length)ui.sources.append(make("li","Видео ещё не выбраны"));
+    ui.count.classList.toggle("hidden",!s.sources.length);
     for(const item of s.sources){
       const li=document.createElement("li"),row=document.createElement("div");
       row.className="quick-source-row";
@@ -121,9 +121,9 @@
     }
     if(!file.size||file.size>90*1024*1024){note("Музыка: от 1 байта до 90 МиБ",true);return;}
     s.musicFile=file;
-    ui.musicName.textContent=file.name;
-    ui.musicName.setAttribute("title",file.name);
-    ui.musicName.classList.remove("hidden");
+    const item=make("li",file.name);
+    item.setAttribute("title",file.name);
+    ui.musicName.replaceChildren(item);
     note("Музыка выбрана.");
     controls();
   };
