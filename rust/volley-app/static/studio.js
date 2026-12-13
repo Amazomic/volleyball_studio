@@ -1012,6 +1012,7 @@
             path([previous.p,p],"#f1bd51",2.5);
             ctx.setLineDash([]);
           }else dot(p,"#f1bd51",2);
+          if(row.spatial.contacts?.some(c=>c.source==="ball_3d_flight"))dot(p,"#c084fc",6,"#f3e8ff");
           previous={frame:row.frame,p,interpolated:row.spatial.ball_interpolated===true};
         }
         ctx.globalAlpha=1;
@@ -1073,7 +1074,9 @@
       const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
       ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
-      const note=!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
+      const marked=overlay.flags.trajectory&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"));
+      const estimated=marked&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"&&c.estimated_frame));
+      const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
       ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
       if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
     }finally{ctx.restore();}

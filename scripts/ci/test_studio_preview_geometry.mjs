@@ -133,21 +133,26 @@ try{
   console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
   await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
   await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
-    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2])=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
+    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
-      let links=0,dashed=0,labels=[],position=null;
+      let links=0,dashed=0,labels=[],position=null,markers=0;
       const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx),arc=ctx.arc.bind(ctx);
-      ctx.arc=(x,y,r,...args)=>{if(r===5)position=[x,y];arc(x,y,r,...args);};
+      ctx.arc=(x,y,r,...args)=>{if(r===6)markers++;if(r===5)position=[x,y];arc(x,y,r,...args);};
       ctx.stroke=()=>{if(ctx.strokeStyle==="#f1bd51"){links++;if(ctx.getLineDash().length)dashed++;}stroke();};
       ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
       const make=(frame,p,link,interpolated=false)=>({frame,ball:[.3+frame*.001,.4],ball_interpolated:!interpolated,spatial:{ball_xyz_m:p,ball_link_previous:link,ball_interpolated:interpolated,players:[]}});
       const frames=[make(26,[0,0,2],false),make(27,[.2,.1,2.1],true,true),make(28,null,false),make(29,[5,0,2],false),make(30,missing?null:lastPoint,false)];
+      frames[1].spatial.contacts=[{source}];
       drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames},30);
       delete ctx.stroke;delete ctx.fillText;delete ctx.arc;
-      return {links,dashed,labels,position};
+      return {links,dashed,labels,position,markers};
     };})()`);
   for(const mode of ["top","side","3d"]){
     const shown=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false)");
+    const candidate=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,'ball_3d_flight')");
+    assert.equal(candidate.markers,1);
+    assert.ok(candidate.labels.some(label=>label.includes("возможное касание")));
+    assert.equal((await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,'saved_timeline_diagnostics')")).markers,0);
     assert.equal(shown.links,1,"Only physically linked consecutive points are connected");
     assert.equal(shown.dashed,1,"Interpolated observation keeps a distinct trail");
     assert.equal((await evaluate("fixtureTrail("+JSON.stringify(mode)+",false,false)")).links,0,"Trajectory toggle works in spatial view");

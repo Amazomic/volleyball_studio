@@ -201,6 +201,17 @@ fn fit_spatial_arc(
     {
         return None;
     }
+    checked_flight_arc(court, projection, samples)
+}
+
+fn checked_flight_arc(
+    court: &CourtTransform,
+    projection: &[[f64; 4]; 3],
+    samples: &[BallObservation],
+) -> Option<StabilizedArc> {
+    let start = samples.first()?.frame;
+    let end = samples.last()?.frame;
+    let span = end - start;
     let input = |p: &BallObservation| ((p.frame - start) as f64 / 30.0, [p.x, p.y]);
     let fit = fit_projected_ballistic_flight(projection, samples.iter().map(input))?;
     let even = fit_projected_ballistic_flight(projection, samples.iter().step_by(2).map(input))?;
@@ -811,9 +822,9 @@ pub fn complete_spatial_preview(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
     estimates: &mut [Option<SpatialBallSample>],
-) {
+) -> Vec<usize> {
     if image.len() != estimates.len() || court.spatial_projection().is_none() {
-        return;
+        return Vec::new();
     }
     let anchors: Vec<_> = estimates
         .iter()
@@ -856,7 +867,7 @@ pub fn complete_spatial_preview(
                 .filter(|p| spatial_inside(*p))
                 .map(|position| (i, position))
         }) else {
-            return;
+            return Vec::new();
         };
         accepted.push((
             i,
@@ -945,6 +956,348 @@ pub fn complete_spatial_preview(
         1.0,
     );
     refine_spatial_gaps(court, image, estimates);
+    refine_preview_arcs(court, image, estimates);
+    let supported: Vec<_> = estimates
+        .iter()
+        .zip(image)
+        .map(|(p, obs)| obs.and(p.map(|s| s.position)))
+        .collect();
+    let contacts = spatial_contact_candidates(&supported);
+    let mut fixed = vec![false; estimates.len()];
+    for &i in &contacts {
+        fixed[i] = true;
+        if supported[i].is_none() && estimates[i].is_some_and(|p| p.interpolated) {
+            if let (Some(a), Some(b)) = (
+                flight_side(&supported, i, -1),
+                flight_side(&supported, i, 1),
+            ) {
+                let joint = std::array::from_fn(|k| (a.origin[k] + b.origin[k]) * 0.5);
+                if spatial_inside(joint)
+                    && [i - 1, i + 1].iter().all(|&j| {
+                        estimates[j].is_some_and(|p| {
+                            spatial_link_supported(p.position, joint)
+                                && ballistic_net_supported(court, p.position, joint, 1. / 30.)
+                        })
+                    })
+                {
+                    estimates[i] = Some(SpatialBallSample {
+                        position: joint,
+                        interpolated: true,
+                    });
+                }
+            }
+        }
+    }
+    align_preview_depth(court, image, estimates, &fixed);
+    for _ in 0..12 {
+        for parity in [1, 2] {
+            for i in (parity..estimates.len().saturating_sub(1)).step_by(2) {
+                if fixed[i] {
+                    continue;
+                }
+                let (Some(a), Some(p), Some(b)) =
+                    (estimates[i - 1], estimates[i], estimates[i + 1])
+                else {
+                    continue;
+                };
+                if !p.interpolated || a.position == b.position {
+                    continue;
+                }
+                let mid = ballistic_between(a.position, b.position, 1, 2);
+                let next = std::array::from_fn(|k| (p.position[k] + mid[k]) * 0.5);
+                if !spatial_inside(next)
+                    || !spatial_link_supported(a.position, next)
+                    || !spatial_link_supported(next, b.position)
+                    || !ballistic_net_supported(court, a.position, next, 1. / 30.)
+                    || !ballistic_net_supported(court, next, b.position, 1. / 30.)
+                {
+                    continue;
+                }
+                if let Some([x, y]) = image[i] {
+                    if !court
+                        .project_world(next)
+                        .is_some_and(|q| (q[0] - x).hypot(q[1] - y) <= 0.012)
+                    {
+                        continue;
+                    }
+                }
+                estimates[i] = Some(SpatialBallSample {
+                    position: next,
+                    interpolated: true,
+                });
+            }
+        }
+    }
+    contacts
+}
+
+fn align_preview_depth(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    estimates: &mut [Option<SpatialBallSample>],
+    fixed: &[bool],
+) {
+    let mut previous = None;
+    let last = image.iter().rposition(Option::is_some);
+    for i in 0..estimates.len() {
+        let Some(p) = estimates[i] else {
+            previous = None;
+            continue;
+        };
+        if !fixed[i]
+            && p.interpolated
+            && (previous.is_some() || image[i].is_none())
+            && Some(i) != last
+        {
+            continue;
+        }
+        let Some((start, a)) = previous.replace((i, p.position)) else {
+            continue;
+        };
+        if !(8..=60).contains(&(i - start)) {
+            continue;
+        }
+        let target =
+            |j: usize| ballistic_between(a, p.position, (j - start) as i64, (i - start) as i64);
+        if !(start + 1..i).any(|j| {
+            estimates[j].is_some_and(|s| {
+                let q = target(j);
+                (s.position[0] - q[0]).hypot(s.position[1] - q[1]) > 0.15
+            })
+        }) {
+            continue;
+        }
+        let mut path = vec![a];
+        let mut valid = true;
+        for (j, obs) in image.iter().enumerate().take(i).skip(start + 1) {
+            let Some(pixel) = obs else { continue };
+            let Some(q) = point_at_flight_depth(court, *pixel, target(j)) else {
+                valid = false;
+                break;
+            };
+            let n = j - start + 1 - path.len();
+            if n > 15 {
+                valid = false;
+                break;
+            }
+            let from = *path.last().unwrap();
+            for step in 1..=n {
+                path.push(ballistic_between(from, q, step as i64, n as i64));
+            }
+        }
+        if !valid || path.len() < 3 {
+            continue;
+        }
+        let n = i - start + 1 - path.len();
+        if n > 15 {
+            continue;
+        }
+        let from = *path.last().unwrap();
+        for step in 1..=n {
+            path.push(ballistic_between(from, p.position, step as i64, n as i64));
+        }
+        if path.windows(2).any(|w| {
+            !spatial_inside(w[1])
+                || !spatial_link_supported(w[0], w[1])
+                || !ballistic_net_supported(court, w[0], w[1], 1. / 30.)
+        }) || path
+            .iter()
+            .zip(&estimates[start..=i])
+            .any(|(q, s)| s.is_none_or(|s| spatial_distance(s.position, *q) > 2.0))
+        {
+            continue;
+        }
+        for (s, q) in estimates[start + 1..i]
+            .iter_mut()
+            .zip(path.into_iter().skip(1))
+        {
+            *s = Some(SpatialBallSample {
+                position: q,
+                interpolated: true,
+            });
+        }
+    }
+}
+
+fn point_at_flight_depth(
+    court: &CourtTransform,
+    pixel: [f64; 2],
+    target: [f64; 3],
+) -> Option<[f64; 3]> {
+    let a = spatial_image_at_height(court, pixel, 0.)?;
+    let b = spatial_image_at_height(court, pixel, 1.)?;
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length = dx * dx + dy * dy;
+    if length < 0.25 {
+        return None;
+    }
+    let z = ((target[0] - a[0]) * dx + (target[1] - a[1]) * dy) / length;
+    Some([a[0] + z * dx, a[1] + z * dy, z])
+}
+
+fn refine_preview_arcs(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    estimates: &mut [Option<SpatialBallSample>],
+) {
+    let Some(projection) = court.spatial_projection() else {
+        return;
+    };
+    let samples: Vec<_> = image
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let [x, y] = (*p)?;
+            Some(BallObservation {
+                frame: i as i64,
+                x,
+                y,
+            })
+        })
+        .collect();
+    let mut lo = 0;
+    while lo < samples.len() {
+        let start = samples[lo].frame as usize;
+        let hi = samples.partition_point(|p| p.frame <= start as i64 + 60);
+        let mut next = lo + 1;
+        for end in (lo + 11..hi).rev() {
+            let last = samples[end].frame as usize;
+            if last - start < 18 {
+                break;
+            }
+            if estimates[start + 1..last]
+                .iter()
+                .any(|v| !v.is_some_and(|p| p.interpolated))
+            {
+                continue;
+            }
+            let window = &samples[lo..=end];
+            if window.len() * 2 < last - start + 1
+                || window.windows(2).any(|p| p[1].frame - p[0].frame > 15)
+            {
+                continue;
+            }
+            let Some(arc) = checked_flight_arc(court, &projection, window) else {
+                continue;
+            };
+            let compatible = |i: usize| {
+                estimates[i].is_some_and(|p| {
+                    spatial_distance(p.position, arc.at(i as i64))
+                        < if p.interpolated { 0.35 } else { 0.04 }
+                })
+            };
+            if !compatible(start)
+                && (start > 0 || !estimates[start].is_some_and(|p| p.interpolated))
+                || !compatible(last)
+                    && (last + 1 < estimates.len()
+                        || !estimates[last].is_some_and(|p| p.interpolated))
+            {
+                continue;
+            }
+            if start > 0
+                && estimates[start - 1]
+                    .is_some_and(|p| !spatial_link_supported(p.position, arc.at(start as i64)))
+                || estimates
+                    .get(last + 1)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|p| !spatial_link_supported(arc.at(last as i64), p.position))
+            {
+                continue;
+            }
+            for (i, p) in estimates[start..=last].iter_mut().enumerate() {
+                if let Some(p) = p.as_mut().filter(|p| p.interpolated) {
+                    p.position = arc.at((start + i) as i64);
+                }
+            }
+            next = end;
+            break;
+        }
+        lo = next;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FlightSide {
+    origin: [f64; 3],
+    velocity: [f64; 3],
+    error: f64,
+}
+
+fn flight_side(points: &[Option<[f64; 3]>], frame: usize, direction: isize) -> Option<FlightSide> {
+    let samples = (0..=15)
+        .filter_map(|step| {
+            let offset = step * direction;
+            let mut p = (*points.get(frame.checked_add_signed(offset)?)?)?;
+            let t = offset as f64 / 30.;
+            p[2] += GRAVITY_HALF * t * t;
+            Some((t, p))
+        })
+        .take(6);
+    let mut count = 0.;
+    let mut time = 0.;
+    let mut squared = 0.;
+    let mut sum = [0.; 3];
+    let mut moment = [0.; 3];
+    for (t, p) in samples.clone() {
+        count += 1.;
+        time += t;
+        squared += t * t;
+        for k in 0..3 {
+            sum[k] += p[k];
+            moment[k] += t * p[k];
+        }
+    }
+    let det = count * squared - time * time;
+    if count < 2. || det <= 1e-10 {
+        return None;
+    }
+    let velocity = std::array::from_fn(|k| (count * moment[k] - time * sum[k]) / det);
+    let origin = std::array::from_fn(|k| (sum[k] - velocity[k] * time) / count);
+    let error = samples
+        .map(|(t, p)| {
+            spatial_distance(p, std::array::from_fn(|k| origin[k] + t * velocity[k])).powi(2)
+        })
+        .sum::<f64>()
+        / count;
+    (error < 0.12_f64.powi(2) && spatial_distance(velocity, [0.; 3]) <= 35.).then_some(FlightSide {
+        origin,
+        velocity,
+        error,
+    })
+}
+
+fn spatial_contact_candidates(positions: &[Option<[f64; 3]>]) -> Vec<usize> {
+    let mut changes = Vec::new();
+    for frame in 0..positions.len() {
+        let (Some(a), Some(b)) = (
+            flight_side(positions, frame, -1),
+            flight_side(positions, frame, 1),
+        ) else {
+            continue;
+        };
+        let impulse = spatial_distance(a.velocity, b.velocity);
+        let separation = spatial_distance(a.origin, b.origin);
+        if impulse >= 3.0 && separation <= 0.12 + impulse / 60.0 {
+            changes.push((
+                frame,
+                impulse / (0.002 + a.error + b.error + separation * separation),
+            ));
+        }
+    }
+    changes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut selected = std::collections::BTreeSet::new();
+    for (frame, _) in changes {
+        if selected
+            .range(frame.saturating_sub(7)..=frame + 7)
+            .next()
+            .is_none()
+        {
+            selected.insert(frame);
+        }
+    }
+    selected.into_iter().collect()
 }
 
 fn refine_spatial_gaps(
@@ -1235,6 +1588,76 @@ mod spatial_tests {
                 }
             })
             .collect();
+        let mut xyz: Vec<_> = (0..=90).map(|i| Some(expected(i))).collect();
+        assert_eq!(spatial_contact_candidates(&xyz), [45]);
+        xyz[43..=48].fill(None);
+        assert_eq!(spatial_contact_candidates(&xyz), [45]);
+        let mut preview: Vec<_> = (0..=90)
+            .map(|i| {
+                Some(SpatialBallSample {
+                    position: expected(i),
+                    interpolated: true,
+                })
+            })
+            .collect();
+        for (i, s) in preview.iter_mut().enumerate() {
+            if xyz[i].is_none() {
+                s.as_mut().unwrap().position[2] -= 0.25;
+            }
+        }
+        let masked: Vec<_> = xyz.iter().map(|p| p.map(project)).collect();
+        assert_eq!(
+            complete_spatial_preview(&court, &masked, &mut preview),
+            [45]
+        );
+        assert!(spatial_distance(preview[45].unwrap().position, b) < 0.02);
+        for (i, p) in xyz.iter_mut().enumerate() {
+            if ![35, 40, 50, 55].contains(&i) {
+                *p = None;
+            }
+        }
+        assert_eq!(spatial_contact_candidates(&xyz), [45]);
+        for i in [35, 40, 50, 55] {
+            xyz[i] = Some(ballistic_between(a, b, i as i64, 90));
+        }
+        assert!(spatial_contact_candidates(&xyz).is_empty());
+        let mut bowed: Vec<_> = (0..=45)
+            .map(|i| {
+                let p = expected(i);
+                let z = p[2] + 0.43 * (std::f64::consts::PI * i as f64 / 45.).sin();
+                Some(SpatialBallSample {
+                    position: spatial_image_at_height(&court, project(p), z).unwrap(),
+                    interpolated: true,
+                })
+            })
+            .collect();
+        let mut sparse_image = image[..=45].to_vec();
+        sparse_image[15..=27].fill(None);
+        let detected = complete_spatial_preview(&court, &sparse_image, &mut bowed);
+        assert!(detected.is_empty(), "{detected:?}");
+        assert!(
+            bowed
+                .iter()
+                .enumerate()
+                .all(|(i, p)| (p.unwrap().position[0] - expected(i)[0]).abs() < 0.1),
+            "unsupported depth drift"
+        );
+        let mut sparse = image.clone();
+        sparse[54..63].fill(None);
+        sparse[67..75].fill(None);
+        let mut tail: Vec<_> = (0..=90)
+            .map(|i| {
+                (i <= 45).then(|| SpatialBallSample {
+                    position: expected(i),
+                    interpolated: false,
+                })
+            })
+            .collect();
+        complete_spatial_preview(&court, &sparse, &mut tail);
+        assert!(tail[46..]
+            .iter()
+            .enumerate()
+            .all(|(i, s)| spatial_distance(s.unwrap().position, expected(i + 46)) < 0.02));
         let mut estimates = stabilize_spatial_trajectory(&court, &observations, 0..=90);
         complete_spatial_preview(&court, &image, &mut estimates);
         for (i, sample) in estimates.iter().enumerate() {

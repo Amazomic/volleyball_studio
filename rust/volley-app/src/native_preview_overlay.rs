@@ -1313,7 +1313,7 @@ fn annotate_spatial_touch_highlights(
         {
             for player in players {
                 let id = player["id"].as_u64();
-                player["touch_highlight"] = json!(candidates.iter().any(|e| {
+                player["saved_comparison_highlight"] = json!(candidates.iter().any(|e| {
                     Some(e.frame) == nearest
                         && matches!(e.kind, SpatialEventKind::Player { track_id, .. } if Some(track_id) == id)
                 }));
@@ -1414,7 +1414,7 @@ fn annotate_spatial_contacts(
             .iter()
             .map(|&event| spatial_contact_details(event, players, ball, interpolated, net_height))
             .collect();
-        spatial["contacts"] = json!(contacts);
+        spatial["saved_contact_comparisons"] = json!(contacts);
     }
 }
 
@@ -1428,7 +1428,8 @@ fn summarize_spatial_contacts<'a>(summary: &mut Value, contacts: impl Iterator<I
         };
         counts[i] += 1;
     }
-    summary["contact_source"] = json!("saved_timeline_diagnostics");
+    summary["contact_source"] = json!("ball_3d_flight");
+    summary["comparison_source"] = json!("saved_timeline_diagnostics");
     summary["contact_comparisons"] = json!({
         "total":counts.iter().sum::<u64>(),
         "consistent":counts[0],
@@ -1482,6 +1483,7 @@ fn spatial_window(
     };
     let court = &snapshot.transform;
     let mut estimates = vec![None; frames.len()];
+    let mut contacts = vec![None; frames.len()];
     let mut reconstructed_players = vec![Vec::new(); frames.len()];
     let mut cursor = 0;
     while cursor < frames.len() {
@@ -1542,7 +1544,9 @@ fn spatial_window(
                     .flatten()
             })
             .collect();
-        complete_spatial_preview(court, &image, &mut group_estimates);
+        for index in complete_spatial_preview(court, &image, &mut group_estimates) {
+            contacts[start + index] = Some(image[index].is_none());
+        }
         let mut players = spatial_player_tracks(group, court);
         stabilize_spatial_players(&mut players);
         estimates[start..cursor].copy_from_slice(&group_estimates);
@@ -1554,7 +1558,12 @@ fn spatial_window(
     let mut interpolated_frames = 0;
     let mut player_frames = 0;
     let mut previous = None;
-    for ((row, sample), players) in frames.iter_mut().zip(estimates).zip(reconstructed_players) {
+    for (((row, sample), players), contact) in frames
+        .iter_mut()
+        .zip(estimates)
+        .zip(reconstructed_players)
+        .zip(contacts)
+    {
         let ball = sample.map(|sample| sample.position);
         let interpolated = sample.is_some_and(|sample| sample.interpolated);
         if row["in_rally"] != true {
@@ -1578,7 +1587,19 @@ fn spatial_window(
         ball_frames += usize::from(ball.is_some());
         interpolated_frames += usize::from(interpolated);
         player_frames += usize::from(!players.is_empty());
-        row["spatial"] = json!({"ball_xyz_m":ball,"ball_link_previous":link,"ball_interpolated":interpolated,"players":players,"ball_contact_model":"independent_observed_flight"});
+        let candidates = contact
+            .map(|estimated| {
+                json!({
+                    "kind":"possible_contact","source":"ball_3d_flight",
+                    "verified":false,"estimated_frame":estimated
+                })
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        row["spatial"] = json!({
+            "ball_xyz_m":ball,"ball_link_previous":link,"ball_interpolated":interpolated,
+            "players":players,"ball_contact_model":"ball_3d_flight","contacts":candidates
+        });
     }
     json!({
         "stage":"Spatial Reconstruction","state":"complete","version":SPATIAL_CACHE_VERSION,
@@ -1595,7 +1616,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v16_flight";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v17_ball_arcs";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -1838,9 +1859,10 @@ fn populate_spatial_windows(
         };
         annotate_spatial_contacts(&mut rows, events, snapshot.net_height_m);
         for row in &rows {
-            if let (Some(frame), Some(contacts)) =
-                (row["frame"].as_u64(), row["spatial"]["contacts"].as_array())
-            {
+            if let (Some(frame), Some(contacts)) = (
+                row["frame"].as_u64(),
+                row["spatial"]["saved_contact_comparisons"].as_array(),
+            ) {
                 if !contacts.is_empty() {
                     compared.entry(frame).or_insert_with(|| contacts.clone());
                 }
@@ -2107,9 +2129,12 @@ pub async fn get(
             annotate_spatial_contacts(&mut frames, &events, net_height);
             summarize_spatial_contacts(
                 &mut spatial,
-                frames
-                    .iter()
-                    .flat_map(|row| row["spatial"]["contacts"].as_array().into_iter().flatten()),
+                frames.iter().flat_map(|row| {
+                    row["spatial"]["saved_contact_comparisons"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                }),
             );
             annotate_spatial_touch_highlights(&mut frames, &events, &windows);
         }
@@ -2666,7 +2691,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|p| p["touch_highlight"] == true)
+                .filter(|p| p["saved_comparison_highlight"] == true)
                 .filter_map(|p| p["id"].as_u64())
                 .collect()
         };
@@ -2988,7 +3013,7 @@ mod tests {
         assert_ne!(server["position_method"], "serve_origin_estimate");
         assert_eq!(server["interpolated"], true);
         assert_eq!(
-            at["contacts"][0]["comparison_state"],
+            at["saved_contact_comparisons"][0]["comparison_state"],
             "insufficient_evidence"
         );
         let at_observed = &rows[(observed - 100) as usize]["spatial"]["players"];
@@ -3088,8 +3113,12 @@ mod tests {
         annotate_spatial_contacts(&mut rows, &events, snapshot.net_height_m);
         summarize_spatial_contacts(
             &mut summary,
-            rows.iter()
-                .flat_map(|row| row["spatial"]["contacts"].as_array().into_iter().flatten()),
+            rows.iter().flat_map(|row| {
+                row["spatial"]["saved_contact_comparisons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            }),
         );
         assert_eq!(summary["contact_comparisons"]["total"], 2);
         let mut changed = independent.clone();
@@ -3103,11 +3132,14 @@ mod tests {
         altered[1].kind = SpatialEventKind::Floor;
         annotate_spatial_contacts(&mut changed, &altered, snapshot.net_height_m);
         assert_ne!(
-            rows[0]["spatial"]["contacts"],
-            changed[0]["spatial"]["contacts"]
+            rows[0]["spatial"]["saved_contact_comparisons"],
+            changed[0]["spatial"]["saved_contact_comparisons"]
         );
         for (row, baseline) in changed.iter_mut().zip(&independent) {
-            row["spatial"].as_object_mut().unwrap().remove("contacts");
+            row["spatial"]
+                .as_object_mut()
+                .unwrap()
+                .remove("saved_contact_comparisons");
             assert_eq!(
                 row["spatial"], baseline["spatial"],
                 "changed attribution cannot move geometry"
@@ -3120,9 +3152,15 @@ mod tests {
             );
             assert_eq!(row["spatial"]["players"], baseline["spatial"]["players"]);
         }
-        assert_eq!(rows[0]["spatial"]["contacts"][0]["track_id"], 10);
-        assert_eq!(rows[30]["spatial"]["contacts"][0]["track_id"], 11);
-        assert!(rows[15]["spatial"]["contacts"]
+        assert_eq!(
+            rows[0]["spatial"]["saved_contact_comparisons"][0]["track_id"],
+            10
+        );
+        assert_eq!(
+            rows[30]["spatial"]["saved_contact_comparisons"][0]["track_id"],
+            11
+        );
+        assert!(rows[15]["spatial"]["saved_contact_comparisons"]
             .as_array()
             .unwrap()
             .is_empty());
