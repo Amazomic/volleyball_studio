@@ -53,6 +53,19 @@ try{
     const result=await evaluate(`(()=>{const head=document.querySelector(".players-sidebar-heading"),buttons=[...head.querySelectorAll("button")],r=head.getBoundingClientRect(),b=buttons.map(n=>n.getBoundingClientRect());return {count:b.length,icons:head.querySelectorAll("svg").length,hidden:getComputedStyle(head.querySelector("input")).display==="none",inside:b.every(x=>x.left>=r.left-1&&x.right<=r.right+1&&x.width===30&&x.height===30),adjacent:b.slice(1).every((x,i)=>Math.abs(x.left-b[i].right-4)<1),center:b.every(x=>Math.abs(x.top-b[0].top)<1)}})()`);
     assert.deepEqual(result,{count:3,icons:2,hidden:true,inside:true,adjacent:true,center:true},String(width)+JSON.stringify(result));console.log(width,height,"PASS");
   }
+  const hoverBefore=await evaluate(`(()=>{const head=document.querySelector(".players-sidebar-heading"),refresh=document.createElement("button");refresh.className="players-sidebar-refresh";refresh.textContent="Обновить признаки";head.after(refresh);const buttons=[...head.querySelectorAll("button")];return {gap:refresh.getBoundingClientRect().top-head.getBoundingClientRect().bottom,buttons:buttons.map(b=>{const r=b.getBoundingClientRect(),s=getComputedStyle(b);return {x:r.x+r.width/2,y:r.y+r.height/2,background:s.backgroundColor,border:s.borderColor,duration:s.transitionDuration}})}})()`);
+  assert.equal(hoverBefore.gap,8,"Only an 8px bottom gap below the heading");
+  for(const b of hoverBefore.buttons){
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:b.x,y:b.y});
+    await delay(230);
+    const hover=await evaluate(`(()=>{const b=document.querySelector(".players-sidebar-add:hover"),s=b&&getComputedStyle(b);return s&&{background:s.backgroundColor,border:s.borderColor,duration:s.transitionDuration}})()`);
+    assert.ok(hover,"Pointer is over the button");
+    assert.notEqual(hover.background,b.background);
+    assert.notEqual(hover.border,b.border);
+    assert.match(hover.duration,/0\.18s/);
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:1,y:1});
+    await delay(200);
+  }
   const events=await evaluate("window.testTransfer()");
   assert.deepEqual(events,[["/api/players/library/export","GET",""],"volley-players.zip","picker",["/api/players/library/import","POST","fixture.zip"],"reload","Импортировано игроков: 1. Новых: 1."]);
   console.log("Player library export/download and import/file picker/refresh: PASS");
