@@ -157,9 +157,9 @@ assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(second),/Player Two/);
 assert.equal(find(find(first,"report-player-metrics"),"report-player-wins"),undefined);
 assert.equal(find(first,"report-player-metrics").children.length,6,"only contact metrics belong in the actions grid");
-assert.equal(find(first,"report-player-footer").children[1],find(first,"report-player-wins"),"wins belong in the centered result block");
-assert.match(content(find(first,"report-player-wins")),/Победы\s+2\s+из них\s+1/);
-assert.match(content(find(second,"report-player-wins")),/Победы\s+0\s+из них\s+0/);
+assert.equal(find(first,"report-player-footer").children[0],find(first,"report-player-wins"),"wins belong in the result block");
+assert.match(content(find(first,"report-player-wins")),/Победы\s+2\s+из них\s+1\s+от касания игрока/);
+assert.match(content(find(second,"report-player-wins")),/Победы\s+0\s+из них\s+0\s+от касания игрока/);
 assert.equal(find(first,"report-action-winning"),undefined);
 assert.equal(find(second,"report-action-winning"),undefined);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
@@ -189,17 +189,11 @@ assert.deepEqual(find(first,"report-player-touch-count").children.map(n=>n.textC
 assert.deepEqual(find(first,"report-action-unknown").children.map(n=>n.textContent),["Не определён","0"]);
 assert.match(content(find(second,"report-player-touch-count")),/0/);
 assert.match(content(find(second,"report-action-serve")),/≈ Подачи\s+0/);
-const firstActivity=find(first,"report-player-activity");
-assert.equal(find(first,"report-player-footer").children[0],firstActivity);
 assert.equal(find(first,"report-player-header").children[1],find(first,"report-player-avatar"));
-assert.ok(firstActivity,"player card displays an activity indicator");
-assert.deepEqual(firstActivity.children.map(n=>n.textContent),["Коэф. касаний","1×"]);
-assert.equal(find(firstActivity,"report-activity-icon"),undefined);
-assert.match(content(firstActivity),/1×/);
-assert.match(content(firstActivity),/Коэф\. касаний/);
+for(const card of [first,second]){assert.equal(find(card,"report-player-activity"),undefined);assert.equal(find(card,"report-player-footer").children.length,2);}
 assert.deepEqual(find(first,"report-player-distance").children.map(n=>n.textContent),["Дистанция","846 м"]);
 assert.deepEqual(find(second,"report-player-distance").children.map(n=>n.textContent),["Дистанция","—"]);
-assert.equal(find(first,"report-player-footer").children[2],find(first,"report-player-distance"));
+assert.equal(find(first,"report-player-footer").children[1],find(first,"report-player-distance"));
 
 // Manual Track ID assignment does not silently change saved report figures.
 reassigned=true;onePhoto=true;
@@ -224,7 +218,7 @@ assert.match(content(find($("players").children[1],"report-player-touch-count"))
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
 assert.deepEqual(find($("players").children[1],"report-action-unknown").children.map(n=>n.textContent),["Не определён","1"]);
 assert.match(content(find($("players").children[1],"report-action-serve")),/≈ Подачи\s+1/);
-assert.match(content(find($("players").children[1],"report-player-wins")),/Победы\s+1\s+из них\s+0/);
+assert.match(content(find($("players").children[1],"report-player-wins")),/Победы\s+1\s+из них\s+0\s+от касания игрока/);
 assert.match($("status").textContent,/пересчитана/);
 assert.equal($("recalculate").disabled,false);
 
@@ -238,7 +232,7 @@ classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.match(content(find($("players").children[0],"report-action-attack")),/Атаки\s+—/);
-assert.match(content(find($("players").children[0],"report-player-wins")),/Победы\s+2\s+из них\s+1/);
+assert.match(content(find($("players").children[0],"report-player-wins")),/Победы\s+2\s+из них\s+1\s+от касания игрока/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 invalidCounts=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
