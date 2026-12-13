@@ -1507,6 +1507,78 @@ fn short_contact_deflections(
     found
 }
 
+fn sustained_direction_reversal(
+    points: &[BallObservation],
+    at: usize,
+    config: DirectionBreakConfig,
+) -> Option<TrajectoryBreak> {
+    let contact = points[at];
+    let left = points.get(at.checked_sub(6)?..at)?;
+    let right = points.get(at + 1..at + 8)?;
+    let window = points.get(at - 6..at + 8)?;
+    if window.windows(2).any(|p| p[1].frame - p[0].frame != 1) {
+        return None;
+    }
+    let velocity = |a: BallObservation, b: BallObservation| {
+        let span = (b.frame - a.frame) as f64;
+        [(b.x - a.x) / span, (b.y - a.y) / span]
+    };
+    let before = velocity(left[0], left[left.len() - 1]);
+    let after = velocity(right[0], right[right.len() - 1]);
+    let speed_before = before[0].hypot(before[1]);
+    let speed_after = after[0].hypot(after[1]);
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    if before[1] <= 0.0
+        || after[1] >= 0.0
+        || before[0] * after[0] >= 0.0
+        || speed_before < 8.0
+        || speed_after < 8.0
+    {
+        return None;
+    }
+    let angle = (dot(before, after) / (speed_before * speed_after))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    if angle < config.min_turn_angle_deg.max(90.0) {
+        return None;
+    }
+    let coherent = |samples: &[BallObservation], direction: [f64; 2]| {
+        let aligned = samples
+            .windows(2)
+            .filter(|p| dot(velocity(p[0], p[1]), direction) > 0.0)
+            .count();
+        aligned * 3 >= (samples.len() - 1) * 2
+    };
+    let incoming = velocity(left[left.len() - 1], contact);
+    let outgoing = velocity(contact, right[0]);
+    if !coherent(left, before)
+        || !coherent(right, after)
+        || dot(incoming, before) <= 0.0
+        || dot(outgoing, after) <= 0.0
+        || incoming[0].hypot(incoming[1]) > 4.0 * speed_before.max(speed_after)
+        || outgoing[0].hypot(outgoing[1]) > 4.0 * speed_before.max(speed_after)
+    {
+        return None;
+    }
+    Some(TrajectoryBreak {
+        frame: contact.frame,
+        position: [contact.x, contact.y],
+        motion: MotionEvidence {
+            motion_frame: contact.frame,
+            speed_before,
+            speed_after,
+            angle,
+            residual: (after[0] - before[0]).hypot(after[1] - before[1]),
+        },
+        fit_error: fit(left, contact.frame)?
+            .error
+            .max(fit(right, contact.frame)?.error),
+        before_frames: left.iter().map(|p| p.frame).collect(),
+        after_frames: right.iter().map(|p| p.frame).collect(),
+        contact_observed: true,
+    })
+}
 pub fn trajectory_direction_breaks(
     points: &[BallObservation],
     config: DirectionBreakConfig,
@@ -1777,6 +1849,16 @@ pub fn trajectory_direction_breaks(
             found.push(rebound);
         }
     }
+    for at in 6..points.len().saturating_sub(7) {
+        if let Some(impact) = sustained_direction_reversal(points, at, config) {
+            if !found
+                .iter()
+                .any(|e| e.frame.abs_diff(impact.frame) <= config.min_separation_frames as u64)
+            {
+                found.push(impact);
+            }
+        }
+    }
     found.sort_by_key(|event| event.frame);
     found
 }
@@ -1800,6 +1882,49 @@ pub fn downward_to_upward_breaks(points: &[BallObservation]) -> Vec<TrajectoryBr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sustained_reversal_does_not_require_ballistic_fit() {
+        let coords = [
+            [100., 100.],
+            [111., 128.],
+            [120., 140.],
+            [128., 168.],
+            [132., 207.],
+            [128., 221.],
+            [128., 221.],
+            [170., 274.],
+            [195., 355.],
+            [132., 341.],
+            [132., 355.],
+            [128., 355.],
+            [115., 341.],
+            [103., 328.],
+            [82., 301.],
+            [82., 288.],
+            [86., 274.],
+            [12., 257.],
+            [-16., 253.],
+            [-46., 253.],
+            [-78., 257.],
+            [-111., 265.],
+        ];
+        let points: Vec<_> = coords
+            .iter()
+            .enumerate()
+            .map(|(frame, p)| BallObservation {
+                frame: frame as i64,
+                x: p[0] + 500.0,
+                y: p[1] + 1000.0,
+            })
+            .collect();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert_eq!(
+            events.iter().filter(|e| (7..=9).contains(&e.frame)).count(),
+            1,
+            "{events:?}"
+        );
+    }
 
     #[test]
     fn descending_attack_redirects_ball_sideways_without_full_reversal() {
