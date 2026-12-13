@@ -160,14 +160,23 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   $("music").dispatch("change");
   assert.equal($("start").disabled,false);
   const dropped={name:"replacement.mp3",size:2500};
-  $("music-drop").dispatch("dragover");
+  const invalidDrag={items:[{kind:"file",type:"video/mp4"}]};
+  $("music-drop").dispatch("dragover",{dataTransfer:invalidDrag});
+  assert.equal(invalidDrag.dropEffect,"none");
+  assert.equal($("music-drop").classList.contains("drag-over"),false);
+  const validDrag={items:[{kind:"file",type:"audio/mpeg"}]};
+  $("music-drop").dispatch("dragover",{dataTransfer:validDrag});
+  assert.equal(validDrag.dropEffect,"copy");
   assert.equal($("music-drop").classList.contains("drag-over"),true);
   $("music-drop").dispatch("drop",{dataTransfer:{files:[dropped]}});
   assert.equal($("music-drop").classList.contains("drag-over"),false);
   assert.equal($("music-name").children.length,1);
   assert.equal($("music-name").children[0].children[0].children[0].textContent,dropped.name+" · 2.50 КБ");
   assert.equal($("start").disabled,false);
-  $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"wrong.mp4",size:2500}]}});
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"wrong.mp4",size:2500,type:"video/mp4"}]}});
+  assert.match($("error").textContent,/аудио/);
+  $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"wrong.ogg",size:2500,type:"video/ogg"}]}});
+  assert.match($("error").textContent,/аудио/);
   assert.equal($("music-name").children[0].children[0].children[0].textContent,dropped.name+" · 2.50 КБ");
   $("music-drop").dispatch("drop",{dataTransfer:{files:[dropped,dropped]}});
   assert.equal($("music-name").children[0].children[0].children[0].textContent,dropped.name+" · 2.50 КБ");
@@ -217,7 +226,20 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   await tick();
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/upload").length,0);
   await $("drop").dispatch("click");
-  const file={name:"dragged.mp4",size:1000};
+  for(const file of [{name:"song.mp3",size:1000,type:"audio/mpeg"},{name:"sound.mp4",size:1000,type:"audio/mp4"},{name:"notes.txt",size:1000,type:"text/plain"}]){
+    $("drop").dispatch("drop",{dataTransfer:{files:[file]}});
+    await tick();
+    assert.match($("error").textContent,/видео/i);
+  }
+  $("files").files=[{name:"song.wav",size:1000,type:"audio/wav"}];
+  $("files").dispatch("change");
+  await tick();
+  assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/upload").length,0);
+  $("drop").dispatch("drop",{dataTransfer:{files:[{name:"valid.mp4",size:1000,type:"video/mp4"},{name:"song.mp3",size:1000,type:"audio/mpeg"}]}});
+  await tick();
+  assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/upload").length,0);
+  assert.equal($("sources").children.length,1);
+  const file={name:"dragged.mp4",size:1000,type:"video/mp4"};
   $("drop").dispatch("drop",{dataTransfer:{files:[file]}});
   await tick();
   assert.equal($("sources").children[1].children[0].children[0].textContent,"dragged.mp4 · 0.01 ГБ");

@@ -83,10 +83,20 @@
     }catch(error){note("Выбор видео: "+msg(error),true);}
     finally{s.busy=false;controls();}
   };
+  const mediaKindMatches=(type,kind)=>!String(type||"").toLowerCase().startsWith(kind==="video"?"audio/":"video/");
+  const supportedFile=(file,kind)=>mediaKindMatches(file.type,kind)&&(kind==="video"?/\.(mp4|mov|mkv|avi|webm|m4v|mts)$/i:/\.(mp3|wav|m4a|flac|aac|ogg|opus)$/i).test(file.name);
+  const dragOver=(event,zone,kind)=>{
+    event.preventDefault();
+    const transfer=event.dataTransfer,items=Array.from(transfer?.items||[]);
+    const allowed=!s.active&&!s.busy&&(!items.length||items.every(item=>item.kind==="file"&&mediaKindMatches(item.type,kind)));
+    if(transfer)transfer.dropEffect=allowed?"copy":"none";
+    zone.classList.toggle("drag-over",allowed);
+  };
   const browserFiles=async(list)=>{
     if(s.busy||s.active)return;
     const files=[...list].filter(Boolean);
     if(!files.length)return;
+    if(files.some(file=>!supportedFile(file,"video"))){note("В этот блок можно добавлять только видео: MP4, MOV, MKV, AVI, WEBM, M4V, MTS.",true);return;}
     if(s.sources.length+files.length>30){note("Максимум 30 видео.",true);return;}
     if(files.some(file=>file.size<=0||file.size>window.VolleyballUpload.maxVideoBytes)){
       note("Размер видео: от 1 байта до 32 ГиБ.",true);
@@ -118,8 +128,8 @@
     if(!files.length)return;
     if(files.length!==1){note("Выберите один аудиофайл.",true);return;}
     const file=files[0];
-    if(!/\.(mp3|wav|m4a|flac|aac|ogg|opus)$/i.test(file.name)){
-      note("Неподдерживаемый формат музыки.",true);return;
+    if(!supportedFile(file,"audio")){
+      note("В этот блок можно добавлять только аудио: MP3, WAV, M4A, FLAC, AAC, OGG, OPUS.",true);return;
     }
     if(!file.size||file.size>90*1024*1024){note("Музыка: от 1 байта до 90 МиБ",true);return;}
     s.musicFile=file;
@@ -263,15 +273,16 @@
   ui.drop.addEventListener("keydown",e=>{
     if(e.key==="Enter"||e.key===" "){e.preventDefault();openFilePicker();}
   });
-  ui.drop.addEventListener("dragover",e=>{
-    e.preventDefault();if(!s.active&&!s.busy)ui.drop.classList.add("drag-over");
-  });
+  ui.drop.addEventListener("dragover",e=>dragOver(e,ui.drop,"video"));
   ui.drop.addEventListener("dragleave",()=>ui.drop.classList.remove("drag-over"));
   ui.drop.addEventListener("drop",e=>{
     e.preventDefault();ui.drop.classList.remove("drag-over");
     browserFiles(e.dataTransfer?.files||[]).catch(error=>note(msg(error),true));
   });
-  ui.files.addEventListener("change",()=>browserFiles(ui.files.files||[]));
+  ui.files.addEventListener("change",()=>{
+    const files=Array.from(ui.files.files||[]);ui.files.value="";
+    browserFiles(files).catch(error=>note(msg(error),true));
+  });
   const removeSource=async id=>{
     if(s.busy||s.active||!s.sources.some(row=>row.id===id))return;
     s.busy=true;controls();
@@ -294,9 +305,7 @@
   ui.musicDrop.addEventListener("keydown",e=>{
     if(e.key==="Enter"||e.key===" "){e.preventDefault();openMusicPicker();}
   });
-  ui.musicDrop.addEventListener("dragover",e=>{
-    e.preventDefault();if(!s.busy&&!s.active)ui.musicDrop.classList.add("drag-over");
-  });
+  ui.musicDrop.addEventListener("dragover",e=>dragOver(e,ui.musicDrop,"audio"));
   ui.musicDrop.addEventListener("dragleave",()=>ui.musicDrop.classList.remove("drag-over"));
   ui.musicDrop.addEventListener("drop",e=>{
     e.preventDefault();ui.musicDrop.classList.remove("drag-over");
