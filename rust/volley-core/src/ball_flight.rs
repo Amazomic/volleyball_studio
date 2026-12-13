@@ -994,11 +994,31 @@ fn flight_loss(
     cost
 }
 
-fn fitted_chain(
-    court: &CourtTransform,
-    image: &[Option<[f64; 2]>],
-) -> Option<(Vec<usize>, Vec<[f64; 3]>)> {
-    let mut knots = flight_knots(image);
+fn prune_flight_knots(court: &CourtTransform, image: &[Option<[f64; 2]>], knots: &mut Vec<usize>) {
+    let mut i = 1;
+    while i + 1 < knots.len() {
+        let span = &knots[i - 1..=i + 1];
+        let joined = [span[0], span[2]];
+        let (Some(simple), Some(split)) = (
+            chain_fit(court, image, &joined),
+            chain_fit(court, image, span),
+        ) else {
+            i += 1;
+            continue;
+        };
+        let gain =
+            flight_loss(court, image, &joined, &simple) - flight_loss(court, image, span, &split);
+        let supported =
+            valid_preview_arc(court, &image[joined[0]..=joined[1]], simple[0], simple[1]);
+        if supported && gain < 0.002 {
+            knots.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn refine_knot_times(court: &CourtTransform, image: &[Option<[f64; 2]>], knots: &mut [usize]) {
     for i in 1..knots.len() - 1 {
         let lo = i.saturating_sub(2);
         let hi = (i + 3).min(knots.len());
@@ -1024,6 +1044,18 @@ fn fitted_chain(
             }
         }
         knots[i] = best;
+    }
+}
+fn fitted_chain(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+) -> Option<(Vec<usize>, Vec<[f64; 3]>)> {
+    let mut knots = flight_knots(image);
+    refine_knot_times(court, image, &mut knots);
+    let count = knots.len();
+    prune_flight_knots(court, image, &mut knots);
+    if knots.len() != count {
+        refine_knot_times(court, image, &mut knots);
     }
     let points = chain_fit(court, image, &knots)?;
     Some((knots, points))
@@ -1452,6 +1484,49 @@ fn solve<const N: usize, const M: usize>(mut rows: [[f64; M]; N]) -> Option<[f64
 mod spatial_tests {
     use super::*;
     use crate::{court_geometry::CourtTransform, motion::BallObservation};
+
+    #[test]
+    fn spatial_noisy_apex_is_not_a_second_impact() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let depth = 18. + 0.84_f64.sqrt() * x - 0.4 * z;
+            [
+                0.5 + 1.1 * y / depth,
+                0.5 + 0.62 * (-0.4 * x - 0.84_f64.sqrt() * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1116, 1980]);
+        for offset in [0.012, 0.018] {
+            let mut image = Vec::new();
+            for frame in 0..=48 {
+                let [x, y] = project(ballistic_between([5., 1., 1.4], [1., 0.4, 2.1], frame, 48));
+                image.push(Some([
+                    x,
+                    y - if (20..=25).contains(&frame) {
+                        offset
+                    } else {
+                        0.
+                    },
+                ]));
+            }
+            let mut path = vec![None; image.len()];
+            let contacts = complete_spatial_preview(&court, &image, &mut path);
+            assert!(contacts.is_empty(), "{contacts:?}");
+            assert!(path.iter().all(Option::is_some));
+            assert!(path
+                .windows(2)
+                .all(|p| p[1].unwrap().position[0] < p[0].unwrap().position[0]));
+        }
+    }
 
     #[test]
     fn spatial_preview_resolves_depth_switches_across_a_hidden_turn() {
