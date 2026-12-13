@@ -109,6 +109,9 @@
         key==="serve"?player.initial_serve_candidates:key==="unknown"?player.unclassified_touches:(classification?(actions[key]??0):"—")));
       metrics.append(metric);
     }
+    const winning=el("div","report-player-metric report-action-winning");
+    winning.append(el("span","","Победные касания"),el("strong","",player.winning_touches));
+    metrics.append(winning);
     const footer=el("div","report-player-footer");
     const activity=el("div","report-player-activity"+(player.activity===null?" is-unavailable":""));
     const ratio=player.activity===null?"—":Number(player.activity).toLocaleString("ru-RU",{maximumFractionDigits:4})+"×";
@@ -177,6 +180,7 @@
       total!==assigned+unknown||total!==perSourceTotal||unknown!==perSourceUnknown||
       data.players.some(p=>!finiteCount(p.touches)||!finiteCount(p.unclassified_touches)||
         !finiteCount(p.won_rallies)||p.won_rallies>data.rally_candidates||
+        !finiteCount(p.winning_touches)||p.winning_touches>p.won_rallies||
         !(p.distance_m===null||(typeof p.distance_m==="number"&&Number.isFinite(p.distance_m)&&p.distance_m>=0))||
         !(p.activity===null||(typeof p.activity==="number"&&Number.isFinite(p.activity)&&p.activity>=0)))||
       data.players.reduce((sum,p)=>sum+p.touches,0)!==assigned)

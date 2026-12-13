@@ -5114,13 +5114,24 @@
         ids.forEach((id,index)=>{
           if(index)members.append(document.createTextNode(", "));
           const name=(sameSource&&typeof overlayLabels!=="undefined"&&overlayLabels.loaded&&overlayLabels.key.startsWith([s.project,s.run,s.video].join(":")+":")?overlayLabels.names.get(String(id)):source?.names?.get(String(id)))||"ID "+id;
-          if(serveIds.has(id)){
+          const winningTouch=metadata?.winning_touch_track_id===id;
+          if(serveIds.has(id)||winningTouch){
             const member=make("span","rally-serving-member");
-            const palm=make("span","rally-serve-icon");
-            palm.setAttribute("role","img");
-            palm.setAttribute("aria-label","Подающий");
-            palm.title="Подающий";
-            member.append(palm,document.createTextNode(name));
+            if(serveIds.has(id)){
+              const palm=make("span","rally-serve-icon");
+              palm.setAttribute("role","img");
+              palm.setAttribute("aria-label","Подающий");
+              palm.title="Подающий";
+              member.append(palm);
+            }
+            if(winningTouch){
+              const marker=make("span","rally-winning-touch-icon");
+              marker.setAttribute("role","img");
+              marker.setAttribute("aria-label","Победное касание");
+              marker.title="Победное касание";
+              member.append(marker);
+            }
+            member.append(document.createTextNode(name));
             members.append(member);
           }else members.append(document.createTextNode(name));
         });

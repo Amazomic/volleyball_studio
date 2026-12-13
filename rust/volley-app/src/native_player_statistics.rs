@@ -20,7 +20,7 @@ use std::{
 };
 const MAX_SOURCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_STATS: u64 = 8 * 1024 * 1024;
-const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v10-distance";
+const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v11-winning-touches";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatsSource {
@@ -113,6 +113,40 @@ fn count_won_rallies(metadata: &[Value], owners: &NativeReviewedOwners) -> BTree
         for id in winners.difference(&losers) {
             *counts.entry(id.clone()).or_default() += 1;
         }
+    }
+    counts
+}
+
+fn count_winning_touches(
+    metadata: &[Value],
+    owners: &NativeReviewedOwners,
+) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for rally in metadata {
+        let Some(id) = rally["winning_touch_track_id"]
+            .as_u64()
+            .filter(|id| !owners.excluded.contains(id))
+            .and_then(|id| owners.owners.get(&id))
+            .filter(|id| owners.roster.contains_key(*id))
+        else {
+            continue;
+        };
+        let loser = match rally["winning_team"].as_str() {
+            Some("team_1") => "team_2",
+            Some("team_2") => "team_1",
+            _ => continue,
+        };
+        if rally[loser]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter(|track| !owners.excluded.contains(track))
+            .any(|track| owners.owners.get(&track) == Some(id))
+        {
+            continue;
+        }
+        *counts.entry(id.clone()).or_default() += 1;
     }
     counts
 }
@@ -402,6 +436,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
     let mut unassigned_initial_serve_candidates = 0u64;
     let mut player_initial_serves = BTreeMap::<String, u64>::new();
     let mut player_won_rallies = BTreeMap::<String, u64>::new();
+    let mut player_winning_touches = BTreeMap::<String, u64>::new();
     let mut player_distances_m = BTreeMap::<String, f64>::new();
     let mut automatic_identity_ids = BTreeSet::<String>::new();
     let mut automatically_linked_tracks = 0u64;
@@ -463,6 +498,9 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         let (windows, serve_proposals, rally_metadata) =
             native_rally_evidence::verified_track_windows_with_report_metadata(&run)
                 .map_err(storage::bad_request)?;
+        for (id, count) in count_winning_touches(&rally_metadata, &owners) {
+            *player_winning_touches.entry(id).or_default() += count;
+        }
         for (id, count) in count_won_rallies(&rally_metadata, &owners) {
             *player_won_rallies.entry(id).or_default() += count;
         }
@@ -584,6 +622,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
                 "player_id":id,"name":name,"touches":touches,"unclassified_touches":unclassified,
                 "initial_serve_candidates":player_initial_serves.get(id).copied().unwrap_or(0),
                 "won_rallies":player_won_rallies.get(id).copied().unwrap_or(0),
+                "winning_touches":player_winning_touches.get(id).copied().unwrap_or(0),
                 "activity":activity,
                 "distance_m":player_distances_m.get(id),
                 "estimated_actions":actions,
@@ -1007,6 +1046,25 @@ mod tests {
         assert_eq!(
             count_won_rallies(&rows, &owners),
             BTreeMap::from([("player1".to_owned(), 1), ("player2".to_owned(), 2)])
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn winning_touches_credit_only_the_linked_last_player() {
+        let (root, _, _, mut owners) = fixture();
+        owners.excluded.insert(8);
+        let rows = vec![
+            json!({"winning_touch_track_id":7,"winning_team":"team_1","team_1":[7],"team_2":[8]}),
+            json!({"winning_touch_track_id":7,"winning_team":"team_1","team_1":[7],"team_2":[8]}),
+            json!({"winning_touch_track_id":8,"winning_team":"team_2","team_1":[7],"team_2":[8]}),
+            json!({"winning_touch_track_id":99,"winning_team":"team_1","team_1":[99],"team_2":[8]}),
+            json!({"winning_touch_track_id":null}),
+            json!({}),
+        ];
+        assert_eq!(
+            count_winning_touches(&rows, &owners),
+            BTreeMap::from([("player1".to_owned(), 2)])
         );
         fs::remove_dir_all(root).unwrap();
     }

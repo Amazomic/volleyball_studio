@@ -61,12 +61,12 @@ const snapshot=(refreshed=false)=>({
   estimated_hits:refreshed?2:1,
   unassigned_touch_candidates:refreshed?0:2,
   players:[{
-    player_id:"p1",name:"Player One",touches:6,activity:1,distance_m:846.4,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,
+    player_id:"p1",name:"Player One",touches:6,activity:1,distance_m:846.4,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,winning_touches:1,
     identity_source:"manually_reviewed_native_track_ids",
     estimated_actions:{attack:1,block:1,dig:1,serve:1,overhead_pass:2}
   },{
     player_id:"p2",name:"Player Two",touches:refreshed?2:0,
-    activity:refreshed?0.8:0,distance_m:refreshed?123.2:null,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,
+    activity:refreshed?0.8:0,distance_m:refreshed?123.2:null,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,winning_touches:0,
     identity_source:"photo_auto_or_reviewed_native_track_ids",
     estimated_actions:refreshed?{block:1}:{}
   }],
@@ -156,10 +156,12 @@ assert.match(content(first),/Player One/);
 assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(second),/Player Two/);
 assert.equal(find(find(first,"report-player-metrics"),"report-player-wins"),undefined);
-assert.equal(find(first,"report-player-metrics").children.length,6,"only contact metrics belong in the actions grid");
+assert.equal(find(first,"report-player-metrics").children.length,7,"only contact metrics belong in the actions grid");
 assert.equal(find(first,"report-player-footer").children[1],find(first,"report-player-wins"),"wins belong in the centered result block");
 assert.deepEqual(find(first,"report-player-wins").children.map(n=>n.textContent),["Победы","2"]);
 assert.deepEqual(find(second,"report-player-wins").children.map(n=>n.textContent),["Победы","0"]);
+assert.deepEqual(find(first,"report-action-winning").children.map(n=>n.textContent),["Победные касания","1"]);
+assert.deepEqual(find(second,"report-action-winning").children.map(n=>n.textContent),["Победные касания","0"]);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
 assert.equal(find(second,"report-player-avatar").textContent,"P");
 const avatar=find(first,"report-player-avatar");

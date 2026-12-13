@@ -59,7 +59,7 @@ const context={fps:()=>30,ui,s,wasmReady:true,
   message:(...args)=>copyMessages.push(args),
   view:(...args)=>playbackCalls.push(args),toggleGold(){},toggleSelected(){}};
 runInNewContext(helpers+"\n"+playback+"\n"+renderer+"\nthis.render=cards;",context);
-s.items[0].metadata={team_1:[4,9],team_2:[10,11],touches:[{kind:"serve",track_id:9},{kind:"attack",track_id:10}],winning_team:"team_2"};
+s.items[0].metadata={team_1:[4,9],team_2:[10,11],touches:[{kind:"serve",track_id:9},{kind:"attack",track_id:10}],winning_team:"team_2",winning_touch_track_id:10};
 context.render();
 const card=list.children[0];
 assert.ok(!card.children.some(node=>node.klass==="rally-card-techniques"),"Ordinary preview has no provisional breakdown row");
@@ -87,7 +87,9 @@ const firstMembers=teamBlock.children[0].children[1];
 assert.equal(firstMembers.children[0].textContent,"ID 4");
 assert.equal(firstMembers.children[2].children[0].klass,"rally-serve-icon");
 assert.equal(firstMembers.children[2].children[1].textContent,"ID 9");
-assert.equal(teamBlock.children[1].children[1].children[0].textContent,"ID 10");
+assert.equal(teamBlock.children[1].children[1].children[0].children[0].klass,"rally-winning-touch-icon");
+assert.equal(teamBlock.children[1].children[1].children[0].children[0].attrs["aria-label"],"Победное касание");
+assert.equal(teamBlock.children[1].children[1].children[0].children[1].textContent,"ID 10");
 assert.equal(teamBlock.children[1].children[1].children[2].textContent,"ID 11");
 assert.equal(teamBlock.children[1].children[0].attrs.role,"img");
 assert.equal(teamBlock.children[0].children.length,2);
@@ -152,6 +154,7 @@ assert.equal(list.children[0].klass,"rally-card active");
 assert.equal(list.children[0].children.at(-1).tabIndex,0);
 s.current="";
 s.items[0].metadata.touches=[{kind:"serve",track_id:null},{kind:"attack",track_id:4}];
+s.items[0].metadata.winning_touch_track_id=null;
 context.render();
 assert.ok(!list.children[0].children.find(node=>node.klass==="rally-card-teams")
   .children.some(team=>team.children[1].children.some(member=>member.klass==="rally-serving-member")));
