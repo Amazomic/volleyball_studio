@@ -509,7 +509,7 @@
     tracking:[["rect",{x:2,y:3,width:20,height:18,rx:3}],["circle",{cx:8,cy:9,r:2}],["path",{d:"M4 17c1-3 7-3 8 0m4-9h4m-4 5h4m-4 5h3"}]],
     touches:[["path",{d:"M8 22V11a2 2 0 0 1 4 0V5a2 2 0 0 1 4 0v6a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7h-2a8 8 0 0 1-6-3l-3-4a2 2 0 0 1 3-3l3 3"}]],
     rally_score:[["rect",{x:3,y:3,width:18,height:18,rx:3}],["path",{d:"M7 12l3 3 7-7"}]],
-    publish:[["path",{d:"M4 12h16m-6-6 6 6-6 6"}]],
+    publish:[["path",{d:"M10 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"}],["path",{d:"m10 11 5 3-5 3z"}],["path",{d:"M14 9l7-7m-6 0h6v6"}]],
     spatial_reconstruction:[["path",{d:"M3 8l9-5 9 5v9l-9 5-9-5zM3 8l9 5 9-5M12 13v9"}]],
     identity:[["path",{d:"M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2m3 5a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2"}]],
   };
