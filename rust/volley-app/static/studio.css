@@ -474,6 +474,7 @@ input[type=file].sr-only{width:1px!important;height:1px!important;max-width:1px!
   body[data-ui-density="compact"] .sidebar{--sidebar-top-inset:17px}
   .sidebar>.brand{padding-bottom:0}
   .sidebar>.sidebar-heading{margin-top:calc(var(--studio-chain-height) - var(--sidebar-top-inset) - var(--sidebar-brand-height) - 2px)}
+  .sidebar>.sidebar-heading>.sidebar-net{position:relative;top:5px}
 }
 @media(min-width:651px) and (max-width:1080px){
   .shell{--studio-chain-height:151px}

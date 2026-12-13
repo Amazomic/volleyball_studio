@@ -13,6 +13,7 @@ assert.match(html, /<div class="sidebar-heading" aria-hidden="true">\s*<svg clas
 assert.match(html, /<svg class="sidebar-net"[^>]*height="42"/, "Net height must remain unchanged when aligning the posts");
 assert.match(css, /\.studio-chain-topbar\{min-height:var\(--studio-chain-height\)\}/, "Header and net use the same height reference");
 assert.match(css, /\.sidebar>\.sidebar-heading\{margin-top:calc\(var\(--studio-chain-height\)/, "Net placement follows the header height");
+assert.match(css, /\.sidebar>\.sidebar-heading>\.sidebar-net\{position:relative;top:5px\}/, "Net is shifted down by five pixels without changing navigation layout");
 assert.match(css,/#studio-preview-view:not\(\.hidden\):not\(\.training-workspace\)\s*~\s*\.footer\{display:none\}/,"The visible preview must remove the footer and its border from layout");
 assert.match(css,/#studio-preview-view:not\(\.training-workspace\) \.viewer-layout\{height:100%;grid-template-rows:minmax\(0,1fr\) auto\}/,"Desktop preview must budget the player row against the timeline and available content height");
 assert.match(css,/\.shell\{display:flex;width:100%;height:100vh;height:100dvh;min-height:0;overflow:hidden\}/);
