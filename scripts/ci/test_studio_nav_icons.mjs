@@ -9,7 +9,10 @@ for(const name of ["analysis","players","preview","report","montage"]){
   assert.match(row,/stroke="currentColor"/,name);
 }
 assert.match(css,/\.menu a \.studio-nav-icon\{[^}]*width:19px;[^}]*height:19px/);
-assert.match(css,/\.menu a\.active \.studio-nav-icon\{color:#[0-9a-f]{6}\}/);
+for(const part of ["base","detail","accent"]){
+  assert.match(css,new RegExp("\\.menu a\\.active \\.studio-nav-icon \\.nav-"+part+"\\{color:#[0-9a-f]{6}\\}"));
+}
+assert.doesNotMatch(css,/\.menu a\.active \.studio-nav-icon\{color:/);
 assert.match(tabs,/nav\.classList\.toggle\("active",active\)/);
 console.log("PASS: five SVG navigation icons, fixed size and active color");
 
@@ -50,28 +53,37 @@ try{
     try{if(await evaluate('document.readyState==="complete"&&!!document.querySelector(".menu .studio-nav-icon")'))break;}catch{}
     await delay(100);
   }
-  for(const [width,height] of [[1440,900],[1920,1080],[800,900],[480,812]]){
-    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
-    const states=await evaluate("("+(()=>{
-      const links=[...document.querySelectorAll(".menu a")];
-      return links.map(selected=>{
-        for(const link of links)link.classList.toggle("active",link===selected);
-        return links.map(link=>{
-          const icon=link.querySelector("svg"),r=icon.getBoundingClientRect();
-          return {active:link===selected,color:getComputedStyle(icon).color,parent:getComputedStyle(link).color,width:r.width,height:r.height};
+  for(const theme of ["dark","light"]){
+    await evaluate("document.body.dataset.uiTheme="+JSON.stringify(theme));
+    for(const [width,height] of [[1440,900],[1920,1080],[800,900],[480,812]]){
+      await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+      const states=await evaluate("("+(()=>{
+        const links=[...document.querySelectorAll(".menu a")];
+        return links.map(selected=>{
+          for(const link of links)link.classList.toggle("active",link===selected);
+          return links.map(link=>{
+            const icon=link.querySelector("svg"),r=icon.getBoundingClientRect();
+            const colors=[...new Set([...icon.querySelectorAll("path,rect,circle")].flatMap(part=>{
+              const style=getComputedStyle(part);
+              return [style.stroke,style.fill].filter(color=>color!=="none");
+            }))];
+            return {active:link===selected,colors,parent:getComputedStyle(link).color,width:r.width,height:r.height};
+          });
         });
-      });
-    })+")()");
-    for(const state of states){
-      assert.equal(state.filter(row=>row.color==="rgb(233, 189, 115)").length,1);
-      for(const row of state){
-        assert.equal(row.width,19);assert.equal(row.height,19);
-        assert.equal(row.color,row.active?"rgb(233, 189, 115)":row.parent);
+      })+")()");
+      for(const state of states){
+        assert.equal(state.filter(row=>row.colors.length===3).length,1);
+        for(const row of state){
+          assert.equal(row.width,19);assert.equal(row.height,19);
+          if(row.active)assert.equal(row.colors.length,3);
+          else assert.deepEqual(row.colors,[row.parent]);
+        }
       }
     }
   }
-  console.log("PASS: browser checks all selected icons and 19px size at four viewports");
+  console.log("PASS: each active icon uses three colors; inactive icons stay monochrome in both themes at four viewports");
   if(process.env.VOLLEY_NAV_SCREENSHOT){
+    await evaluate('document.body.dataset.uiTheme="dark"');
     await call("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     const shot=await call("Page.captureScreenshot",{format:"png",clip:{x:0,y:0,width:250,height:460,scale:1}});
     writeFileSync(process.env.VOLLEY_NAV_SCREENSHOT,Buffer.from(shot.data,"base64"));
