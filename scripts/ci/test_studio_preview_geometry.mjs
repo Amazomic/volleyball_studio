@@ -296,7 +296,49 @@ try{
     await evaluate('document.querySelector("#studio-rallies").innerHTML=fixtureCard');
     compare(before,await snapshot(),width+" short list");
   }
+  const activitySource=readFileSync(new URL("studio_ui.js",root),"utf8").split("// Minimal browser adapters")[0];
+  await evaluate(`window.fetch=async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,350));return {ok:true,json:async()=>({state:"pending"})}};`);
+  await evaluate(activitySource);
+  for(const [width,height] of [[1920,1080],[1440,900],[1280,720],[1100,539],[800,600],[781,540],[780,539],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+    await evaluate(`(()=>{
+      const q=s=>document.querySelector(s),list=q("#studio-rallies");
+      q(".content").scrollTop=0;list.innerHTML=fixtureCard.repeat(30);
+      q("#studio-timeline-middle").textContent="00:00.0";q("#studio-timeline-end").textContent="12:34:56";
+      const card=list.children[2],video=q("#studio-video");
+      list.scrollTop=card.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop;
+      card.addEventListener("pointerenter",()=>window.VolleyballPlayback.warmSource(video,"fixture","long-"+${width}+".mp4",12));
+      if(${width}<=780)card.scrollIntoView({block:"center"});
+      window.fixtureWarmRequests=0;
+    })()`);
+    const before=await snapshot();
+    const point=await evaluate(`(()=>{const list=document.querySelector("#studio-rallies"),r=list.children[2].getBoundingClientRect(),l=list.getBoundingClientRect();return {x:r.x+15,y:Math.max(r.y+8,l.y+2)}})()`);
+    assert.ok(point.y>=0&&point.y<height,"Scrolled rally visible "+width+" "+JSON.stringify(point));
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+    await delay(220);
+    assert.equal(await evaluate('document.querySelector("#studio-rallies").children[2].matches(":hover")'),true,"Actual scrolled hover "+width);
+    assert.equal(await evaluate("window.fixtureWarmRequests"),1,"Slow prewarm started "+width);
+    compare(before,await snapshot(),width+" slow hover in scrolled list");
+    await delay(250);
+    compare(before,await snapshot(),width+" slow hover completed");
+    await evaluate(`(()=>{
+      const q=s=>document.querySelector(s);
+      q("#studio-timeline-middle").textContent="12345:12:34.567";
+      q("#studio-timeline-end").textContent="12:34:56 / "+("long duration ".repeat(50));
+      q("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";
+      q("#studio-overlay-status").classList.remove("hidden");
+      q("#studio-overlay-status").textContent="Loading… ".repeat(100);
+      q("#studio-video-empty").classList.add("hidden");
+      const layer=document.createElement("div");layer.className="studio-preview-handoff";layer.innerHTML='<canvas width="3840" height="2160"></canvas><span>Loading…</span>';q(".video-wrap").append(layer);
+    })()`);
+    compare(before,await snapshot(),width+" async media/timeline status");
+    await evaluate('document.querySelector("#studio-rallies").children[2].focus({preventScroll:true});');
+    compare(before,await snapshot(),width+" focus after media/status");
+    await evaluate(`document.querySelector(".studio-preview-handoff").remove();document.querySelector("#studio-overlay-status").classList.add("hidden");`);
+  }
   assert.equal(changes.length,0,changes.join("\n"));
+  console.log("Preview isolation: slow background prewarm, scrolled rail and media/status changes at eight viewports: PASS");
   const flow=readFileSync(new URL("studio_tabs.js",root),"utf8");
   const part=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,flow.indexOf(begin)));
   const graphFixture=[

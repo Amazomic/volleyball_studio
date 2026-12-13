@@ -2382,9 +2382,21 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
 #studio-preview-view:not(.training-workspace) .video-timeline-head strong{flex:0 0 auto;white-space:nowrap}
 #studio-preview-view:not(.training-workspace) #studio-timeline-status{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
 #studio-preview-view:not(.training-workspace) .video-timeline-legend{display:none}
+#studio-preview-view:not(.training-workspace) .video-timeline-head{line-height:16px;min-height:16px;max-height:16px;overflow:hidden}
+#studio-preview-view:not(.training-workspace) .video-timeline-axis{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);align-items:center;line-height:16px;height:16px;min-height:16px;max-height:16px;overflow:hidden}
+#studio-preview-view:not(.training-workspace) .video-timeline-axis>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#studio-preview-view:not(.training-workspace) .video-timeline-axis>span:nth-child(2){text-align:center}
+#studio-preview-view:not(.training-workspace) .video-timeline-axis>span:last-child{text-align:right}
+#studio-preview-view:not(.training-workspace) .viewer-layout{overflow:clip}
+#studio-preview-view:not(.training-workspace) .viewer-panel{overflow:clip;min-height:0}
+#studio-preview-view:not(.training-workspace) .video-wrap:not(:fullscreen){contain:size layout;overflow:clip}
+#studio-preview-view:not(.training-workspace) .viewer-head{line-height:17px;min-height:47px;max-height:47px;overflow:clip}
+#studio-preview-view:not(.training-workspace) .viewer-head>strong{overflow:clip}
+#studio-preview-view:not(.training-workspace) .rallies-panel{overflow:clip}
 @media(max-width:1300px){
   #studio-preview-view:not(.training-workspace) .viewer-head>strong{display:grid;grid-template-columns:minmax(0,1fr)}
   #studio-preview-view:not(.training-workspace) .studio-preview-totals{display:grid;grid-template-columns:minmax(0,1fr)}
+  #studio-preview-view:not(.training-workspace) .viewer-head{min-height:87px;max-height:87px}
 }
 @media(max-width:780px){
   #studio-preview-view:not(.training-workspace) .rallies-panel{height:330px;max-height:330px}
