@@ -203,9 +203,11 @@ assert.match(css,/\.analysis-flow-dialog-panel\.is-compact \.analysis-flow-dialo
 assert.match(css,/\.analysis-flow-dialog-body\{[^}]*scrollbar-gutter:auto/);
 assert.match(js,/ball:\["#studio-gpu-stride","#studio-gpu-memory","#studio-gpu-threads"\]/);
 assert.match(js,/panel\.classList\.toggle\("is-compact",id!=="video"&&body\.children\.length<=4\)/);
-assert.match(js,/openGraphSettings\("ball_stabilizer"\)/);
-assert.match(js,/analysis-flow-dialog-related/);
-assert.match(js,/id==="ball"/);
+assert.doesNotMatch(js,/openGraphSettings\("ball_stabilizer"\)/);
+assert.doesNotMatch(js,/analysis-flow-dialog-related/);
+assert.doesNotMatch(css,/analysis-flow-dialog-related/);
+assert.match(js,/ball_stabilizer:\["#studio-post-ball-stabilizer-gap","#studio-post-ball-stabilizer-step"\]/);
+assert.match(js,/node\.addEventListener\("click",\(\)=>openGraphSettings\(id\)\)/);
 assert.match(js,/graphDescriptions\[id\]/);
 assert.doesNotMatch(css,/\.analysis-flow-dialog-panel\.is-(single|medium)/);
 assert.match(css,/\.analysis-flow-dialog-panel>footer\{[^}]*justify-content:space-between/);

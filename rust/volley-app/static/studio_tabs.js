@@ -838,15 +838,6 @@
       body.append(item);
       if(item.tagName==="DETAILS")item.open=true;
     }
-    if(id==="ball"){
-      const related=make("div","analysis-flow-dialog-related");
-      const title=make("span","field-label","Фильтрация и интерполяция · 2 фаза");
-      const link=make("button","secondary","Открыть Ball Stabilizer");
-      link.type="button";
-      link.addEventListener("click",()=>openGraphSettings("ball_stabilizer"));
-      related.append(title,link);
-      body.append(related);
-    }
     if(id==="rally_score"){
       const rules=make("ol","analysis-score-rules");
       for(const rule of [

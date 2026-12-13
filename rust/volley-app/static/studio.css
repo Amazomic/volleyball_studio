@@ -2158,8 +2158,6 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-dialog-body .analysis-profile-toggle{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 0}
 .analysis-flow-dialog-body .analysis-profile-toggle>label{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:10px;flex:1;min-width:0;font-size:12px;line-height:1.4}
 .analysis-flow-dialog-body .analysis-profile-toggle input[type="checkbox"]{flex:none}
-.analysis-flow-dialog-body .analysis-flow-dialog-related button{min-width:0;padding:8px 10px;font-size:12px;line-height:1.25;text-align:center}
-.analysis-flow-dialog-body .analysis-flow-dialog-related .field-label{color:#adbfda;font-weight:600}
 .analysis-flow-dialog-panel>footer{padding:10px 16px;border-top:1px solid #314862;display:flex;align-items:center;justify-content:space-between;gap:20px;flex:none}
 .analysis-flow-dialog-panel>footer .panel-note{margin:0;flex:1;min-width:0;font-size:12px;line-height:1.45;color:#a8b9d0}
 .analysis-flow-dialog-panel>footer button{flex:none}
