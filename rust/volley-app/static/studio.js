@@ -3328,7 +3328,6 @@
     ctx.fillStyle="#192e49";ctx.fillRect(0,y,width,bandHeight);
     const data=timeline.data,duration=timelineDuration();
     if(!overlay.raw&&data&&duration){
-      // A single shared seek lane: Touch ticks are overlaid on rally bands.
       if((training.active?timelineRallyLayers.touches.checked:overlay.flags.rallies)){
         for(const rally of (training.active?trainingRallyGroups().touches:
           data.rallies)){
@@ -3386,38 +3385,6 @@
           ctx.fillStyle=({attack:"#ff6b6b",block:"#ac92ff",serve:"#f3a350",
             overhead_pass:"#66c8ff",dig:"#56dfb9"}[mark.kind]||"#10deb2");
           ctx.fillRect(x,y,Math.max(2,Math.ceil(dpr)),bandHeight);
-        }
-      }
-      if(!training.active&&overlay.flags.touches&&overlay.actionFlags.serve&&
-        Array.isArray(data.serve_proposals)){
-        for(const serve of data.serve_proposals){
-          if(serve.matched_physical_touch)continue;
-          const frame=Number(serve.trajectory_start_frame??serve.rally_start_frame);
-          const x=Math.floor(((Number(s.analysisOffset)||0)+frame/fps())/duration*width);
-          if(Number.isFinite(x)&&x>=0&&x<width){
-            ctx.fillStyle="#f3a350";
-            ctx.fillRect(x,y,Math.max(3,Math.ceil(dpr)),bandHeight);
-          }
-        }
-      }
-      if(!training.active&&overlay.flags.touches){
-        for(const event of surfaceContacts(data)){
-          const x=Math.floor(((Number(s.analysisOffset)||0)+event.frame_index/fps())/duration*width);
-          if(!Number.isFinite(x)||x<0||x>=width)continue;
-          ctx.fillStyle=surfaceContactColor(event);
-          ctx.fillRect(x,y,Math.max(3,Math.ceil(dpr)),bandHeight);
-        }
-      }
-      if(!training.active&&overlay.flags.touches&&Array.isArray(data.touch_annotations)){
-        for(const classified of [false,true]){
-          for(const touch of data.touch_annotations){
-            const kind=cpuTouchKind(touch.kind),style=cpuTouchStyle[kind];
-            if((kind!=="unknown_touch")!==classified||!overlay.actionFlags[kind])continue;
-            const x=Math.floor(((Number(s.analysisOffset)||0)+Number(touch.frame_index)/fps())/duration*width);
-            if(!Number.isFinite(x)||x<0||x>=width)continue;
-            ctx.fillStyle=style[0];
-            ctx.fillRect(x,y,Math.max(2,Math.ceil(dpr)),bandHeight);
-          }
         }
       }
     }
@@ -4358,7 +4325,6 @@
       failed(e);
     }finally{s.busy=false;renderSelection();cards();}
   };
-  // Card timelines use the same authoritative CPU Touchs and palette as the video.
   // The short motion_events preview is not a source of contact markers.
   // Preview follows the highlighted detection on the full-video timeline.
   // manual_clip carries deliberate montage padding and must not shift playback.
