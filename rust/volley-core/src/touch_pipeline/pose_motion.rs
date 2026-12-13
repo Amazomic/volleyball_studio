@@ -678,6 +678,20 @@ pub fn refine_observed_overhead_motion(
     })
 }
 
+pub fn refine_contact_pose_motion(
+    poses: &[PoseFrame],
+    frame: u64,
+    sample_frame: Option<u64>,
+    track_id: u64,
+    evidence: &PoseEvidence,
+    geometry: &crate::action_prediction::ActionPrediction,
+) -> Option<crate::action_prediction::ActionPrediction> {
+    let anchor = sample_frame
+        .filter(|sample| sample.abs_diff(frame) <= 3)
+        .unwrap_or(frame);
+    refine_observed_pose_motion(poses, anchor, track_id, evidence, geometry)
+}
+
 pub fn refine_observed_pose_motion(
     poses: &[PoseFrame],
     frame: u64,
@@ -1931,6 +1945,76 @@ mod tests {
 
     use super::*;
     use crate::touch_pipeline::{TouchBall, TouchPlayer};
+
+    #[test]
+    fn nearby_contact_pose_uses_its_own_swing_window() {
+        use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
+        let mut points = [[0.5, 0.5, 0.0]; 17];
+        points[0] = [0.52, 0.36, 0.9];
+        points[5] = [0.58, 0.43, 0.9];
+        points[6] = [0.48, 0.43, 0.9];
+        points[7] = [0.61, 0.45, 0.9];
+        points[8] = [0.43, 0.37, 0.9];
+        points[9] = [0.57, 0.46, 0.9];
+        points[10] = [0.44, 0.31, 0.9];
+        let evidence = PoseEvidence {
+            keypoints: points,
+            ball_x_norm: 0.43,
+            ball_y_norm: 0.27,
+            video_width: 1000.0,
+            video_height: 1000.0,
+            player_bbox_norm: [0.35, 0.30, 0.65, 0.80],
+        };
+        let geometry = ActionPrediction {
+            kind: ActionKind::OverheadPass,
+            evidence_score: 0.85,
+            method: PredictionMethod::ContactGeometryV1,
+            depth_ratio: 0.1,
+            posture_ratio: 0.4,
+        };
+        let rows = [
+            (6, [0.48, 0.35, 0.9]),
+            (9, [0.48, 0.35, 0.9]),
+            (11, [0.48, 0.30, 0.9]),
+            (12, [0.47, 0.30, 0.9]),
+            (13, points[10]),
+            (14, [0.43, 0.30, 0.9]),
+            (15, [0.49, 0.34, 0.9]),
+            (17, [0.49, 0.36, 0.9]),
+        ]
+        .map(|(frame_index, wrist)| {
+            let mut keypoints = points;
+            keypoints[10] = wrist;
+            PoseFrame {
+                frame_index,
+                players: vec![PosePlayer {
+                    track_id: 3,
+                    keypoints,
+                    interpolated: false,
+                }],
+            }
+        });
+        assert_ne!(
+            refine_contact_pose_motion(&rows, 10, None, 3, &evidence, &geometry).map(|p| p.kind),
+            Some(ActionKind::Attack)
+        );
+        assert_eq!(
+            refine_contact_pose_motion(&rows, 10, Some(13), 3, &evidence, &geometry)
+                .map(|p| p.kind),
+            Some(ActionKind::Attack)
+        );
+        let mut wrong_track = rows.clone();
+        for row in &mut wrong_track {
+            if row.frame_index > 13 {
+                row.players[0].track_id = 4;
+            }
+        }
+        assert_ne!(
+            refine_contact_pose_motion(&wrong_track, 10, Some(13), 3, &evidence, &geometry)
+                .map(|p| p.kind),
+            Some(ActionKind::Attack)
+        );
+    }
 
     #[test]
     fn volley_20_7s_ballistic_acceleration_during_occlusion_is_not_contact() {

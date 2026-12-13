@@ -588,7 +588,14 @@ pub(super) fn resolve_motion_attribution(
             resolved.contact_landmark = Some(landmark);
             resolved.contact_pose_sample_frame = sample;
             resolved.action_prediction = geometry.as_ref().and_then(|g| {
-                refine_observed_pose_motion(poses, event.frame_index, track, &evidence, g)
+                volley_core::touch_pipeline::refine_contact_pose_motion(
+                    poses,
+                    event.frame_index,
+                    sample,
+                    track,
+                    &evidence,
+                    g,
+                )
             });
         }
     }
@@ -839,9 +846,10 @@ pub(super) fn refine_pose_events_policy(
         event.action_prediction = override_prediction.unwrap_or_else(|| {
             overhead.or_else(|| {
                 event.action_prediction.as_ref().and_then(|geometry| {
-                    refine_observed_pose_motion(
+                    volley_core::touch_pipeline::refine_contact_pose_motion(
                         &poses,
                         event.frame_index,
+                        sample_frame,
                         selected_track,
                         &evidence,
                         geometry,
