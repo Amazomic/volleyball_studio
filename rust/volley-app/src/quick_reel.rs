@@ -18,7 +18,7 @@ use axum::{
     Json,
 };
 use fs2::FileExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashSet,
@@ -52,29 +52,13 @@ pub struct SelectRequest {
 pub struct ReleaseRequest {
     pub selection_ids: Vec<String>,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QuickReelLayout {
-    #[default]
-    VerticalBlur,
-    VerticalFollow,
-}
-impl QuickReelLayout {
-    fn montage_layout(self) -> VideoLayout {
-        match self {
-            Self::VerticalBlur => VideoLayout::VerticalBlur,
-            Self::VerticalFollow => VideoLayout::VerticalFollow,
-        }
-    }
-}
+const QUICK_REEL_LAYOUT: VideoLayout = VideoLayout::VerticalBlur;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartRequest {
     pub selection_ids: Vec<String>,
     pub audio_file: String,
-    #[serde(default)]
-    pub layout: QuickReelLayout,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +100,6 @@ struct PreparedRun {
     plans: Vec<PreparationPlan>,
     audio: String,
     audio_duration: f64,
-    layout: QuickReelLayout,
     root: PathBuf,
 }
 fn root(state: &AppState) -> PathBuf {
@@ -1000,9 +983,9 @@ fn audio_for(state: &AppState, filename: &str) -> Result<(String, f64), ApiError
         (duration * 1000.0).round() / 1000.0,
     ))
 }
-fn default_analysis(layout: QuickReelLayout) -> Value {
+fn default_analysis() -> Value {
     json!({
-        "schema":"volley-quick-reel-defaults/4",
+        "schema":"volley-quick-reel-defaults/5",
         "inference_cache_reuse":false,
         "model_ball":"VballNetV4c",
         "ball_backend":"onnx-cuda",
@@ -1012,8 +995,8 @@ fn default_analysis(layout: QuickReelLayout) -> Value {
         "cpu_golden_profile":"canonical_shared_primary_rallies",
         "rally_selection_strategy":"longest_first",
         "montage_mode":"montage",
-        "follow_ball":layout == QuickReelLayout::VerticalFollow,
-        "layout":layout,
+        "follow_ball":false,
+        "layout":QUICK_REEL_LAYOUT,
         "soundtrack_volume_percent":40
     })
 }
@@ -1057,7 +1040,6 @@ fn checked_request(state: &AppState, input: StartRequest) -> Result<PreparedRun,
         plans,
         audio,
         audio_duration,
-        layout: input.layout,
         root,
     })
 }
@@ -1083,7 +1065,7 @@ fn running_json(
         "videos":videos,
         "error":error,
         "music_duration":run.audio_duration,
-        "layout":run.layout,
+        "layout":QUICK_REEL_LAYOUT,
         "native_inference_available":true,
         "default_analysis":true,
         "output":Value::Null
@@ -1100,8 +1082,8 @@ fn planned_request(run: &PreparedRun) -> Value {
         "audio_path":run.audio,
         "duration":run.audio_duration,
         "default_analysis":true,
-        "layout":run.layout,
-        "defaults":default_analysis(run.layout),
+        "layout":QUICK_REEL_LAYOUT,
+        "defaults":default_analysis(),
         "inference_cache_reuse":false,
         "analysis_cache_salt":run.id,
         "state":"preparing",
@@ -1506,7 +1488,7 @@ pub async fn start(
     })
     .await;
     let id = run.id.clone();
-    let layout = run.layout;
+    let layout = QUICK_REEL_LAYOUT;
     let (tx, rx) = watch::channel(false);
     *slot = Some(Running {
         id: id.clone(),
@@ -1756,7 +1738,6 @@ mod tests {
             plans: vec![],
             audio: String::new(),
             audio_duration: 0.0,
-            layout: QuickReelLayout::default(),
             root: run_folder,
         };
         storage::write_json_atomic(&run.root.join("request.json"), &json!({"id": run.id})).unwrap();
@@ -1879,7 +1860,6 @@ mod tests {
             plans: vec![plan],
             audio: music.to_string_lossy().into_owned(),
             audio_duration: 1.0,
-            layout: QuickReelLayout::default(),
             root: root.clone(),
         };
         storage::write_json_atomic(&root.join("request.json"), &planned_request(&run)).unwrap();
@@ -2001,7 +1981,6 @@ mod tests {
             plans: vec![],
             audio: String::new(),
             audio_duration: 0.0,
-            layout: QuickReelLayout::default(),
             root: root.join("no-run"),
         };
         let (_, receiver) = watch::channel(true);
@@ -2402,46 +2381,20 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn quick_camera_track_uses_only_selected_stabilized_frames() {
-        let points = (0..400)
-            .map(|i| Some([i as f64 / 400.0, 0.5]))
-            .collect::<Vec<_>>();
-        let track = pipeline::camera_track_for_clip(&points, 60, 300).unwrap();
-        assert_eq!(track.len(), 100);
-        assert_eq!(track[0].time_sec, 0.0);
-        assert_eq!(track[0].x, 0.15);
-        assert_eq!(track.last().unwrap().time_sec, 8.0);
-        assert_eq!(track.last().unwrap().x, 0.75);
-        assert!(track
-            .windows(2)
-            .all(|pair| pair[0].time_sec < pair[1].time_sec));
-        assert!(pipeline::camera_track_for_clip(&points, 390, 400).is_err());
-        assert!(pipeline::camera_track_for_clip(&[None, None], 0, 1).is_err());
-        assert_eq!(
-            pipeline::camera_track_for_clip(&points, 100, 100)
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn quick_layout_request_defaults_to_blur_and_rejects_non_portrait_modes() {
+    fn quick_layout_is_fixed_on_server_and_cannot_be_overridden() {
         let request = json!({"selection_ids":[],"audio_file":"track.wav"});
-        let default: StartRequest = serde_json::from_value(request.clone()).unwrap();
-        assert_eq!(default.layout, QuickReelLayout::VerticalBlur);
-        let mut follow = request.clone();
-        follow["layout"] = json!("vertical_follow");
-        let follow: StartRequest = serde_json::from_value(follow).unwrap();
-        assert_eq!(follow.layout.montage_layout(), VideoLayout::VerticalFollow);
-        let mut wrong = request;
-        wrong["layout"] = json!("original");
-        assert!(serde_json::from_value::<StartRequest>(wrong).is_err());
+        assert!(serde_json::from_value::<StartRequest>(request.clone()).is_ok());
+        assert_eq!(QUICK_REEL_LAYOUT, VideoLayout::VerticalBlur);
+        for layout in ["original", "vertical_follow", "vertical_blur"] {
+            let mut custom = request.clone();
+            custom["layout"] = json!(layout);
+            assert!(serde_json::from_value::<StartRequest>(custom).is_err());
+        }
     }
 
     #[test]
     fn golden_config_forces_new_analysis() {
-        let config = default_analysis(QuickReelLayout::default());
+        let config = default_analysis();
         assert_eq!(config["inference_cache_reuse"], false);
         assert_eq!(config["beach_volleyball"], true);
         assert_eq!(config["ball_backend"], "onnx-cuda");
@@ -2455,10 +2408,7 @@ mod tests {
         assert_eq!(config["rally_selection_strategy"], "longest_first");
         assert_eq!(config["gpu_memory_limit_mb"], 0);
         assert_eq!(config["follow_ball"], false);
-        assert_eq!(
-            default_analysis(QuickReelLayout::VerticalFollow)["follow_ball"],
-            true
-        );
+        assert_eq!(config["layout"], "vertical_blur");
     }
     #[test]
     fn incomplete_quick_reel_never_claims_finished_output() {
@@ -2468,7 +2418,6 @@ mod tests {
             plans: vec![],
             audio: String::new(),
             audio_duration: 120.0,
-            layout: QuickReelLayout::default(),
             root: PathBuf::new(),
         };
         let status = running_json(

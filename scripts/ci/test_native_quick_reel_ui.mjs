@@ -9,7 +9,7 @@ const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_quick_reel.js"),"utf8");
 assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-refresh"/);
 assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-stages"/);
-assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-(browser|clear)"/);
+assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-(browser|clear|layout)"/);
 class Element {
   constructor(tag="div"){
     this.tagName=tag;this.listeners=new Map();this.children=[];
@@ -42,7 +42,7 @@ class Element {
 }
 const ids=[
   "drop","files","sources","selection-count","music","music-drop","music-name",
-  "layout","start","cancel","progress","percent","status",
+  "start","cancel","progress","percent","status",
   "videos","download","error","elapsed","preview","result"
 ];
 const job="c".repeat(32), linked="a".repeat(32), copied="b".repeat(32);
@@ -53,7 +53,6 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   nodes.set("studio-quick-open",new Element("button"));
   const $=key=>nodes.get("studio-quick-"+key);
 
-  $("layout").value="vertical_blur";
   const requestLog=[];let state=initial;
 
   const fetch=async(url,opts={})=>{
@@ -97,7 +96,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
       assert.deepEqual(payload.selection_ids,[linked]);
       assert.equal(payload.audio_file,"track_"+"d".repeat(32)+".wav");
       assert.equal(payload.project_id,undefined);
-      assert.equal(payload.layout,$("layout").value);
+      assert.equal(payload.layout,undefined);
       state="running";
       return body({id:job,status:"queued",stage_total:4});
     }
@@ -163,15 +162,12 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   $("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"big.wav",size:90*1024**2+1}]}});
   assert.equal($("music-name").textContent,dropped.name);
   assert.equal(a.requestLog.filter(r=>r.url==="/api/montage/native/audio").length,0);
-  $("layout").value="vertical_follow";
   await $("start").dispatch("click");
-  $("layout").value="vertical_follow";
   await $("start").dispatch("click");
   $("drop").dispatch("click");
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/start").length,1);
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/pick").length,1);
   assert.equal($("cancel").classList.contains("hidden"),false);
-  assert.equal($("layout").disabled,true);
   assert.equal($("music-drop").attributes.get("aria-disabled"),"true");
   $("music-drop").dispatch("click");
   assert.equal($("music").clickCount,2);
@@ -197,7 +193,6 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   assert.equal($("cancel").classList.contains("hidden"),true);
   assert.equal($("download").classList.contains("hidden"),true);
   assert.equal(a.timers.size,0,"Cancellation stops status interval");
-  assert.equal($("layout").disabled,false);
 }
 {
   const a=await scene();
@@ -286,7 +281,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease
   a.$("music-drop").dispatch("drop",{dataTransfer:{files:[{name:"track.wav",size:20}]}});
   assert.equal(a.$("start").disabled,false);
   await a.$("start").dispatch("click");
-  assert.equal(JSON.parse(a.requestLog.find(r=>r.url==="/api/quick-reel/native/start").opts.body).layout,"vertical_blur");
+  assert.deepEqual(Object.keys(JSON.parse(a.requestLog.find(r=>r.url==="/api/quick-reel/native/start").opts.body)).sort(),["audio_file","selection_ids"]);
 }
 console.log("Quick Reel UI: original linking, upload/drop/release, GPU progress, cancel, reconnect and MP4 passed");
 const pipeline=readFileSync(join(root,"rust/volley-app/src/quick_reel_pipeline.rs"),"utf8");
