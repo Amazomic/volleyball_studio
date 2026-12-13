@@ -1276,7 +1276,9 @@ fn descending_speed_brakes(
             || left.windows(2).any(|p| p[1].y < p[0].y)
             || right
                 .windows(2)
-                .any(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y) > 3.0 * tolerance)
+                .filter(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y) < speed_before)
+                .count()
+                < 3
         {
             continue;
         }
@@ -1293,9 +1295,6 @@ fn descending_speed_brakes(
                 .sqrt()
         };
         let error = line_error(left, before).max(line_error(right, after));
-        if error > 2.5 * tolerance {
-            continue;
-        }
         let residual = (after[0] - before[0]).hypot(after[1] - before[1]);
         let angle = if speed_after > 1e-6 {
             ((before[0] * after[0] + before[1] * after[1]) / (speed_before * speed_after))
@@ -2640,6 +2639,42 @@ mod tests {
         assert!(hits.iter().any(|e| e.frame.abs_diff(10) <= 2), "{hits:?}");
         let smooth = flight(false);
         assert!(trajectory_direction_breaks(&smooth, DirectionBreakConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn regression_descending_brake_survives_quantized_canonical_trajectory() {
+        let coords = [
+            (847.97, 973.33),
+            (856.41, 1000.00),
+            (856.41, 1053.33),
+            (860.63, 1080.00),
+            (860.63, 1133.33),
+            (860.63, 1160.00),
+            (864.84, 1186.67),
+            (864.84, 1200.00),
+            (860.63, 1253.33),
+            (864.65, 1251.30),
+            (865.16, 1276.34),
+            (864.84, 1293.33),
+            (864.84, 1293.33),
+            (864.84, 1306.67),
+            (869.06, 1306.67),
+            (877.50, 1440.00),
+            (856.41, 1493.33),
+            (856.41, 1506.67),
+        ];
+        let points = coords
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, y))| BallObservation {
+                frame: 23841 + i as i64,
+                x,
+                y,
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].frame.abs_diff(23849) <= 1, "{events:?}");
     }
 
     #[test]
