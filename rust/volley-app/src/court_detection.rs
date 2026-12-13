@@ -8,7 +8,7 @@ use axum::{extract::State, http::HeaderMap, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{process::Stdio, sync::Arc, time::Duration};
-use volley_core::court_detection::detect_frame;
+use volley_core::court_detection::{combine_frames, detect_frame, CourtDetection};
 use volley_core::court_geometry::CourtTransform;
 
 fn zone_response(corners: [[f64; 2]; 4], net: Option<[[f64; 2]; 2]>) -> Value {
@@ -138,16 +138,13 @@ fn ffmpeg_output_diagnostics(exit_code: Option<i32>, stdout: &[u8], stderr: &[u8
     )
 }
 
-pub(crate) async fn detect(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(req): Json<DetectionRequest>,
-) -> ApiResult<Value> {
-    storage::validate_origin(&headers)?;
-    if !req.start_sec.is_finite() || !(0.0..=172800.0).contains(&req.start_sec) {
+async fn detect_at(
+    source: &std::path::Path,
+    start_sec: f64,
+) -> Result<Option<CourtDetection>, storage::ApiError> {
+    if !start_sec.is_finite() || !(0.0..=172800.0).contains(&start_sec) {
         return Err(storage::bad_request("Invalid calibration sample time"));
     }
-    let source = crate::video_edits::calibration_source(&state, &req.project_id, &req.video)?;
     let mut command = tokio::process::Command::new("ffmpeg");
     command
         .args([
@@ -158,7 +155,7 @@ pub(crate) async fn detect(
             "-threads",
             "2",
         ])
-        .args(["-ss", &format!("{:.6}", req.start_sec)])
+        .args(["-ss", &format!("{start_sec:.6}")])
         .arg("-i")
         .arg(source)
         .args(frame_output_args())
@@ -186,7 +183,17 @@ pub(crate) async fn detect(
             ffmpeg_output_diagnostics(output.status.code(), &output.stdout, &output.stderr)
         ))
     })?;
-    let result = detect_frame(pixels, width, height);
+    Ok(detect_frame(pixels, width, height))
+}
+
+pub(crate) async fn detect(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<DetectionRequest>,
+) -> ApiResult<Value> {
+    storage::validate_origin(&headers)?;
+    let source = crate::video_edits::calibration_source(&state, &req.project_id, &req.video)?;
+    let result = detect_at(&source, req.start_sec).await?;
     Ok(Json(match result {
         Some(c) => json!({"detected":true,"court":c.court,"net":c.net,
             "zones":zone_response(c.court,c.net),"confidence":c.confidence,
@@ -198,9 +205,99 @@ pub(crate) async fn detect(
     }))
 }
 
+fn automatic_geometry(frames: &[CourtDetection]) -> Option<CourtDetection> {
+    let result = combine_frames(frames)?;
+    let net = result.net?;
+    let transform = CourtTransform::new(result.court)
+        .ok()?
+        .with_net(Some(net))
+        .ok()?;
+    volley_core::rally_reconstruction::serve_flight::ServeFlightDetector::new(&transform)?;
+    Some(result)
+}
+
+pub(crate) async fn automatic_calibration(
+    state: Arc<AppState>,
+    project_id: &str,
+    video: &str,
+    duration_sec: f64,
+    cancelled: impl Fn() -> bool,
+) -> Result<Value, String> {
+    let reason = |error: storage::ApiError| {
+        error.1 .0["error"]
+            .as_str()
+            .unwrap_or("Court calibration error")
+            .to_owned()
+    };
+    let source =
+        crate::video_edits::calibration_source(&state, project_id, video).map_err(reason)?;
+    let mut frames = Vec::new();
+    for fraction in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        if let Some(frame) = detect_at(&source, duration_sec * fraction)
+            .await
+            .map_err(reason)?
+        {
+            frames.push(frame);
+        }
+    }
+    if cancelled() {
+        return Err("cancelled".into());
+    }
+    let geometry = automatic_geometry(&frames)
+        .ok_or("Не удалось автоматически определить достоверную геометрию поля и сетки")?;
+    let edit = serde_json::from_value(json!({
+        "project_id":project_id,"video":video,"trim_start_sec":0.0,"trim_end_sec":null,
+        "court":geometry.court,"net":geometry.net,"geometry_source":"automatic"
+    }))
+    .map_err(|error| format!("Automatic court calibration: {error}"))?;
+    let _ = crate::video_edits::set(State(state.clone()), HeaderMap::new(), Json(edit))
+        .await
+        .map_err(reason)?;
+    let revision =
+        crate::video_edits::require_court_revision(&state, project_id, video).map_err(reason)?;
+    Ok(
+        json!({"court_revision":revision,"court":geometry.court,"net":geometry.net,
+        "confidence":geometry.confidence,"detected_frames":geometry.frames_considered,"inferred":geometry.inferred}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_geometry_requires_existing_multi_frame_consensus_and_net_projection() {
+        let project = |[x, y, z]: [f64; 3]| {
+            [
+                (0.5 + 0.03 * x + 0.04 * y) / (1.0 + 0.05 * x),
+                (0.5 - 0.01 * x - 0.09 * z) / (1.0 + 0.05 * x),
+            ]
+        };
+        let frame = CourtDetection {
+            court: [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+            net: Some([[0., -4.5, 2.43], [0., 4.5, 2.43]].map(project)),
+            confidence: 0.8,
+            frames_considered: 1,
+            inferred: false,
+        };
+        assert!(automatic_geometry(&[frame.clone(), frame.clone()]).is_none());
+        let frames = vec![frame.clone(); 3];
+        let result = automatic_geometry(&frames).expect("existing consensus and net");
+        let canonical = combine_frames(&frames).unwrap();
+        assert_eq!(result.court, canonical.court);
+        assert_eq!(result.net, canonical.net);
+        let no_net = CourtDetection { net: None, ..frame };
+        assert!(automatic_geometry(&vec![no_net; 3]).is_none());
+    }
 
     #[test]
     fn zones_are_derived_without_fabricating_unobserved_net() {

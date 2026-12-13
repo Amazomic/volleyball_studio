@@ -17,8 +17,8 @@ use axum::{
 };
 #[cfg(any(unix, windows))]
 pub(crate) use joint::{
-    quick_rally_analysis, run_joint_pair, try_decode_pose_frames_cuda, JointProgressData,
-    PrimaryRallySettings, GAMEPLAY_CONTACT_FILTER_VERSION,
+    run_joint_pair, run_joint_rallies, try_decode_pose_frames_cuda, JointProgressData,
+    PrimaryRallySettings, QuickRallyAnalysis, GAMEPLAY_CONTACT_FILTER_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -652,6 +652,7 @@ pub async fn start(
     start_internal(state, headers, request, false).await
 }
 
+#[cfg(test)]
 pub(crate) async fn start_integrated(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

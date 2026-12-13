@@ -164,6 +164,49 @@ impl Default for PostProfile {
         }
     }
 }
+#[cfg(any(unix, windows))]
+pub(crate) fn run_quick_primary_rallies(
+    app: &AppState,
+    project_id: &str,
+    video: &str,
+    original: &Path,
+    duration: f64,
+    cancelled: &AtomicBool,
+    report: impl FnMut(
+        f64,
+        u64,
+        u64,
+        Option<inference_full::JointProgressData<'_>>,
+    ) -> Result<(), String>,
+) -> Result<inference_full::QuickRallyAnalysis, String> {
+    let gpu = GpuProfile::default();
+    let post = PostProfile::default();
+    if !execution::shared_primary_requested(
+        std::env::var("VOLLEY_SHARED_PRIMARY").ok().as_deref(),
+        gpu.stride,
+        gpu.pose_enabled,
+        gpu.pose_mode,
+    ) {
+        return Err("Quick Reel requires the standard shared GPU pipeline".into());
+    }
+    inference_full::run_joint_rallies(
+        app,
+        project_id,
+        video,
+        original,
+        duration,
+        gpu.pose_stride,
+        gpu.person_detector,
+        gpu.gpu_memory_limit_mb,
+        gpu.cpu_threads,
+        gpu.primary_rallies,
+        post.ball_stabilizer,
+        gpu.pose_enabled,
+        cancelled,
+        report,
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum PipelineMode {
