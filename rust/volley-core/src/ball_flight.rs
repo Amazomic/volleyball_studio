@@ -318,6 +318,10 @@ fn ballistic_net_supported(
     let u = -a[0] / (b[0] - a[0]);
     let y = a[1] + u * (b[1] - a[1]);
     let z = a[2] + u * (b[2] - a[2]) + GRAVITY_HALF * duration * duration * u * (1.0 - u);
+    clears_net_mesh(y, z, height)
+}
+
+fn clears_net_mesh(y: f64, z: f64, height: f64) -> bool {
     y.abs() > crate::court_geometry::COURT_WIDTH_M / 2.0 + 0.105
         || z < height - 1.0 - 0.105
         || z > height + 0.105
@@ -900,6 +904,9 @@ fn solve_flight_chain(mut equations: Vec<FlightEquation>) -> Option<Vec<[f64; 3]
         if !x[i].is_finite() {
             return None;
         }
+        if i + 1 == n && (-1.0..0.105).contains(&x[i]) {
+            x[i] = 0.105;
+        }
     }
     Some(x.as_chunks::<3>().0.to_vec())
 }
@@ -912,12 +919,24 @@ struct PreviewArc {
     slowdown: f64,
 }
 
+fn horizontal_fraction(u: f64, slowdown: f64) -> f64 {
+    if slowdown <= 0.4 {
+        u + slowdown * u * (1. - u)
+    } else {
+        u + (2. / 3.) * slowdown * u * (1. - u * u)
+    }
+}
+
 impl PreviewArc {
     fn at(self, step: i64) -> [f64; 3] {
+        if step == self.n {
+            return self.b;
+        }
         let mut p = ballistic_between(self.a, self.b, step, self.n);
         let u = step as f64 / self.n as f64;
+        let fraction = horizontal_fraction(u, self.slowdown);
         for (k, v) in p.iter_mut().enumerate().take(2) {
-            *v += (self.b[k] - self.a[k]) * self.slowdown * u * (1. - u);
+            *v = self.a[k] + (self.b[k] - self.a[k]) * fraction;
         }
         p
     }
@@ -925,8 +944,24 @@ impl PreviewArc {
         if self.slowdown == 0. || self.a[0] * self.b[0] >= 0. {
             return ballistic_net_supported(court, self.a, self.b, self.n as f64 / 30.);
         }
-        (1..=self.n)
-            .all(|step| ballistic_net_supported(court, self.at(step - 1), self.at(step), 1. / 30.))
+        let Some(height) = court.estimated_net_height() else {
+            return true;
+        };
+        let fraction = -self.a[0] / (self.b[0] - self.a[0]);
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..30 {
+            let mid = (lo + hi) / 2.;
+            if horizontal_fraction(mid, self.slowdown) < fraction {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let u = (lo + hi) / 2.;
+        let t = self.n as f64 / 30.;
+        let y = self.a[1] + fraction * (self.b[1] - self.a[1]);
+        let z = self.a[2] + u * (self.b[2] - self.a[2]) + GRAVITY_HALF * t * t * u * (1. - u);
+        clears_net_mesh(y, z, height)
     }
 }
 
@@ -991,7 +1026,7 @@ fn fitted_flight(
                         let fraction = if k % 3 == 2 {
                             u
                         } else {
-                            u + slowdowns[index] * u * (1. - u)
+                            horizontal_fraction(u, slowdowns[index])
                         };
                         q[k % 3] * if k < 3 { 1. - fraction } else { fraction }
                     });
@@ -1090,7 +1125,7 @@ fn chain_fit(
             continue;
         }
         let mut score = baseline * 0.8;
-        for d in [0.1, 0.2, 0.3, 0.4] {
+        for d in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6] {
             let Some(candidate) = fitted_flight(court, local, &span, &[d]) else {
                 continue;
             };
@@ -1101,14 +1136,21 @@ fn chain_fit(
             }
         }
     }
+    correct_net_depth(court, image, knots, &mut fit);
     if slowdowns.iter().any(|d| *d > 0.) {
-        if let Some(alt) = fitted_flight(court, image, knots, &slowdowns) {
-            if flight_loss(court, image, knots, &alt) < flight_loss(court, image, knots, &fit) {
+        if let Some(mut alt) = fitted_flight(court, image, knots, &slowdowns) {
+            correct_net_depth(court, image, knots, &mut alt);
+            if flight_loss(court, image, knots, &alt) < flight_loss(court, image, knots, &fit)
+                && knots.windows(2).enumerate().all(|(i, span)| {
+                    let local = &image[span[0]..=span[1]];
+                    valid_preview_arc(court, local, alt.arc(i, knots))
+                        || !valid_preview_arc(court, local, fit.arc(i, knots))
+                })
+            {
                 fit = alt;
             }
         }
     }
-    correct_net_depth(court, image, knots, &mut fit);
     Some(fit)
 }
 
@@ -1121,7 +1163,8 @@ fn flight_loss(
     let mut cost = 0.;
     for (i, span) in knots.windows(2).enumerate() {
         let arc = chain.arc(i, knots);
-        for (step, obs) in image[span[0]..=span[1]].iter().enumerate() {
+        let end = span[1] + usize::from(i + 2 == knots.len());
+        for (step, obs) in image[span[0]..end].iter().enumerate() {
             let Some(pixel) = obs else { continue };
             let p = arc.at(step as i64);
             let Some(q) = court.project_world(p) else {
@@ -1676,7 +1719,48 @@ mod spatial_tests {
     }
 
     #[test]
-    fn spatial_slowing_flight_has_no_midair_bend() {
+    fn spatial_flight_scores_each_measurement_once() {
+        let court = spatial_slowing_camera();
+        let p = [-3., 1., 2.];
+        let mut image = vec![None; 21];
+        let mut q = court.project_world(p).unwrap();
+        q[0] += 0.01;
+        image[10] = Some(q);
+        let chain = FlightChain {
+            points: vec![p; 3],
+            slowdowns: vec![0.; 2],
+        };
+        let loss = flight_loss(&court, &image, &[0, 10, 20], &chain);
+        assert!((loss - 0.0001).abs() < 1e-10, "{loss}");
+    }
+
+    #[test]
+    fn spatial_sparse_descent_stays_above_the_floor_without_a_bounce() {
+        let court = spatial_slowing_camera();
+        let image: Vec<_> = (0..=43)
+            .map(|i| {
+                let u = i as f64 / 43.;
+                let mut p = ballistic_between([-5., -2., 2.5], [-1., 2.3, -0.07], i, 43);
+                p[0] += 4. * 0.4 * u * (1. - u * u);
+                p[1] += 4.3 * 0.4 * u * (1. - u * u);
+                if (9..=14).contains(&i) || (20..=24).contains(&i) {
+                    None
+                } else {
+                    court.project_world(p)
+                }
+            })
+            .collect();
+        let mut path = vec![None; image.len()];
+        let marks = complete_spatial_preview(&court, &image, &mut path);
+        assert!(marks.is_empty(), "{marks:?}");
+        assert!(path.iter().all(Option::is_some));
+        assert!(path.last().unwrap().unwrap().position[2] >= 0.105);
+        for pair in path.windows(2) {
+            assert!(pair[0].unwrap().position[0] < pair[1].unwrap().position[0]);
+        }
+    }
+
+    fn spatial_slowing_camera() -> CourtTransform {
         let project = |[x, y, z]: [f64; 3]| {
             let depth = 18. + 0.84_f64.sqrt() * x - 0.4 * z;
             [
@@ -1684,7 +1768,7 @@ mod spatial_tests {
                 0.5 + 0.62 * (-0.4 * x - 0.84_f64.sqrt() * z) / depth,
             ]
         };
-        let court = CourtTransform::new(
+        CourtTransform::new(
             [
                 [-9., -4.5, 0.],
                 [9., -4.5, 0.],
@@ -1694,14 +1778,19 @@ mod spatial_tests {
             .map(project),
         )
         .unwrap()
-        .with_camera_dimensions([1116, 1980]);
+        .with_camera_dimensions([1116, 1980])
+    }
+
+    #[test]
+    fn spatial_slowing_flight_has_no_midair_bend() {
+        let court = spatial_slowing_camera();
         let image: Vec<_> = (0..=47)
             .map(|i| {
                 let u = i as f64 / 47.;
                 let mut p = ballistic_between([-6., -3., 2.2], [0., 3., 0.6], i, 47);
                 p[0] += 6. * 0.3 * u * (1. - u);
                 p[1] += 6. * 0.3 * u * (1. - u);
-                (!(11..=18).contains(&i)).then(|| project(p))
+                (!(11..=18).contains(&i)).then(|| court.project_world(p).unwrap())
             })
             .collect();
         let mut path = vec![None; image.len()];
@@ -2048,6 +2137,20 @@ mod spatial_tests {
         .with_net(Some([[0., -4.5, 2.5], [0., 4.5, 2.5]].map(project)))
         .unwrap();
         assert!((court.estimated_net_height().unwrap() - 2.5).abs() < 0.001);
+        let slowing = PreviewArc {
+            a: [-2.25, 0., 1.7],
+            b: [1.75, 0., 1.7],
+            n: 18,
+            slowdown: 0.25,
+        };
+        assert_eq!(slowing.at(9)[0], 0.);
+        assert!(!slowing.clears_net(&court));
+        assert!(PreviewArc {
+            a: [-2.25, 0., 2.8],
+            b: [1.75, 0., 2.8],
+            ..slowing
+        }
+        .clears_net(&court));
         assert!(!ballistic_net_supported(
             &court,
             [-2., 0., 1.7],
