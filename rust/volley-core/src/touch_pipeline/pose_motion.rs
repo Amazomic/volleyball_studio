@@ -653,10 +653,12 @@ fn overlapping_active_contact_impl(
             context: CourtContext::Unavailable,
         })
         .and_then(|geometry| {
-            pose_classification::refine(&evidence, &geometry).map(|mut p| {
-                p.method = action_prediction::PredictionMethod::PoseKeypointsMotionV1;
-                p
-            })
+            let mut prediction = pose_classification::refine(&evidence, &geometry)?;
+            if prediction.kind == action_prediction::ActionKind::Attack {
+                return refine_observed_pose_motion(poses, sample, id, &evidence, &geometry);
+            }
+            prediction.method = action_prediction::PredictionMethod::PoseKeypointsMotionV1;
+            Some(prediction)
         });
         Some((id, contact, sample, prediction))
     });

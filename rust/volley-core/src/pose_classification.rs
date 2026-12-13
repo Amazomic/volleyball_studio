@@ -3,7 +3,7 @@
 //! No serving or blocking verdict without verified rally/court context.
 use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
 
-pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_keypoints_motion_v17_or_unknown_touch";
+pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_keypoints_motion_v18_or_unknown_touch";
 
 #[derive(Clone, Copy, Debug)]
 pub struct PoseEvidence {
@@ -544,6 +544,7 @@ pub(crate) fn refine_single_arm_peak(
                 && other_wrist[1] - other_shoulder[1] >= -0.06 * height
                 && other_wrist[1] - wrist[1] >= 0.20 * height
                 && near <= 0.18
+                && c[1] - b[1] >= 0.025 * height
                 && approach.min(departure) >= 0.035
                 && approach.max(departure) >= 0.055)
                 .then_some(e.keypoints[w][2] * (1.0 - near / 0.6))
@@ -662,6 +663,30 @@ pub fn refine_with_motion(
                     && elbow[1] - wrist[1] >= height * 0.04
                     && distance(wrist, ball) <= height * 0.22
             });
+    if prediction.kind == ActionKind::Attack && !forearm_rise {
+        let strike = [(5, 7, 9), (6, 8, 10)]
+            .into_iter()
+            .any(|(shoulder, elbow, wrist)| {
+                let (Some(a), Some(b), Some(c), Some(s), Some(el), Some(w)) = (
+                    relative(before, shoulder, wrist),
+                    relative(&e.keypoints, shoulder, wrist),
+                    relative(after, shoulder, wrist),
+                    pixel(e, shoulder),
+                    pixel(e, elbow),
+                    pixel(e, wrist),
+                ) else {
+                    return false;
+                };
+                w[1] < s[1] - 0.11 * height
+                    && el[1] > w[1]
+                    && distance(w, ball).min(segment_distance(ball, el, w)) <= 0.30 * height
+                    && c[1] - b[1] >= 0.025
+                    && distance(a, b).max(distance(b, c)) >= 0.055
+            });
+        if !strike {
+            return None;
+        }
+    }
     Some(ActionPrediction {
         kind: if forearm_rise {
             ActionKind::Dig
@@ -924,6 +949,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn continuously_rising_arm_is_not_an_attack() {
+        let mut e = data();
+        e.keypoints[10][2] = 0.34;
+        e.keypoints[0] = [0.50, 0.33, 0.95];
+        let mut before = e.keypoints;
+        let mut after = e.keypoints;
+        before[9][1] = 0.38;
+        after[9][1] = 0.10;
+        assert_ne!(
+            refine_with_motion(&e, &geom(), &before, &after).map(|p| p.kind),
+            Some(ActionKind::Attack)
+        );
+    }
+
+    #[test]
+    fn unilateral_overhead_peak_rejects_continued_upward_motion() {
+        let mut e = data();
+        e.keypoints[0] = [0.50, 0.33, 0.95];
+        e.keypoints[10] = [0.58, 0.55, 0.95];
+        let mut before = e.keypoints;
+        let mut after = e.keypoints;
+        before[9][1] = 0.30;
+        after[9][1] = 0.12;
+        assert_ne!(
+            refine_with_motion(&e, &geom(), &before, &after).map(|p| p.kind),
+            Some(ActionKind::Attack)
+        );
+    }
     #[test]
     fn overhead_single_arm_swing_remains_attack() {
         let mut e = data();

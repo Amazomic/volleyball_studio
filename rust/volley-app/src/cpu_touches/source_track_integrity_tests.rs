@@ -287,6 +287,20 @@ fn overlapping_passive_player_must_not_steal_one_arm_attack() {
         .unwrap();
         events.remove(0)
     };
+    let rising_only = run(&frames, &refined, &BTreeMap::new());
+    assert_eq!(rising_only.provisional_track_id, Some(3));
+    assert!(rising_only.body_contact_supported);
+    assert_ne!(
+        rising_only.action_prediction.map(|p| p.kind),
+        Some(volley_core::action_prediction::ActionKind::Attack)
+    );
+    let mut refined = refined;
+    for (&frame, row) in &mut refined {
+        if frame > 12 {
+            let active = &mut row[0].keypoints;
+            active[9][1] += (frame - 12) as f64 * 0.025;
+        }
+    }
     let result = run(&frames, &refined, &BTreeMap::new());
     assert_eq!(result.provisional_track_id, Some(3));
     assert_eq!(
