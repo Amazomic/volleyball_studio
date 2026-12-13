@@ -147,7 +147,7 @@
 body[data-ui-density="compact"] .rally-card{min-height:135px;padding:10px;gap:7px}
 body[data-ui-density="compact"] .rally-grid{grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:9px}
 body[data-ui-density="compact"] .quick-card,body[data-ui-density="compact"] .montage-panel{padding:13px}
-body[data-ui-density="compact"] .sidebar{padding:17px 13px}
+body[data-ui-density="compact"] .sidebar{padding:17px 13px 16px}
 body[data-ui-density="compact"] .menu a{padding:8px 10px}
 body[data-ui-motion="reduce"] *,body[data-ui-motion="reduce"] *::before,body[data-ui-motion="reduce"] *::after{transition-duration:0s!important;animation-duration:0s!important;scroll-behavior:auto!important}
 body[data-ui-theme="light"]{background:#f5f8fe;color:#1f3047}
@@ -465,7 +465,7 @@ input[type=file].sr-only{width:1px!important;height:1px!important;max-width:1px!
 }
 
 /* Pinned active jobs: one compact card at the bottom of desktop navigation. */
-.sidebar{overflow-y:hidden}
+.sidebar{overflow-y:hidden;padding-bottom:16px}
 .sidebar>.brand,.sidebar>.sidebar-heading{flex:0 0 auto}
 @media(min-width:651px){
   .shell{--studio-chain-height:84px}
@@ -518,7 +518,7 @@ body[data-ui-theme="light"] .studio-sidebar-task-stage{color:#536985}
 .studio-sidebar-restart-icon{font-size:21px;line-height:1;color:#edbb66;flex:0 0 auto}
 .studio-sidebar-restart-status{display:block;font-size:10px;line-height:1.4;color:#b6c9e2;overflow-wrap:anywhere;max-height:76px;overflow:auto}
 .studio-sidebar-restart-status.is-error{color:#ffaaa7}
-.studio-build-commit{font-size:10px;line-height:1.3;text-align:center;color:#889bb5;white-space:nowrap;font-variant-numeric:tabular-nums}
+.studio-build-commit{margin-top:8px;font-size:10px;line-height:1.3;text-align:center;color:#889bb5;white-space:nowrap;font-variant-numeric:tabular-nums}
 .studio-build-commit code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:inherit}
 body[data-ui-theme="light"] .studio-sidebar-restart{background:#e3eefc;color:#1c3552;border-color:#bacce2}
 body[data-ui-theme="light"] .studio-sidebar-restart-status{color:#395672}
@@ -1993,7 +1993,7 @@ html:lang(en) #studio-analysis-view .analysis-setting-help:is(:hover,:focus-visi
 @keyframes track-auto-pulse{50%{filter:brightness(1.22)}}
 @keyframes track-auto-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.track-auto-assign.is-working,.track-auto-assign.is-working::after{animation:none}}
-.studio-sidebar-actions{display:flex;gap:12px;align-items:center;padding:0 12px}
+.studio-sidebar-actions{display:flex;justify-content:space-between;gap:8px;align-items:center}
 .studio-sidebar-actions .studio-sidebar-restart,.studio-sidebar-video-toggle,.studio-sidebar-language-toggle{display:grid;place-items:center;flex:0 0 49px;width:49px;height:49px;min-height:49px;padding:8px;border:1px solid #365376;border-radius:11px;background:linear-gradient(155deg,#223957,#101f35);color:#b7d8ff;box-shadow:0 5px 16px #0003}
 .studio-sidebar-actions .studio-sidebar-restart:hover:not(:disabled),.studio-sidebar-video-toggle:hover:not(:disabled),.studio-sidebar-video-toggle[aria-expanded="true"],.studio-sidebar-language-toggle:hover:not(:disabled),.studio-sidebar-language-toggle[aria-pressed="true"]{border-color:#70b3ff;color:#fff;background:#214773;box-shadow:0 0 13px #2e83e944}
 .studio-sidebar-language-toggle{font-size:12px;font-weight:700;white-space:nowrap}

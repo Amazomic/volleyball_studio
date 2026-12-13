@@ -42,6 +42,20 @@ try{
     await delay(100);
   }
   await evaluate("document.fonts.ready.then(()=>true)");
+  await evaluate(`document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
+  for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    for(const density of ["comfortable","compact"]){
+      const footer=await evaluate(`(()=>{document.body.dataset.uiDensity="${density}";const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width};};return {nav:box(${JSON.stringify(width>650?".menu .active":".menu")}),sidebar:box(".sidebar"),first:box("#studio-language-toggle"),middle:box("#studio-restart"),last:box("#studio-video-library-toggle"),commit:box(".studio-build-commit")};})()`);
+      const label=width+" "+density+": "+JSON.stringify(footer);
+      assert.ok(Math.abs(footer.first.left-footer.nav.left)<=1&&Math.abs(footer.last.right-footer.nav.right)<=1,"Sidebar actions align with navigation: "+label);
+      assert.ok(Math.abs((footer.middle.left-footer.first.right)-(footer.last.left-footer.middle.right))<=1,"Equal action spacing: "+label);
+      assert.ok(Math.abs((footer.commit.top-footer.first.bottom)-(footer.sidebar.bottom-footer.commit.bottom))<=1,"Commit centered between actions and bottom: "+label);
+      assert.ok(Math.abs((footer.commit.left+footer.commit.right)/2-(footer.nav.left+footer.nav.right)/2)<=1,"Commit centered horizontally: "+label);
+    }
+  }
+  await evaluate('delete document.body.dataset.uiDensity;document.querySelector(".studio-build-commit").remove()');
+  await call("Emulation.clearDeviceMetricsOverride");
   const setup=()=>{const preview=document.querySelector("#studio-preview-view");
     for(const child of preview.parentElement.children)if(child!==preview)child.classList.add("hidden");
     preview.classList.remove("hidden");
