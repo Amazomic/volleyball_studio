@@ -495,7 +495,6 @@ struct RosterSlot {
     max_gap_frames: usize,
     bbox: [f64; 4],
     measured_bbox: [f64; 4],
-    velocity: [f64; 2],
     config: TrackingOptions,
 }
 
@@ -508,14 +507,8 @@ impl RosterSlot {
             max_gap_frames: config.max_gap_frames as usize,
             bbox: observation.bbox,
             measured_bbox: observation.bbox,
-            velocity: [0.0; 2],
             config,
         }
-    }
-
-    fn predict(&self, frame: usize) -> [f64; 4] {
-        let dt = (frame as f64 - self.frame as f64).clamp(-12.0, 12.0);
-        std::array::from_fn(|i| self.bbox[i] + self.velocity[i % 2] * dt)
     }
 
     fn continuation_cost(&self, observation: RosterObservation, frame: usize) -> Option<f64> {
@@ -523,12 +516,12 @@ impl RosterSlot {
             return None;
         }
         let b = observation.bbox;
-        Self::continuation_box_cost(self.predict(frame), b).or_else(|| {
-            Self::continuation_box_cost(self.measured_bbox, b).or_else(|| {
+        Self::continuation_box_cost(self.measured_bbox, b)
+            .or_else(|| Self::continuation_box_cost(self.bbox, b))
+            .or_else(|| {
                 let overlap = volley_core::bbox_iou(self.measured_bbox, b);
                 (overlap >= 0.5).then_some(1.0 - overlap)
             })
-        })
     }
 
     fn continuation_box_cost(a: [f64; 4], b: [f64; 4]) -> Option<f64> {
@@ -553,16 +546,12 @@ impl RosterSlot {
         if gap > self.max_gap_frames {
             return Err("player_gap_exceeds_limit");
         }
-        let predicted = self.score_box(self.predict(frame), observation, gap);
-        if predicted.is_ok() {
-            return predicted;
-        }
         let measured = self.score_box(self.measured_bbox, observation, gap);
-        let minimum = (0.20 + (self.config.min_assignment_score - 0.43)).clamp(0.03, 0.95);
-        match measured {
-            Ok(score) if gap <= 2 => Ok(score),
-            Ok(score) if score - 0.12 > minimum => Ok(score - 0.12),
-            _ => predicted,
+        let full = self.score_box(self.bbox, observation, gap);
+        match (measured, full) {
+            (Ok(a), Ok(b)) => Ok(a.max(b)),
+            (Ok(score), _) | (_, Ok(score)) => Ok(score),
+            (Err(reason), _) => Err(reason),
         }
     }
 
@@ -607,7 +596,7 @@ impl RosterSlot {
         let distance = (dx / tx).hypot(dy / ty);
         let size_cost = ((aw / bw).ln().abs() + (ah / bh).ln().abs()) * 0.09;
         if distance > 1.25 {
-            return Err("predicted_distance_exceeds_limit");
+            return Err("observed_distance_exceeds_limit");
         }
         if aw.max(bw) > 2.5 * aw.min(bw)
             && !(gap <= 2 && roster_fragment(a, b) && bottom <= 0.16 * ah.max(bh))
@@ -623,38 +612,28 @@ impl RosterSlot {
 
     fn update(&mut self, observation: RosterObservation, frame: usize) {
         let previous = self.bbox;
-        let predicted = self.predict(frame);
         let mut bbox = observation.bbox;
-        let [pw, ph] = box_size(predicted);
+        let [pw, ph] = box_size(previous);
         let [w, h] = box_size(bbox);
         if h < 0.75 * ph
-            && w <= 1.3 * pw
-            && (box_center_x(predicted) - box_center_x(bbox)).abs() <= 0.55 * pw
-            && bbox[1] <= predicted[3]
-            && bbox[3] >= predicted[1]
+            && w <= 1.5 * pw
+            && (box_center_x(previous) - box_center_x(bbox)).abs() <= 0.55 * pw
+            && bbox[1] <= previous[3]
+            && bbox[3] >= previous[1]
         {
-            let dx = box_center_x(bbox) - box_center_x(predicted);
-            let top = bbox[1] - predicted[1];
-            let bottom = bbox[3] - predicted[3];
+            let dx = box_center_x(bbox) - box_center_x(previous);
+            let top = bbox[1] - previous[1];
+            let bottom = bbox[3] - previous[3];
             let dy = if top.abs() < bottom.abs() {
                 top
             } else {
                 bottom
             };
             bbox = [
-                predicted[0] + dx,
-                predicted[1] + dy,
-                predicted[2] + dx,
-                predicted[3] + dy,
-            ];
-        }
-        let dt = frame as f64 - self.frame as f64;
-        if dt != 0.0 {
-            let vx = ((box_center_x(bbox) - box_center_x(previous)) / dt).clamp(-0.008, 0.008);
-            let vy = ((bbox[3] - previous[3]) / dt).clamp(-0.012, 0.012);
-            self.velocity = [
-                self.velocity[0] * 0.55 + vx * 0.45,
-                self.velocity[1] * 0.55 + vy * 0.45,
+                previous[0] + dx,
+                previous[1] + dy,
+                previous[2] + dx,
+                previous[3] + dy,
             ];
         }
         self.bbox = bbox;
@@ -822,7 +801,7 @@ fn assign_roster_frame(
                     "last_matched_offset": slot.frame,
                     "gap_frames": slot.frame.abs_diff(frame),
                     "max_gap_frames": slot.max_gap_frames,
-                    "predicted_bbox_xyxy_norm": slot.predict(frame),
+                    "last_measured_bbox_xyxy_norm": slot.measured_bbox,
                     "reason": reason,
                     "association_rejection": association.err(),
                     "association_score": association.ok(),
@@ -960,7 +939,7 @@ fn assign_roster_frame_with_short(
                     "gap_frames":slot.frame.abs_diff(frame),
                     "max_gap_frames":slot.max_gap_frames,
                     "last_matched_offset":slot.frame,
-                    "predicted_bbox_xyxy_norm":slot.predict(frame),
+                    "last_measured_bbox_xyxy_norm":slot.measured_bbox,
                     "association_rejection":rejection,
                     "association_score":scores[index][j]
                 })
@@ -1342,6 +1321,234 @@ fn has_roster_support(
         >= required
 }
 
+type RosterMeasurements = BTreeMap<usize, RosterObservation>;
+
+fn same_frame_edge(a: [f64; 4], b: [f64; 4]) -> bool {
+    for (edge, limit, axis) in [(0, 0.005, 1), (2, 0.995, 1), (1, 0.005, 0), (3, 0.995, 0)] {
+        let touches = |bbox: [f64; 4]| {
+            if edge < 2 {
+                bbox[edge] <= limit
+            } else {
+                bbox[edge] >= limit
+            }
+        };
+        let end = axis + 2;
+        let size = (a[end] - a[axis]).max(b[end] - b[axis]);
+        let overlap = a[end].min(b[end]) - a[axis].max(b[axis]);
+        if touches(a)
+            && touches(b)
+            && overlap >= 0.3 * (a[end] - a[axis]).min(b[end] - b[axis])
+            && (a[axis] + a[end] - b[axis] - b[end]).abs() <= 1.2 * size
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn observed_fragment_boundary(
+    before: &RosterMeasurements,
+    after: &RosterMeasurements,
+    left: usize,
+    right: usize,
+    config: TrackingOptions,
+) -> Option<f64> {
+    let gap = right.checked_sub(left)?;
+    if gap > config.max_gap_frames as usize {
+        return None;
+    }
+    let previous = before.range(left.saturating_sub(8)..=left).rev().take(6);
+    let subsequent = after
+        .range(right..=right.saturating_add(8))
+        .take(6)
+        .collect::<Vec<_>>();
+    let mut scores = Vec::new();
+    let mut right_support = BTreeSet::new();
+    for (&a_frame, &a) in previous {
+        let mut best: Option<(usize, f64)> = None;
+        for &(&b_frame, &b) in &subsequent {
+            let distance = (b_frame - a_frame).min(24);
+            let minimum = 0.25 + 0.30 * (gap.saturating_sub(12) as f64 / 24.0).min(1.0);
+            let score = if same_frame_edge(a.bbox, b.bbox) {
+                Some(0.55)
+            } else {
+                let first = RosterSlot::new(a, a_frame, 0, config);
+                let second = RosterSlot::new(b, b_frame, 0, config);
+                first
+                    .score_box(a.bbox, b, distance)
+                    .ok()
+                    .zip(second.score_box(b.bbox, a, distance).ok())
+                    .map(|(forward, backward)| forward.min(backward))
+                    .filter(|&score| score >= minimum)
+            };
+            if let Some(score) = score {
+                if best.is_none_or(|(_, old)| score > old) {
+                    best = Some((b_frame, score));
+                }
+                right_support.insert(b_frame);
+            }
+        }
+        if let Some((_, score)) = best {
+            scores.push(score);
+        }
+    }
+    if scores.len() < 2 || right_support.len() < 2 {
+        return None;
+    }
+    Some(scores.iter().sum::<f64>() / scores.len() as f64)
+}
+
+fn roster_fragment_link(
+    a: &RosterMeasurements,
+    b: &RosterMeasurements,
+    config: TrackingOptions,
+) -> Option<f64> {
+    let mut events = BTreeMap::new();
+    for (&frame, sample) in a {
+        events.insert(frame, 1u8);
+        if let Some(other) = b.get(&frame) {
+            if !compatible_boxes(sample.bbox, other.bbox)
+                && !roster_fragment(sample.bbox, other.bbox)
+            {
+                return None;
+            }
+        }
+    }
+    for &frame in b.keys() {
+        *events.entry(frame).or_default() |= 2;
+    }
+    let mut previous = None;
+    let mut scores = Vec::new();
+    for (frame, owner) in events {
+        if owner == 3 {
+            continue;
+        }
+        if let Some((left, old)) = previous {
+            if old != owner {
+                let (before, after) = if old == 1 { (a, b) } else { (b, a) };
+                scores.push(observed_fragment_boundary(
+                    before, after, left, frame, config,
+                )?);
+            }
+        }
+        previous = Some((frame, owner));
+    }
+    if scores.is_empty() {
+        return None;
+    }
+    scores.into_iter().reduce(f64::min)
+}
+
+fn reconcile_roster_fragments(
+    frames: &[DirectFrame],
+    plan: &mut DirectPlan,
+    diagnostics: &mut [Vec<Value>],
+    config: TrackingOptions,
+    first_id: u64,
+    next_id: &mut u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let mut aliases = BTreeMap::<u64, u64>::new();
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("cancelled".into());
+        }
+        let mut tracks = BTreeMap::<u64, RosterMeasurements>::new();
+        for (frame, (row, owners)) in frames.iter().zip(plan.iter()).enumerate() {
+            for (candidate, owner) in row.candidates.iter().zip(owners) {
+                let Some(id) = owner else { continue };
+                tracks
+                    .entry(*id)
+                    .or_default()
+                    .entry(frame)
+                    .and_modify(|sample| {
+                        sample.bbox = box_union(sample.bbox, candidate.bbox_xyxy_norm);
+                        sample.score = sample.score.max(candidate.score);
+                    })
+                    .or_insert(RosterObservation {
+                        id: *id,
+                        bbox: candidate.bbox_xyxy_norm,
+                        score: candidate.score,
+                    });
+            }
+        }
+        let mut links = Vec::new();
+        for (&a, left) in &tracks {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err("cancelled".into());
+            }
+            for (&b, right) in
+                tracks.range((std::ops::Bound::Excluded(a), std::ops::Bound::Unbounded))
+            {
+                if let Some(score) = roster_fragment_link(left, right, config) {
+                    links.push((a, b, score));
+                }
+            }
+        }
+        links.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let best = links
+            .iter()
+            .find(|&&(a, b, score)| {
+                !links.iter().any(|&(c, d, other)| {
+                    (a, b) != (c, d)
+                        && (a == c || a == d || b == c || b == d)
+                        && other >= score - config.ambiguity_margin
+                })
+            })
+            .copied();
+        let Some((a, b, _)) = best else { break };
+        for row in plan.iter_mut() {
+            for owner in row {
+                if *owner == Some(b) {
+                    *owner = Some(a);
+                }
+            }
+        }
+        aliases.insert(b, a);
+    }
+    if aliases.is_empty() {
+        return Ok(());
+    }
+    let ids = plan
+        .iter()
+        .flatten()
+        .flatten()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let remap = ids
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (id, first_id + i as u64))
+        .collect::<BTreeMap<_, _>>();
+    let canonical = |mut id| {
+        while let Some(&next) = aliases.get(&id) {
+            id = next;
+        }
+        remap.get(&id).copied()
+    };
+    for row in plan.iter_mut() {
+        for owner in row.iter_mut().flatten() {
+            *owner = remap[owner];
+        }
+    }
+    for row in diagnostics {
+        for record in row {
+            if let Some(id) = record["candidate_track_id"].as_u64() {
+                record["candidate_track_id"] = json!(canonical(id));
+            }
+            if let Some(candidates) = record["candidates"].as_array_mut() {
+                for candidate in candidates {
+                    if let Some(id) = candidate["candidate_track_id"].as_u64() {
+                        candidate["candidate_track_id"] = json!(canonical(id));
+                    }
+                }
+            }
+        }
+    }
+    *next_id = first_id + remap.len() as u64;
+    Ok(())
+}
+
 fn plan_grouped_roster(
     frames: &[DirectFrame],
     eligible: &[Vec<usize>],
@@ -1351,6 +1558,7 @@ fn plan_grouped_roster(
     next_id: &mut u64,
     cancel: Option<&AtomicBool>,
 ) -> Result<DirectPlanResult, String> {
+    let first_id = *next_id;
     let (start, end) = interval;
     let counts = eligible[start..=end]
         .iter()
@@ -1499,6 +1707,15 @@ fn plan_grouped_roster(
                 "seed_offset":seed,"direction":"seed"}));
         }
     }
+    reconcile_roster_fragments(
+        frames,
+        &mut plan,
+        &mut diagnostics,
+        config,
+        first_id,
+        next_id,
+        cancel,
+    )?;
     Ok((plan, diagnostics, Some(seed)))
 }
 
@@ -2484,7 +2701,6 @@ mod tests {
                 fixture_slot(near, prior, DEFAULT_PLAYER_MAX_GAP_FRAMES),
                 fixture_slot(far, missing, DEFAULT_PLAYER_MAX_GAP_FRAMES),
             ];
-            slots[1].velocity = [if reverse { -0.001 } else { 0.001 }, 0.0];
             let observations = [
                 RosterObservation {
                     id: 7,
@@ -2509,7 +2725,7 @@ mod tests {
         }
     }
     #[test]
-    fn rally_roster_uses_measured_box_after_partial_prediction() {
+    fn rally_roster_uses_measured_box_after_partial_observation() {
         let config = TrackingOptions::default();
         let full = RosterObservation {
             id: 1,
@@ -2538,7 +2754,95 @@ mod tests {
     }
 
     #[test]
-    fn rally_roster_recovers_from_short_extrapolation_drift() {
+    fn roster_fragment_link_requires_measured_support_on_both_sides() {
+        let config = TrackingOptions::default();
+        let samples = |frames: &[usize], bbox: [f64; 4]| {
+            frames
+                .iter()
+                .map(|&frame| {
+                    (
+                        frame,
+                        RosterObservation {
+                            id: frame as u64,
+                            bbox,
+                            score: 0.9,
+                        },
+                    )
+                })
+                .collect::<RosterMeasurements>()
+        };
+        let a = samples(&[0, 1, 2, 20, 21, 22], [0.40, 0.39, 0.46, 0.46]);
+        let b = samples(&[5, 6, 7, 17, 18], [0.42, 0.39, 0.48, 0.46]);
+        assert!(roster_fragment_link(&a, &b, config).is_some());
+        let mut distinct = b.clone();
+        distinct.extend(samples(&[20, 21, 22], [0.65, 0.39, 0.71, 0.46]));
+        assert!(roster_fragment_link(&a, &distinct, config).is_none());
+        let mut unsupported = b.clone();
+        unsupported.extend(samples(&[18, 19], [0.75, 0.39, 0.81, 0.46]));
+        assert!(roster_fragment_link(&a, &unsupported, config).is_none());
+    }
+
+    #[test]
+    fn roster_fragment_link_recovers_clipped_edge_with_shared_gap_limit() {
+        let config = TrackingOptions {
+            max_gap_frames: DEFAULT_PLAYER_MAX_GAP_FRAMES,
+            ..TrackingOptions::default()
+        };
+        let samples = |start: usize, bbox: [f64; 4]| {
+            (start..start + 3)
+                .map(|frame| {
+                    (
+                        frame,
+                        RosterObservation {
+                            id: frame as u64,
+                            bbox,
+                            score: 0.9,
+                        },
+                    )
+                })
+                .collect::<RosterMeasurements>()
+        };
+        let old = samples(0, [0.0, 0.50, 0.05, 0.55]);
+        let gap = config.max_gap_frames as usize;
+        let returned = samples(2 + gap, [0.0, 0.53, 0.02, 0.61]);
+        assert!(roster_fragment_link(&old, &returned, config).is_some());
+        let too_late = samples(3 + gap, [0.0, 0.53, 0.02, 0.61]);
+        assert!(roster_fragment_link(&old, &too_late, config).is_none());
+        let other_edge = samples(2 + gap, [0.98, 0.53, 1.0, 0.61]);
+        assert!(roster_fragment_link(&old, &other_edge, config).is_none());
+    }
+
+    #[test]
+    fn rally_roster_keeps_observed_player_after_partial_box_and_direction_change() {
+        let config = TrackingOptions::default();
+        let full = RosterObservation {
+            id: 1,
+            bbox: [0.404, 0.347, 0.451, 0.463],
+            score: 0.9,
+        };
+        let partial = RosterObservation {
+            id: 2,
+            bbox: [0.396, 0.349, 0.458, 0.402],
+            score: 0.9,
+        };
+        let returned = RosterObservation {
+            id: 3,
+            bbox: [0.445, 0.394, 0.506, 0.461],
+            score: 0.9,
+        };
+        for reverse in [false, true] {
+            let (a, b, c) = if reverse { (20, 18, 11) } else { (11, 13, 20) };
+            let mut slots = [RosterSlot::new(full, a, 1, config)];
+            slots[0].update(partial, b);
+            assert_eq!(
+                assign_roster_frame(&[returned], &mut slots, c, &mut Vec::new()),
+                vec![Some(1)]
+            );
+        }
+    }
+
+    #[test]
+    fn rally_roster_recovers_after_observation_gap() {
         let config = TrackingOptions::default();
         let a = RosterObservation {
             id: 1,
@@ -2551,7 +2855,6 @@ mod tests {
             score: 0.9,
         };
         let mut slots = [RosterSlot::new(a, 20, 1, config)];
-        slots[0].velocity = [0.0, -0.009];
         assert_eq!(
             assign_roster_frame(&[b], &mut slots, 39, &mut Vec::new()),
             vec![Some(1)]
@@ -2683,7 +2986,7 @@ mod tests {
         );
         assert_eq!(
             diagnostics[0]["candidates"][0]["association_rejection"],
-            "predicted_distance_exceeds_limit"
+            "observed_distance_exceeds_limit"
         );
         let mut slots = [fixture_slot(anchor, 120, DEFAULT_PLAYER_MAX_GAP_FRAMES)];
         let mut diagnostics = Vec::new();
