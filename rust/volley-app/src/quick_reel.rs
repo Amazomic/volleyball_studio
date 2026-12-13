@@ -702,11 +702,14 @@ fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError
                 "volley-native-quick-reel/2"
                     | "volley-native-quick-reel/3"
                     | "volley-native-quick-reel/4"
+                    | "volley-native-quick-reel/5"
             )
         )
-        || (receipt["schema"] == "volley-native-quick-reel/4"
-            && (receipt["layout"] != status["layout"]
-                || receipt["output"]["layout"] != receipt["layout"]))
+        || (matches!(
+            receipt["schema"].as_str(),
+            Some("volley-native-quick-reel/4" | "volley-native-quick-reel/5")
+        ) && (receipt["layout"] != status["layout"]
+            || receipt["output"]["layout"] != receipt["layout"]))
         || receipt["id"] != id
         || receipt["project_created"] != false
         || receipt["source_type"] != "fresh_native_gpu_cpu"
@@ -999,14 +1002,14 @@ fn audio_for(state: &AppState, filename: &str) -> Result<(String, f64), ApiError
 }
 fn default_analysis(layout: QuickReelLayout) -> Value {
     json!({
-        "schema":"volley-quick-reel-defaults/3",
+        "schema":"volley-quick-reel-defaults/4",
         "inference_cache_reuse":false,
         "model_ball":"VballNetV4c",
         "ball_backend":"onnx-cuda",
         "gpu_memory_limit_mb":0,
         "beach_volleyball":true,
-        "no_court_fallback":true,
-        "cpu_golden_profile":"primary_ball_stabilizer_rally_mask",
+        "automatic_court_calibration":true,"no_court_fallback":false,
+        "cpu_golden_profile":"canonical_shared_primary_rallies",
         "rally_selection_strategy":"longest_first",
         "montage_mode":"montage",
         "follow_ball":layout == QuickReelLayout::VerticalFollow,
@@ -1820,7 +1823,7 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=640x360:rate=30:duration=3",
+                "color=c=black:s=640x360:r=30:d=3",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -1903,6 +1906,53 @@ mod tests {
         );
         assert_eq!(inspected.source, video.canonicalize().unwrap());
         assert!(inspected.ready_path().is_some());
+        assert_eq!(
+            crate::video_edits::calibration_source(&work.app, &work.project_id, &work.aliases[0])
+                .unwrap(),
+            inspected.source
+        );
+        let project = |[x, y, z]: [f64; 3]| {
+            [
+                (0.5 + 0.03 * x + 0.04 * y) / (1.0 + 0.05 * x),
+                (0.5 - 0.01 * x - 0.09 * z) / (1.0 + 0.05 * x),
+            ]
+        };
+        let edit = serde_json::from_value(json!({
+            "project_id":work.project_id,"video":work.aliases[0],
+            "trim_start_sec":0.0,"trim_end_sec":null,
+            "court":([[-9., -4.5, 0.], [9., -4.5, 0.], [9., 4.5, 0.], [-9., 4.5, 0.]].map(project)),
+            "net":([[0., -4.5, 2.43], [0., 4.5, 2.43]].map(project)),
+            "geometry_source":"automatic"
+        }))
+        .unwrap();
+        let _ = crate::video_edits::set(State(work.app.clone()), HeaderMap::new(), Json(edit))
+            .await
+            .unwrap();
+        let saved =
+            crate::video_edits::court_snapshot(&work.app, &work.project_id, &work.aliases[0])
+                .unwrap()
+                .unwrap();
+        assert!(saved.net.is_some());
+        assert!(saved
+            .transform
+            .as_ref()
+            .and_then(volley_core::rally_reconstruction::serve_flight::ServeFlightDetector::new)
+            .is_some());
+        let err = crate::studio_pipeline::run_quick_primary_rallies(
+            &work.app,
+            &work.project_id,
+            &work.aliases[0],
+            &inspected.source,
+            inspected.duration_sec,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_, _, _, _| Ok(()),
+        )
+        .err()
+        .expect("Missing fixture models must fail");
+        assert!(
+            err.contains("GPU") && err.contains("models"),
+            "Missing real model must give explicit GPU failure: {err}"
+        );
         assert!(work
             .app
             .data_root
@@ -1919,19 +1969,18 @@ mod tests {
         // An actual start always allocates its own new private workspace;
         // discard the inspected fixture before re-entering the runner.
         fs::remove_dir_all(private_path).unwrap();
-        // With no ONNX models in the fixture's original_repo, the real CUDA
-        // model job must fail, never publish fabricated CPU/MP4 evidence.
+
         let (_, receiver) = watch::channel(false);
         let result = tokio::time::timeout(
             Duration::from_secs(25),
             run_native_pipeline(&state, &run, vec![json!({"video":"rally.mp4"})], receiver),
         )
         .await
-        .expect("Fresh CUDA/ONNX model load never terminated");
+        .expect("Automatic geometry validation never terminated");
         let err = result.unwrap_err();
         assert!(
-            err.contains("GPU") && err.contains("models"),
-            "Missing real model must give explicit GPU failure: {err}"
+            err.contains("геометрию поля и сетки"),
+            "Missing court geometry must fail before model inference: {err}"
         );
         assert!(!root.join("quick_reel.mp4").exists());
         assert_eq!(video.metadata().unwrap().len(), run.sources[0].size);
@@ -2396,6 +2445,12 @@ mod tests {
         assert_eq!(config["inference_cache_reuse"], false);
         assert_eq!(config["beach_volleyball"], true);
         assert_eq!(config["ball_backend"], "onnx-cuda");
+        assert_eq!(config["automatic_court_calibration"], true);
+        assert_eq!(config["no_court_fallback"], false);
+        assert_eq!(
+            config["cpu_golden_profile"],
+            "canonical_shared_primary_rallies"
+        );
         assert!(config["model_players"].is_null());
         assert_eq!(config["rally_selection_strategy"], "longest_first");
         assert_eq!(config["gpu_memory_limit_mb"], 0);

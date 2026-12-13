@@ -1166,3 +1166,129 @@ fn phase1_checkpoint_cuda_resume() -> Result<(), String> {
     let _fusion = fusion_pair(&app, video, &resumed.ball_job_id, &resumed.player_job_id)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires CUDA/ORT, an independent volleyball QA source and matching court/net geometry"]
+fn quick_reel_matches_standard_primary_rally_detector() -> Result<(), String> {
+    let repository =
+        PathBuf::from(std::env::var("VOLLEY_AB_MODEL_ROOT").map_err(|e| e.to_string())?);
+    let original = PathBuf::from(std::env::var("VOLLEY_AB_SOURCE").map_err(|e| e.to_string())?);
+    let geometry: Value =
+        serde_json::from_str(&std::env::var("VOLLEY_AB_COURT_JSON").map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let base =
+        std::env::temp_dir().join(format!("volley-quick-parity-{}", Uuid::new_v4().simple()));
+    fs::create_dir(&base).map_err(|e| e.to_string())?;
+    let _cleanup = IsolatedGpuFixture(base.clone());
+    let data = base.join("sandbox");
+    let uploads = data.join("uploads/project_sources");
+    let project = data.join("projects/012345abcdef");
+    fs::create_dir_all(&uploads).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&project).map_err(|e| e.to_string())?;
+    let video = original
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Missing QA video name")?;
+    let source = uploads.join(video);
+    fs::copy(&original, &source).map_err(|e| e.to_string())?;
+    crate::storage::write_json_atomic(
+        &data.join("projects/projects.json"),
+        &json!({"schema":1,"projects":[{"id":"012345abcdef","name":"QR parity","videos":[video]}]}),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let app = Arc::new(state(repository, data));
+    let edit = serde_json::from_value(
+        json!({"project_id":"012345abcdef","video":video,"trim_start_sec":0.0,"trim_end_sec":null,
+        "court":geometry["court"],"net":geometry["net"],"geometry_source":"automatic"}),
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(crate::video_edits::set(
+            State(app.clone()),
+            HeaderMap::new(),
+            Json(edit),
+        ))
+        .map_err(|e| format!("{e:?}"))?;
+    let source = source.canonicalize().map_err(|e| e.to_string())?;
+    let duration = volley_media::probe(&source)?.duration_sec;
+    let abort = Arc::new(AtomicBool::new(false));
+    let mut standard_mask = None;
+    let full = run_joint_pair(
+        &app,
+        "012345abcdef",
+        video,
+        &source,
+        duration,
+        None,
+        volley_inference::person::PERSON_SAMPLE_PERIOD_FRAMES,
+        false,
+        Default::default(),
+        0,
+        0,
+        Default::default(),
+        Default::default(),
+        Some(EarlyPoseOptions {
+            independent: None,
+            sampling: Default::default(),
+            tracking: Default::default(),
+            court: None,
+            interpolate_players: true,
+            threads: 0,
+            cancelled: abort.clone(),
+            progress: Arc::new(StdMutex::new(RallyStageProgress::default())),
+            checkpoint_root: None,
+            reid_crops: None,
+        }),
+        &abort,
+        |_, _, _, data| {
+            if let Some(JointProgressData::RallyMask(mask, _)) = data {
+                standard_mask = Some(mask.clone());
+                return Err("parity cutoff".into());
+            }
+            Ok(())
+        },
+    );
+    if full.err().as_deref() != Some("parity cutoff") {
+        return Err("Standard analysis failed to reach Rally Detector".into());
+    }
+    let standard = standard_mask.ok_or("Missing standard mask")?;
+    let mut quick_mask = None;
+    let quick = crate::studio_pipeline::run_quick_primary_rallies(
+        &app,
+        "012345abcdef",
+        video,
+        &source,
+        duration,
+        &abort,
+        |_, _, _, data| {
+            match data {
+                Some(JointProgressData::RallyMask(mask, _)) => quick_mask = Some(mask.clone()),
+                Some(JointProgressData::TouchCount(_)) => {
+                    return Err("Quick Reel passed Rally Detector".into())
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+    )?;
+    let quick_mask = quick_mask.ok_or("Missing Quick Reel mask")?;
+    assert_eq!(quick_mask, standard);
+    assert_eq!(json!(quick.intervals), standard["rally_intervals"]);
+    assert_eq!(
+        quick.trajectory_sha256,
+        standard["ball_stabilizer"]["trajectory_sha256"]
+    );
+    let jobs = fs::read_dir(project.join("native_gpu_runs"))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        manifest(&app.data_root, "native_gpu_runs", &quick.ball_job_id)?["model"],
+        "ball"
+    );
+    Ok(())
+}

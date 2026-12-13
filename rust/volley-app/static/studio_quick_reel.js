@@ -9,7 +9,7 @@
     music:el("studio-quick-music"),layout:el("studio-quick-layout"),start:el("studio-quick-start"),
     cancel:el("studio-quick-cancel"),
     progress:el("studio-quick-progress"),percent:el("studio-quick-percent"),
-    status:el("studio-quick-status"),stages:el("studio-quick-stages"),
+    status:el("studio-quick-status"),
     videos:el("studio-quick-videos"),download:el("studio-quick-download"),
     elapsed:el("studio-quick-elapsed"),preview:el("studio-quick-preview"),result:el("studio-quick-result"),
     error:el("studio-quick-error"),launch:el("studio-quick-open")
@@ -110,7 +110,7 @@
       throw Error("Некорректное подтверждение загруженной музыки");
     return result.audio_file;
   };
-  const names=["Подготовка","GPU","CPU","Монтаж"];
+
   const updateElapsed=()=>{
     const seconds=s.elapsedBase===null?null:Math.floor(s.elapsedBase+(s.elapsedRunning?Math.max(0,Date.now()-s.elapsedAt)/1000:0));
     ui.elapsed.textContent=seconds===null?"—":[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,"0")).join(":");
@@ -128,13 +128,8 @@
   };
   const renderStatus=result=>{
     const progress=Math.max(0,Math.min(100,Number(result.progress)||0));
-    const phase=Number(result.stage_index)||0;
     ui.progress.value=progress;ui.percent.textContent=progress.toFixed(1)+"%";
-    [...ui.stages.children].forEach((node,i)=>{
-      node.classList.toggle("current",result.status==="running"&&phase===i+1);
-      node.classList.toggle("finished",result.status==="complete"||phase>i+1);
-      node.textContent=(i+1)+". "+names[i];
-    });
+    const stage=String(result.stage||"Ожидание запуска");
     ui.videos.replaceChildren();
     for(const item of Array.isArray(result.videos)?result.videos:[]){
       const fraction=Number(item.gpu_percent??item.progress);
@@ -147,7 +142,7 @@
     s.elapsedBase=typeof result.elapsed_sec==="number"&&Number.isFinite(result.elapsed_sec)&&result.elapsed_sec>=0?result.elapsed_sec:status==="idle"||status==="queued"?0:null;
     s.elapsedAt=Date.now();updateElapsed();
     const summary=status==="complete"?"готово":
-      status==="running"?(progress.toFixed(0)+"% · "+names[Math.max(0,Math.min(3,phase-1))]):
+      status==="running"?(progress.toFixed(0)+"% · "+stage):
       status==="queued"?"в очереди":status==="failed"?"ошибка":
       status==="cancelled"?"отменён":status==="interrupted"?"прерван":"ожидание";
     ui.launch.dataset.reelState=status;
@@ -155,7 +150,6 @@
       "Быстрый рилс: "+summary+". Открыть";
     ui.launch.setAttribute("aria-label",label);
     ui.launch.setAttribute("title",label);
-    const stage=String(result.stage||"Ожидание запуска");
     if(status==="queued"||status==="running"){
       window.VolleyballTasks?.set("quick",{label:"Быстрый рилс",stage,progress});
     }else window.VolleyballTasks?.clear("quick");

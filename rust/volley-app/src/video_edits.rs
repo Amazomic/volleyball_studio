@@ -58,7 +58,7 @@ pub(crate) fn analysis_range(
     {
         return Err(storage::bad_request("Video trim belongs to another source"));
     }
-    let source = projects::canonical_source(state, video)?;
+    let source = edit_source(state, project_id, video)?;
     let duration = volley_media::probe(&source)
         .map_err(storage::bad_request)?
         .duration_sec;
@@ -90,6 +90,18 @@ pub(crate) fn calibration_source(
     video: &str,
 ) -> Result<PathBuf, storage::ApiError> {
     let _ = edit_path(state, project_id, video)?;
+    edit_source(state, project_id, video)
+}
+fn edit_source(
+    state: &AppState,
+    project_id: &str,
+    video: &str,
+) -> Result<PathBuf, storage::ApiError> {
+    let project = projects::existing_project(state, project_id)?;
+    if project["quick_reel_internal"] == true {
+        return crate::quick_reel_source::prepared_plan_for_quick_reel(state, &project, video)
+            .map(|plan| plan.source);
+    }
     projects::canonical_source(state, video)
 }
 fn edit_path(
@@ -106,7 +118,7 @@ fn edit_path(
     {
         return Err(storage::bad_request("Video does not belong to project"));
     }
-    projects::canonical_source(state, video)?;
+    edit_source(state, project_id, video)?;
     let hash = format!("{:x}", Sha256::digest(video.as_bytes()));
     Ok(projects::project_root(state)
         .join(project_id)
@@ -118,7 +130,10 @@ fn with_revision(state: &AppState, record: Value) -> Result<Value, storage::ApiE
     let video = record["video"]
         .as_str()
         .ok_or_else(|| storage::bad_request("Missing edit video"))?;
-    let source = projects::canonical_source(state, video)?;
+    let project_id = record["project_id"]
+        .as_str()
+        .ok_or_else(|| storage::bad_request("Missing edit project"))?;
+    let source = edit_source(state, project_id, video)?;
     revision_for_source(record, &source)
 }
 fn revision_for_source(
@@ -246,7 +261,7 @@ pub async fn set(
     let dimensions = if edit.court.is_empty() {
         [0, 0]
     } else {
-        let source = projects::canonical_source(&state, &edit.video)?;
+        let source = edit_source(&state, &edit.project_id, &edit.video)?;
         let info = volley_media::probe(&source).map_err(storage::bad_request)?;
         [info.width, info.height]
     };
@@ -578,7 +593,7 @@ pub(crate) fn spatial_snapshot(
         serde_json::from_value(saved["transform"]["camera_dimensions"].clone())
             .map_err(|_| storage::bad_request("Invalid saved camera dimensions"))?
     } else {
-        let source = projects::canonical_source(state, video)?;
+        let source = edit_source(state, project_id, video)?;
         let info = volley_media::probe(&source).map_err(storage::bad_request)?;
         [info.width, info.height]
     };

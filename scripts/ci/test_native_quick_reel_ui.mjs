@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_quick_reel.js"),"utf8");
 assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-refresh"/);
+assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-stages"/);
 class Element {
   constructor(tag="div"){
     this.tagName=tag;this.listeners=new Map();this.children=[];
@@ -35,7 +36,7 @@ class Element {
 }
 const ids=[
   "drop","browser","files","sources","selection-count","clear","music",
-  "layout","start","cancel","progress","percent","status","stages",
+  "layout","start","cancel","progress","percent","status",
   "videos","download","error","elapsed","preview","result"
 ];
 const job="c".repeat(32), linked="a".repeat(32), copied="b".repeat(32);
@@ -45,7 +46,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   const nodes=new Map(ids.map(k=>["studio-quick-"+k,new Element()]));
   nodes.set("studio-quick-open",new Element("button"));
   const $=key=>nodes.get("studio-quick-"+key);
-  $("stages").children=[new Element(),new Element(),new Element(),new Element()];
+
   $("layout").value="vertical_blur";
   const requestLog=[];let state=initial;
 
@@ -150,7 +151,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   assert.match(a.launch.attributes.get("aria-label"),/GPU/);
   assert.equal(a.launch.dataset.reelState,"running");
   assert.equal($("percent").textContent,"33.0%");
-  assert.equal($("stages").children[1].classList.contains("current"),true);
+  assert.equal($("status").textContent,"GPU VballNetV4c: 1");
   assert.equal(a.timers.size,1);
   await $("cancel").dispatch("click");
   await $("cancel").dispatch("click");

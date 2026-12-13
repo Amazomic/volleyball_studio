@@ -11,6 +11,7 @@ mod court_touch;
 mod cpu_rallies;
 mod cpu_retrack;
 mod cpu_touches;
+#[cfg(test)]
 mod gpu_poll;
 mod history;
 mod inference_clip;
