@@ -734,36 +734,6 @@ fn spatial_flight_target(
     }))
 }
 
-fn spatial_bridge_step(
-    previous: [f64; 3],
-    target: [f64; 3],
-    right: [f64; 3],
-    remaining: usize,
-) -> [f64; 3] {
-    let limit = 35.0 / 30.0 + 0.15;
-    let safe: [f64; 3] =
-        std::array::from_fn(|i| previous[i] + (right[i] - previous[i]) / (remaining + 1) as f64);
-    let valid = |p| {
-        spatial_distance(previous, p) <= limit
-            && spatial_distance(p, right) <= limit * remaining as f64
-    };
-    if valid(target) {
-        return target;
-    }
-    let mut lo = 0.0;
-    let mut hi = 1.0;
-    for _ in 0..20 {
-        let u = (lo + hi) * 0.5;
-        let p = std::array::from_fn(|i| safe[i] + u * (target[i] - safe[i]));
-        if valid(p) {
-            lo = u;
-        } else {
-            hi = u;
-        }
-    }
-    std::array::from_fn(|i| safe[i] + lo * (target[i] - safe[i]))
-}
-
 fn spatial_limited_step(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
     let distance = spatial_distance(from, to);
     let scale = if distance > 35.0 / 30.0 {
@@ -818,404 +788,379 @@ fn spatial_fill_edge(
     }
 }
 
+fn bend_score(image: &[Option<[f64; 2]>], center: usize) -> Option<f64> {
+    let mut normal = [[0.; 6]; 4];
+    let mut counts = [0usize; 2];
+    let lo = center.saturating_sub(15);
+    let hi = (center + 16).min(image.len());
+    let samples = image[lo..hi].iter().enumerate().filter_map(|(i, p)| {
+        let t = (i + lo) as f64 - center as f64;
+        Some(([1., t, t * t, t.abs()], (*p)?))
+    });
+    for (row, p) in samples.clone() {
+        if row[1] != 0. {
+            counts[usize::from(row[1] > 0.)] += 1;
+        }
+        for (i, &a) in row.iter().enumerate() {
+            for (j, &b) in row.iter().enumerate() {
+                normal[i][j] += a * b;
+            }
+            normal[i][4] += a * p[0];
+            normal[i][5] += a * p[1];
+        }
+    }
+    if counts.into_iter().min()? < 4 {
+        return None;
+    }
+    let mut impulse = 0.;
+    let mut straight = 0.;
+    let mut split = 0.;
+    for axis in 0..2 {
+        let full = solve::<4, 5>(std::array::from_fn(|i| {
+            [
+                normal[i][0],
+                normal[i][1],
+                normal[i][2],
+                normal[i][3],
+                normal[i][4 + axis],
+            ]
+        }))?;
+        let base = solve::<3, 4>(std::array::from_fn(|i| {
+            [
+                normal[i][0],
+                normal[i][1],
+                normal[i][2],
+                normal[i][4 + axis],
+            ]
+        }))?;
+        impulse += (2. * full[3]).powi(2);
+        for (row, p) in samples.clone() {
+            let error = |fit: &[f64]| {
+                (row.iter().zip(fit).map(|(x, y)| x * y).sum::<f64>() - p[axis]).powi(2)
+            };
+            straight += error(&base);
+            split += error(&full);
+        }
+    }
+    let gain = straight - split;
+
+    (impulse > 0.006_f64.powi(2) && gain > 0.00012 && gain > split * 0.45)
+        .then_some(gain / (split + 0.0004))
+}
+
+fn flight_knots(image: &[Option<[f64; 2]>]) -> Vec<usize> {
+    let mut candidates: Vec<_> = (0..image.len())
+        .filter_map(|i| Some((i, bend_score(image, i)?)))
+        .collect();
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut knots = std::collections::BTreeSet::from([0, image.len() - 1]);
+    for (i, _) in candidates {
+        if knots.range(i.saturating_sub(9)..=i + 9).next().is_none() {
+            knots.insert(i);
+        }
+    }
+    knots.into_iter().collect()
+}
+
+#[derive(Default, Clone)]
+struct FlightEquation {
+    upper: [f64; 6],
+    rhs: f64,
+}
+
+fn solve_flight_chain(mut equations: Vec<FlightEquation>) -> Option<Vec<[f64; 3]>> {
+    let n = equations.len();
+    for i in 0..n {
+        let pivot = equations[i].upper[0];
+        if pivot <= 1e-12 {
+            return None;
+        }
+        equations[i].rhs /= pivot;
+        for value in &mut equations[i].upper[1..] {
+            *value /= pivot;
+        }
+        let (left, right) = equations.split_at_mut(i + 1);
+        let row = &left[i];
+        for (offset, other) in right.iter_mut().take(5).enumerate() {
+            let scale = row.upper[offset + 1] * pivot;
+            for (v, &coefficient) in other.upper.iter_mut().zip(&row.upper[offset + 1..]) {
+                *v -= scale * coefficient;
+            }
+            other.rhs -= scale * row.rhs;
+        }
+    }
+    let mut x = vec![0.; n];
+    for i in (0..n).rev() {
+        x[i] = equations[i].rhs
+            - equations[i].upper[1..]
+                .iter()
+                .zip(&x[i + 1..])
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+        if !x[i].is_finite() {
+            return None;
+        }
+    }
+    Some(x.as_chunks::<3>().0.to_vec())
+}
+
+fn chain_fit(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    knots: &[usize],
+) -> Option<Vec<[f64; 3]>> {
+    let projection = court.spatial_projection()?;
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    for _ in 0..5 {
+        let mut rows = vec![FlightEquation::default(); knots.len() * 3];
+        for (index, span) in knots.windows(2).enumerate() {
+            let duration = span[1] - span[0];
+            let end = if index + 2 == knots.len() {
+                span[1] + 1
+            } else {
+                span[1]
+            };
+            for (step, point) in image[span[0]..end].iter().enumerate() {
+                let Some(pixel) = point else { continue };
+                let u = step as f64 / duration as f64;
+                let rise = GRAVITY_HALF * (step as f64 / 30.) * ((duration - step) as f64 / 30.);
+                let mut weight = 1.;
+                if !vertices.is_empty() {
+                    let p = ballistic_between(
+                        vertices[index],
+                        vertices[index + 1],
+                        step as i64,
+                        duration as i64,
+                    );
+                    let depth = projection[2][3]
+                        + p.iter().zip(projection[2]).map(|(a, b)| a * b).sum::<f64>();
+                    if let Some(q) = court.project_world(p) {
+                        let error = (pixel[0] - q[0]).hypot(pixel[1] - q[1]);
+                        weight = (0.007 / error.max(0.007)) / depth.clamp(0.35, 2.5).powi(2);
+                    }
+                }
+                for (axis, &value) in pixel.iter().enumerate() {
+                    let q = std::array::from_fn::<_, 4, _>(|k| {
+                        projection[axis][k] - value * projection[2][k]
+                    });
+                    let coefficients = std::array::from_fn::<_, 6, _>(|k| {
+                        q[k % 3] * if k < 3 { 1. - u } else { u }
+                    });
+                    let rhs = -q[3] - rise * q[2];
+                    for (k, &a) in coefficients.iter().enumerate() {
+                        let row = &mut rows[index * 3 + k];
+                        for (v, &b) in row.upper.iter_mut().zip(&coefficients[k..]) {
+                            *v += weight * a * b;
+                        }
+                        row.rhs += weight * a * rhs;
+                    }
+                }
+            }
+        }
+        vertices = solve_flight_chain(rows)?;
+    }
+    Some(vertices)
+}
+
+fn flight_loss(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    knots: &[usize],
+    points: &[[f64; 3]],
+) -> f64 {
+    let mut cost = 0.;
+    for (i, span) in knots.windows(2).enumerate() {
+        let n = (span[1] - span[0]) as i64;
+        let a = points[i];
+        let b = points[i + 1];
+        for (step, obs) in image[span[0]..=span[1]].iter().enumerate() {
+            let Some(pixel) = obs else { continue };
+            let p = ballistic_between(a, b, step as i64, n);
+            let Some(q) = court.project_world(p) else {
+                return f64::INFINITY;
+            };
+            let error = (pixel[0] - q[0]).hypot(pixel[1] - q[1]);
+            cost += error.min(0.03).powi(2);
+        }
+        if !ballistic_net_supported(court, a, b, n as f64 / 30.) {
+            cost += 0.002;
+        }
+    }
+    for p in points {
+        if !spatial_inside(*p) {
+            cost += 0.005;
+        }
+    }
+    cost
+}
+
+fn fitted_chain(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+) -> Option<(Vec<usize>, Vec<[f64; 3]>)> {
+    let mut knots = flight_knots(image);
+    for i in 1..knots.len() - 1 {
+        let lo = i.saturating_sub(2);
+        let hi = (i + 3).min(knots.len());
+        let Some(points) = chain_fit(court, image, &knots[lo..hi]) else {
+            continue;
+        };
+        let start = knots[i];
+        let mut best = start;
+        let from = start.saturating_sub(4).max(knots[i - 1] + 7);
+        let to = (start + 4).min(knots[i + 1] - 7);
+        let mut score = flight_loss(court, image, &knots[lo..hi], &points);
+        for trial in from..=to {
+            if trial == start {
+                continue;
+            }
+            knots[i] = trial;
+            if let Some(solution) = chain_fit(court, image, &knots[lo..hi]) {
+                let loss = flight_loss(court, image, &knots[lo..hi], &solution);
+                if loss < score {
+                    score = loss;
+                    best = trial;
+                }
+            }
+        }
+        knots[i] = best;
+    }
+    let points = chain_fit(court, image, &knots)?;
+    Some((knots, points))
+}
+
+fn valid_preview_arc(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    a: [f64; 3],
+    b: [f64; 3],
+) -> bool {
+    let n = (image.len() - 1) as i64;
+    if !ballistic_net_supported(court, a, b, n as f64 / 30.) {
+        return false;
+    }
+    let mut support = 0;
+    let mut count = 0;
+    let mut previous = a;
+    for (i, pixel) in image.iter().enumerate() {
+        let p = ballistic_between(a, b, i as i64, n);
+        if !spatial_inside(p) || !spatial_link_supported(previous, p) {
+            return false;
+        }
+        previous = p;
+        if let Some(obs) = pixel {
+            count += 1;
+            if court
+                .project_world(p)
+                .is_some_and(|q| (obs[0] - q[0]).hypot(obs[1] - q[1]) <= 0.018)
+            {
+                support += 1;
+            }
+        }
+    }
+    support >= 4 && support * 4 >= count * 3
+}
+
 pub fn complete_spatial_preview(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
     estimates: &mut [Option<SpatialBallSample>],
 ) -> Vec<usize> {
     if image.len() != estimates.len() || court.spatial_projection().is_none() {
-        return Vec::new();
+        return vec![];
     }
-    let anchors: Vec<_> = estimates
+    let indices: Vec<_> = image
         .iter()
         .enumerate()
-        .filter_map(|(i, value)| value.map(|sample| (i, sample)))
+        .filter_map(|(i, p)| p.map(|_| i))
         .collect();
-    let mut accepted = Vec::new();
-    if anchors.windows(2).all(|p| {
-        spatial_distance(p[0].1.position, p[1].1.position)
-            <= (p[1].0 - p[0].0) as f64 * (35.0 / 30.0 + 0.15)
-    }) {
-        accepted = anchors;
-    } else {
-        let mut paths = vec![(1usize, None); anchors.len()];
-        for i in 0..anchors.len() {
-            for j in 0..i {
-                let dt = (anchors[i].0 - anchors[j].0) as f64;
-                if paths[j].0 + 1 > paths[i].0
-                    && spatial_distance(anchors[i].1.position, anchors[j].1.position)
-                        <= dt * (35.0 / 30.0 + 0.15)
-                {
-                    paths[i] = (paths[j].0 + 1, Some(j));
-                }
-            }
-        }
-        let mut current = paths
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, p)| p.0)
-            .map(|(i, _)| i);
-        while let Some(i) = current {
-            accepted.push(anchors[i]);
-            current = paths[i].1;
-        }
-        accepted.reverse();
+    if indices.len() < 4 {
+        return vec![];
     }
-    if accepted.is_empty() {
-        let Some((i, position)) = image.iter().enumerate().find_map(|(i, p)| {
-            spatial_image_at_height(court, (*p)?, 1.5)
-                .filter(|p| spatial_inside(*p))
-                .map(|position| (i, position))
-        }) else {
-            return Vec::new();
-        };
-        accepted.push((
-            i,
-            SpatialBallSample {
-                position,
-                interpolated: true,
-            },
-        ));
-    }
+    let initial = estimates.to_vec();
     estimates.fill(None);
-    for &(i, sample) in &accepted {
-        estimates[i] = Some(sample);
-    }
-    for pair in accepted.windows(2) {
-        let [(a, left), (b, right)] = [pair[0], pair[1]];
-        let n = b - a;
-        if n <= 1 {
+    let mut contacts = Vec::new();
+    for group in indices.chunk_by(|a, b| b - a <= 15) {
+        let start = group[0];
+        let last = group[group.len() - 1];
+        if group.len() < 8 || last - start < 14 {
             continue;
         }
-        let arc = |i: usize| ballistic_between(left.position, right.position, i as i64, n as i64);
-        let supported = (1..=n).all(|i| {
-            let p = arc(i);
-            (0.0..=10.0).contains(&p[2]) && spatial_link_supported(arc(i - 1), p)
+        let Some((knots, points)) = fitted_chain(court, &image[start..=last]) else {
+            continue;
+        };
+        let mut previous_valid = false;
+        for (i, span) in knots.windows(2).enumerate() {
+            let lo = start + span[0];
+            let hi = start + span[1];
+            let a = points[i];
+            let b = points[i + 1];
+            let n = (hi - lo) as i64;
+            if !valid_preview_arc(court, &image[lo..=hi], a, b) {
+                previous_valid = false;
+                continue;
+            }
+            if previous_valid {
+                contacts.push(lo);
+            }
+            previous_valid = true;
+            for j in lo..=hi {
+                let position = ballistic_between(a, b, (j - lo) as i64, n);
+                estimates[j] = Some(match initial[j] {
+                    Some(original) if spatial_distance(original.position, position) < 1e-7 => {
+                        original
+                    }
+                    original => SpatialBallSample {
+                        position,
+                        interpolated: image[j].is_none()
+                            || original.is_none_or(|s| {
+                                s.interpolated || spatial_distance(s.position, position) > 0.25
+                            }),
+                    },
+                });
+            }
+        }
+    }
+    let positions: Vec<_> = estimates.iter().map(|p| p.map(|s| s.position)).collect();
+    let changes = spatial_contact_candidates(&positions);
+    contacts.retain(|i| changes.binary_search(i).is_ok());
+    let first = indices[0];
+    let last = indices[indices.len() - 1];
+    for (anchor, adjacent, step) in [(first, first + 1, -1.), (last, last - 1, 1.)] {
+        let (Some(a), Some(b)) = (estimates[anchor], estimates[adjacent]) else {
+            continue;
+        };
+        let velocity = std::array::from_fn(|k| {
+            step * (a.position[k] - b.position[k]) * 30.
+                - if k == 2 {
+                    step * GRAVITY_HALF / 30.
+                } else {
+                    0.
+                }
         });
-        let mut previous = left.position;
-        for i in 1..n {
-            let u = i as f64 / n as f64;
-            let base = if supported {
-                arc(i)
-            } else {
-                std::array::from_fn(|k| {
-                    left.position[k] + (right.position[k] - left.position[k]) * u
-                })
-            };
-            let target = image[a + i]
-                .and_then(|p| {
-                    if supported {
-                        spatial_flight_target(court, p, base)
-                    } else {
-                        spatial_image_near(court, p, base)
-                    }
-                })
-                .map_or(base, |p| {
-                    let weight = (i.min(n - i) as f64 / 3.0).min(1.0);
-                    std::array::from_fn(|k| base[k] + weight * (p[k] - base[k]))
-                });
-            let position = spatial_bridge_step(previous, target, right.position, n - i);
-            previous = position;
-            estimates[a + i] = Some(SpatialBallSample {
-                position,
-                interpolated: true,
-            });
-        }
-    }
-    let velocity = |a: (usize, SpatialBallSample), b: (usize, SpatialBallSample)| {
-        let dt = (b.0 - a.0) as f64 / 30.0;
-        if dt > 0.2 {
-            return [0.0; 3];
-        }
-        std::array::from_fn(|k| (b.1.position[k] - a.1.position[k]) / dt)
-    };
-    let first = accepted[0];
-    let last = *accepted.last().unwrap();
-    let initial_velocity = accepted.get(1).map_or([0.0; 3], |b| velocity(first, *b));
-    let final_velocity = accepted
-        .iter()
-        .rev()
-        .nth(1)
-        .map_or([0.0; 3], |a| velocity(*a, last));
-    spatial_fill_edge(
-        court,
-        image,
-        estimates,
-        first.0,
-        (0..first.0).rev(),
-        initial_velocity,
-        -1.0,
-    );
-    spatial_fill_edge(
-        court,
-        image,
-        estimates,
-        last.0,
-        last.0 + 1..image.len(),
-        final_velocity,
-        1.0,
-    );
-    refine_spatial_gaps(court, image, estimates);
-    refine_preview_arcs(court, image, estimates);
-    let supported: Vec<_> = estimates
-        .iter()
-        .zip(image)
-        .map(|(p, obs)| obs.and(p.map(|s| s.position)))
-        .collect();
-    let contacts = spatial_contact_candidates(&supported);
-    let mut fixed = vec![false; estimates.len()];
-    for &i in &contacts {
-        fixed[i] = true;
-        if supported[i].is_none() && estimates[i].is_some_and(|p| p.interpolated) {
-            if let (Some(a), Some(b)) = (
-                flight_side(&supported, i, -1),
-                flight_side(&supported, i, 1),
-            ) {
-                let joint = std::array::from_fn(|k| (a.origin[k] + b.origin[k]) * 0.5);
-                if spatial_inside(joint)
-                    && [i - 1, i + 1].iter().all(|&j| {
-                        estimates[j].is_some_and(|p| {
-                            spatial_link_supported(p.position, joint)
-                                && ballistic_net_supported(court, p.position, joint, 1. / 30.)
-                        })
-                    })
-                {
-                    estimates[i] = Some(SpatialBallSample {
-                        position: joint,
-                        interpolated: true,
-                    });
-                }
-            }
-        }
-    }
-    align_preview_depth(court, image, estimates, &fixed);
-    for _ in 0..12 {
-        for parity in [1, 2] {
-            for i in (parity..estimates.len().saturating_sub(1)).step_by(2) {
-                if fixed[i] {
-                    continue;
-                }
-                let (Some(a), Some(p), Some(b)) =
-                    (estimates[i - 1], estimates[i], estimates[i + 1])
-                else {
-                    continue;
-                };
-                if !p.interpolated || a.position == b.position {
-                    continue;
-                }
-                let mid = ballistic_between(a.position, b.position, 1, 2);
-                let next = std::array::from_fn(|k| (p.position[k] + mid[k]) * 0.5);
-                if !spatial_inside(next)
-                    || !spatial_link_supported(a.position, next)
-                    || !spatial_link_supported(next, b.position)
-                    || !ballistic_net_supported(court, a.position, next, 1. / 30.)
-                    || !ballistic_net_supported(court, next, b.position, 1. / 30.)
-                {
-                    continue;
-                }
-                if let Some([x, y]) = image[i] {
-                    if !court
-                        .project_world(next)
-                        .is_some_and(|q| (q[0] - x).hypot(q[1] - y) <= 0.012)
-                    {
-                        continue;
-                    }
-                }
-                estimates[i] = Some(SpatialBallSample {
-                    position: next,
-                    interpolated: true,
-                });
-            }
+        if step < 0. {
+            spatial_fill_edge(
+                court,
+                image,
+                estimates,
+                anchor,
+                (0..anchor).rev(),
+                velocity,
+                step,
+            );
+        } else {
+            spatial_fill_edge(
+                court,
+                image,
+                estimates,
+                anchor,
+                anchor + 1..image.len(),
+                velocity,
+                step,
+            );
         }
     }
     contacts
-}
-
-fn align_preview_depth(
-    court: &CourtTransform,
-    image: &[Option<[f64; 2]>],
-    estimates: &mut [Option<SpatialBallSample>],
-    fixed: &[bool],
-) {
-    let mut previous = None;
-    let last = image.iter().rposition(Option::is_some);
-    for i in 0..estimates.len() {
-        let Some(p) = estimates[i] else {
-            previous = None;
-            continue;
-        };
-        if !fixed[i]
-            && p.interpolated
-            && (previous.is_some() || image[i].is_none())
-            && Some(i) != last
-        {
-            continue;
-        }
-        let Some((start, a)) = previous.replace((i, p.position)) else {
-            continue;
-        };
-        if !(8..=60).contains(&(i - start)) {
-            continue;
-        }
-        let target =
-            |j: usize| ballistic_between(a, p.position, (j - start) as i64, (i - start) as i64);
-        if !(start + 1..i).any(|j| {
-            estimates[j].is_some_and(|s| {
-                let q = target(j);
-                (s.position[0] - q[0]).hypot(s.position[1] - q[1]) > 0.15
-            })
-        }) {
-            continue;
-        }
-        let mut path = vec![a];
-        let mut valid = true;
-        for (j, obs) in image.iter().enumerate().take(i).skip(start + 1) {
-            let Some(pixel) = obs else { continue };
-            let Some(q) = point_at_flight_depth(court, *pixel, target(j)) else {
-                valid = false;
-                break;
-            };
-            let n = j - start + 1 - path.len();
-            if n > 15 {
-                valid = false;
-                break;
-            }
-            let from = *path.last().unwrap();
-            for step in 1..=n {
-                path.push(ballistic_between(from, q, step as i64, n as i64));
-            }
-        }
-        if !valid || path.len() < 3 {
-            continue;
-        }
-        let n = i - start + 1 - path.len();
-        if n > 15 {
-            continue;
-        }
-        let from = *path.last().unwrap();
-        for step in 1..=n {
-            path.push(ballistic_between(from, p.position, step as i64, n as i64));
-        }
-        if path.windows(2).any(|w| {
-            !spatial_inside(w[1])
-                || !spatial_link_supported(w[0], w[1])
-                || !ballistic_net_supported(court, w[0], w[1], 1. / 30.)
-        }) || path
-            .iter()
-            .zip(&estimates[start..=i])
-            .any(|(q, s)| s.is_none_or(|s| spatial_distance(s.position, *q) > 2.0))
-        {
-            continue;
-        }
-        for (s, q) in estimates[start + 1..i]
-            .iter_mut()
-            .zip(path.into_iter().skip(1))
-        {
-            *s = Some(SpatialBallSample {
-                position: q,
-                interpolated: true,
-            });
-        }
-    }
-}
-
-fn point_at_flight_depth(
-    court: &CourtTransform,
-    pixel: [f64; 2],
-    target: [f64; 3],
-) -> Option<[f64; 3]> {
-    let a = spatial_image_at_height(court, pixel, 0.)?;
-    let b = spatial_image_at_height(court, pixel, 1.)?;
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let length = dx * dx + dy * dy;
-    if length < 0.25 {
-        return None;
-    }
-    let z = ((target[0] - a[0]) * dx + (target[1] - a[1]) * dy) / length;
-    Some([a[0] + z * dx, a[1] + z * dy, z])
-}
-
-fn refine_preview_arcs(
-    court: &CourtTransform,
-    image: &[Option<[f64; 2]>],
-    estimates: &mut [Option<SpatialBallSample>],
-) {
-    let Some(projection) = court.spatial_projection() else {
-        return;
-    };
-    let samples: Vec<_> = image
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| {
-            let [x, y] = (*p)?;
-            Some(BallObservation {
-                frame: i as i64,
-                x,
-                y,
-            })
-        })
-        .collect();
-    let mut lo = 0;
-    while lo < samples.len() {
-        let start = samples[lo].frame as usize;
-        let hi = samples.partition_point(|p| p.frame <= start as i64 + 60);
-        let mut next = lo + 1;
-        for end in (lo + 11..hi).rev() {
-            let last = samples[end].frame as usize;
-            if last - start < 18 {
-                break;
-            }
-            if estimates[start + 1..last]
-                .iter()
-                .any(|v| !v.is_some_and(|p| p.interpolated))
-            {
-                continue;
-            }
-            let window = &samples[lo..=end];
-            if window.len() * 2 < last - start + 1
-                || window.windows(2).any(|p| p[1].frame - p[0].frame > 15)
-            {
-                continue;
-            }
-            let Some(arc) = checked_flight_arc(court, &projection, window) else {
-                continue;
-            };
-            let compatible = |i: usize| {
-                estimates[i].is_some_and(|p| {
-                    spatial_distance(p.position, arc.at(i as i64))
-                        < if p.interpolated { 0.35 } else { 0.04 }
-                })
-            };
-            if !compatible(start)
-                && (start > 0 || !estimates[start].is_some_and(|p| p.interpolated))
-                || !compatible(last)
-                    && (last + 1 < estimates.len()
-                        || !estimates[last].is_some_and(|p| p.interpolated))
-            {
-                continue;
-            }
-            if start > 0
-                && estimates[start - 1]
-                    .is_some_and(|p| !spatial_link_supported(p.position, arc.at(start as i64)))
-                || estimates
-                    .get(last + 1)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|p| !spatial_link_supported(arc.at(last as i64), p.position))
-            {
-                continue;
-            }
-            for (i, p) in estimates[start..=last].iter_mut().enumerate() {
-                if let Some(p) = p.as_mut().filter(|p| p.interpolated) {
-                    p.position = arc.at((start + i) as i64);
-                }
-            }
-            next = end;
-            break;
-        }
-        lo = next;
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1298,42 +1243,6 @@ fn spatial_contact_candidates(positions: &[Option<[f64; 3]>]) -> Vec<usize> {
         }
     }
     selected.into_iter().collect()
-}
-
-fn refine_spatial_gaps(
-    court: &CourtTransform,
-    image: &[Option<[f64; 2]>],
-    estimates: &mut [Option<SpatialBallSample>],
-) {
-    let mut previous = None;
-    for (i, observation) in image.iter().enumerate() {
-        let Some(sample) = estimates[i] else {
-            previous = None;
-            continue;
-        };
-        if observation.is_none() && sample.interpolated {
-            continue;
-        }
-        let Some((start, left)) = previous.replace((i, sample.position)) else {
-            continue;
-        };
-        let n = (i - start) as i64;
-        if !(2..=SPATIAL_MAX_MISSING_FRAMES + 1).contains(&n)
-            || !ballistic_net_supported(court, left, sample.position, n as f64 / 30.0)
-        {
-            continue;
-        }
-        let arc = |step| ballistic_between(left, sample.position, step, n);
-        if (1..=n).all(|step| {
-            spatial_inside(arc(step)) && spatial_link_supported(arc(step - 1), arc(step))
-        }) {
-            for (j, point) in estimates[start + 1..i].iter_mut().enumerate() {
-                if let Some(point) = point {
-                    point.position = arc(j as i64 + 1);
-                }
-            }
-        }
-    }
 }
 
 pub fn stabilize_spatial_trajectory(
@@ -1543,6 +1452,83 @@ fn solve<const N: usize, const M: usize>(mut rows: [[f64; M]; N]) -> Option<[f64
 mod spatial_tests {
     use super::*;
     use crate::{court_geometry::CourtTransform, motion::BallObservation};
+
+    #[test]
+    fn spatial_preview_resolves_depth_switches_across_a_hidden_turn() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let depth = 18. + 0.84_f64.sqrt() * x - 0.4 * z;
+            [
+                0.5 + 1.1 * y / depth,
+                0.5 + 0.62 * (-0.4 * x - 0.84_f64.sqrt() * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9., -4.5, 0.],
+                [9., -4.5, 0.],
+                [9., 4.5, 0.],
+                [-9., 4.5, 0.],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_camera_dimensions([1116, 1980]);
+        let at = |i: i64| {
+            if i <= 39 {
+                ballistic_between([-7., -1., 2.8], [5., 1., 1.3], i, 39)
+            } else {
+                ballistic_between([5., 1., 1.3], [0.8, 0.2, 2.1], i - 39, 44)
+            }
+        };
+        let mut image = Vec::new();
+        let mut path = Vec::new();
+        for i in 0..=83 {
+            let p = at(i);
+            let [u, v] = project(p);
+            let observed = (!(36..=43).contains(&i))
+                .then_some([(u * 512.).round() / 512., (v * 288.).round() / 288.]);
+            image.push(observed);
+            let height = p[2] + if (47..=62).contains(&i) { 1.6 } else { 0. };
+            path.push(observed.map(|q| SpatialBallSample {
+                position: spatial_image_at_height(&court, q, height).unwrap(),
+                interpolated: false,
+            }));
+        }
+
+        let contacts = complete_spatial_preview(&court, &image, &mut path);
+        assert_eq!(contacts.len(), 1, "{contacts:?}");
+        let k = contacts[0];
+        assert!(k.abs_diff(39) <= 1, "{k}");
+        for (i, p) in path.iter().enumerate() {
+            let p = p.unwrap().position;
+            let xyz = at(i as i64);
+            assert!(spatial_distance(p, xyz) < 0.6, "{i}: {p:?} vs {xyz:?}");
+            if let Some(q) = image[i] {
+                let r = court.project_world(p).unwrap();
+                assert!((r[0] - q[0]).hypot(r[1] - q[1]) < 0.008);
+            }
+        }
+        for pair in path[k..].windows(2) {
+            let horizontal = |s: Option<SpatialBallSample>| {
+                let p = s.unwrap().position;
+                p[0] + 0.55 * p[1]
+            };
+            assert!(horizontal(pair[1]) < horizontal(pair[0]));
+        }
+    }
+
+    #[test]
+    fn spatial_preview_does_not_invent_depth_from_one_pixel() {
+        let court = CourtTransform::new([[0.1, 0.9], [0.3, 0.35], [0.7, 0.35], [0.9, 0.9]])
+            .unwrap()
+            .with_camera_dimensions([1280, 720]);
+        assert!(court.spatial_projection().is_some());
+        let mut image = vec![None; 65];
+        image[25] = Some([0.6, 0.45]);
+        let mut estimates = vec![None; 65];
+        assert!(complete_spatial_preview(&court, &image, &mut estimates).is_empty());
+        assert!(estimates.iter().all(Option::is_none));
+    }
 
     #[test]
     fn spatial_unregistered_turn_preserves_observed_flight() {

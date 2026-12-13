@@ -1547,6 +1547,13 @@ fn spatial_window(
         for index in complete_spatial_preview(court, &image, &mut group_estimates) {
             contacts[start + index] = Some(image[index].is_none());
         }
+        if let (Some(first), Some(last)) = (
+            image.iter().position(Option::is_some),
+            image.iter().rposition(Option::is_some),
+        ) {
+            group_estimates[..first.saturating_sub(12)].fill(None);
+            group_estimates[(last + 13).min(image.len())..].fill(None);
+        }
         let mut players = spatial_player_tracks(group, court);
         stabilize_spatial_players(&mut players);
         estimates[start..cursor].copy_from_slice(&group_estimates);
@@ -1616,7 +1623,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v17_ball_arcs";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v18_joint_flights";
 
 fn spatial_cache_path(
     replay_dir: &Path,

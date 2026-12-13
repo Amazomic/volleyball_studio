@@ -4,6 +4,9 @@
 Каждый запуск выполняет новый GPU и CPU анализ. Результаты проектов не переиспользуются. Только подготовленные видео могут быть взяты из общего кэша. Формат: вертикальный 9:16 с музыкой.	Every run performs fresh GPU and CPU analysis. Project inference is never reused; only video preparation may be cached. Output is vertical 9:16 with music.
 Добавить видео для рилса	Add videos for the reel
 Добавить музыку для рилса	Add music for the reel
+музыку для рилса	music for the reel
+Добавленные видео	Added videos
+Добавленная музыка	Added music
 Выберите один аудиофайл.	Select one audio file.
 Неподдерживаемый формат музыки.	Unsupported audio format.
 Музыка выбрана.	Music selected.
