@@ -102,7 +102,7 @@
     header.append(identity,avatar,touches);
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
-    for(const [key,label] of [["attack","Атаки"],["serve","≈ Подачи"],["block","Блоки"],
+    for(const [key,label] of [["attack","Атаки"],["serve","Подачи"],["block","Блоки"],
       ["dig","Приёмов снизу"],["overhead_pass","Верхних передач"],["unknown","Не определён"]]){
       const metric=el("div","report-player-metric report-action-"+key);
       metric.append(el("span","",label),el("strong","",
