@@ -267,6 +267,220 @@ pub async fn edit(
     Ok(Json(edited))
 }
 
+const TRANSFER_LIMIT: usize = 256 * 1024 * 1024;
+const TRANSFER_SCHEMA: &str = "volley-player-library/1";
+
+fn pack_library(state: &AppState) -> Result<Vec<u8>, ApiError> {
+    use std::io::{Cursor, Write};
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    let (document, _) = load(state, false)?;
+    let players = document["players"]
+        .as_array()
+        .expect("validated registry")
+        .iter()
+        .filter(|row| row["deleted"] != true)
+        .cloned()
+        .collect::<Vec<_>>();
+    let manifest = serde_json::to_vec(&json!({"schema":TRANSFER_SCHEMA,"players":players}))
+        .map_err(|e| storage::internal(e.to_string()))?;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut total = 0usize;
+    let mut add = |name: &str, data: &[u8]| -> Result<(), ApiError> {
+        total = total.saturating_add(data.len() + name.len() * 2 + 256);
+        if total > TRANSFER_LIMIT {
+            return Err(storage::bad_request("Player archive exceeds 256 MiB"));
+        }
+        zip.start_file(name, options)
+            .map_err(|e| storage::internal(e.to_string()))?;
+        zip.write_all(data)
+            .map_err(|e| storage::internal(e.to_string()))
+    };
+    add("manifest.json", &manifest)?;
+    for player in &players {
+        let id = player["id"]
+            .as_str()
+            .ok_or_else(|| storage::bad_request("Missing player ID"))?;
+        let (album, images) = crate::native_player_tracks::transfer_read_album(state, id)?;
+        add(
+            &format!("{id}/index.json"),
+            &serde_json::to_vec(&album).map_err(|e| storage::internal(e.to_string()))?,
+        )?;
+        for (name, bytes) in images {
+            add(&format!("{id}/{name}"), &bytes)?;
+        }
+    }
+    Ok(zip
+        .finish()
+        .map_err(|e| storage::internal(e.to_string()))?
+        .into_inner())
+}
+
+fn unpack_library(state: &AppState, bytes: &[u8]) -> Result<Value, ApiError> {
+    use std::{
+        collections::BTreeSet,
+        io::{Cursor, Read},
+    };
+    if bytes.len() > TRANSFER_LIMIT {
+        return Err(storage::bad_request("Player archive exceeds 256 MiB"));
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|_| storage::bad_request("Invalid player ZIP"))?;
+    let mut names = BTreeSet::new();
+    let mut total = 0u64;
+    let entries_count = zip.len();
+    let mut read = |name: &str, limit: u64| -> Result<Vec<u8>, ApiError> {
+        if !names.insert(name.to_owned()) {
+            return Err(storage::bad_request("Duplicate player archive entry"));
+        }
+        let file = zip
+            .by_name(name)
+            .map_err(|_| storage::bad_request(format!("Missing archive entry: {name}")))?;
+        if file.is_dir() || file.size() > limit {
+            return Err(storage::bad_request("Invalid archive entry size"));
+        }
+        let mut data = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| storage::bad_request(e.to_string()))?;
+        total = total.saturating_add(data.len() as u64);
+        if data.len() as u64 > limit || total > TRANSFER_LIMIT as u64 {
+            return Err(storage::bad_request(
+                "Expanded player archive exceeds limit",
+            ));
+        }
+        Ok(data)
+    };
+    let manifest: Value = serde_json::from_slice(&read("manifest.json", MAX_REGISTRY_BYTES)?)
+        .map_err(|_| storage::bad_request("Invalid player manifest"))?;
+    let incoming = manifest["players"]
+        .as_array()
+        .filter(|p| p.len() <= MAX_PLAYERS)
+        .ok_or_else(|| storage::bad_request("Invalid player list"))?;
+    if manifest["schema"] != TRANSFER_SCHEMA {
+        return Err(storage::bad_request("Unsupported player archive version"));
+    }
+    let path = checked_registry_path(state, true)?;
+    let lockpath = path.with_file_name(".registry.edit.lock");
+    if fs::symlink_metadata(&lockpath).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+        return Err(storage::bad_request("Unsafe registry lock"));
+    }
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lockpath)
+        .map_err(|e| storage::internal(e.to_string()))?;
+    lock.lock_exclusive()
+        .map_err(|e| storage::internal(e.to_string()))?;
+    let (mut document, _) = load(state, true)?;
+    let players = document["players"]
+        .as_array_mut()
+        .expect("validated registry");
+    let mut ids = BTreeSet::new();
+    let mut albums = Vec::new();
+    let mut added = 0;
+    for player in incoming {
+        let id = player["id"]
+            .as_str()
+            .filter(|s| crate::native_player_tracks::valid_player_id(s))
+            .ok_or_else(|| storage::bad_request("Invalid player ID"))?;
+        let name = player["name"]
+            .as_str()
+            .ok_or_else(|| storage::bad_request("Missing player name"))?;
+        if player["deleted"] == true || normalized_name(name)? != name || !ids.insert(id) {
+            return Err(storage::bad_request("Invalid or duplicate player"));
+        }
+        if let Some(old) = players.iter().find(|old| old["id"] == id) {
+            if old["deleted"] == true || old["name"] != name {
+                return Err(storage::conflict(format!("Конфликт ID игрока: {name}")));
+            }
+        } else {
+            if players.iter().any(|old| {
+                old["deleted"] != true
+                    && old["name"]
+                        .as_str()
+                        .is_some_and(|s| s.to_lowercase() == name.to_lowercase())
+            }) {
+                return Err(storage::conflict(format!(
+                    "Игрок с таким именем и другим ID уже существует: {name}"
+                )));
+            }
+            players.push(player.clone());
+            added += 1;
+        }
+        let raw = read(&format!("{id}/index.json"), 256 * 1024)?;
+        albums.push(crate::native_player_tracks::transfer_prepare_album(
+            state,
+            id,
+            &raw,
+            |name, limit| read(&format!("{id}/{name}"), limit),
+        )?);
+    }
+    if players.len() > MAX_PLAYERS
+        || serde_json::to_vec_pretty(&document)
+            .map_err(|e| storage::bad_request(e.to_string()))?
+            .len() as u64
+            > MAX_REGISTRY_BYTES
+    {
+        return Err(storage::bad_request("Merged registry exceeds limit"));
+    }
+    if names.len() != entries_count {
+        return Err(storage::bad_request(
+            "Unexpected or duplicate archive entries",
+        ));
+    }
+    for album in albums {
+        album.save()?;
+    }
+    storage::write_json_atomic(&path, &document)?;
+    Ok(json!({"added":added,"imported":incoming.len()}))
+}
+
+pub async fn export_library(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    storage::validate_origin(&headers)?;
+    let _slot = state
+        .identity_limit
+        .acquire()
+        .await
+        .map_err(|e| storage::internal(e.to_string()))?;
+    let snapshot = state.clone();
+    let data = tokio::task::spawn_blocking(move || pack_library(&snapshot))
+        .await
+        .map_err(|e| storage::internal(e.to_string()))??;
+    axum::response::Response::builder()
+        .header("Content-Type", "application/zip")
+        .header(
+            "Content-Disposition",
+            "attachment; filename=volley-players.zip",
+        )
+        .header("Cache-Control", "private, no-store")
+        .body(axum::body::Body::from(data))
+        .map_err(|e| storage::internal(e.to_string()))
+}
+
+pub async fn import_library(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> ApiResult<Value> {
+    storage::validate_origin(&headers)?;
+    let _slot = state
+        .identity_limit
+        .acquire()
+        .await
+        .map_err(|e| storage::internal(e.to_string()))?;
+    let snapshot = state.clone();
+    let result = tokio::task::spawn_blocking(move || unpack_library(&snapshot, &bytes))
+        .await
+        .map_err(|e| storage::internal(e.to_string()))??;
+    Ok(Json(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +519,78 @@ mod registry_tests {
             full_inference: crate::inference_full::FullInferenceManager::new(),
         };
         (dir, state)
+    }
+
+    #[test]
+    fn library_transfer_preserves_photos_and_is_repeatable() {
+        let (source_dir, source) = test_state();
+        let (target_dir, target) = test_state();
+        let id = "123456789abc";
+        let reference = "123456789abcdef012345678";
+        let player = json!({"id":id,"name":"Анна","created_by":"manual"});
+        storage::write_json_atomic(
+            &registry_path(&source),
+            &json!({"schema":1,"players":[player]}),
+        )
+        .unwrap();
+        let mut jpeg = vec![0u8; 128];
+        jpeg[0..2].copy_from_slice(&[0xff, 0xd8]);
+        jpeg[126..].copy_from_slice(&[0xff, 0xd9]);
+        let filename = format!("ref-{reference}.jpg");
+        let index = json!({"schema":"volley-native-player-references/1","player_id":id,"photos":[{
+            "id":reference,"filename":filename,"image_sha256":format!("{:x}", Sha256::digest(&jpeg)),
+            "source_replay_sha256":"a".repeat(64),"track_id":1,"manually_enrolled":true,"reid_active":false
+        }]});
+        let folder = source
+            .data_root
+            .join("players/native_reference_photos")
+            .join(id);
+        storage::write_json_atomic(&folder.join("index.json"), &index).unwrap();
+        fs::write(folder.join(&filename), &jpeg).unwrap();
+        let archive = pack_library(&source).unwrap();
+        let local = json!({"id":"aaaaaaaaaaaa","name":"Борис"});
+        storage::write_json_atomic(
+            &registry_path(&target),
+            &json!({"schema":1,"players":[local]}),
+        )
+        .unwrap();
+        assert_eq!(unpack_library(&target, &archive).unwrap()["added"], 1);
+        assert_eq!(unpack_library(&target, &archive).unwrap()["added"], 0);
+        let (doc, _) = load(&target, false).unwrap();
+        assert_eq!(doc["players"], json!([local, player]));
+        let (album, images) =
+            crate::native_player_tracks::transfer_read_album(&target, id).unwrap();
+        assert_eq!(album, index);
+        assert_eq!(images, vec![(filename, jpeg)]);
+        let before = fs::read(registry_path(&target)).unwrap();
+        assert!(unpack_library(&target, b"not a zip").is_err());
+        assert_eq!(fs::read(registry_path(&target)).unwrap(), before);
+        fs::remove_dir_all(source_dir).unwrap();
+        fs::remove_dir_all(target_dir).unwrap();
+    }
+
+    #[test]
+    fn library_transfer_rejects_identity_conflict_without_overwriting() {
+        let (source_dir, source) = test_state();
+        let (target_dir, target) = test_state();
+        let source_player = json!({"id":"123456789abc","name":"Анна"});
+        let target_player = json!({"id":"aaaaaaaaaaaa","name":"Анна"});
+        storage::write_json_atomic(
+            &registry_path(&source),
+            &json!({"schema":1,"players":[source_player]}),
+        )
+        .unwrap();
+        let local = json!({"schema":1,"players":[target_player]});
+        storage::write_json_atomic(&registry_path(&target), &local).unwrap();
+        assert_eq!(
+            unpack_library(&target, &pack_library(&source).unwrap())
+                .unwrap_err()
+                .0,
+            axum::http::StatusCode::CONFLICT
+        );
+        assert_eq!(load(&target, false).unwrap().0, local);
+        fs::remove_dir_all(source_dir).unwrap();
+        fs::remove_dir_all(target_dir).unwrap();
     }
 
     #[test]

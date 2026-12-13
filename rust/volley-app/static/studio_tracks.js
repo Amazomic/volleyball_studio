@@ -1028,8 +1028,7 @@
     const sidebar=node("aside","players-sidebar-column");
     sidebar.setAttribute("aria-label","Игроки проекта");
     const title=node("h3","","Игроки проекта");
-    const sidebarNote=node("p","players-sidebar-note",
-      "Выберите игрока на карточке Track ID");
+
     const sidebarCards=node("div","players-sidebar-list");
     sidebarCards.id="studio-players-sidebar-list";
     sidebarCards.append(node("span","players-sidebar-loading","Загрузка игроков…"));
@@ -1075,7 +1074,57 @@
       });
       picker.append(create);
     });
-    heading.append(title,add,picker);
+
+    const transferTools=node("div","players-sidebar-transfer");
+    const transferButton=(label,down)=>{
+      const button=node("button","players-sidebar-add");
+      button.type="button";button.title=label;button.setAttribute("aria-label",label);
+      const ns="http://www.w3.org/2000/svg";
+      const svg=document.createElementNS(ns,"svg");
+      for(const [key,value] of Object.entries({"aria-hidden":"true",width:"18",height:"18",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor","stroke-width":"1.8","stroke-linecap":"round","stroke-linejoin":"round"}))svg.setAttribute(key,value);
+      for(const d of ["M4 16v4h16v-4",down?"M12 3v12m-5-5 5 5 5-5":"M12 15V3m-5 5 5-5 5 5"]){
+        const path=document.createElementNS(ns,"path");path.setAttribute("d",d);svg.append(path);
+      }
+      button.append(svg);
+      return button;
+    };
+    const exportPlayers=transferButton("Экспорт игроков и фотографий",true);
+    const importPlayers=transferButton("Импорт игроков и фотографий",false);
+    const importFile=node("input");importFile.type="file";importFile.accept=".zip,application/zip";importFile.hidden=true;
+    const transferBusy=busy=>{exportPlayers.disabled=busy;importPlayers.disabled=busy;};
+    exportPlayers.addEventListener("click",async()=>{
+      transferBusy(true);
+      try{
+        const response=await window.VolleyballStudioActivity.fetch("/api/players/library/export",{credentials:"same-origin",cache:"no-store"});
+        if(!response.ok){const body=await response.json().catch(()=>({}));throw Error(body.message||body.error||"HTTP "+response.status);}
+        const url=URL.createObjectURL(await response.blob());
+        const link=node("a");link.href=url;link.download="volley-players.zip";
+        document.body.append(link);link.click();link.remove();
+        window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }catch(error){note("Ошибка экспорта игроков: "+error.message,true);}
+      finally{transferBusy(false);}
+    });
+    importPlayers.addEventListener("click",()=>importFile.click());
+    importFile.addEventListener("change",async()=>{
+      const file=importFile.files?.[0];importFile.value="";
+      if(!file)return;
+      transferBusy(true);
+      try{
+        const response=await window.VolleyballStudioActivity.fetch("/api/players/library/import",{
+          method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/zip"},body:file
+        });
+        const result=await response.json().catch(()=>({}));
+        if(!response.ok)throw Error(result.message||result.error||"HTTP "+response.status);
+        await loadLibraryRoster();
+        window.dispatchEvent(new Event("volley:player-library-updated"));
+        window.dispatchEvent(new Event("volley:player-photo-saved"));
+        window.alert("Импортировано игроков: "+result.imported+". Новых: "+result.added+".");
+      }catch(error){note("Ошибка импорта игроков: "+error.message,true);}
+      finally{transferBusy(false);}
+    });
+    transferTools.append(exportPlayers,importPlayers,add,importFile);
+    heading.append(title,transferTools,picker);
+
     const refreshReferences=node("button","secondary players-sidebar-refresh","Обновить признаки");
     refreshReferences.type="button";
     refreshReferences.title="Сопоставить подтверждённые Track ID с фотографиями игроков и сохранить новые непохожие эталоны";
@@ -1183,7 +1232,7 @@
         resetLinks.disabled=false;state.busy=false;unlock();
       }
     });
-    sidebar.append(heading,sidebarNote,refreshReferences,refreshStatus,sidebarCards,resetLinks);
+    sidebar.append(heading,refreshReferences,refreshStatus,sidebarCards,resetLinks);
     add.setAttribute("aria-expanded","false");
     const closePicker=()=>{picker.hidden=true;add.setAttribute("aria-expanded","false");};
     document.addEventListener("pointerdown",event=>{

@@ -541,6 +541,14 @@
                                            "handler":  "player_catalog::edit"
                                        },
                                        {
+                                           "path":  "/api/players/library/export",
+                                           "handler":  "player_catalog::export_library"
+                                       },
+                                       {
+                                           "path":  "/api/players/library/import",
+                                           "handler":  "player_catalog::import_library"
+                                       },
+                                       {
                                            "path":  "/api/players/library",
                                            "handler":  "catalog::get_library"
                                        }

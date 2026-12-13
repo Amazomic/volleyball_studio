@@ -532,3 +532,144 @@ pub struct LibraryPhotoQuery {
     player_id: String,
     reference_id: String,
 }
+
+pub(crate) struct TransferAlbum {
+    folder: PathBuf,
+    document: Value,
+    images: Vec<(PathBuf, Vec<u8>)>,
+    _lock: std::fs::File,
+}
+
+pub(crate) type TransferImages = Vec<(String, Vec<u8>)>;
+
+pub(crate) fn transfer_read_album(
+    state: &AppState,
+    id: &str,
+) -> Result<(Value, TransferImages), ApiError> {
+    let folder = checked_reference_folder(state, id, false)?;
+    let raw =
+        versioned_store::read_optional_bounded(&folder.join("index.json"), MAX_REFERENCE_INDEX)
+            .map_err(storage::bad_request)?;
+    let doc = references_doc(raw.as_deref(), id)?;
+    let mut images = Vec::new();
+    for photo in doc["photos"].as_array().expect("validated album") {
+        let name = photo["filename"].as_str().expect("validated filename");
+        let bytes =
+            versioned_store::read_optional_bounded(&folder.join(name), MAX_PHOTO_BYTES as u64)
+                .map_err(storage::bad_request)?
+                .ok_or_else(|| storage::conflict("Reference JPEG vanished"))?;
+        transfer_validate_jpeg(photo, &bytes)?;
+        images.push((name.to_owned(), bytes));
+    }
+    Ok((doc, images))
+}
+
+fn transfer_validate_jpeg(photo: &Value, bytes: &[u8]) -> Result<(), ApiError> {
+    if bytes.len() < 100
+        || bytes.len() > MAX_PHOTO_BYTES
+        || !bytes.starts_with(&[0xff, 0xd8])
+        || !bytes.ends_with(&[0xff, 0xd9])
+        || format!("{:x}", Sha256::digest(bytes)) != photo["image_sha256"].as_str().unwrap_or("")
+    {
+        return Err(storage::bad_request("Invalid reference JPEG or checksum"));
+    }
+    Ok(())
+}
+
+pub(crate) fn transfer_prepare_album(
+    state: &AppState,
+    id: &str,
+    raw: &[u8],
+    mut read_image: impl FnMut(&str, u64) -> Result<Vec<u8>, ApiError>,
+) -> Result<TransferAlbum, ApiError> {
+    if raw.len() as u64 > MAX_REFERENCE_INDEX {
+        return Err(storage::bad_request("Reference album index exceeds limit"));
+    }
+    let incoming = references_doc(Some(raw), id)?;
+    let folder = checked_reference_folder(state, id, true)?;
+    let lockfile = folder.join(".references.lock");
+    if fs::symlink_metadata(&lockfile).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+        return Err(storage::bad_request("Unsafe photo album lock"));
+    }
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lockfile)
+        .map_err(|e| storage::internal(e.to_string()))?;
+    lock.lock_exclusive()
+        .map_err(|e| storage::internal(e.to_string()))?;
+    let (mut document, _) = transfer_read_album(state, id)?;
+    let photos = document["photos"].as_array_mut().expect("validated album");
+    let mut images = Vec::new();
+    for photo in incoming["photos"].as_array().expect("validated album") {
+        let name = photo["filename"].as_str().expect("validated filename");
+        let bytes = read_image(name, MAX_PHOTO_BYTES as u64)?;
+        transfer_validate_jpeg(photo, &bytes)?;
+        if let Some(old) = photos.iter().find(|old| old["id"] == photo["id"]) {
+            if old["image_sha256"] != photo["image_sha256"] {
+                return Err(storage::conflict("Conflicting reference photo ID"));
+            }
+            continue;
+        }
+        let path = folder.join(name);
+        if let Some(existing) =
+            versioned_store::read_optional_bounded(&path, MAX_PHOTO_BYTES as u64)
+                .map_err(storage::bad_request)?
+        {
+            if existing != bytes {
+                return Err(storage::conflict("Conflicting reference photo file"));
+            }
+        } else {
+            images.push((path, bytes));
+        }
+        photos.push(photo.clone());
+    }
+    if photos.len() > MAX_PLAYER_PHOTOS
+        || serde_json::to_vec_pretty(&document)
+            .map_err(|e| storage::bad_request(e.to_string()))?
+            .len() as u64
+            > MAX_REFERENCE_INDEX
+    {
+        return Err(storage::conflict("Merged photo album exceeds limit"));
+    }
+    Ok(TransferAlbum {
+        folder,
+        document,
+        images,
+        _lock: lock,
+    })
+}
+
+impl TransferAlbum {
+    pub(crate) fn save(self) -> Result<(), ApiError> {
+        let mut created = Vec::new();
+        let result = (|| {
+            for (path, bytes) in &self.images {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|e| storage::internal(e.to_string()))?;
+                created.push(path);
+                file.write_all(bytes)
+                    .and_then(|_| file.sync_all())
+                    .map_err(|e| storage::internal(e.to_string()))?;
+            }
+            versioned_store::write_json_checked(
+                &self.folder,
+                &self.folder.join("index.json"),
+                &self.document,
+                MAX_REFERENCE_INDEX,
+            )
+            .map_err(storage::bad_request)
+        })();
+        if result.is_err() {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+        }
+        result
+    }
+}
