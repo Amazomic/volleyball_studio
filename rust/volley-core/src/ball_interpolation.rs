@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v29";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v30";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -1929,6 +1929,117 @@ fn repair_noisy_free_flights(
     repaired
 }
 
+fn restore_supported_apex_gaps(
+    raw: &[Option<[f64; 2]>],
+    points: &mut [Option<[f64; 2]>],
+    settings: BallStabilizerSettings,
+) {
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let max_step = settings.max_step_fraction.min(0.05);
+    let max_link = (settings.max_gap_frames + 1).min(5);
+    let mut previous = None;
+    for right in 0..points.len() {
+        let Some(end) = points[right] else { continue };
+        let left = previous.replace(right);
+        let Some(left) = left else { continue };
+        let span = right - left;
+        if !(8..=4 * settings.max_gap_frames + 1).contains(&span) {
+            continue;
+        }
+        let begin = points[left].unwrap();
+        let candidates = &raw[left..=right];
+        let mut path = vec![None; span + 1];
+        path[0] = Some((1usize, 0.0f64, 0usize));
+        for i in 1..=span {
+            let Some(point) = candidates[i] else { continue };
+            if i == span && point != end {
+                continue;
+            }
+            for j in i.saturating_sub(max_link)..i {
+                let Some((count, cost, _)) = path[j] else {
+                    continue;
+                };
+                let prev = if j == 0 {
+                    begin
+                } else {
+                    candidates[j].unwrap()
+                };
+                let elapsed = (i - j) as f64;
+                let displacement = distance(prev, point);
+                if displacement > max_step * elapsed {
+                    continue;
+                }
+                let candidate = (count + 1, cost + displacement.powi(2) / elapsed, j);
+                if path[i].is_none_or(|(n, c, _)| {
+                    candidate.0 > n || (candidate.0 == n && candidate.1 < c)
+                }) {
+                    path[i] = Some(candidate);
+                }
+            }
+        }
+        let Some((count, _, _)) = path[span] else {
+            continue;
+        };
+        if count * 4 < (span + 1) * 3 {
+            continue;
+        }
+        let mut chain = Vec::with_capacity(count);
+        let mut cursor = span;
+        while cursor > 0 {
+            chain.push((cursor, candidates[cursor].unwrap()));
+            cursor = path[cursor].unwrap().2;
+        }
+        chain.push((0, begin));
+        chain.reverse();
+        let Some((apex_index, &(apex, top))) = chain
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1 .1[1].total_cmp(&b.1 .1[1]))
+        else {
+            continue;
+        };
+        if apex < 4
+            || span - apex < 4
+            || begin[1] - top[1] < 0.02
+            || end[1] - top[1] < 0.02
+            || chain[..apex_index]
+                .iter()
+                .filter(|(i, p)| {
+                    apex - i <= 6
+                        && distance(*p, top) <= 0.025
+                        && (p[1] - top[1]) <= 0.015
+                        && begin[1].min(end[1]) - p[1] >= 0.012
+                })
+                .count()
+                < 2
+            || chain[apex_index + 1..]
+                .iter()
+                .filter(|(i, p)| {
+                    i - apex <= 6
+                        && distance(*p, top) <= 0.025
+                        && (p[1] - top[1]) <= 0.015
+                        && begin[1].min(end[1]) - p[1] >= 0.012
+                })
+                .count()
+                < 2
+        {
+            continue;
+        }
+        let wrong_way = |part: &[(usize, [f64; 2])], direction: f64| {
+            part.windows(2)
+                .map(|w| ((w[0].1[1] - w[1].1[1]) * direction).max(0.0))
+                .sum::<f64>()
+        };
+        if wrong_way(&chain[..=apex_index], -1.0) > 0.03 + (begin[1] - top[1]) * 0.5
+            || wrong_way(&chain[apex_index..], 1.0) > 0.03 + (end[1] - top[1]) * 0.5
+        {
+            continue;
+        }
+        for (i, point) in chain.into_iter().skip(1).take(count - 2) {
+            points[left + i] = Some(point);
+        }
+    }
+}
 pub fn stabilize_ball_motion(
     samples: &[ScoredBallSample],
     frames: usize,
@@ -2078,6 +2189,7 @@ pub fn stabilize_ball_motion(
     reject_unsupported_weak_branches(&mut points, &scores, settings);
     let reception_repairs =
         recover_supported_reception_gaps(&raw_points, &mut points, &scores, settings);
+    restore_supported_apex_gaps(&raw_points, &mut points, settings);
     let mut rejected_frames: Vec<_> = raw_points
         .iter()
         .zip(&points)
@@ -4882,6 +4994,56 @@ mod tests {
         assert_eq!(result.points[20], Some(samples[20].point));
         assert!(!result.interpolated[16]);
         assert!(result.points[10].is_none());
+    }
+
+    #[test]
+    fn supported_weak_apex_is_not_erased_by_long_gap_reconstruction() {
+        let samples = (0..61)
+            .map(|frame| {
+                let t = frame as f64 - 30.0;
+                let point = if matches!(frame, 31 | 32 | 36) {
+                    [0.83, 0.78]
+                } else {
+                    [
+                        0.52 - t * 0.0015,
+                        0.32 + 0.00008 * t * t + 0.00000010 * t.powi(4),
+                    ]
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence: if (9..52).contains(&frame) { 0.19 } else { 0.72 },
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut result =
+            stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        result
+            .complete_rally_gaps(&[(0, 60)], Default::default(), 90)
+            .unwrap();
+        assert_eq!(result.points[30], Some(samples[30].point));
+        assert!(!result.interpolated[30]);
+        assert!(!result.rejected_frames.contains(&30));
+        for frame in [31, 32, 36] {
+            assert_ne!(result.points[frame], Some(samples[frame].point));
+        }
+    }
+
+    #[test]
+    fn isolated_weak_apex_candidate_cannot_restore_a_false_arc() {
+        let samples = (0..61)
+            .map(|frame| ScoredBallSample {
+                frame,
+                point: [
+                    0.52 - frame as f64 * 0.0015,
+                    if frame == 30 { 0.30 } else { 0.34 },
+                ],
+                confidence: if (9..52).contains(&frame) { 0.19 } else { 0.72 },
+            })
+            .collect::<Vec<_>>();
+        let result = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        assert_ne!(result.points[30], Some(samples[30].point));
+        assert!(result.rejected_frames.contains(&30));
     }
 
     #[test]

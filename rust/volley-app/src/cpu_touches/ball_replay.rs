@@ -115,6 +115,7 @@ pub(crate) fn verified_ball_trajectory(
                 | "ball_stabilizer_v27"
                 | "ball_stabilizer_v28"
                 | "ball_stabilizer_v29"
+                | "ball_stabilizer_v30"
         )
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
