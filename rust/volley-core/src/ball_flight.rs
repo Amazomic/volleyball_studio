@@ -700,6 +700,29 @@ fn spatial_image_near(
     spatial_inside(p).then_some(p)
 }
 
+fn spatial_flight_target(
+    court: &CourtTransform,
+    image: [f64; 2],
+    predicted: [f64; 3],
+) -> Option<[f64; 3]> {
+    let Some(projected) = court
+        .project_world(predicted)
+        .filter(|_| spatial_inside(predicted))
+    else {
+        return spatial_image_near(court, image, predicted);
+    };
+    let error = (image[0] - projected[0]).hypot(image[1] - projected[1]);
+    let tolerance = 0.003;
+    if error <= tolerance {
+        return Some(predicted);
+    }
+    let observed = spatial_image_near(court, image, predicted)?;
+    let weight = ((error - tolerance) / tolerance).min(1.0);
+    Some(std::array::from_fn(|k| {
+        predicted[k] + weight * (observed[k] - predicted[k])
+    }))
+}
+
 fn spatial_bridge_step(
     previous: [f64; 3],
     target: [f64; 3],
@@ -761,7 +784,11 @@ fn spatial_fill_edge(
         ];
         let target = image[i]
             .and_then(|p| {
-                spatial_image_near(court, p, if dt.abs() <= 0.4 { predicted } else { previous })
+                if dt.abs() <= 0.4 {
+                    spatial_flight_target(court, p, predicted)
+                } else {
+                    spatial_image_near(court, p, previous)
+                }
             })
             .unwrap_or(if dt.abs() <= 0.4 {
                 [
@@ -865,7 +892,13 @@ pub fn complete_spatial_preview(
                 })
             };
             let target = image[a + i]
-                .and_then(|p| spatial_image_near(court, p, base))
+                .and_then(|p| {
+                    if supported {
+                        spatial_flight_target(court, p, base)
+                    } else {
+                        spatial_image_near(court, p, base)
+                    }
+                })
                 .map_or(base, |p| {
                     let weight = (i.min(n - i) as f64 / 3.0).min(1.0);
                     std::array::from_fn(|k| base[k] + weight * (p[k] - base[k]))
@@ -911,6 +944,43 @@ pub fn complete_spatial_preview(
         final_velocity,
         1.0,
     );
+    refine_spatial_gaps(court, image, estimates);
+}
+
+fn refine_spatial_gaps(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    estimates: &mut [Option<SpatialBallSample>],
+) {
+    let mut previous = None;
+    for (i, observation) in image.iter().enumerate() {
+        let Some(sample) = estimates[i] else {
+            previous = None;
+            continue;
+        };
+        if observation.is_none() && sample.interpolated {
+            continue;
+        }
+        let Some((start, left)) = previous.replace((i, sample.position)) else {
+            continue;
+        };
+        let n = (i - start) as i64;
+        if !(2..=SPATIAL_MAX_MISSING_FRAMES + 1).contains(&n)
+            || !ballistic_net_supported(court, left, sample.position, n as f64 / 30.0)
+        {
+            continue;
+        }
+        let arc = |step| ballistic_between(left, sample.position, step, n);
+        if (1..=n).all(|step| {
+            spatial_inside(arc(step)) && spatial_link_supported(arc(step - 1), arc(step))
+        }) {
+            for (j, point) in estimates[start + 1..i].iter_mut().enumerate() {
+                if let Some(point) = point {
+                    point.position = arc(j as i64 + 1);
+                }
+            }
+        }
+    }
 }
 
 pub fn stabilize_spatial_trajectory(
@@ -1328,6 +1398,36 @@ mod spatial_tests {
         assert!(estimates[15].unwrap().interpolated);
         assert!(spatial_distance(estimates[15].unwrap().position, position(15)) < 0.1);
         assert_eq!(estimates[12].unwrap().position, position(12));
+        let turn = project([0.0, 0.3, 2.5]);
+        let corrected = spatial_flight_target(&court, turn, position(15)).unwrap();
+        let reprojection = court.project_world(corrected).unwrap();
+        assert!((turn[0] - reprojection[0]).hypot(turn[1] - reprojection[1]) < 1e-6);
+        let mut sparse = vec![None; 31];
+        for i in [0, 30] {
+            let mut p = position(i);
+            p[2] -= 0.6;
+            sparse[i] = Some(SpatialBallSample {
+                position: p,
+                interpolated: false,
+            });
+        }
+        let mut partial = image.clone();
+        partial[14..=16].fill(None);
+        complete_spatial_preview(&court, &partial, &mut sparse);
+        for i in 14..=16 {
+            let expected = ballistic_between(
+                sparse[13].unwrap().position,
+                sparse[17].unwrap().position,
+                i - 13,
+                4,
+            );
+            let restored = sparse[i as usize].unwrap();
+            assert!(restored.interpolated);
+            assert!(
+                spatial_distance(restored.position, expected) < 1e-6,
+                "missing frame jumps back to the distant arc"
+            );
+        }
         let mut unknown = vec![None; 31];
         complete_spatial_preview(&court, &[None; 31], &mut unknown);
         assert!(unknown.iter().all(Option::is_none));
@@ -1442,6 +1542,21 @@ mod spatial_tests {
             assert!(error < 0.12, "unphysical kink: {error}");
         }
         assert!(recovered[22..=25].iter().all(|p| p.unwrap().interpolated));
+        let image: Vec<_> = (0..=48)
+            .map(|i| measured_at(&points, i).map(|p| [p.x, p.y]))
+            .collect();
+        let mut preview = recovered;
+        preview[10..38].fill(None);
+        complete_spatial_preview(&court, &image, &mut preview);
+        let peak = preview
+            .windows(3)
+            .map(|w| {
+                let mid = ballistic_between(w[0].unwrap().position, w[2].unwrap().position, 1, 2);
+                let p = w[1].unwrap().position;
+                (mid[0] - p[0]).hypot(mid[2] - p[2])
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(peak < 0.005, "side view deviation {peak} m");
     }
     #[test]
     fn spatial_path_does_not_restart_at_unreachable_depth_after_one_missing_frame() {

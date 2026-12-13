@@ -1595,7 +1595,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v15_independent";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v16_flight";
 
 fn spatial_cache_path(
     replay_dir: &Path,
