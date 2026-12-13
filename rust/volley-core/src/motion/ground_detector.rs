@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v21";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v22";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v5";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1292,8 +1292,16 @@ fn distant_sand_rebound(
     let start = before.first()?;
     let approach = before.last()?;
     let descent = position[1] - start.y / h;
+    let low_arc = (0.045..0.075).contains(&descent)
+        && outside >= 0.5
+        && frame - start.frame >= 15
+        && impact.motion.speed_before.is_finite()
+        && impact.motion.speed_after.is_finite()
+        && impact.motion.speed_before > 0.0
+        && (0.0..=impact.motion.speed_before * 0.9).contains(&impact.motion.speed_after)
+        && before.iter().all(|p| (p.x / w - position[0]).abs() <= 0.02);
     if frame - start.frame < 12
-        || descent < 0.075
+        || (descent < 0.075 && !low_arc)
         || (approach.y / h - position[1]).abs() > 0.018
         || before.windows(2).any(|p| p[1].y + h * 0.012 < p[0].y)
     {
@@ -1305,13 +1313,10 @@ fn distant_sand_rebound(
         .filter(|(_, p)| (frame + 5..=frame + 30).contains(&p.frame))
         .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))?;
     let rise = position[1] - apex.1.y / h;
-    if rise < 0.025
-        || rise > descent * 0.75
-        || after.iter().any(|p| (p.x / w - position[0]).abs() > 0.06)
-    {
+    if rise < 0.025 || rise > descent * if low_arc { 1.05 } else { 0.75 } {
         return None;
     }
-    let returned = after[apex.0 + 1..].windows(4).any(|window| {
+    let returned = after[apex.0 + 1..].windows(4).position(|window| {
         window[0].frame - apex.1.frame >= 6
             && window[3].frame - window[0].frame <= 8
             && window
@@ -1319,6 +1324,24 @@ fn distant_sand_rebound(
                 .all(|p| (p.y / h - position[1]).abs() <= 0.018)
             && (window[3].y - window[0].y).abs() <= h * 0.015
     });
+    if low_arc {
+        let return_end = apex.0 + 1 + returned? + 4;
+        let confirmed = &after[..return_end];
+        if confirmed
+            .iter()
+            .any(|p| (p.x / w - position[0]).abs() > 0.05)
+            || rebound_followed_by_stronger_impulse(
+                &points[..points.partition_point(|p| p.frame <= confirmed[return_end - 1].frame)],
+                frame,
+                width,
+                height,
+            )
+        {
+            return None;
+        }
+    } else if after.iter().any(|p| (p.x / w - position[0]).abs() > 0.06) {
+        return None;
+    }
     let damped_return = after[apex.0 + 1..].windows(2).any(|window| {
         let elapsed = (window[1].frame - apex.1.frame) as f64;
         let recovery = window[1].y / h - apex.1.y / h;
@@ -1330,7 +1353,7 @@ fn distant_sand_rebound(
             && recovery / elapsed <= approach_speed * 0.65
             && window[1].y + h * 0.006 >= window[0].y
     });
-    (returned || damped_return).then_some(GroundContact {
+    (returned.is_some() || (!low_arc && damped_return)).then_some(GroundContact {
         frame: frame as u64,
         position,
         landing: "out".to_owned(),
@@ -2853,5 +2876,57 @@ mod tests {
             .collect::<Vec<_>>();
         let hits = rolling_ground_contacts(&points, &court, 2160, 3840, 60);
         assert!(hits.iter().any(|c| c.frame.abs_diff(12) <= 2), "{hits:?}");
+    }
+
+    #[test]
+    fn distant_out_low_arc_loses_speed_and_returns_to_sand() {
+        let court =
+            CourtTransform::new([[-0.48, 0.99], [0.26, 0.35], [0.67, 0.35], [1.35, 0.97]]).unwrap();
+        let points = (0..=58)
+            .map(|frame| {
+                let t = (frame - 18) as f64;
+                let y = if t <= 0.0 {
+                    0.30 + 0.06 * (1.0 + t / 18.0).powi(2)
+                } else {
+                    0.307 + 0.053 * (1.0 - t / 20.0).powi(2)
+                };
+                BallObservation {
+                    frame,
+                    x: (0.775 + 0.0002 * t) * 2160.0,
+                    y: y * 3840.0,
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut impact = TrajectoryBreak {
+            frame: 18,
+            position: [0.775 * 2160.0, 0.36 * 3840.0],
+            motion: MotionEvidence {
+                motion_frame: 18,
+                speed_before: 22.0,
+                speed_after: 18.0,
+                angle: 177.0,
+                residual: 40.0,
+            },
+            fit_error: 0.5,
+            before_frames: vec![14, 15, 16, 17],
+            after_frames: vec![19, 20, 21, 22],
+            contact_observed: true,
+        };
+        let classify = |points: &[BallObservation], impact: &TrajectoryBreak| {
+            classify_ground_contact(points, impact, &court, 2160, 3840, 70)
+        };
+        let contact = classify(&points, &impact).expect("damped low-arc out rebound");
+        assert_eq!(contact.frame, 18);
+        assert_eq!(contact.landing, "out");
+
+        impact.motion.speed_after = 26.0;
+        assert!(classify(&points, &impact).is_none());
+        impact.motion.speed_after = 18.0;
+        let mut continuing = points.clone();
+        let apex_y = continuing[38].y;
+        for p in &mut continuing[39..] {
+            p.y = apex_y - (p.frame - 38) as f64 * 8.0;
+        }
+        assert!(classify(&continuing, &impact).is_none());
     }
 }
