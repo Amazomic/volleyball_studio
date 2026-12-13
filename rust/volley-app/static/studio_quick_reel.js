@@ -7,7 +7,7 @@
     files:el("studio-quick-files"),sources:el("studio-quick-sources"),
     count:el("studio-quick-selection-count"),
     music:el("studio-quick-music"),musicDrop:el("studio-quick-music-drop"),musicName:el("studio-quick-music-name"),
-    layout:el("studio-quick-layout"),start:el("studio-quick-start"),
+    start:el("studio-quick-start"),
     cancel:el("studio-quick-cancel"),
     progress:el("studio-quick-progress"),percent:el("studio-quick-percent"),
     status:el("studio-quick-status"),
@@ -37,7 +37,7 @@
     const blocked=s.busy||s.active;
     ui.start.disabled=blocked||!s.sources.length||!s.musicFile;
     for(const button of ui.sources.querySelectorAll(".quick-source-remove"))button.disabled=blocked;
-    ui.files.disabled=blocked;ui.music.disabled=blocked;ui.layout.disabled=blocked;
+    ui.files.disabled=blocked;ui.music.disabled=blocked;
     ui.drop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.musicDrop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.cancel.classList.toggle("hidden",!s.active&&!s.transfer);
@@ -201,7 +201,6 @@
     }
     s.jobId=valid(result.id)?result.id:"";
     s.active=status==="queued"||status==="running";
-    if(s.active&&["vertical_blur","vertical_follow"].includes(result.layout))ui.layout.value=result.layout;
     if(!s.active)s.cancelRequested=false;
     controls();
     if(s.active)ensurePolling();
@@ -234,7 +233,7 @@
     try{
       const audio_file=await uploadMusic();
       const result=await post("/api/quick-reel/native/start",{
-        selection_ids:s.sources.map(row=>row.id),audio_file,layout:ui.layout.value
+        selection_ids:s.sources.map(row=>row.id),audio_file
       });
       if(!valid(result.id)||result.status!=="queued")
         throw Error("Сервер не подтвердил запуск");
