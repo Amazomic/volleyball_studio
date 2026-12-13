@@ -7,38 +7,34 @@ const start=source.indexOf('  groupButton.addEventListener("click",async()=>{');
 const end=source.indexOf('  const reviewEdit=',start);
 assert.ok(start>=0&&end>start);
 let click;
-const requests=[],notes=[],modes=[],tasks=[],renders=[],refreshes=[];
+const requests=[],notes=[],tasks=[],renders=[];
 let finishFirst;
 const first=new Promise(resolve=>{finishFirst=resolve;});
-const state={busy:false,writable:true,token:1,rallyRun:"rally",unassignedIds:new Set(Array.from({length:49},(_,i)=>i+1))};
-const scope={project_id:"project",video:"video",replay_id:"replay",expected_source_sha256:"sha",threshold_percent:75};
+const state={busy:false,writable:true,token:1,unassignedIds:new Set([1,2])};
 const context={state,groupButton:{addEventListener:(_,fn)=>{click=fn;}},reviewReady:()=>true,
-  reviewScope:()=>scope,unlock:()=>{},reidUnlock:()=>{},note:(...args)=>notes.push(args),
+  reviewThreshold:{value:"75"},unlock:()=>{},reidUnlock:()=>{},note:(...args)=>notes.push(args),
   window:{VolleyballTasks:{set:(...args)=>tasks.push(args),clear:key=>tasks.push([key,"clear"])}},
   renderGroupCards:()=>renders.push(state.grouping),
-  post:async(url,body)=>{requests.push({url,body});if(requests.length===1)await first;return {computed_count:body.track_ids.length,cache_persisted:true};},
-  reviewLoad:async()=>true,refreshPhotoMatches:async(scope,token)=>{refreshes.push([scope,token]);return {trackCount:49,photoCount:5};},
-  setMode:mode=>modes.push(mode)};
+  post:async()=>{throw Error("Grouping must not extract embeddings");},
+  refreshPhotoMatches:async()=>{throw Error("Grouping must not refresh photo matches");},
+  reviewLoad:async options=>{requests.push(options.thresholdPercent);await first;return true;}};
 runInNewContext(source.slice(start,end),context);
+assert.doesNotMatch(source,/reviewThreshold\.addEventListener\("change"/,"Slider must not regroup before clicking");
+assert.equal(requests.length,0);
 const running=click();
-assert.equal(state.grouping,true,"group gallery displays its grouping state while work runs");
+assert.equal(state.grouping,true);
 assert.equal(renders[0],true);
-assert.equal(tasks[0][1].progress,0);
+assert.equal(tasks[0][1].label,"Группировка ID");
+assert.deepEqual(requests,[75]);
 finishFirst();await running;
-assert.equal(requests.length,2);
-assert.deepEqual(Array.from(requests[0].body.track_ids),Array.from({length:48},(_,i)=>i+1));
-assert.deepEqual(Array.from(requests[1].body.track_ids),[49]);
-assert.equal(requests[0].body.rally_run_id,"rally");
-assert.deepEqual(modes,["groups"]);
-assert.equal(refreshes.length,1,"grouping must refresh saved athlete photo matches");
-assert.equal(refreshes[0][1],1);
-assert.ok(notes.at(-1)[0].includes("5 сохранённым фото"));
+assert.match(notes.at(-1)[0],/75%/);
 assert.equal(state.busy,false);
 assert.equal(state.grouping,false);
 assert.equal(renders.at(-1),false);
-assert.ok(tasks.some(([,task])=>task.progress>0),"completed batches update sidebar progress");
 assert.equal(tasks.at(-1)[1],"clear");
-assert.equal(notes.at(-1)[1],undefined);
+context.reviewThreshold.value="82";
+await click();
+assert.deepEqual(requests,[75,82]);
 const renderStart=source.indexOf("  const renderGroupCards=()=>{");
 const renderEnd=source.indexOf('  galleryMore.addEventListener',renderStart);
 const items={children:["photo"],append(item){this.children.push(item);}};
@@ -50,9 +46,9 @@ galleryContext.renderGroupCards();
 assert.equal(items.children.length,2,"busy gallery retains its empty group status");
 assert.match(items.children[0].text,/Обновление выполняется/);
 assert.equal(galleryContext.galleryMore.hidden,true);
-context.post=async()=>{throw Error("сеть недоступна");};
+context.reviewLoad=async()=>{throw Error("сеть недоступна");};
 await click();
 assert.equal(state.grouping,false,"failed grouping restores the gallery");
 assert.equal(tasks.at(-1)[1],"clear","failed grouping removes the sidebar task");
 assert.equal(notes.at(-1)[1],true);
-console.log("Grouping prepares all unassigned IDs in bounded batches: OK");
+console.log("Grouping applies the selected threshold only on click using cached features: OK");

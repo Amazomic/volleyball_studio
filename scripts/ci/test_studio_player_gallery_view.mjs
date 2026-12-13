@@ -39,7 +39,7 @@ const galleryContext={state:galleryState,node:make,ui:{list:{before:node=>insert
   visibleUnassignedCount:()=>[...galleryState.unassignedIds].filter(id=>!galleryState.assignmentPending?.has(id)).length};
 runInNewContext(tracks.slice(viewStart,viewEnd)+"\nthis.updateUnassignedLabel=updateUnassignedLabel;",galleryContext);
 galleryContext.updateUnassignedLabel();
-assert.equal(modeSwitch.children.length,2,"No conflict or excluded filter group in the gallery toolbar");
+assert.equal(modeSwitch.children.length,1,"No conflict or excluded filter group in the gallery toolbar");
 const modeInfo=autoAssignControls.children[0],infoLabel=modeInfo.children[1];
 assert.equal(modeInfo.klass,"track-mode-info","ID selector and track count share lower toolbar");
 assert.equal(modeInfo.children[0],modeTabs,"ID and groups occupy the lower toolbar");
@@ -51,7 +51,7 @@ assert.equal(autoAssignControls.children[0],modeInfo,"lower toolbar retains grou
 assert.equal(modeInfo.children.length,2,"mode and Track ID info are both inside lower toolbar");
 assert.equal(autoAssignControls.children[1].tag,"label","threshold stays after filters");
 assert.equal(autoAssignControls.children[2].tag,"button","auto-assign action stays after threshold");
-assert.equal(modeSwitch.children[1],galleryContext.groupingControls);
+assert.equal(autoAssignControls.children[3],galleryContext.groupingControls,"Grouping stays in the same toolbar");
 assert.equal(infoLabel.textContent,"Непривязанные Track ID · 3");
 assert.equal(inserted[0],modeSwitch,"mode toolbar is inserted above auto-assign controls");
 assert.equal(inserted[1],galleryContext.autoAssignControls,"auto-assign threshold is mounted beside the gallery toolbar");

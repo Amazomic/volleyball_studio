@@ -37,7 +37,8 @@ assert.doesNotMatch(tracks,/modeSwitch\.append\(modeTabs\)/,"ID selector must no
 assert.doesNotMatch(tracks,/conflictToggle|excludedToggle|track-filter-buttons/,"Obsolete filters are not rendered");
 assert.doesNotMatch(css,/track-filter-buttons/,"Removed filters leave no layout rules");
 assert.match(tracks,/row\.identity_conflict\?/,"Conflict labels remain on individual cards");
-assert.match(tracks,/modeSwitch\.hidden=!viewingPlayer&&mode!=="groups"/,"Empty upper toolbar must not consume space");
+assert.match(tracks,/modeSwitch\.hidden=!viewingPlayer;/,"Empty upper toolbar must not consume space");
+assert.match(tracks,/autoAssignControls\.append\(groupingControls\)/,"Grouping shares the ID toolbar");
 assert.match(css,/\.track-mode-info\{[^}]*margin-right:auto/,"mode and Track ID info must align left of similarity controls");
 assert.match(css,/\.analysis-flow-dialog-body>div\.analysis-profile-source\{[^}]*grid-template-columns:minmax\(0,1fr\) min\(280px,65%\)/,"Source video filenames need a wider, responsive select in the preparation dialog");
 console.log("PASS: no footer disclaimer; viewport shell, flexible cards, invisible upload input, compact mobile navigation and debug mode footer are constrained");

@@ -501,7 +501,7 @@
       if(preserveCards)animateTrackCards(updateCards);else updateCards();
       // ReID group calculation is a secondary read, not part of the gallery
       // response. Never block card interaction while it is being refreshed.
-      if(reviewReady()&&(preserveCards||!state.groupLoaded))void reviewLoad();
+      if(!state.grouping&&reviewReady()&&(preserveCards||!state.groupLoaded))void reviewLoad();
       const health=result.automatic_link_health||{};
       const missing=Math.max(0,Number(health.saved_count||0)-Number(health.effective_count||0));
       if(missing){
@@ -1001,6 +1001,7 @@
   const reviewThreshold=node("input");
   reviewThreshold.type="range";reviewThreshold.min="1";reviewThreshold.max="99";
   reviewThreshold.step="1";reviewThreshold.value="30";
+  let appliedReviewThreshold=30,reviewLoadEpoch=0;
   reviewThreshold.setAttribute("aria-label","Порог ReID cosine в процентах");
   const reviewRead=node("button","secondary","Обновить группы");
   const reviewExtract=node("button","secondary","Извлечь признаки");
@@ -1235,7 +1236,7 @@
   const autoAssignMessage=(message,kind="action")=>{
     autoAssignStatus.textContent=message;
     autoAssignStatus.dataset.kind=kind;
-    autoAssignStatus.hidden=!message;
+    autoAssignStatus.hidden=!message||tracksPanel.dataset.trackMode==="groups";
   };
   const autoAssignScope=()=>JSON.stringify([
     state.project,state.video,state.replay,state.rallyRun,state.sourceSha
@@ -1297,9 +1298,12 @@
     groupsMode.setAttribute("aria-pressed",String(mode==="groups"));
     playerMode.setAttribute("aria-pressed",String(mode==="player"));
     playerGallery.hidden=mode!=="player";
-    groupingControls.hidden=mode!=="groups";
+    groupingControls.hidden=mode!=="groups"||viewingPlayer;
+    galleryAutoLabel.hidden=mode==="groups";
+    galleryAuto.hidden=mode==="groups";
+    autoAssignStatus.hidden=mode==="groups"||!autoAssignStatus.textContent;
     autoAssignControls.hidden=viewingPlayer;
-    modeSwitch.hidden=!viewingPlayer&&mode!=="groups";
+    modeSwitch.hidden=!viewingPlayer;
     modeInfo.append(viewLabel);
   };
   singlesMode.addEventListener("click",()=>setMode("singles"));
@@ -1307,11 +1311,11 @@
   playerMode.addEventListener("click",()=>{setMode("player");void loadAlbum();});
   modeTabs.append(singlesMode,groupsMode,playerMode);
   const groupingControls=node("div","track-grouping-controls");
-  const thresholdLabel=node("label","","Сходство ID: ");
+  const thresholdLabel=node("label","track-auto-threshold","Сходство ID от");
   const thresholdValue=node("output","","30%");
-  thresholdLabel.append(thresholdValue,reviewThreshold);
+  thresholdLabel.append(reviewThreshold,thresholdValue);
   reviewThreshold.addEventListener("input",()=>{thresholdValue.textContent=reviewThreshold.value+"%";});
-  const groupButton=node("button","primary","Обновить признаки и совпадения");
+  const groupButton=node("button","primary","Сгруппировать");
   groupButton.type="button";groupButton.disabled=true;
   groupingControls.append(thresholdLabel,groupButton);
   const viewBar=node("div","track-view-bar");
@@ -1336,7 +1340,8 @@
     viewBack.hidden=false;groupsMode.hidden=true;playerMode.hidden=false;setMode("singles");void loadPage();
   });
   viewBar.append(viewBack);
-  modeSwitch.append(viewBar,groupingControls);
+  modeSwitch.append(viewBar);
+  autoAssignControls.append(groupingControls);
   ui.status.before(modeSwitch);
   ui.status.before(autoAssignControls);
   ui.list.before(playerGallery);
@@ -1483,7 +1488,7 @@
   reviewPanel.append(continuityControls,continuityOutput);
   const reviewScope=()=>({
     project_id:state.project,video:state.video,replay_id:state.replay,rally_run_id:state.rallyRun,
-    expected_source_sha256:state.sourceSha,threshold_percent:Number(reviewThreshold.value)
+    expected_source_sha256:state.sourceSha,threshold_percent:appliedReviewThreshold
   });
   const reviewReady=()=>Boolean(state.project&&state.video&&state.replay)&&
     /^[a-f0-9]{64}$/.test(state.sourceSha)&&
@@ -1667,17 +1672,18 @@
       ", визуальная неоднозначность "+(record.ambiguous_lookalike_veto_count||0)+
       ". Для новых групп выберите ID и извлеките признаки.");
   };
-  const reviewLoad=async({deferRender=false}={})=>{
+  const reviewLoad=async({deferRender=false,thresholdPercent=appliedReviewThreshold}={})=>{
     if(!reviewReady()){reviewNote("Выберите CPU-версию и порог 1–99%.",true);return;}
-    const scope=reviewScope(),token=state.token;
+    const scope={...reviewScope(),threshold_percent:thresholdPercent},token=state.token,epoch=++reviewLoadEpoch;
     reviewNote("Проверяем исходный SHA и ReID-кэш…");
     try{
       const record=await post("/api/players/native/reid-review",{...scope,action:"read"});
-      if(token!==state.token||scope.replay_id!==state.replay)return;
+      if(epoch!==reviewLoadEpoch||token!==state.token||scope.replay_id!==state.replay)return;
       state.groupRevision=String(record.revision);reviewRender(record,{deferRender:deferRender||state.bindingHold});
+      appliedReviewThreshold=thresholdPercent;
       return true;
     }catch(e){
-      if(token!==state.token||scope.replay_id!==state.replay)return;
+      if(epoch!==reviewLoadEpoch||token!==state.token||scope.replay_id!==state.replay)return;
       state.groupRevision=null;state.groupLoaded=true;
       state.groups=[];state.grouped.clear();state.singleCount=state.total;
       // Preserve persisted photo scores when group loading fails.
@@ -1686,42 +1692,16 @@
     }finally{reidUnlock();}
   };
   groupButton.addEventListener("click",async()=>{
-    if(!reviewReady()||state.busy||!state.writable)return;
-    const ids=[...state.unassignedIds],scope=reviewScope(),token=state.token;
-    if(ids.length>2500){note("Для группировки доступно не более 2500 ID за одну обработку.",true);return;}
+    if(!reviewReady()||state.busy||!state.writable||!state.unassignedIds.size)return;
+    const token=state.token,thresholdPercent=Number(reviewThreshold.value);
     state.busy=true;state.grouping=true;unlock();reidUnlock();renderGroupCards();
     window.VolleyballTasks?.set("track-grouping",{
-      label:"Обновление признаков и совпадений",stage:"Подготовка признаков: 0 / "+ids.length,progress:0
+      label:"Группировка ID",stage:"Группировка похожих ID",progress:null
     });
     try{
-      for(let offset=0;offset<ids.length;offset+=48){
-        if(token!==state.token)return;
-        note("Подготовка признаков: "+Math.min(offset+48,ids.length)+" / "+ids.length);
-        const result=await post("/api/players/native/embeddings",{
-          project_id:scope.project_id,video:scope.video,replay_id:scope.replay_id,
-          rally_run_id:state.rallyRun,expected_source_sha256:scope.expected_source_sha256,
-          track_ids:ids.slice(offset,offset+48)
-        });
-        if(token!==state.token)return;
-        if(result.computed_count>0&&!result.cache_persisted)throw Error("Не удалось сохранить признаки для группировки");
-        const done=Math.min(offset+48,ids.length);
-        window.VolleyballTasks?.set("track-grouping",{
-          label:"Обновление признаков и совпадений",stage:"Подготовка признаков: "+done+" / "+ids.length,
-          progress:ids.length?done/ids.length*100:0
-        });
-      }
+      if(!await reviewLoad({thresholdPercent}))throw Error("Не удалось получить группы");
       if(token!==state.token)return;
-      window.VolleyballTasks?.set("track-grouping",{label:"Обновление признаков и совпадений",stage:"Группировка похожих ID",progress:null});
-      if(!await reviewLoad())throw Error("Не удалось получить группы");
-      if(token!==state.token)return;
-      window.VolleyballTasks?.set("track-grouping",{
-        label:"Обновление признаков и совпадений",stage:"Обновление сходства с сохранёнными фото",progress:null
-      });
-      const summary=await refreshPhotoMatches(scope,token);
-      if(!summary)return;
-      setMode("groups");
-      note("Группировка завершена. Сходство пересчитано по "+summary.photoCount+
-        " сохранённым фото. Проверьте ID перед привязкой к игроку.");
+      note("Группировка завершена · сходство ID от "+thresholdPercent+"%.");
     }catch(error){if(token===state.token)note("Группировка не завершена: "+String(error.message||error),true);}
     finally{
       window.VolleyballTasks?.clear("track-grouping");
@@ -1825,10 +1805,6 @@
   });  reviewRead.addEventListener("click",reviewLoad);
   reviewMerge.addEventListener("click",()=>reviewEdit("merge"));
   reviewSplit.addEventListener("click",()=>reviewEdit("split"));
-  reviewThreshold.addEventListener("change",()=>{
-    state.groupRevision=null;state.groupLoaded=false;
-    reidUnlock();if(reviewReady())reviewLoad();
-  });
   reviewExtract.addEventListener("click",async()=>{
     if(!reviewReady()||state.busy||!state.selected.size||state.selected.size>8)return;
     const scope=reviewScope(),token=state.token;
