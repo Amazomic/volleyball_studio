@@ -467,6 +467,20 @@ input[type=file].sr-only{width:1px!important;height:1px!important;max-width:1px!
 /* Pinned active jobs: one compact card at the bottom of desktop navigation. */
 .sidebar{overflow-y:hidden}
 .sidebar>.brand,.sidebar>.sidebar-heading{flex:0 0 auto}
+@media(min-width:651px){
+  .shell{--studio-chain-height:84px}
+  .studio-chain-topbar{min-height:var(--studio-chain-height)}
+  .sidebar{--sidebar-top-inset:27px;--sidebar-brand-height:41px}
+  body[data-ui-density="compact"] .sidebar{--sidebar-top-inset:17px}
+  .sidebar>.brand{padding-bottom:0}
+  .sidebar>.sidebar-heading{margin-top:calc(var(--studio-chain-height) - var(--sidebar-top-inset) - var(--sidebar-brand-height) - 2px)}
+}
+@media(min-width:651px) and (max-width:1080px){
+  .shell{--studio-chain-height:151px}
+}
+@media(min-width:651px) and (max-width:900px){
+  .sidebar{--sidebar-brand-height:38px}
+}
 .sidebar>.menu{min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .studio-sidebar-tasks{margin-top:auto;flex:0 0 auto;min-width:0;padding:12px 10px 11px;border:1px solid #3b4962;border-radius:11px;background:linear-gradient(145deg,#1b2b40,#111d30);box-shadow:0 7px 22px #080f1b33}
 .studio-sidebar-tasks-heading{display:flex;align-items:center;gap:7px;font-size:10px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:#cedbf0;margin-bottom:9px}
