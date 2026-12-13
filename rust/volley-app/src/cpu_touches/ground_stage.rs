@@ -223,6 +223,16 @@ pub(crate) fn reconcile_terminal_net_returns(
                     Some((net, floor.clone()))
                 })
         else {
+            if existing_floor.is_none() && !net.iter().any(|c| touch < c.frame && c.frame <= end) {
+                if let Some(contact) = volley_core::motion::terminal_net_contact_without_floor(
+                    &motion.points,
+                    court,
+                    touch,
+                    end,
+                ) {
+                    additional_net.push(contact);
+                }
+            }
             continue;
         };
         if existing_floor
@@ -636,6 +646,54 @@ mod tests {
         reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
             .unwrap();
         assert!(ground.is_empty());
+        assert!(net.is_empty());
+    }
+
+    #[test]
+    fn terminal_mesh_stall_without_floor_retains_only_net_contact() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let mut points = (0..=16)
+            .map(|i| Some([0.40 + 0.008 * i as f64, 0.35 - 0.005 * i as f64]))
+            .collect::<Vec<_>>();
+        points.extend([
+            Some([0.533, 0.270]),
+            Some([0.534, 0.270]),
+            Some([0.532, 0.286]),
+            Some([0.530, 0.293]),
+        ]);
+        points.extend([None; 15]);
+        let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 21,
+            observed_frames: 21,
+        };
+        let mut ground = Vec::new();
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
+            .unwrap();
+        assert!(ground.is_empty());
+        assert_eq!(net.len(), 1);
+        assert!((16..=17).contains(&net[0].frame));
+        net.clear();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 35)],
+            &[0, 20],
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert!(net.is_empty());
+        motion.points[16] = Some([0.528, 0.23]);
+        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
+            .unwrap();
         assert!(net.is_empty());
     }
 

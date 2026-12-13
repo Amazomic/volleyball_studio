@@ -1355,6 +1355,40 @@ fn short_contact_deflections(
                 }
             }
         }
+        if candidate.is_none() && left.len() == 5 && index + 9 < points.len() {
+            let right = &points[index + 1..=index + 5];
+            let later = &points[index + 5..=index + 9];
+            let after = velocity(right[0], right[4]);
+            let resumed = velocity(later[0], later[4]);
+            let transition = velocity(contact, right[0]);
+            let join = (right[0].x - after[0] - contact.x).hypot(right[0].y - after[1] - contact.y);
+            let error = right
+                .iter()
+                .map(|p| {
+                    let t = (p.frame - right[0].frame) as f64;
+                    (p.x - right[0].x - after[0] * t).hypot(p.y - right[0].y - after[1] * t)
+                })
+                .fold(0.0, f64::max);
+            if contiguous(&points[index..=index + 9])
+                && before[1] >= 7.0 * tolerance
+                && before[0].abs() <= 0.45 * before[1]
+                && after[0].abs() >= 3.0 * tolerance
+                && after[0].abs() >= before[0].abs() + 2.0 * tolerance
+                && after[1].abs() <= 0.35 * before[1]
+                && resumed[1] >= after[1] + 2.0 * tolerance
+                && resumed[0] * after[0] > 0.0
+                && transition[0] * after[0] > 0.0
+                && join <= 2.0 * config.max_join_error_px
+                && error <= 6.0 * tolerance
+                && right
+                    .windows(2)
+                    .all(|p| (p[1].x - p[0].x) * after[0].signum() > 0.0)
+                && later.windows(2).all(|p| p[1].y + 4.0 * tolerance >= p[0].y)
+            {
+                candidate = make(after, right, error * 0.25 + join * 0.25)
+                    .filter(|e| e.motion.residual >= 6.0 * tolerance);
+            }
+        }
         let Some(candidate) = candidate else { continue };
         if let Some(prior) = found
             .last_mut()
@@ -1657,6 +1691,44 @@ pub fn downward_to_upward_breaks(points: &[BallObservation]) -> Vec<TrajectoryBr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descending_attack_redirects_ball_sideways_without_full_reversal() {
+        let coords = [
+            [1076., 973.],
+            [1084., 1013.],
+            [1088., 1040.],
+            [1101., 1093.],
+            [1105., 1147.],
+            [1114., 1173.],
+            [1118., 1227.],
+            [1114., 1267.],
+            [1160., 1240.],
+            [1169., 1240.],
+            [1190., 1240.],
+            [1202., 1267.],
+            [1236., 1253.],
+            [1249., 1280.],
+            [1265., 1306.],
+            [1283., 1333.],
+            [1300., 1347.],
+            [1325., 1387.],
+        ];
+        let points = coords
+            .iter()
+            .enumerate()
+            .map(|(i, p)| BallObservation {
+                frame: i as i64,
+                x: p[0],
+                y: p[1],
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| (6..=8).contains(&e.frame)),
+            "{events:?}"
+        );
+    }
 
     #[test]
     fn short_plateau_with_sustained_outgoing_flight_is_detected() {

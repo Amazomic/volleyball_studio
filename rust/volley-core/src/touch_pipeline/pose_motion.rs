@@ -1321,7 +1321,7 @@ pub fn pose_contact_from_nearby_sample(
             point[0] += dx;
             point[1] += dy;
         }
-        let Some(contact) = pose_contact::sampled_body_contact(
+        let contact = pose_contact::sampled_body_contact(
             points,
             ball_px,
             (w, h),
@@ -1329,10 +1329,45 @@ pub fn pose_contact_from_nearby_sample(
             radius,
             settings.pose_min_confidence,
             settings.pose_max_distance,
-        ) else {
-            continue;
+        );
+        let (contact, points, ball_point, bbox, penalty) = if let Some(contact) = contact {
+            (contact, points, ball_point, current_box, 0.0)
+        } else {
+            if pose.interpolated || sample.frame_index == current.frame_index {
+                continue;
+            }
+            let Some(sample_ball) = frames
+                .get((sample.frame_index - first) as usize)
+                .and_then(|f| f.selected_ball.as_ref())
+                .filter(|b| b.passes_ball_score(settings.min_ball_score))
+            else {
+                continue;
+            };
+            let sample_point = center(sample_ball.bbox_xyxy_norm);
+            let sample_px = [sample_point[0] * w, sample_point[1] * h];
+            if (sample_px[0] - ball_px[0]).hypot(sample_px[1] - ball_px[1]) > player_height * 0.35 {
+                continue;
+            }
+            let sample_radius = ((sample_ball.bbox_xyxy_norm[2] - sample_ball.bbox_xyxy_norm[0])
+                * w
+                + (sample_ball.bbox_xyxy_norm[3] - sample_ball.bbox_xyxy_norm[1]) * h)
+                * 0.25;
+            let Some(contact) = pose_contact::sampled_body_contact(
+                pose.keypoints,
+                sample_px,
+                (w, h),
+                sample_height,
+                sample_radius,
+                settings.pose_min_confidence,
+                settings.pose_max_distance,
+            )
+            .filter(|c| c.is_arm_contact() && c.distance_px <= sample_radius * 1.25) else {
+                continue;
+            };
+            (contact, pose.keypoints, sample_point, bbox, 0.025)
         };
         let rank = contact.priority_distance()
+            + penalty
             + 0.002 * sample.frame_index.abs_diff(current.frame_index) as f64
             + if pose.interpolated { 0.03 } else { 0.0 };
         if best.as_ref().is_none_or(|old| rank < old.0) {
@@ -1344,7 +1379,7 @@ pub fn pose_contact_from_nearby_sample(
                     ball_y_norm: ball_point[1],
                     video_width: w,
                     video_height: h,
-                    player_bbox_norm: current_box,
+                    player_bbox_norm: bbox,
                 },
                 contact,
                 sample.frame_index,
@@ -2256,6 +2291,36 @@ mod tests {
             settings,
         )
         .is_none());
+    }
+
+    #[test]
+    fn nearby_pose_contact_matches_ball_and_wrist_at_same_time() {
+        let (mut frames, _) = sparse_rebound(true);
+        let sample = &mut frames[34];
+        sample.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [0.35, 0.35, 0.37, 0.38];
+        let mut keypoints = [[0.0; 3]; 17];
+        keypoints[9] = [0.36, 0.365, 0.97];
+        let poses = vec![PoseFrame {
+            frame_index: 34,
+            players: vec![PosePlayer {
+                track_id: 42,
+                keypoints,
+                interpolated: false,
+            }],
+        }];
+        let (_, contact, frame) = pose_contact_from_nearby_sample(
+            &frames,
+            &poses,
+            &frames[32],
+            42,
+            640,
+            360,
+            TouchSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(frame, 34);
+        assert!(contact.is_arm_contact());
+        assert!(contact.distance_px < 1.0);
     }
 
     #[test]

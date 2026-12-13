@@ -2,7 +2,7 @@ use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
 pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v20";
-pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v4";
+pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v5";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -290,6 +290,75 @@ fn terminal_glancing_net_contact(
         return Some(NetContact {
             frame: at as u64,
             position: points[at]?,
+        });
+    }
+    None
+}
+
+pub fn terminal_net_contact_without_floor(
+    points: &[Option<[f64; 2]>],
+    court: &CourtTransform,
+    touch_frame: u64,
+    last_frame: u64,
+) -> Option<NetContact> {
+    let [a, b, c, d] = court.zones()?.net_surface?;
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length = dx.hypot(dy);
+    if length <= 0.01 {
+        return None;
+    }
+    let distance = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+    let ground = distance([(c[0] + d[0]) / 2.0, (c[1] + d[1]) / 2.0]);
+    if ground.abs() <= 0.06 {
+        return None;
+    }
+    let depth = |p| distance(p) * ground.signum();
+    let along = |p: [f64; 2]| ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
+    let measured = |i: usize| {
+        points
+            .get(i)
+            .copied()
+            .flatten()
+            .filter(|p| p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)))
+    };
+    let touch = usize::try_from(touch_frame).ok()?;
+    let end = usize::try_from(last_frame)
+        .ok()?
+        .min(points.len().checked_sub(1)?);
+    let last = (touch..=end).rev().find(|&i| measured(i).is_some())?;
+    if end - last < 12 {
+        return None;
+    }
+    for net in touch.saturating_add(8)..=touch.saturating_add(30).min(last.saturating_sub(3)) {
+        if last - net > 10 {
+            continue;
+        }
+        let Some(p) = measured(net) else { continue };
+        let Some(before) = measured(net - 6) else {
+            continue;
+        };
+        let Some(after) = measured(last) else {
+            continue;
+        };
+        let h = depth(p);
+        let incoming = (along(p) - along(before)).abs();
+        if !(0.008..=0.045).contains(&h)
+            || !(0.05..=length - 0.05).contains(&along(p))
+            || depth(before) - h < 0.012
+            || incoming < 0.025
+            || (net - 6..=net).any(|i| measured(i).is_none_or(|v| depth(v) < 0.008))
+            || (net..=net + 2)
+                .any(|i| measured(i).is_none_or(|v| (v[0] - p[0]).hypot(v[1] - p[1]) > 0.008))
+            || (net..=last)
+                .any(|i| measured(i).is_none_or(|v| (along(v) - along(p)).abs() > incoming * 0.35))
+            || (depth(after) - h).abs() < 0.012
+        {
+            continue;
+        }
+        return Some(NetContact {
+            frame: net as u64,
+            position: p,
         });
     }
     None
@@ -1768,6 +1837,34 @@ mod tests {
         }
         assert!(terminal_net_return_contacts(&smooth, &court, 0, 29).is_none());
         assert!(terminal_net_return_contacts(&points, &court, 0, 22).is_none());
+    }
+
+    #[test]
+    fn terminal_mesh_stall_is_net_without_inventing_a_floor() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let mut points = (0..=16)
+            .map(|i| Some([0.40 + 0.008 * i as f64, 0.35 - 0.005 * i as f64]))
+            .collect::<Vec<_>>();
+        points.extend([
+            Some([0.533, 0.270]),
+            Some([0.534, 0.270]),
+            Some([0.532, 0.286]),
+            Some([0.530, 0.293]),
+        ]);
+        points.extend([None; 15]);
+        assert_eq!(
+            terminal_net_contact_without_floor(&points, &court, 0, 35)
+                .unwrap()
+                .frame,
+            16
+        );
+        assert!(terminal_net_return_contacts(&points, &court, 0, 35).is_none());
+        assert!(terminal_net_contact_without_floor(&points, &court, 20, 35).is_none());
+        points[16] = Some([0.528, 0.23]);
+        assert!(terminal_net_contact_without_floor(&points, &court, 0, 35).is_none());
     }
 
     #[test]
