@@ -608,8 +608,6 @@ pub(super) fn refine_pose_events_policy(
                 .map(|(evidence, point)| (id, evidence, point, None))
                 .or_else(|| {
                     if event.ball_occluded_at_contact
-                        || event.direction_change_deg < 75.0
-                        || event.velocity_residual_px_frame < 18.0
                         || event.motion_frame_index.abs_diff(event.frame_index) > 3
                     {
                         return None;

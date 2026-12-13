@@ -874,3 +874,91 @@ fn reconstructed_player_does_not_authorize_missing_source_track() {
     assert!(!source_frame_contains_track(&original, 99, 17));
     assert!(!source_frame_contains_track(&original, 103, 17));
 }
+
+#[test]
+fn nearby_synchronous_contact_survives_small_turn_and_changing_player_box() {
+    let root = std::env::temp_dir().join(format!("volley-touch-pose-{}", uuid::Uuid::new_v4()));
+    let frames = (10..=13)
+        .map(|frame_index| {
+            let contact = frame_index == 13;
+            TouchFrame {
+                frame_index,
+                players: vec![TouchPlayer {
+                    track_id: 12,
+                    score: 0.9,
+                    touch_probability: None,
+                    bbox_xyxy_norm: if contact {
+                        [0.45, 0.32, 0.55, 0.61]
+                    } else {
+                        [0.45, 0.34, 0.55, 0.54]
+                    },
+                }],
+                selected_ball: Some(TouchBall {
+                    source_model: "ball_stabilizer".into(),
+                    score: 0.9,
+                    bbox_xyxy_norm: if contact {
+                        [0.48, 0.305, 0.50, 0.325]
+                    } else {
+                        [0.49, 0.29, 0.51, 0.31]
+                    },
+                }),
+            }
+        })
+        .collect::<Vec<_>>();
+    let distant = [[0.50, 0.43, 0.95]; 17];
+    let mut near = distant;
+    near[9] = [0.49, 0.35, 0.95];
+    let refined = BTreeMap::from([
+        (
+            10,
+            vec![PosePlayer {
+                track_id: 12,
+                keypoints: distant,
+                interpolated: false,
+            }],
+        ),
+        (
+            13,
+            vec![PosePlayer {
+                track_id: 12,
+                keypoints: near,
+                interpolated: false,
+            }],
+        ),
+    ]);
+    for angle in [0.0, 66.86, 100.0] {
+        let mut event = occluded_launch(10);
+        event.ball_x_px = 500.0;
+        event.ball_y_px = 300.0;
+        event.ball_occluded_at_contact = false;
+        event.inferred_body_reach_supported = false;
+        event.direction_change_deg = angle;
+        event.velocity_residual_px_frame = 18.06;
+        let run = |refined: &BTreeMap<u64, Vec<PosePlayer>>| {
+            let mut events = vec![event.clone()];
+            refine_pose_events_policy(
+                &mut events,
+                &frames,
+                (1000, 1000),
+                &root,
+                "00000000000000000000000000000000",
+                TouchSettings::default(),
+                None,
+                refined,
+                &BTreeMap::new(),
+                None,
+            )
+            .unwrap();
+            events.remove(0)
+        };
+        let result = run(&refined);
+        assert_eq!(result.provisional_track_id, Some(12), "angle={angle}");
+        assert!(result.body_contact_supported, "angle={angle}");
+        assert_eq!(result.contact_pose_sample_frame, Some(13));
+        let mut remote = refined.clone();
+        remote.get_mut(&13).unwrap()[0].keypoints = distant;
+        let result = run(&remote);
+        assert_eq!(result.provisional_track_id, None);
+        assert!(!result.body_contact_supported);
+    }
+}

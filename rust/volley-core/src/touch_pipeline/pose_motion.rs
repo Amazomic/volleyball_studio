@@ -1309,12 +1309,11 @@ pub fn pose_contact_from_nearby_sample(
         let dx = (current_box[0] + current_box[2] - bbox[0] - bbox[2]) * 0.5;
         let dy = (current_box[1] + current_box[3] - bbox[1] - bbox[3]) * 0.5;
         let sample_height = (bbox[3] - bbox[1]) * h;
-        if sample_height < 26.0
-            || !(0.70..=1.40).contains(&(sample_height / player_height))
-            || (dx * w).hypot(dy * h) > player_height * 0.18
-        {
+        if sample_height < 26.0 || !sample_height.is_finite() {
             continue;
         }
+        let translation_supported = (0.70..=1.40).contains(&(sample_height / player_height))
+            && (dx * w).hypot(dy * h) <= player_height * 0.18;
         let mut points = pose.keypoints;
         for point in &mut points {
             if point[2] < settings.pose_min_confidence {
@@ -1323,15 +1322,19 @@ pub fn pose_contact_from_nearby_sample(
             point[0] += dx;
             point[1] += dy;
         }
-        let contact = pose_contact::sampled_body_contact(
-            points,
-            ball_px,
-            (w, h),
-            player_height,
-            radius,
-            settings.pose_min_confidence,
-            settings.pose_max_distance,
-        );
+        let contact = translation_supported
+            .then(|| {
+                pose_contact::sampled_body_contact(
+                    points,
+                    ball_px,
+                    (w, h),
+                    player_height,
+                    radius,
+                    settings.pose_min_confidence,
+                    settings.pose_max_distance,
+                )
+            })
+            .flatten();
         let (contact, points, ball_point, bbox, penalty) = if let Some(contact) = contact {
             (contact, points, ball_point, current_box, 0.0)
         } else {
@@ -1354,6 +1357,11 @@ pub fn pose_contact_from_nearby_sample(
                 * w
                 + (sample_ball.bbox_xyxy_norm[3] - sample_ball.bbox_xyxy_norm[1]) * h)
                 * 0.25;
+            let ball_box = sample_ball.bbox_xyxy_norm;
+            let overlaps_player = ball_box[0] <= bbox[2]
+                && ball_box[2] >= bbox[0]
+                && ball_box[1] <= bbox[3]
+                && ball_box[3] >= bbox[1];
             let Some(contact) = pose_contact::sampled_body_contact(
                 pose.keypoints,
                 sample_px,
@@ -1363,7 +1371,11 @@ pub fn pose_contact_from_nearby_sample(
                 settings.pose_min_confidence,
                 settings.pose_max_distance,
             )
-            .filter(|c| c.is_arm_contact() && c.distance_px <= sample_radius * 1.25) else {
+            .filter(|c| {
+                c.is_arm_contact()
+                    && (overlaps_player
+                        || (translation_supported && c.distance_px <= sample_radius * 1.25))
+            }) else {
                 continue;
             };
             (contact, pose.keypoints, sample_point, bbox, 0.025)
