@@ -25,7 +25,7 @@ pub(crate) fn filter_on_court(frames: &[TouchFrame], court: &CourtTransform) -> 
         .collect()
 }
 
-pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v10_temporal_contact";
+pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v11_td002_motion";
 
 pub(crate) fn pre_crossing_tracks(
     events: &[PhysicalTouchCandidate],

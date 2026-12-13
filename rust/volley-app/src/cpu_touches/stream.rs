@@ -121,7 +121,7 @@ pub(super) fn detect_stream_with_pose(
     let mut emitted: u64 = 0;
     let classified = std::cell::Cell::new(0_u64);
     let mut motion_candidates: u64 = 0;
-    let mut pending: Option<PhysicalTouchCandidate> = None;
+    let mut pending: Option<(PhysicalTouchCandidate, PhysicalTouchCandidate)> = None;
     let mut previous_touch = None;
     let mut emitted_touch_frames = Vec::new();
     let mut initial_serves = Vec::<InitialServeProposal>::new();
@@ -484,7 +484,7 @@ pub(super) fn detect_stream_with_pose(
                     evidence_frames,
                     calibration,
                     (width, height),
-                    pending.as_ref(),
+                    pending.as_ref().map(|(detection, _)| detection),
                 );
                 for event in events
                     .iter_mut()
@@ -618,7 +618,7 @@ pub(super) fn detect_stream_with_pose(
                 ) {
                     let prior = pending
                         .as_ref()
-                        .map(|p| (p.frame_index, p.court.map(|c| c.side)))
+                        .map(|(_, p)| (p.frame_index, p.court.map(|c| c.side)))
                         .or(previous_touch);
                     let side = previous_touch_side(
                         prior.filter(|(frame, _)| {
@@ -659,7 +659,59 @@ pub(super) fn detect_stream_with_pose(
                 }
                 motion_candidates += 1;
 
-                if let Some(last) = select_pending_touch(&mut pending, event, separation) {
+                let resolved = if settings.algorithm == TouchAlgorithm::BallTrajectory
+                    && (event.provisional_track_id.is_some()
+                        || (!ground_contacts.iter().any(|c| c.frame.abs_diff(at) <= 10)
+                            && !net_contacts.iter().any(|c| c.frame.abs_diff(at) <= 3)))
+                {
+                    let (first_slice, second_slice) = input.as_slices();
+                    let eligible = evidence_frames
+                        .iter()
+                        .find(|f| f.frame_index == at)
+                        .into_iter()
+                        .flat_map(|f| &f.players)
+                        .filter(|p| {
+                            (source_frame_contains_track(first_slice, at, p.track_id)
+                                || source_frame_contains_track(second_slice, at, p.track_id))
+                                && eligible_tracks
+                                    .get(&at)
+                                    .is_none_or(|ids| ids.contains(&p.track_id))
+                        })
+                        .map(|p| p.track_id)
+                        .collect::<Vec<_>>();
+                    let mut poses = refined
+                        .range(at.saturating_sub(9)..=at.saturating_add(9))
+                        .map(|(&frame_index, players)| PoseFrame {
+                            frame_index,
+                            players: players.clone(),
+                        })
+                        .collect::<Vec<_>>();
+                    if poses.is_empty() {
+                        if let Some((root, fusion, interpolation)) = pose_source {
+                            poses = pose_frames_policy(
+                                root,
+                                fusion,
+                                evidence_frames,
+                                Some(interpolation),
+                                refined,
+                            )?;
+                        }
+                    }
+                    resolve_motion_attribution(
+                        &event,
+                        evidence_frames,
+                        &poses,
+                        (width, height),
+                        settings,
+                        &eligible,
+                        court,
+                    )
+                } else {
+                    event.clone()
+                };
+                if let Some((_, last)) =
+                    select_pending_touch_by(&mut pending, (event, resolved), separation, |p| &p.0)
+                {
                     snap_initial_serve(&mut initial_serves, &last);
                     emitted_touch_frames.push(last.frame_index);
                     let typed = emit_contextual_touch(
@@ -806,7 +858,7 @@ pub(super) fn detect_stream_with_pose(
     if reader.finish() != expected_sha {
         return Err("CPU replay SHA-256 changed while reading Touch input".into());
     }
-    if let Some(last) = pending {
+    if let Some((_, last)) = pending {
         snap_initial_serve(&mut initial_serves, &last);
         emitted_touch_frames.push(last.frame_index);
         let typed = emit_contextual_touch(

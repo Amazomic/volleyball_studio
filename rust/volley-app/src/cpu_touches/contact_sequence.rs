@@ -208,43 +208,55 @@ fn emit_record(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn select_pending_touch(
     pending: &mut Option<PhysicalTouchCandidate>,
     event: PhysicalTouchCandidate,
     separation: u64,
 ) -> Option<PhysicalTouchCandidate> {
-    if let Some(last) = pending {
-        if event.is_motion_echo_of(last) {
+    select_pending_touch_by(pending, event, separation, |event| event)
+}
+
+pub(super) fn select_pending_touch_by<T>(
+    pending: &mut Option<T>,
+    event: T,
+    separation: u64,
+    evidence: impl Fn(&T) -> &PhysicalTouchCandidate,
+) -> Option<T> {
+    let candidate = evidence(&event);
+    if let Some(previous) = pending.as_ref() {
+        let last = evidence(previous);
+        if candidate.is_motion_echo_of(last) {
             return None;
         }
-        if last.is_motion_echo_of(&event) {
+        if last.is_motion_echo_of(candidate) {
             *pending = Some(event);
             return None;
         }
-        if is_launch_departure_echo(last, &event, separation) {
+        if is_launch_departure_echo(last, candidate, separation) {
             return None;
         }
-        let same_serve = event.provisional_track_id.is_some()
-            && event.provisional_track_id == last.provisional_track_id
-            && [&event, &*last].iter().all(|candidate| {
+        let same_serve = candidate.provisional_track_id.is_some()
+            && candidate.provisional_track_id == last.provisional_track_id
+            && [candidate, last].iter().all(|candidate| {
                 candidate
                     .action_prediction
                     .as_ref()
                     .is_some_and(|p| p.kind == volley_core::action_prediction::ActionKind::Serve)
             })
-            && event.frame_index.saturating_sub(last.frame_index)
+            && candidate.frame_index.saturating_sub(last.frame_index)
                 <= 2 * (INITIAL_SERVE_CONTACT_FRAMES - 1);
-        if same_serve || event.frame_index.saturating_sub(last.frame_index) <= separation {
-            let better = match (event.contact_landmark, last.contact_landmark) {
+        if same_serve || candidate.frame_index.saturating_sub(last.frame_index) <= separation {
+            let better = match (candidate.contact_landmark, last.contact_landmark) {
                 (Some(next), Some(previous))
-                    if event.body_contact_supported && last.body_contact_supported =>
+                    if candidate.body_contact_supported && last.body_contact_supported =>
                 {
                     next.priority_distance() < previous.priority_distance()
                         || (next.priority_distance() == previous.priority_distance()
-                            && event.probability > last.probability)
+                            && candidate.probability > last.probability)
                 }
                 _ => {
-                    (event.body_contact_supported, event.probability)
+                    (candidate.body_contact_supported, candidate.probability)
                         > (last.body_contact_supported, last.probability)
                 }
             };

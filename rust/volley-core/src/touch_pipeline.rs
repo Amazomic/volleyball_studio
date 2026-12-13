@@ -1,10 +1,12 @@
 //! VBallNet motion-first Touch proposals associated with observed player Tracks.
 //! Detection remains an unverified hypothesis, not a confirmed game action.
+mod attribution;
 mod ball_continuity;
 mod geometry;
 mod player_gap;
 mod pose_motion;
 mod trajectory_tcn;
+pub use attribution::resolve_touch_player;
 pub use ball_continuity::{
     exclude_ball_teleports, flag_ball_teleports, flag_local_ball_artifacts,
     repair_accepted_vballnet_trajectory, repair_vballnet_trajectory,

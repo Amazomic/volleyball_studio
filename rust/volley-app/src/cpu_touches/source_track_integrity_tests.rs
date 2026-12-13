@@ -962,3 +962,63 @@ fn nearby_synchronous_contact_survives_small_turn_and_changing_player_box() {
         assert!(!result.body_contact_supported);
     }
 }
+
+#[test]
+fn td002_attribution_does_not_change_physical_peak_selection() {
+    let mut first = occluded_launch(10);
+    first.ball_occluded_at_contact = false;
+    first.inferred_body_reach_supported = false;
+    first.direction_change_deg = 90.0;
+    first.probability = 0.8;
+    let mut next = first.clone();
+    next.frame_index = 11;
+    next.motion_frame_index = 11;
+    next.probability = 0.9;
+    let mut first_resolved = first.clone();
+    first_resolved.provisional_track_id = Some(17);
+    first_resolved.body_contact_supported = true;
+    let mut next_resolved = next.clone();
+    next_resolved.provisional_track_id = Some(20);
+    let mut pending = None;
+    assert!(select_pending_touch_by(&mut pending, (first, first_resolved), 3, |p| &p.0).is_none());
+    assert!(select_pending_touch_by(&mut pending, (next, next_resolved), 3, |p| &p.0).is_none());
+    let (physical, resolved) = pending.unwrap();
+    assert_eq!(physical.frame_index, 11);
+    assert_eq!(resolved.frame_index, 11);
+    assert_eq!(resolved.provisional_track_id, Some(20));
+}
+
+#[test]
+fn td002_single_source_track_is_bound_even_without_pose_or_action_type() {
+    let mut event = occluded_launch(10);
+    event.provisional_track_id = None;
+    event.ball_occluded_at_contact = false;
+    event.inferred_body_reach_supported = false;
+    let frame = TouchFrame {
+        frame_index: 10,
+        players: vec![TouchPlayer {
+            track_id: 17,
+            score: 0.9,
+            touch_probability: None,
+            bbox_xyxy_norm: [0.45, 0.2, 0.7, 0.6],
+        }],
+        selected_ball: Some(TouchBall {
+            source_model: "ball_stabilizer".into(),
+            score: 0.6,
+            bbox_xyxy_norm: [0.63, 0.37, 0.645, 0.385],
+        }),
+    };
+    let resolved = resolve_motion_attribution(
+        &event,
+        &[frame],
+        &[],
+        (1000, 1000),
+        TouchSettings::default(),
+        &[17],
+        None,
+    );
+    assert_eq!(resolved.provisional_track_id, Some(17));
+    assert!(resolved.action_prediction.is_none());
+    assert!(!resolved.body_contact_supported);
+    assert_eq!(resolved.frame_index, event.frame_index);
+}

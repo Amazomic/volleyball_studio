@@ -513,6 +513,91 @@ pub(super) fn resolve_nearest_occluded_track(
     }
 }
 
+pub(super) fn resolve_motion_attribution(
+    event: &PhysicalTouchCandidate,
+    frames: &[TouchFrame],
+    poses: &[PoseFrame],
+    dimensions: (u32, u32),
+    settings: TouchSettings,
+    eligible: &[u64],
+    court: Option<&CourtTransform>,
+) -> PhysicalTouchCandidate {
+    let mut resolved = event.clone();
+    let Some(track) = volley_core::touch_pipeline::resolve_touch_player(
+        event,
+        frames,
+        poses,
+        dimensions,
+        settings,
+        Some(eligible),
+    ) else {
+        return resolved;
+    };
+    if event.provisional_track_id == Some(track) {
+        return resolved;
+    }
+    let Some(frame) = frames.iter().find(|f| f.frame_index == event.frame_index) else {
+        return resolved;
+    };
+    let (width, height) = dimensions;
+    resolved.provisional_track_id = Some(track);
+    resolved.body_contact_supported = false;
+    resolved.contact_landmark = None;
+    resolved.contact_pose_sample_frame = None;
+    resolved.inferred_body_reach_supported = false;
+    resolved.action_prediction = None;
+    resolved.court = None;
+    if event.ball_occluded_at_contact {
+        resolved.provisional_track_id = None;
+        let confirmed =
+            nearby_event_ball_radius(event, frames, dimensions, settings).is_some_and(|radius| {
+                volley_core::touch_pipeline::refine_occluded_touch(
+                    &mut resolved,
+                    frames,
+                    poses,
+                    dimensions,
+                    settings,
+                    Some(&[track]),
+                    radius,
+                )
+            });
+        if !confirmed {
+            return event.clone();
+        }
+    } else {
+        attach_touch_source_evidence(
+            std::slice::from_mut(&mut resolved),
+            frames,
+            width,
+            height,
+            settings.max_reach_ratio,
+            |_, id| id == track,
+        );
+        let geometry = resolved.action_prediction.take();
+        if let Some((evidence, landmark, sample)) =
+            pose_contact_at_frame(frames, poses, frame, track, width, height, settings)
+                .map(|(e, p)| (e, p, None))
+                .or_else(|| {
+                    pose_contact_from_nearby_sample(
+                        frames, poses, frame, track, width, height, settings,
+                    )
+                    .map(|(e, p, s)| (e, p, Some(s)))
+                })
+        {
+            resolved.body_contact_supported = true;
+            resolved.contact_landmark = Some(landmark);
+            resolved.contact_pose_sample_frame = sample;
+            resolved.action_prediction = geometry.as_ref().and_then(|g| {
+                refine_observed_pose_motion(poses, event.frame_index, track, &evidence, g)
+            });
+        }
+    }
+    if let Some(calibration) = court {
+        court_touch::annotate(std::slice::from_mut(&mut resolved), frames, calibration);
+    }
+    resolved
+}
+
 #[expect(clippy::too_many_arguments)]
 pub(super) fn refine_pose_events_policy(
     events: &mut Vec<PhysicalTouchCandidate>,
