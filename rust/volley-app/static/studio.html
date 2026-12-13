@@ -28,7 +28,13 @@
 <body>
   <div class="shell">
     <aside class="sidebar" aria-label="Панель проекта">
-      <div class="brand"><button class="logo" type="button" aria-label="Ударить по мячу" title="Ударить по мячу"><span class="volleyball-ball-stage" aria-hidden="true"><img class="volleyball-ball" src="/studio/volleyball-photo.png" alt=""></span></button><div><strong>VOLLEYBALL</strong><span>STUDIO</span></div></div>
+      <div class="brand"><button class="logo" type="button" aria-label="Ударить по мячу" title="Ударить по мячу"><span class="volleyball-ball-stage" aria-hidden="true"><img class="volleyball-ball" src="/studio/volleyball-photo.png" alt=""></span></button><div><strong>VOLLEYBALL</strong><span>STUDIO</span></div>
+        <button id="studio-quick-open" class="studio-quick-reel-launch" data-studio-tab="quick" type="button" aria-label="Создать быстрый рилс" title="Создать быстрый рилс">
+            <svg class="studio-quick-reel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path class="quick-reel-stopwatch" d="M7 7.5A8.5 8.5 0 1 1 7 19.5M11 2h4M13 2v3M19.5 5.5l1 1M2 9h6M1 13h7M3 17h5"/>
+              <path d="m12 9 6 4-6 4z" fill="currentColor" stroke="none"/>
+            </svg>
+          </button></div>
       <div class="sidebar-heading">Навигация</div>
       <nav class="menu">
         <a id="studio-nav-players" href="#players" data-studio-tab="players"><span>♙</span> Игроки</a>
@@ -87,14 +93,6 @@
             <label class="field-label" for="studio-run">03 · 2 фаза</label>
             <select id="studio-run" aria-label="Выберите результат 2 фазы" disabled><option value="">Сначала выберите анализ</option></select>
           </div>
-          <button id="studio-quick-open" class="studio-quick-reel-launch" data-studio-tab="quick" type="button" aria-label="Создать быстрый рилс" title="Создать быстрый рилс">
-            <svg class="studio-quick-reel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <path d="M4 9h16v11H4z"/>
-              <path d="m4 9 2-5h14l-2 5"/>
-              <path d="m10 4-2 5M16 4l-2 5"/>
-              <path d="m10 12 5 3-5 3z" fill="currentColor" stroke="none"/>
-            </svg>
-          </button>
         </div>
       </header>
       <dialog id="studio-project-dialog" class="studio-create-dialog" aria-labelledby="studio-project-dialog-title">

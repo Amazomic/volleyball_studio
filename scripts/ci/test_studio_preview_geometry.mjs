@@ -238,6 +238,10 @@ try{
   }
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const quick=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};return {button:box("#studio-quick-open"),brand:box(".brand"),text:box(".brand strong"),sidebar:box(".sidebar"),sourceColumns:getComputedStyle(q(".studio-source-chain")).gridTemplateColumns.split(" ").length};})()`);
+    assert.ok(quick.button.left>=quick.text.right-1&&quick.button.right<=quick.brand.right+1&&quick.button.right<=quick.sidebar.right+1,"Quick Reel fits to the right of the brand at "+width+": "+JSON.stringify(quick));
+    assert.ok(Math.abs((quick.button.top+quick.button.bottom)/2-(quick.text.top+quick.text.bottom)/2)<15,"Quick Reel aligns with brand at "+width);
+    assert.equal(quick.sourceColumns,width<=1080?2:3,"No empty Quick Reel column at "+width);
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
     await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-touch-key").hidden=false;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
 

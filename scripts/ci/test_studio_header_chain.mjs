@@ -80,8 +80,12 @@ for(const id of ["studio-project","studio-inference","studio-run"]){
 }
 assert.ok(html.indexOf("/studio/chain.js")<html.indexOf("/studio/app.js"),
   "Chain model must load before the app");
-assert.match(header,/id="studio-quick-open"[^>]*data-studio-tab="quick"/);
-assert.match(header,/studio-quick-reel-icon/);
+const brand=html.split('<div class="brand">')[1]?.split('<div class="sidebar-heading">')[0]??"";
+assert.match(brand,/<strong>VOLLEYBALL<\/strong><span>STUDIO<\/span><\/div>\s*<button id="studio-quick-open"[^>]*data-studio-tab="quick"/);
+assert.match(brand,/studio-quick-reel-icon[\s\S]*?class="quick-reel-stopwatch"/);
+assert.doesNotMatch(header,/id="studio-quick-open"/);
+assert.equal((html.match(/id="studio-quick-open"/g)||[]).length,1);
+
 assert.doesNotMatch(header,/id="studio-refresh"/);
 assert.doesNotMatch(html,/id="studio-nav-quick"|id="studio-quick-summary"/);
 const routes=readFileSync(join(root,"rust/volley-app/src/main.rs"),"utf8");
