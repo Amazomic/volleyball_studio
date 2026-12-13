@@ -10,9 +10,12 @@ const rule=selector=>{
   assert.ok(match,"Missing CSS rule "+selector);
   return match[1];
 };
-assert.match(rule('.analysis-flow-edge[data-edge-condition]:not([data-edge-condition=""]):not([data-edge-target="tracking"])'),/stroke-dasharray:4 4/);
-assert.doesNotMatch(rule(".analysis-flow-edge"),/stroke-dasharray/);
-assert.match(rule(".analysis-flow-edge.is-active"),/stroke-dasharray:6 5;opacity:1;animation:analysis-flow-move .8s linear infinite/);
+for(const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)){
+  if(match[1].includes(".analysis-flow-edge"))assert.doesNotMatch(match[2],/stroke-dasharray|stroke-dashoffset/,"Every arrow must remain solid");
+}
+assert.match(rule(".analysis-flow-edge.is-active"),/stroke:var\(--flow-active\);stroke-width:2\.2;opacity:1;animation:analysis-flow-pulse .8s ease-in-out infinite/);
+assert.match(css,/@keyframes analysis-flow-pulse\{0%,100%\{opacity:1\}50%\{opacity:\.6\}\}/);
+assert.match(css,/@media\(prefers-reduced-motion:reduce\)\{\.analysis-flow-edge\.is-active,[^{}]+\{animation:none\}/);
 assert.match(rule(".analysis-flow-diagram"),/container-type:inline-size/);
 assert.match(rule(".analysis-flow-node"),/min-height:76px/);
 for(const selector of [".analysis-flow-node-title",".analysis-flow-node-stats"]){
