@@ -3421,10 +3421,8 @@
         }
       }
     }
-    $("studio-timeline-rally-key").hidden=overlay.raw||(training.active?!timelineRallyLayers.touches.checked:!overlay.flags.rallies);
     $("studio-timeline-ball-key").hidden=!training.active||overlay.raw||!timelineRallyLayers.ball.checked||
       !comparisonMatches(comparison.data)||comparison.data.trajectory_status!=="ready";
-    $("studio-timeline-touch-key").hidden=overlay.raw||training.active||!overlay.flags.touches;
     $("studio-timeline-manual-key").hidden=!training.active||
       !(reference.active||timelineRallyLayers.touches.checked);
     $("studio-timeline-candidates-key").hidden=!showBallCandidates()||

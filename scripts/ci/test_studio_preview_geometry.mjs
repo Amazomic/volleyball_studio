@@ -51,6 +51,11 @@ try{
     list.innerHTML=card.repeat(30);
   };
   await evaluate("("+setup+")()");
+  assert.doesNotMatch(html,/Архивные розыгрыши|Касания CPU \(автоматические\)|Клик или перетаскивание — переход/);
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".video-timeline-legend")).display'),"none","Normal preview has no empty legend row");
+  const legend=await evaluate(`(()=>{const preview=document.querySelector("#studio-preview-view");preview.classList.add("training-workspace");const legend=document.querySelector(".video-timeline-legend");const result={display:getComputedStyle(legend).display,keys:[...legend.querySelectorAll("span")].map(node=>node.id)};preview.classList.remove("training-workspace");return result;})()`);
+  assert.equal(legend.display,"flex");
+  assert.deepEqual(legend.keys,["studio-timeline-ball-key","studio-timeline-manual-key","studio-timeline-candidates-key"]);
   const sortSrc=readFileSync(new URL("studio.js",root),"utf8");
   const sortBinding=sortSrc.slice(sortSrc.indexOf("  const refreshRallySort="),sortSrc.indexOf('  ui.list.addEventListener("scroll"'));
   await evaluate(`(()=>{const s={rallySortReversed:false},ui={filter:document.querySelector("#studio-filter"),sortDirection:document.querySelector("#studio-sort-direction"),list:document.querySelector("#studio-rallies")};const releaseRallyWarm=()=>{},cards=()=>{},failed=()=>{},loadPage=async()=>{};`+sortBinding+`})()`);
@@ -258,7 +263,7 @@ try{
     assert.ok(Math.abs((quick.button.top+quick.button.bottom)/2-(quick.text.top+quick.text.bottom)/2)<15,"Quick Reel aligns with brand at "+width);
     assert.equal(quick.sourceColumns,width<=1080?2:3,"No empty Quick Reel column at "+width);
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
-    await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-touch-key").hidden=false;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
+    await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-manual-key").hidden=true;`);
 
     const toolbar=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width};};const actions=q('#studio-overlay-actions');actions.classList.remove('hidden');const result={filters:box('.video-overlay-filters'),actions:box('#studio-overlay-actions'),spatial:box('.spatial-view-control'),modes:box('.video-overlay-modes'),video:box('#studio-preview-view .video-wrap')};actions.classList.add('hidden');return result;})()`);
     const precedingBottom=Math.max(toolbar.filters.bottom,toolbar.modes.bottom);
@@ -286,7 +291,7 @@ try{
       await evaluate("drawFixtureSpatial("+JSON.stringify(mode)+")");
       compare(before,await snapshot(),width+" spatial "+mode);
     }
-    await evaluate(`document.querySelector("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";document.querySelector("#studio-rally-total").textContent="12:34:56";document.querySelector("#studio-rally-favorite-total").textContent="01:23:45";document.querySelector("#studio-timeline-status").textContent="Шкала недоступна: "+"длинное сообщение об ошибке ".repeat(20);document.querySelector("#studio-timeline-touch-key").hidden=true;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
+    await evaluate(`document.querySelector("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";document.querySelector("#studio-rally-total").textContent="12:34:56";document.querySelector("#studio-rally-favorite-total").textContent="01:23:45";document.querySelector("#studio-timeline-status").textContent="Шкала недоступна: "+"длинное сообщение об ошибке ".repeat(20);document.querySelector("#studio-timeline-manual-key").hidden=false;`);
     compare(before,await snapshot(),width+" data/status");
     await evaluate('document.querySelector("#studio-rallies").innerHTML=fixtureCard');
     compare(before,await snapshot(),width+" short list");
