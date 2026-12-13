@@ -174,7 +174,7 @@ body[data-ui-theme="light"] .analysis-gpu-settings-grid input{background:white;c
 @media(max-width:740px){.analysis-gpu-settings-grid{grid-template-columns:1fr}}
 /* Source provenance chain: stable project -> GPU analysis -> CPU postprocessing. */
 .studio-chain-topbar{height:auto;min-height:83px;display:block;padding:12px 25px}
-.studio-source-chain{display:grid;grid-template-columns:minmax(145px,1fr) minmax(190px,1.6fr) minmax(175px,1.15fr) auto;align-items:end;gap:8px;min-width:0}
+.studio-source-chain{display:grid;grid-template-columns:minmax(145px,1fr) minmax(190px,1.6fr) minmax(175px,1.15fr);align-items:end;gap:8px;min-width:0}
 .studio-chain-step{min-width:0}
 .studio-chain-step .field-label{margin:0 0 6px;font-size:10px;letter-spacing:.04em}
 .studio-chain-step select{margin:0;padding:9px 10px;height:39px;font-size:12px}
@@ -182,16 +182,14 @@ body[data-ui-theme="light"] .analysis-gpu-settings-grid input{background:white;c
 
 @media(max-width:740px){
   .studio-chain-topbar{padding:12px;gap:10px}
-  .studio-source-chain{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+  .studio-source-chain{grid-template-columns:repeat(2,minmax(0,1fr))}
   .studio-chain-step:first-child{grid-column:1/-1}
-  .studio-quick-reel-launch{grid-column:3;grid-row:2}
   .studio-chain-step select{font-size:11px}
 }
 
 @media(max-width:1080px){
-  .studio-source-chain{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+  .studio-source-chain{grid-template-columns:repeat(2,minmax(0,1fr))}
   .studio-chain-step:first-child{grid-column:1/-1}
-  .studio-quick-reel-launch{grid-column:3;grid-row:2}
 }
 
 /* The button is the fixed frame: all ball motion is clipped inside. */
@@ -278,16 +276,16 @@ body[data-ui-theme="light"] .studio-project-video-duration{color:#61728b}
   .studio-project-player-options{max-height:125px}
 }
 
-/* Gold quick-reel button: the film icon stays upright inside a metallic diamond. */
+
 .studio-quick-reel-launch {
   position:relative;isolation:isolate;display:grid;place-items:center;
-  align-self:end;justify-self:center;flex:none;width:52px;height:46px;
+  align-self:center;flex:none;width:38px;height:35px;margin-left:auto;
   padding:0;border:0;border-radius:12px;background:transparent;
   color:#3c2a0d;cursor:pointer;overflow:visible;
   transition:transform .24s ease,filter .24s ease;
 }
 .studio-quick-reel-launch::before {
-  content:"";position:absolute;inset:7px 11px;z-index:-1;
+  content:"";position:absolute;inset:5px 6.5px;z-index:-1;
   transform:rotate(45deg);border-radius:7px;
   background:linear-gradient(137deg,#fff3b8 0%,#f9d479 22%,#ce9638 55%,#f5c867 82%,#8c5218 100%);
   border:1px solid #ffe9a3;
@@ -325,7 +323,12 @@ body[data-ui-theme="light"] .studio-project-video-duration{color:#61728b}
 }
 body[data-ui-motion="reduce"] .studio-quick-reel-launch::after,
 body[data-ui-motion="reduce"] .studio-quick-reel-launch[data-reel-state]::before{animation:none}
-@media(max-width:740px){.studio-quick-reel-launch{justify-self:end}}
+.brand{gap:7px}
+@media(min-width:651px) and (max-width:900px){
+  .sidebar>.brand{gap:4px;padding-left:0;padding-right:0}
+  .sidebar>.brand strong{font-size:12px;letter-spacing:1px}
+  .sidebar>.brand .studio-quick-reel-launch{width:34px}
+}
 
 /* New-project drag/drop and player association; no global style regressions. */
 .studio-project-drop{display:flex;flex-direction:column;gap:5px;align-items:center;justify-content:center;min-height:84px;cursor:pointer;text-align:center;background:#122841;border:2px dashed #48709c;border-radius:10px;padding:10px 12px}
@@ -445,7 +448,7 @@ input[type=file].sr-only{width:1px!important;height:1px!important;max-width:1px!
   .sidebar .menu a{min-width:0;white-space:normal;justify-content:center;padding:8px 6px;font-size:12px}
   .sidebar .menu a span{flex:none}
   .content{padding:14px}
-  .studio-source-chain{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+  .studio-source-chain{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
 /* Pinned active jobs: one compact card at the bottom of desktop navigation. */
