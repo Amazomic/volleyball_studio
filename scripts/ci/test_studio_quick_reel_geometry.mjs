@@ -65,13 +65,15 @@ try{
     if($("music-drop").querySelector("strong br")===null)throw Error("Music drop label must have two lines");
     if($("music-label").textContent!=="Добавленная музыка"||$("sources-label").textContent!=="Добавленные видео")throw Error("Missing file list labels");
     if(state==="idle"&&(videoList.children.length||musicList.children.length))throw Error("Initial lists must be empty");
-    for(const [list,drop] of [[videoList,videoDrop],[musicList,musicDrop]]){
-      const col=list.parentElement,rect=col.getBoundingClientRect();
-      if(Math.abs(rect.left-drop.left)>1||Math.abs(rect.width-drop.width)>1||rect.top<drop.bottom||getComputedStyle(col).borderTopWidth==="0px")throw Error("File list alignment");
+    $("selection-count").classList.toggle("hidden",count===0);
+    const videoSection=videoList.parentElement.getBoundingClientRect(),musicSection=musicList.parentElement.getBoundingClientRect();
+    for(const [list,heading] of [[videoList,$("sources-label")],[musicList,$("music-label")]]){
+      const section=list.parentElement.getBoundingClientRect(),label=heading.getBoundingClientRect();
+      if(Math.abs(section.left-videoDrop.left)>1||Math.abs(section.right-musicDrop.right)>1||section.top<videoDrop.bottom||getComputedStyle(heading).borderBottomWidth==="0px"||list.getBoundingClientRect().top<label.bottom)throw Error("Full-width list with separator below heading required");
     }
+    if(musicSection.top<videoSection.bottom)throw Error("File lists must stack vertically");
     musicList.replaceChildren();
     if(state!=="idle"){const item=document.createElement("li");item.textContent="a_very_long_music_filename_".repeat(12)+".mp3";musicList.append(item);}
-    $("selection-count").classList.toggle("hidden",count===0);
     const musicAfter=$("music-drop").getBoundingClientRect();
     if(Math.abs(musicDrop.width-musicAfter.width)>1||Math.abs(musicDrop.height-musicAfter.height)>1)throw Error("Music name changes layout");
     const button=$("sources").querySelector(".quick-source-remove");
