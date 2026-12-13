@@ -118,9 +118,9 @@
 .quick-drop{display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center;text-align:center;height:95px;min-width:0;padding:10px;border:2px dashed #496b99;background:#14253a;border-radius:12px;color:#dce9ff;cursor:pointer}
 .quick-drop:hover,.quick-drop.drag-over,.quick-drop:focus-visible{border-color:#80b6ff;background:#1c3856;outline:none}
 .quick-drop strong{font-size:15px;overflow-wrap:anywhere;line-height:1.2}
-.quick-file-lists{margin-top:12px;align-items:start}
-.quick-file-list{min-width:0;border-top:1px solid currentColor;padding-top:7px}
-.quick-file-list h3{margin:0;font-size:12px;font-weight:500;overflow-wrap:anywhere}
+.quick-file-lists{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-top:12px}
+.quick-file-list{min-width:0}
+.quick-file-list h3{margin:0;padding-bottom:5px;border-bottom:1px solid currentColor;font-size:12px;font-weight:500;overflow-wrap:anywhere}
 .quick-file-list .quick-sources:empty{margin:0}
 #studio-quick-music-name{list-style:none;padding-left:0}
 .quick-drop[aria-disabled="true"]{cursor:default;opacity:.65}
