@@ -1623,7 +1623,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v19_verified_flights";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v20_depth";
 
 fn spatial_cache_path(
     replay_dir: &Path,
