@@ -65,7 +65,7 @@ try{
     if($("music-drop").querySelector("strong br")===null)throw Error("Music drop label must have two lines");
     if($("music-label").textContent!=="Добавленная музыка"||$("sources-label").textContent!=="Добавленные видео")throw Error("Missing file list labels");
     if(state==="idle"&&(videoList.children.length||musicList.children.length))throw Error("Initial lists must be empty");
-    $("selection-count").classList.toggle("hidden",count===0);
+    if($("selection-count"))throw Error("Selection counter must not be shown");
     const videoSection=videoList.parentElement.getBoundingClientRect(),musicSection=musicList.parentElement.getBoundingClientRect();
     for(const [list,heading] of [[videoList,$("sources-label")],[musicList,$("music-label")]]){
       const section=list.parentElement.getBoundingClientRect(),label=heading.getBoundingClientRect();
@@ -73,14 +73,16 @@ try{
     }
     if(musicSection.top<videoSection.bottom)throw Error("File lists must stack vertically");
     musicList.replaceChildren();
-    if(state!=="idle"){const item=document.createElement("li");item.textContent="a_very_long_music_filename_".repeat(12)+".mp3";musicList.append(item);}
+    if(state!=="idle")musicList.innerHTML='<li><div class="quick-source-row"><span>'+"a_very_long_music_filename_".repeat(12)+'.mp3 · 4.20 МБ</span><button class="quick-source-remove" type="button">×</button></div></li>';
     const musicAfter=$("music-drop").getBoundingClientRect();
     if(Math.abs(musicDrop.width-musicAfter.width)>1||Math.abs(musicDrop.height-musicAfter.height)>1)throw Error("Music name changes layout");
-    const button=$("sources").querySelector(".quick-source-remove");
+    for(const list of [videoList,musicList]){
+    const button=list.querySelector(".quick-source-remove");
     const text=button?.previousElementSibling;
     if(button&&text){
       const b=button.getBoundingClientRect(),t=text.getBoundingClientRect();
       if(b.width<27||b.height<27||b.left<t.right||getComputedStyle(button).color!=="rgb(255, 115, 115)")throw Error("Invalid remove button geometry or color");
+    }
     }
     const content=document.querySelector(".content");
     const rect=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);};

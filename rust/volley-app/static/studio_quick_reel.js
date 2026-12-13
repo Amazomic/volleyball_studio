@@ -5,7 +5,6 @@
   const ui={
     drop:el("studio-quick-drop"),
     files:el("studio-quick-files"),sources:el("studio-quick-sources"),
-    count:el("studio-quick-selection-count"),
     music:el("studio-quick-music"),musicDrop:el("studio-quick-music-drop"),musicName:el("studio-quick-music-name"),
     start:el("studio-quick-start"),
     cancel:el("studio-quick-cancel"),
@@ -36,29 +35,32 @@
   const controls=()=>{
     const blocked=s.busy||s.active;
     ui.start.disabled=blocked||!s.sources.length||!s.musicFile;
-    for(const button of ui.sources.querySelectorAll(".quick-source-remove"))button.disabled=blocked;
+    for(const list of [ui.sources,ui.musicName]){
+      for(const button of list.querySelectorAll(".quick-source-remove"))button.disabled=blocked;
+    }
     ui.files.disabled=blocked;ui.music.disabled=blocked;
     ui.drop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.musicDrop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.cancel.classList.toggle("hidden",!s.active&&!s.transfer);
     ui.cancel.disabled=s.cancelRequested;
   };
+  const fileRow=(name,size,removeLabel,onRemove)=>{
+    const li=document.createElement("li"),row=document.createElement("div");
+    row.className="quick-source-row";
+    const label=make("span",name+" · "+size);
+    label.setAttribute("title",name);
+    const button=make("button","×");
+    button.type="button";button.className="quick-source-remove";
+    button.setAttribute("aria-label",removeLabel);
+    button.setAttribute("title",removeLabel);
+    button.addEventListener("click",onRemove);
+    row.append(label,button);li.append(row);
+    return li;
+  };
   const renderSources=()=>{
     ui.sources.replaceChildren();
-    ui.count.textContent=s.sources.length+" / 30";
-    ui.count.classList.toggle("hidden",!s.sources.length);
     for(const item of s.sources){
-      const li=document.createElement("li"),row=document.createElement("div");
-      row.className="quick-source-row";
-      const label=make("span",item.name+" · "+
-        Number(item.size_gb||0).toFixed(2)+" ГБ · "+
-        (item.copied?"временная копия":"ссылка на оригинал"));
-      const button=make("button","×");
-      button.type="button";button.className="quick-source-remove";
-      button.setAttribute("aria-label","Удалить видео");
-      button.setAttribute("title","Удалить видео");
-      button.addEventListener("click",()=>removeSource(item.id));
-      row.append(label,button);li.append(row);ui.sources.append(li);
+      ui.sources.append(fileRow(item.name,Number(item.size_gb||0).toFixed(2)+" ГБ","Удалить видео",()=>removeSource(item.id)));
     }
     controls();
   };
@@ -121,9 +123,8 @@
     }
     if(!file.size||file.size>90*1024*1024){note("Музыка: от 1 байта до 90 МиБ",true);return;}
     s.musicFile=file;
-    const item=make("li",file.name);
-    item.setAttribute("title",file.name);
-    ui.musicName.replaceChildren(item);
+    const size=file.size>=1e6?(file.size/1e6).toFixed(2)+" МБ":file.size>=1e3?(file.size/1e3).toFixed(2)+" КБ":file.size+" Б";
+    ui.musicName.replaceChildren(fileRow(file.name,size,"Удалить музыку",removeMusic));
     note("Музыка выбрана.");
     controls();
   };
@@ -226,7 +227,7 @@
     finally{s.polling=false;controls();}
   };
   const start=async()=>{
-    if(s.busy||s.active||!s.sources.length)return;
+    if(s.busy||s.active||!s.sources.length||!s.musicFile)return;
     s.busy=true;controls();note("Загрузка музыки и запуск свежего GPU/CPU анализа…");
     window.VolleyballTasks?.set("quick",{label:"Быстрый рилс",
       stage:"Подготовка и загрузка музыки",progress:null});
@@ -281,6 +282,12 @@
       note(s.sources.length?"Выбрано "+s.sources.length+" видео. Добавьте музыку и запустите рилс.":"Выберите видео и музыку.");
     }catch(error){note("Удаление видео: "+msg(error),true);}
     finally{s.busy=false;controls();}
+  };
+  const removeMusic=()=>{
+    if(s.busy||s.active||!s.musicFile)return;
+    s.musicFile=null;ui.music.value="";ui.musicName.replaceChildren();
+    note("Выберите музыку для рилса.");
+    controls();
   };
   const openMusicPicker=()=>{if(!s.busy&&!s.active)ui.music.click();};
   ui.musicDrop.addEventListener("click",openMusicPicker);
