@@ -3,9 +3,9 @@
 (() => {
   const el=id=>document.getElementById(id);
   const ui={
-    drop:el("studio-quick-drop"),browser:el("studio-quick-browser"),
+    drop:el("studio-quick-drop"),
     files:el("studio-quick-files"),sources:el("studio-quick-sources"),
-    count:el("studio-quick-selection-count"),clear:el("studio-quick-clear"),
+    count:el("studio-quick-selection-count"),
     music:el("studio-quick-music"),layout:el("studio-quick-layout"),start:el("studio-quick-start"),
     cancel:el("studio-quick-cancel"),
     progress:el("studio-quick-progress"),percent:el("studio-quick-percent"),
@@ -35,7 +35,7 @@
   const controls=()=>{
     const blocked=s.busy||s.active;
     ui.start.disabled=blocked||!s.sources.length||!ui.music.files?.length;
-    ui.clear.disabled=blocked;ui.browser.disabled=blocked;
+    for(const button of ui.sources.querySelectorAll(".quick-source-remove"))button.disabled=blocked;
     ui.files.disabled=blocked;ui.music.disabled=blocked;ui.layout.disabled=blocked;
     ui.drop.setAttribute("aria-disabled",blocked?"true":"false");
     ui.cancel.classList.toggle("hidden",!s.active&&!s.transfer);
@@ -46,9 +46,17 @@
     ui.count.textContent=s.sources.length+" / 30";
     if(!s.sources.length)ui.sources.append(make("li","Видео ещё не выбраны"));
     for(const item of s.sources){
-      ui.sources.append(make("li",item.name+" · "+
+      const li=document.createElement("li"),row=document.createElement("div");
+      row.className="quick-source-row";
+      const label=make("span",item.name+" · "+
         Number(item.size_gb||0).toFixed(2)+" ГБ · "+
-        (item.copied?"временная копия":"ссылка на оригинал")));
+        (item.copied?"временная копия":"ссылка на оригинал"));
+      const button=make("button","×");
+      button.type="button";button.className="quick-source-remove";
+      button.setAttribute("aria-label","Удалить видео");
+      button.setAttribute("title","Удалить видео");
+      button.addEventListener("click",()=>removeSource(item.id));
+      row.append(label,button);li.append(row);ui.sources.append(li);
     }
     controls();
   };
@@ -244,20 +252,18 @@
     e.preventDefault();ui.drop.classList.remove("drag-over");
     browserFiles(e.dataTransfer?.files||[]).catch(error=>note(msg(error),true));
   });
-  ui.browser.addEventListener("click",openFilePicker);
   ui.files.addEventListener("change",()=>browserFiles(ui.files.files||[]));
-  ui.clear.addEventListener("click",async()=>{
-    if(s.busy||s.active||!s.sources.length)return;
+  const removeSource=async id=>{
+    if(s.busy||s.active||!s.sources.some(row=>row.id===id))return;
     s.busy=true;controls();
     try{
-      const tokens=s.sources.map(row=>row.id);
-      const result=await post("/api/quick-reel/native/release",{selection_ids:tokens});
-      if(result.released!==tokens.length)throw Error("Не все временные файлы освобождены");
-      s.sources=[];renderSources();
-      note("Выбор очищен. Исходные видео не изменены.");
-    }catch(error){note("Очистка выбора: "+msg(error),true);}
+      const result=await post("/api/quick-reel/native/release",{selection_ids:[id]});
+      if(result.released!==1)throw Error("Не все временные файлы освобождены");
+      s.sources=s.sources.filter(row=>row.id!==id);renderSources();
+      note(s.sources.length?"Выбрано "+s.sources.length+" видео. Добавьте музыку и запустите рилс.":"Выберите видео и музыку.");
+    }catch(error){note("Удаление видео: "+msg(error),true);}
     finally{s.busy=false;controls();}
-  });
+  };
   ui.music.addEventListener("change",controls);
   ui.start.addEventListener("click",start);
   ui.cancel.addEventListener("click",cancel);

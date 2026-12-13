@@ -9,6 +9,7 @@ const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_quick_reel.js"),"utf8");
 assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-refresh"/);
 assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-stages"/);
+assert.doesNotMatch(readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8"),/id="studio-quick-(browser|clear)"/);
 class Element {
   constructor(tag="div"){
     this.tagName=tag;this.listeners=new Map();this.children=[];
@@ -26,6 +27,11 @@ class Element {
       key:detail.key, dataTransfer:detail.dataTransfer,preventDefault(){},
     });
   }
+  querySelectorAll(selector){
+    return this.children.flatMap(child=>[
+      ...(selector==="."+child.className?[child]:[]),...child.querySelectorAll(selector)
+    ]);
+  }
   replaceChildren(...nodes){this.children=[...nodes];}
   append(...nodes){this.children.push(...nodes);}
   setAttribute(name,value){this.attributes.set(name,value);}
@@ -35,14 +41,14 @@ class Element {
   click(){this.clickCount=(this.clickCount||0)+1;return this.dispatch("click");}
 }
 const ids=[
-  "drop","browser","files","sources","selection-count","clear","music",
+  "drop","files","sources","selection-count","music",
   "layout","start","cancel","progress","percent","status",
   "videos","download","error","elapsed","preview","result"
 ];
 const job="c".repeat(32), linked="a".repeat(32), copied="b".repeat(32);
 const body=(data,status=200)=>({ok:status<400,status,json:async()=>data});
 const tick=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
-async function scene(initial="idle",invalidOutput=false,failStatus=0){
+async function scene(initial="idle",invalidOutput=false,failStatus=0,failRelease=false){
   const nodes=new Map(ids.map(k=>["studio-quick-"+k,new Element()]));
   nodes.set("studio-quick-open",new Element("button"));
   const $=key=>nodes.get("studio-quick-"+key);
@@ -77,7 +83,9 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
     }
     if(url==="/api/quick-reel/native/release"){
       const payload=JSON.parse(opts.body);
-      assert.deepEqual(payload.selection_ids,[copied]);
+      assert.equal(payload.selection_ids.length,1);
+      assert.ok([linked,copied].includes(payload.selection_ids[0]));
+      if(failRelease)return body({error:"release failed"},409);
       return body({released:1});
     }
     if(url==="/api/montage/native/audio"){
@@ -127,11 +135,11 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   const a=await scene();
   const {$}=a;
   assert.equal($("start").disabled,true);
-  await $("browser").dispatch("click");
+  await $("drop").dispatch("click");
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/pick").length,1);
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/upload").length,0);
-  assert.match($("sources").children[0].textContent,/match.mp4/);
-  assert.match($("sources").children[0].textContent,/ссылка на оригинал/);
+  assert.match($("sources").children[0].children[0].children[0].textContent,/match.mp4/);
+  assert.match($("sources").children[0].children[0].children[0].textContent,/ссылка на оригинал/);
   assert.equal($("start").disabled,true,"Quick Reel requires soundtrack");
   $("music").files=[{name:"music.wav",size:1500}];
   $("music").dispatch("change");
@@ -145,6 +153,10 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/pick").length,1);
   assert.equal($("cancel").classList.contains("hidden"),false);
   assert.equal($("layout").disabled,true);
+  const remove=$("sources").querySelectorAll(".quick-source-remove")[0];
+  assert.equal(remove.disabled,true);
+  await remove.click();
+  assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/release").length,0);
   assert.equal($("progress").value,33);
   assert.equal($("elapsed").textContent,"00:01:05");
   assert.equal($("result").classList.contains("hidden"),true);
@@ -167,15 +179,36 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
   $("drop").dispatch("drop",{dataTransfer:{files:[{name:"huge.mp4",size:32*1024**3+1}]}});
   await tick();
   assert.equal(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/upload").length,0);
+  await $("drop").dispatch("click");
   const file={name:"dragged.mp4",size:1000};
   $("drop").dispatch("drop",{dataTransfer:{files:[file]}});
   await tick();
-  assert.match($("sources").children[0].textContent,/временная копия/);
+  assert.match($("sources").children[1].children[0].children[0].textContent,/временная копия/);
+  assert.equal($("sources").children.length,2);
+  assert.equal($("selection-count").textContent,"2 / 30");
+  $("music").files=[{name:"music.wav",size:1500}];
+  $("music").dispatch("change");
+  const buttons=$("sources").querySelectorAll(".quick-source-remove");
+  assert.equal(buttons.length,2);
+  assert.equal(buttons[1].textContent,"×");
+  await buttons[1].click();
   assert.equal($("sources").children.length,1);
-  await $("clear").dispatch("click");
+  assert.match($("sources").children[0].children[0].children[0].textContent,/match.mp4/);
+  assert.equal($("selection-count").textContent,"1 / 30");
+  assert.equal($("start").disabled,false);
+  await $("sources").querySelectorAll(".quick-source-remove")[0].click();
   assert.equal($("sources").children[0].textContent,"Видео ещё не выбраны");
+  assert.equal($("selection-count").textContent,"0 / 30");
   assert.equal($("start").disabled,true);
-  assert.ok(a.requestLog.some(r=>r.url==="/api/quick-reel/native/release"));
+  assert.deepEqual(a.requestLog.filter(r=>r.url==="/api/quick-reel/native/release").map(r=>JSON.parse(r.opts.body).selection_ids),[[copied],[linked]]);
+}
+{
+  const a=await scene("idle",false,0,true);
+  await a.$("drop").dispatch("click");
+  await a.$("sources").querySelectorAll(".quick-source-remove")[0].click();
+  assert.equal(a.$("selection-count").textContent,"1 / 30");
+  assert.equal(a.$("sources").querySelectorAll(".quick-source-remove")[0].disabled,false);
+  assert.match(a.$("error").textContent,/release failed/);
 }
 {
   const a=await scene("running");
@@ -223,7 +256,7 @@ async function scene(initial="idle",invalidOutput=false,failStatus=0){
 }
 {
   const a=await scene();
-  await a.$("browser").dispatch("click");
+  await a.$("drop").dispatch("click");
   a.$("music").files=[{name:"track.wav",size:20}];
   a.$("music").dispatch("change");
   await a.$("start").dispatch("click");
