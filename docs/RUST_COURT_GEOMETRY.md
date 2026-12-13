@@ -150,6 +150,11 @@ Hough candidates merge disconnected segments. The detector first builds
 net-plane hypotheses from independently supported upper and lower net tape,
 then ranks perimeter candidates by their observed line support and geometric
 agreement with those hypotheses, including center alignment and net overhang.
+Short sideline fragments at different depths are eligible only with paired
+net-plane evidence; the projected divider constrains their extrapolation.
+An additional Hough search below the estimated net-ground line recovers weak
+floor tape without competition from roof and wall structures. Full-frame
+line candidates remain available for the far boundary.
 A provisional estimate from side extents is never the final missing far boundary.
 With independent upper and lower net tape evidence,
 the vertical net-plane homography is extrapolated to floor level using the
