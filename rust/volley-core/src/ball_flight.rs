@@ -860,7 +860,13 @@ fn flight_knots(image: &[Option<[f64; 2]>]) -> Vec<usize> {
     let mut knots = std::collections::BTreeSet::from([0, image.len() - 1]);
     for (i, _) in candidates {
         if knots.range(i.saturating_sub(9)..=i + 9).next().is_none() {
-            knots.insert(i);
+            let a = *knots.range(..i).next_back().unwrap();
+            let b = *knots.range(i..).next().unwrap();
+            if image[a..=i].iter().flatten().count() >= 4
+                && image[i..=b].iter().flatten().count() >= 4
+            {
+                knots.insert(i);
+            }
         }
     }
     knots.into_iter().collect()
@@ -1168,7 +1174,8 @@ fn flight_loss(
             let Some(pixel) = obs else { continue };
             let p = arc.at(step as i64);
             let Some(q) = court.project_world(p) else {
-                return f64::INFINITY;
+                cost += 0.0009;
+                continue;
             };
             let error = (pixel[0] - q[0]).hypot(pixel[1] - q[1]);
             cost += error.min(0.03).powi(2);
@@ -1185,11 +1192,19 @@ fn flight_loss(
     cost
 }
 
-fn prune_flight_knots(court: &CourtTransform, image: &[Option<[f64; 2]>], knots: &mut Vec<usize>) {
+fn prune_flight_knots(
+    context: usize,
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    knots: &mut Vec<usize>,
+) {
     let mut i = 1;
     while i + 1 < knots.len() {
-        let span = &knots[i - 1..=i + 1];
-        let joined = [span[0], span[2]];
+        let a = i.saturating_sub(context);
+        let span = &knots[a..(i + context + 1).min(knots.len())];
+        let local_index = i - a - 1;
+        let mut joined = span.to_vec();
+        joined.remove(i - a);
         let (Some(simple), Some(split)) = (
             chain_fit(court, image, &joined),
             chain_fit(court, image, span),
@@ -1199,8 +1214,11 @@ fn prune_flight_knots(court: &CourtTransform, image: &[Option<[f64; 2]>], knots:
         };
         let gain =
             flight_loss(court, image, &joined, &simple) - flight_loss(court, image, span, &split);
-        let supported =
-            valid_preview_arc(court, &image[joined[0]..=joined[1]], simple.arc(0, &joined));
+        let supported = valid_preview_arc(
+            court,
+            &image[joined[local_index]..=joined[local_index + 1]],
+            simple.arc(local_index, &joined),
+        );
         if supported && gain < 0.002 {
             knots.remove(i);
             i = (i - 1).max(1);
@@ -1219,11 +1237,24 @@ fn refine_knot_times(court: &CourtTransform, image: &[Option<[f64; 2]>], knots: 
         };
         let start = knots[i];
         let mut best = start;
-        let from = start.saturating_sub(4).max(knots[i - 1] + 7);
-        let to = (start + 4).min(knots[i + 1] - 7);
+        let radius = if image[start.saturating_sub(12)..(start + 13).min(image.len())]
+            .iter()
+            .filter(|p| p.is_none())
+            .count()
+            >= 5
+        {
+            13
+        } else {
+            4
+        };
+        let from = start.saturating_sub(radius).max(knots[i - 1] + 7);
+        let to = (start + radius).min(knots[i + 1] - 7);
         let mut score = flight_loss(court, image, &knots[lo..hi], &points);
         for trial in from..=to {
-            if trial == start {
+            if trial == start
+                || image[knots[i - 1]..=trial].iter().flatten().take(4).count() < 4
+                || image[trial..=knots[i + 1]].iter().flatten().take(4).count() < 4
+            {
                 continue;
             }
             knots[i] = trial;
@@ -1245,8 +1276,13 @@ fn fitted_chain(
     let mut knots = flight_knots(image);
     refine_knot_times(court, image, &mut knots);
     let count = knots.len();
-    prune_flight_knots(court, image, &mut knots);
+    prune_flight_knots(1, court, image, &mut knots);
     if knots.len() != count {
+        refine_knot_times(court, image, &mut knots);
+    }
+    let n = knots.len();
+    prune_flight_knots(2, court, image, &mut knots);
+    if n != knots.len() {
         refine_knot_times(court, image, &mut knots);
     }
     let points = chain_fit(court, image, &knots)?;
@@ -1279,6 +1315,131 @@ fn valid_preview_arc(court: &CourtTransform, image: &[Option<[f64; 2]>], arc: Pr
     support >= 4 && support * 4 >= count * 3
 }
 
+fn spatial_observations(raw: &[Option<[f64; 2]>]) -> Vec<Option<[f64; 2]>> {
+    let mut out = vec![None; raw.len()];
+    let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let entries: Vec<_> = raw
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.map(|v| (i, v)))
+        .collect();
+    for group in entries.chunk_by(|(i, a), (j, b)| j - i <= 4 && dist(*a, *b) < 0.085) {
+        let (lo, first) = group[0];
+        let (hi, last) = *group.last().unwrap();
+        let bridge = (lo.saturating_sub(5)..lo)
+            .any(|k| raw[k].is_some_and(|p| dist(p, first) < 0.04))
+            || (hi + 1..(hi + 6).min(raw.len()))
+                .any(|k| raw[k].is_some_and(|p| dist(p, last) < 0.04));
+        let isolated =
+            (lo > 0 && raw[lo - 1].is_some()) || (hi + 1 < raw.len() && raw[hi + 1].is_some());
+        if !isolated || group.len() >= 8 || bridge {
+            out[lo..=hi].copy_from_slice(&raw[lo..=hi]);
+        }
+    }
+    for group in entries.chunk_by(|(i, a), (j, b)| j - i <= 2 && dist(*a, *b) < 0.035) {
+        let (lo, first) = group[0];
+        let (hi, _) = *group.last().unwrap();
+        if (lo > 0 && raw[lo - 1].is_some() || hi + 1 < raw.len() && raw[hi + 1].is_some())
+            && (6..=18).contains(&group.len())
+            && group
+                .windows(2)
+                .filter(|w| dist(w[0].1, w[1].1) < 0.001)
+                .count()
+                >= 2
+            && group.iter().all(|(_, p)| dist(*p, first) < 0.025)
+        {
+            out[lo..=hi].fill(None);
+        }
+    }
+    let initial = out.clone();
+    for (i, p) in initial.iter().enumerate() {
+        let Some(q) = p else { continue };
+        let a = (i.saturating_sub(3)..i)
+            .rev()
+            .find_map(|k| initial[k].map(|p| (k, p)));
+        let b = (i + 1..(i + 4).min(raw.len())).find_map(|k| initial[k].map(|p| (k, p)));
+        if let (Some((l, u)), Some((r, v))) = (a, b) {
+            let t = (i - l) as f64 / (r - l) as f64;
+            let pred = [u[0] + t * (v[0] - u[0]), u[1] + t * (v[1] - u[1])];
+            if dist(pred, *q) > 0.023 && dist(u, v) > 0.040 && dist(*q, u).min(dist(*q, v)) < 0.015
+            {
+                out[i] = None;
+            }
+        }
+    }
+    out
+}
+
+fn smooth_flight_join(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    path: &mut [Option<SpatialBallSample>],
+    frame: usize,
+) -> bool {
+    let radius = 6;
+    if frame < radius || frame + radius >= path.len() {
+        return false;
+    }
+    let (Some(a), Some(p), Some(b)) = (path[frame - 1], path[frame], path[frame + 1]) else {
+        return false;
+    };
+    let inbound: [f64; 3] = std::array::from_fn(|k| p.position[k] - a.position[k]);
+    let outbound: [f64; 3] = std::array::from_fn(|k| b.position[k] - p.position[k]);
+    let change: [f64; 3] = std::array::from_fn(|k| {
+        outbound[k] - inbound[k] + if k == 2 { 2. * GRAVITY_HALF / 900. } else { 0. }
+    });
+    let alignment = inbound[0] * outbound[0] + inbound[1] * outbound[1];
+    let lengths = inbound[0].hypot(inbound[1]) * outbound[0].hypot(outbound[1]);
+    if inbound[0] * outbound[0] < 0.
+        || inbound[1] * outbound[1] < 0.
+        || lengths < 1e-6
+        || alignment < 0.8 * lengths
+        || change[2].abs() > 1. / 30.
+        || spatial_distance(change, [0.; 3]) > 4. / 30.
+    {
+        return false;
+    }
+    let lo = frame - radius;
+    let hi = frame + radius;
+    let mut trial = path[lo..=hi].to_vec();
+    let mut before = 0;
+    let mut after = 0;
+    for (i, s) in trial.iter_mut().enumerate() {
+        let Some(sample) = s else {
+            return false;
+        };
+        let weight = (radius - i.abs_diff(radius)).pow(2) as f64 / (4. * radius as f64);
+        let q = std::array::from_fn(|k| sample.position[k] + change[k] * weight);
+        if !spatial_inside(q) {
+            return false;
+        }
+        if let Some(obs) = image[lo + i] {
+            let error = |xyz| {
+                court
+                    .project_world(xyz)
+                    .map_or(f64::INFINITY, |px| (px[0] - obs[0]).hypot(px[1] - obs[1]))
+            };
+            before += usize::from(error(sample.position) <= 0.018);
+            let residual = error(q);
+            after += usize::from(residual <= 0.018);
+            sample.interpolated |= residual > 0.012;
+        }
+        sample.position = q;
+    }
+    if after < before
+        || after < 4
+        || !trial.windows(2).all(|pair| {
+            let a = pair[0].unwrap().position;
+            let b = pair[1].unwrap().position;
+            spatial_link_supported(a, b) && ballistic_net_supported(court, a, b, 1. / 30.)
+        })
+    {
+        return false;
+    }
+    path[lo..=hi].copy_from_slice(&trial);
+    true
+}
+
 pub fn complete_spatial_preview(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
@@ -1287,6 +1448,8 @@ pub fn complete_spatial_preview(
     if image.len() != estimates.len() || court.spatial_projection().is_none() {
         return vec![];
     }
+    let filtered = spatial_observations(image);
+    let image = filtered.as_slice();
     let indices: Vec<_> = image
         .iter()
         .enumerate()
@@ -1328,8 +1491,10 @@ pub fn complete_spatial_preview(
                     }
                     original => SpatialBallSample {
                         position,
-                        interpolated: image[j].is_none()
-                            || original.is_none_or(|s| {
+                        interpolated: image[j]
+                            .zip(court.project_world(position))
+                            .is_none_or(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) > 0.012)
+                            || original.is_some_and(|s| {
                                 s.interpolated || spatial_distance(s.position, position) > 0.25
                             }),
                     },
@@ -1337,6 +1502,7 @@ pub fn complete_spatial_preview(
             }
         }
     }
+    contacts.retain(|i| !smooth_flight_join(court, image, estimates, *i));
     let positions: Vec<_> = estimates.iter().map(|p| p.map(|s| s.position)).collect();
     let changes = spatial_contact_candidates(&positions);
     contacts.retain(|i| changes.binary_search(i).is_ok());
@@ -1758,6 +1924,94 @@ mod spatial_tests {
         for pair in path.windows(2) {
             assert!(pair[0].unwrap().position[0] < pair[1].unwrap().position[0]);
         }
+    }
+
+    #[test]
+    fn spatial_motion_with_small_speed_correction_has_no_hard_corner() {
+        let court = spatial_slowing_camera();
+        let image: Vec<_> = (0..51)
+            .map(|i| {
+                let t = (i as f64 - 25.) / 30.;
+                let y = 2. * t + 3.3 * t.max(0.);
+                court.project_world([-3. + t, y, 4.4 - GRAVITY_HALF * t * t])
+            })
+            .collect();
+        let mut path = vec![None; image.len()];
+        let hits = complete_spatial_preview(&court, &image, &mut path);
+        assert!(hits.is_empty(), "{hits:?}");
+        for w in path.windows(3) {
+            let v = w[0].unwrap().position[1] - 2. * w[1].unwrap().position[1]
+                + w[2].unwrap().position[1];
+            assert!(v.abs() < 0.03, "{v}");
+        }
+    }
+
+    #[test]
+    fn spatial_replay_keeps_impacts_despite_short_false_tracks() {
+        let court = spatial_slowing_camera();
+        let knots = [0usize, 44, 72, 107, 151];
+        let vertices = [
+            [1., 2., 2.],
+            [-5., 1., 2.1],
+            [-2., 0.1, 2.5],
+            [-6., 0.4, 2.6],
+            [1., 3., 1.4],
+        ];
+        let expected = |i: usize| {
+            let k = knots.partition_point(|j| *j < i).saturating_sub(1);
+            ballistic_between(
+                vertices[k],
+                vertices[k + 1],
+                (i - knots[k]) as i64,
+                (knots[k + 1] - knots[k]) as i64,
+            )
+        };
+        let mut raw: Vec<_> = (0..=151)
+            .map(|i| court.project_world(expected(i)))
+            .collect();
+        raw[54] = Some([0.24, 0.84]);
+        raw[62..64].fill(Some([0.12, 0.66]));
+        raw[64..74].fill(Some([0.57, 0.32]));
+        raw[84..86].fill(Some([0.29, 0.77]));
+        raw[89..91].fill(Some([0.67, 0.84]));
+        let mut path = vec![None; raw.len()];
+        let contacts = complete_spatial_preview(&court, &raw, &mut path);
+        assert!(path.iter().all(Option::is_some), "{contacts:?}");
+        assert_eq!(contacts.len(), 3, "{contacts:?}");
+        for (frame, ideal) in contacts.into_iter().zip([44, 72, 107]) {
+            assert!(frame.abs_diff(ideal) <= 2, "{frame} vs {ideal}");
+        }
+        for (i, p) in path.into_iter().enumerate() {
+            let p = p.unwrap();
+            assert!(
+                spatial_distance(p.position, expected(i)) < 0.45,
+                "{i}: {:?}",
+                p.position
+            );
+            if [54, 63, 70, 85, 90].contains(&i) {
+                assert!(p.interpolated);
+            }
+        }
+    }
+
+    #[test]
+    fn spatial_replay_does_not_connect_unobserved_flights() {
+        let court = spatial_slowing_camera();
+        let mut raw = vec![None; 106];
+        for i in 0..=31 {
+            raw[i] = court.project_world(ballistic_between(
+                [-4., 1., 2.],
+                [-1., 0., 1.],
+                i as i64,
+                31,
+            ));
+            raw[74 + i] =
+                court.project_world(ballistic_between([3., 1., 2.], [-2., 0., 2.], i as i64, 31));
+        }
+        let mut path = vec![None; raw.len()];
+        assert!(complete_spatial_preview(&court, &raw, &mut path).is_empty());
+        assert!(path[..32].iter().chain(&path[74..]).all(Option::is_some));
+        assert!(path[32..74].iter().all(Option::is_none));
     }
 
     fn spatial_slowing_camera() -> CourtTransform {
