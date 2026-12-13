@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v19";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v20";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v3";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -446,7 +446,10 @@ pub fn classify_ground_contact_with_context(
         court.tentative_landing(position)?
     };
     if rally_end_frame.saturating_sub(impact.frame as u64) > 45
-        && (!impact.contact_observed || !matches!(landing, "line_uncertain" | "out"))
+        && (!impact.contact_observed
+            || !matches!(landing, "line_uncertain" | "out")
+            || (weak_rebound
+                && rebound_followed_by_stronger_impulse(points, impact.frame, width, height)))
     {
         return None;
     }
@@ -455,6 +458,66 @@ pub fn classify_ground_contact_with_context(
         position,
         landing: landing.to_owned(),
     })
+}
+
+fn rebound_followed_by_stronger_impulse(
+    points: &[BallObservation],
+    frame: i64,
+    width: u32,
+    height: u32,
+) -> bool {
+    let scale = f64::from(width.max(height));
+    let start = points.partition_point(|p| p.frame < frame);
+    let end = points.partition_point(|p| p.frame <= frame.saturating_add(60));
+    let Some(tail) = points.get(start..end) else {
+        return false;
+    };
+    let Some(first) = tail.first() else {
+        return false;
+    };
+    if first.frame - frame > 2 {
+        return false;
+    }
+    let mut end = tail.len();
+    for (i, pair) in tail.windows(2).enumerate() {
+        if pair[1].frame - pair[0].frame > 4 {
+            end = i + 1;
+            break;
+        }
+    }
+    let tail = &tail[..end];
+    let settled = tail.windows(9).position(|window| {
+        window[8].frame - window[0].frame >= 8
+            && window
+                .iter()
+                .all(|p| (p.x - window[0].x).hypot(p.y - window[0].y) <= scale * 0.003)
+    });
+    let tail = settled.map_or(tail, |i| &tail[..i]);
+    let get = |frame| {
+        tail.binary_search_by_key(&frame, |p| p.frame)
+            .ok()
+            .map(|i| tail[i])
+    };
+    super::trajectory_direction_breaks(tail, super::DirectionBreakConfig::default())
+        .into_iter()
+        .filter(|impact| impact.frame >= frame.saturating_add(8))
+        .find(|impact| {
+            let Some(before) = impact.before_frames.first().and_then(|&f| get(f)) else {
+                return false;
+            };
+            let Some(after) = impact.after_frames.last().and_then(|&f| get(f)) else {
+                return false;
+            };
+            impact.position[1] - before.y >= scale * 0.006
+                && impact.position[1] - after.y >= scale * 0.006
+                && impact.motion.angle >= 100.0
+        })
+        .is_some_and(|impact| {
+            let motion = impact.motion;
+            motion.speed_before >= scale * 0.003
+                && motion.speed_after >= motion.speed_before * 1.25
+                && motion.speed_after - motion.speed_before >= scale * 0.004
+        })
 }
 
 fn calibrated_boundary_rebound(
@@ -1152,6 +1215,11 @@ pub fn rolling_ground_contacts(
         if let Some(contact) =
             rolling_transition(before, after, court, width, height, gap, rally_end_frame)
         {
+            if rally_end_frame.saturating_sub(contact.frame) > 45
+                && rebound_followed_by_stronger_impulse(points, contact.frame as i64, width, height)
+            {
+                continue;
+            }
             if contacts
                 .last()
                 .is_none_or(|prior| contact.frame.saturating_sub(prior.frame) > 12)
@@ -2034,6 +2102,83 @@ mod tests {
         assert!(classify_ground_contact(&points, &impact, &court(), 1000, 200, 99).is_none());
         impact.position[1] = 35.0;
         assert!(classify_ground_contact(&points, &impact, &court(), 1000, 200, 20).is_none());
+    }
+
+    #[test]
+    fn early_rolling_candidate_followed_by_stronger_impulse_is_not_floor() {
+        let points = (0..=60)
+            .map(|frame| {
+                let t = (frame - 15) as f64;
+                let y = if t <= 0.0 {
+                    500.0 + 25.0 * t
+                } else if t <= 15.0 {
+                    500.0 - 3.0 * t
+                } else if t <= 27.0 {
+                    455.0 + 6.0 * (t - 15.0)
+                } else {
+                    527.0 - 20.0 * (t - 27.0)
+                };
+                BallObservation { frame, x: 100.0, y }
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            rolling_ground_contacts(&points[..31], &court(), 1000, 1000, 150)
+                .iter()
+                .any(|contact| contact.frame == 15)
+        );
+        assert!(rolling_ground_contacts(&points, &court(), 1000, 1000, 150)
+            .iter()
+            .all(|contact| contact.frame.abs_diff(15) > 2));
+    }
+
+    #[test]
+    fn early_boundary_rebound_followed_by_stronger_impulse_is_not_floor() {
+        let points = (0..=55)
+            .map(|frame| {
+                let t = (frame - 15) as f64;
+                let (x, y) = if t <= 0.0 {
+                    (100.0 + 4.0 * t, 500.0 + 12.0 * t)
+                } else if t <= 20.0 {
+                    (100.0 + 4.0 * t, 500.0 - 7.0 * t + 0.4 * t * t)
+                } else {
+                    let dt = t - 20.0;
+                    (180.0 - 6.0 * dt, 520.0 - 24.0 * dt + 0.4 * dt * dt)
+                };
+                BallObservation { frame, x, y }
+            })
+            .collect::<Vec<_>>();
+        let impact = TrajectoryBreak {
+            frame: 15,
+            position: [100.0, 500.0],
+            motion: MotionEvidence::default(),
+            fit_error: 0.5,
+            before_frames: vec![11, 12, 13, 14],
+            after_frames: vec![16, 17, 18, 19],
+            contact_observed: true,
+        };
+        assert!(
+            classify_ground_contact(&points[..30], &impact, &court(), 1000, 1000, 150).is_some()
+        );
+        assert!(classify_ground_contact(&points, &impact, &court(), 1000, 1000, 150).is_none());
+
+        let mut damped = points.clone();
+        for p in &mut damped[36..] {
+            let t = (p.frame - 35) as f64;
+            p.x = 180.0 + 2.0 * t;
+            p.y = 520.0 - 4.0 * t + 0.4 * t * t;
+        }
+        assert!(classify_ground_contact(&damped, &impact, &court(), 1000, 1000, 150).is_some());
+
+        let mut stopped = points.clone();
+        for p in &mut stopped[28..=42] {
+            p.x = 152.0;
+            p.y = 476.6;
+        }
+        for p in &mut stopped[43..] {
+            p.x = 152.0;
+            p.y = 476.6 - 24.0 * (p.frame - 42) as f64;
+        }
+        assert!(classify_ground_contact(&stopped, &impact, &court(), 1000, 1000, 150).is_some());
     }
 
     #[test]
