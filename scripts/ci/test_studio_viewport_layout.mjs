@@ -11,6 +11,9 @@ assert.doesNotMatch(html,/Анализ матчей и монтаж|Данные
 assert.doesNotMatch(html,/class="sidebar-foot"/);
 assert.match(html, /<div class="sidebar-heading" aria-hidden="true">\s*<svg class="sidebar-net"[^>]*focusable="false"[\s\S]*?<\/svg>\s*<\/div>\s*<nav class="menu">/, "The decorative net replaces only the sidebar heading");
 assert.match(html, /<svg class="sidebar-net"[^>]*height="42"/, "Net height must remain unchanged when aligning the posts");
+assert.match(html, /<svg class="sidebar-net" width="100%" height="42"[^>]*>\s*<defs>/, "The mesh viewport must not stretch with the sidebar width");
+assert.match(html, /<pattern id="sidebar-net-mesh"[^>]*width="7" height="7" patternUnits="userSpaceOnUse"/, "Net mesh must use square seven-pixel cells");
+assert.match(html, /<rect[^>]*fill="url\(#sidebar-net-mesh\)"/, "The square mesh must fill the net");
 assert.match(css, /\.studio-chain-topbar\{min-height:var\(--studio-chain-height\)\}/, "Header and net use the same height reference");
 assert.match(css, /\.sidebar>\.sidebar-heading\{margin-top:calc\(var\(--studio-chain-height\)/, "Net placement follows the header height");
 assert.match(css, /\.sidebar>\.sidebar-heading>\.sidebar-net\{position:relative;top:5px\}/, "Net is shifted down by five pixels without changing navigation layout");
