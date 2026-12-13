@@ -276,11 +276,17 @@ pub(super) fn reid_pipeline_remaining(status: &Value, now: u64) -> Option<u64> {
     let stage = status["stages"].as_array()?.last()?;
     let remaining = reid_stage_remaining(stage, now, None);
     Some(
-        remaining.saturating_add(if status["stage_id"] == "identity" {
-            5_000
-        } else {
-            65_000
-        }),
+        remaining.saturating_add(
+            if status["stage_id"] == "identity"
+                && status["progress_percent"]
+                    .as_f64()
+                    .is_some_and(|percent| percent >= 98.0)
+            {
+                5_000
+            } else {
+                65_000
+            },
+        ),
     )
 }
 
