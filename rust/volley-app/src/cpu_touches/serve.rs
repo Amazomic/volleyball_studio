@@ -14,7 +14,7 @@ pub(crate) struct InitialServeProposal {
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v15";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v16";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -447,6 +447,83 @@ pub(super) fn visible_launch_players(
     ranked
 }
 
+fn image_edges([x1, y1, x2, y2]: [f64; 4]) -> [bool; 4] {
+    [x1 <= 0.02, y1 <= 0.02, x2 >= 0.98, y2 >= 0.98]
+}
+
+fn stable_edge_serve_entry(
+    frames: &[TouchFrame],
+    opening: &[TouchFrame],
+    rally_start: u64,
+    court: &CourtTransform,
+    min_score: f64,
+) -> Option<(u64, CourtSide, u64)> {
+    let samples = opening
+        .iter()
+        .filter(|frame| {
+            (rally_start..rally_start.saturating_add(INITIAL_SERVE_SEARCH_FRAMES))
+                .contains(&frame.frame_index)
+        })
+        .filter_map(|frame| {
+            let ball = frame
+                .selected_ball
+                .as_ref()
+                .filter(|b| b.passes_ball_score(min_score))?;
+            let [a, b, c, d] = ball.bbox_xyxy_norm;
+            let [depth, _] = court.to_court([(a + c) * 0.5, (b + d) * 0.5])?;
+            Some((frame.frame_index, depth, image_edges(ball.bbox_xyxy_norm)))
+        })
+        .take(8)
+        .collect::<Vec<_>>();
+    let &(launch, _, edges) = samples.first()?;
+    if samples.len() != 8
+        || !edges.iter().any(|&edge| edge)
+        || samples[7].0 > launch.saturating_add(10)
+        || samples.windows(2).any(|pair| pair[1].0 - pair[0].0 > 2)
+    {
+        return None;
+    }
+    let delta = (samples[5..].iter().map(|sample| sample.1).sum::<f64>()
+        - samples[..3].iter().map(|sample| sample.1).sum::<f64>())
+        / 3.0;
+    if delta.abs() <= volley_core::court_geometry::SERVE_ZONE_MARGIN_M
+        || samples
+            .windows(2)
+            .filter(|pair| (pair[1].1 - pair[0].1) * delta > 0.0)
+            .count()
+            < 6
+    {
+        return None;
+    }
+    let side = if delta > 0.0 {
+        CourtSide::Near
+    } else {
+        CourtSide::Far
+    };
+    let matches_entry = |id| {
+        serve_track_on_origin_side(frames, id, court, side)
+            && frames
+                .iter()
+                .filter(|frame| frame.frame_index >= rally_start)
+                .find_map(|frame| {
+                    frame
+                        .players
+                        .iter()
+                        .find(|player| player.track_id == id)
+                        .map(|player| (frame.frame_index, player.bbox_xyxy_norm))
+                })
+                .is_some_and(|(frame, bbox)| {
+                    frame > launch
+                        && image_edges(bbox)
+                            .iter()
+                            .zip(edges)
+                            .any(|(&entry, origin)| entry && origin)
+                })
+    };
+    let id = unique_post_serve_entry(frames, rally_start, launch, matches_entry, false)?;
+    Some((launch, side, id))
+}
+
 pub(crate) fn initial_serve_proposal(
     frames: &[TouchFrame],
     poses: &[PoseFrame],
@@ -471,14 +548,14 @@ pub(crate) fn initial_serve_proposal(
     });
     // Keep launch, direction and crossing from the same opening flight.
     // A fitted return arc cannot supply the timing of an earlier incoming serve.
-    let attribution = court.and_then(|court| {
+    let mut attribution = court.and_then(|court| {
         serve_attribution_origin(opening, rally_start, court, settings.min_ball_score, origin)
     });
-    let launch = match court {
+    let mut launch = match court {
         Some(_) => attribution.map(|(frame, _, _)| frame),
         None => first_ball.map(|frame| frame.frame_index),
     };
-    let candidate = if let Some(court) = court {
+    let mut candidate = if let Some(court) = court {
         attribution.and_then(|(first_motion, side, _)| {
             let matches_origin = |id| serve_track_on_origin_side(frames, id, court, side);
             let zone = serve_zone_tracks(frames, rally_start, first_motion, court, side);
@@ -504,6 +581,20 @@ pub(crate) fn initial_serve_proposal(
             }
         })
     };
+    if candidate.is_none() {
+        if let Some((first_motion, side, id)) = court.and_then(|court| {
+            stable_edge_serve_entry(frames, opening, rally_start, court, settings.min_ball_score)
+        }) {
+            let crossing = attribution
+                .filter(|(frame, previous_side, _)| {
+                    *frame == first_motion && *previous_side == side
+                })
+                .and_then(|(_, _, crossing)| crossing);
+            attribution = Some((first_motion, side, crossing));
+            launch = Some(first_motion);
+            candidate = Some(id);
+        }
+    }
     let opening_reception = attribution
         .zip(origin)
         .and_then(|((_, side, crossing), (return_launch, return_side, _))| {

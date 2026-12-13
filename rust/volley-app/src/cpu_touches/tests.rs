@@ -1968,3 +1968,100 @@ fn source_checksum_or_truncated_rows_rejected() {
     .is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn offscreen_serve_recovers_stable_opening_after_transient_depth_crossing() {
+    let court = CourtTransform::new([[-0.2, 0.9], [-0.2, 0.1], [1.2, 0.1], [1.2, 0.9]]).unwrap();
+    let ball_y = [0.47, 0.53, 0.46, 0.42, 0.39, 0.36, 0.33, 0.30];
+    let mut frames = (100..190)
+        .map(|frame_index| {
+            let offset = (frame_index - 100) as usize;
+            let mut players = vec![TouchPlayer {
+                track_id: 7,
+                score: 0.9,
+                bbox_xyxy_norm: [0.45, 0.23, 0.49, 0.35],
+                touch_probability: None,
+            }];
+            if offset >= 21 {
+                let x = ((offset - 21) as f64 * 0.008).min(0.20);
+                players.push(TouchPlayer {
+                    track_id: 42,
+                    score: 0.9,
+                    bbox_xyxy_norm: [x, 0.67, x + 0.06, 0.79],
+                    touch_probability: None,
+                });
+            }
+            TouchFrame {
+                frame_index,
+                players,
+                selected_ball: ball_y.get(offset).map(|&y| {
+                    let x = 0.005 + offset as f64 * 0.035;
+                    TouchBall {
+                        source_model: "vballnet".into(),
+                        score: 0.9,
+                        bbox_xyxy_norm: [(x - 0.005).max(0.0), y - 0.005, x + 0.005, y + 0.005],
+                    }
+                }),
+            }
+        })
+        .collect::<Vec<_>>();
+    let proposal = initial_serve_proposal(
+        &frames,
+        &[],
+        100,
+        (1920, 1080),
+        TouchSettings::default(),
+        Some(&court),
+    );
+    assert_eq!(proposal.provisional_track_id, Some(42));
+    assert_eq!(proposal.trajectory_start_frame, Some(100));
+    assert_eq!(proposal.first_crossing_frame, None);
+    for frame in &mut frames[21..] {
+        let mut other = frame.players[1].clone();
+        other.track_id = 43;
+        frame.players.push(other);
+    }
+    let ambiguous = initial_serve_proposal(
+        &frames,
+        &[],
+        100,
+        (1920, 1080),
+        TouchSettings::default(),
+        Some(&court),
+    );
+    assert_eq!(ambiguous.provisional_track_id, None);
+    for frame in &mut frames {
+        frame.players.retain(|p| p.track_id != 43);
+        for player in &mut frame.players {
+            let [a, b, c, d] = player.bbox_xyxy_norm;
+            player.bbox_xyxy_norm = [a, 1.0 - d, c, 1.0 - b];
+        }
+        if let Some(ball) = &mut frame.selected_ball {
+            let [a, b, c, d] = ball.bbox_xyxy_norm;
+            ball.bbox_xyxy_norm = [a, 1.0 - d, c, 1.0 - b];
+        }
+    }
+    let reversed = initial_serve_proposal(
+        &frames,
+        &[],
+        100,
+        (1920, 1080),
+        TouchSettings::default(),
+        Some(&court),
+    );
+    assert_eq!(reversed.provisional_track_id, Some(42));
+    for frame in &mut frames[21..] {
+        let player = &mut frame.players[1];
+        let [a, b, c, d] = player.bbox_xyxy_norm;
+        player.bbox_xyxy_norm = [1.0 - c, b, 1.0 - a, d];
+    }
+    let wrong_edge = initial_serve_proposal(
+        &frames,
+        &[],
+        100,
+        (1920, 1080),
+        TouchSettings::default(),
+        Some(&court),
+    );
+    assert_eq!(wrong_edge.provisional_track_id, None);
+}
