@@ -1656,9 +1656,10 @@
     const titles=document.querySelector("#studio-preview-view .rallies-panel-titles");
     if(titles){
       titles.querySelector("strong").textContent=reference.active?
-        "Эталонные розыгрыши":"Список розыгрышей";
+        "Эталонные розыгрыши":"Розыгрыши";
+      titles.querySelector("span").hidden=!reference.active;
       titles.querySelector("span").textContent=reference.active?
-        "Проверенные розыгрыши и касания":"Тестирование алгоритмов в плеере";
+        "Проверенные розыгрыши и касания":"";
     }
     $("studio-overlay-rallies").disabled=reference.active;
     hideAnnotationContext();
