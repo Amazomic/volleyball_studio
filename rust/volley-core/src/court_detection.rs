@@ -406,7 +406,9 @@ fn far_from_net_ground(court: [[f64; 2]; 4], ground: [[f64; 2]; 2]) -> Option<[[
     let mr = line_intersection([nr, fr], ground)?;
     let mid_width = mr[0] - ml[0];
     let tape_width = ground[1][0] - ground[0][0];
+    let center_offset = ((ml[0] + mr[0]) - (ground[0][0] + ground[1][0])).abs() * 0.5;
     if mid_width < 0.15
+        || center_offset > tape_width * 0.12
         || !(0.90..=1.30).contains(&(tape_width / mid_width))
         || ml[1] >= nl[1] - 0.08
         || mr[1] >= nr[1] - 0.08
@@ -432,61 +434,90 @@ fn far_from_net_ground(court: [[f64; 2]; 4], ground: [[f64; 2]; 2]) -> Option<[[
     Some(result)
 }
 
-fn reconstruct_with_net(
-    court: [[f64; 2]; 4],
+#[derive(Clone, Copy)]
+struct NetGeometry {
     top: [[f64; 2]; 2],
-    lines: &[Line],
-    pixels: &[(f64, f64)],
-    w: f64,
-    h: f64,
-) -> Option<[[f64; 2]; 4]> {
-    let span = top[1][0] - top[0][0];
-    if span < 0.2 {
-        return None;
-    }
-    let top_y = |x: f64| top[0][1] + (x - top[0][0]) * (top[1][1] - top[0][1]) / span;
-    let mut candidates = Vec::new();
-    for &line in lines {
-        let Some((lo, hi, count)) = line_support(line, pixels) else {
-            continue;
-        };
-        let (x0, x1) = (lo[0] / w, hi[0] / w);
-        let Some(y0) = at_x(line, x0, w, h) else {
-            continue;
-        };
-        let Some(y1) = at_x(line, x1, w, h) else {
-            continue;
-        };
-        if !(0.72..=1.25).contains(&((x1 - x0) / span))
-            || (x0 - top[0][0]).abs() > 0.12
-            || (x1 - top[1][0]).abs() > 0.12
-        {
-            continue;
+    ground: [[f64; 2]; 2],
+    score: f64,
+}
+
+fn net_hypotheses(lines: &[Line], pixels: &[(f64, f64)], w: f64, h: f64) -> Vec<NetGeometry> {
+    let tapes: Vec<_> = lines
+        .iter()
+        .filter_map(|&line| {
+            let (lo, hi, count) = line_support(line, pixels)?;
+            let (x0, x1) = (lo[0] / w, hi[0] / w);
+            let (y0, y1) = (at_x(line, x0, w, h)?, at_x(line, x1, w, h)?);
+            let span = x1 - x0;
+            let center = (y0 + y1) * 0.5;
+            (span >= 0.2
+                && (0.06..=0.75).contains(&center)
+                && ((y1 - y0) * h / (span * w)).abs() <= 0.35)
+                .then_some(([[x0, y0], [x1, y1]], count))
+        })
+        .collect();
+    let mut hypotheses = Vec::new();
+    for &(top, top_count) in &tapes {
+        let span = top[1][0] - top[0][0];
+        let top_y = |x: f64| top[0][1] + (x - top[0][0]) * (top[1][1] - top[0][1]) / span;
+        for &(bottom, count) in &tapes {
+            let [[x0, y0], [x1, y1]] = bottom;
+            if !(0.72..=1.25).contains(&((x1 - x0) / span))
+                || (x0 - top[0][0]).abs() > 0.12
+                || (x1 - top[1][0]).abs() > 0.12
+            {
+                continue;
+            }
+            let (gap0, gap1) = (y0 - top_y(x0), y1 - top_y(x1));
+            let gap_ratio = (gap0 + gap1) * 0.5 * h / (span * w);
+            if !(0.045..=0.28).contains(&gap_ratio)
+                || gap0 < 0.012
+                || gap1 < 0.012
+                || (gap0 - gap1).abs() > (gap0 + gap1) * 0.22
+            {
+                continue;
+            }
+            let Some(ground) = net_ground_line(top, bottom) else {
+                continue;
+            };
+            let slope_error = (gap0 - gap1).abs() * h;
+            let score = top_count.min(count) as f64 * span * ((x1 - x0) / span).min(1.0)
+                / (1.0 + slope_error / (span * w) * 12.0);
+            hypotheses.push(NetGeometry { top, ground, score });
         }
-        let (gap0, gap1) = (y0 - top_y(x0), y1 - top_y(x1));
-        let gap_ratio = (gap0 + gap1) * 0.5 * h / (span * w);
-        if !(0.045..=0.28).contains(&gap_ratio)
-            || gap0 < 0.012
-            || gap1 < 0.012
-            || (gap0 - gap1).abs() > (gap0 + gap1) * 0.22
-        {
-            continue;
-        }
-        let Some(ground) = net_ground_line(top, [[x0, y0], [x1, y1]]) else {
-            continue;
-        };
-        let Some(reconstructed) = far_from_net_ground(court, ground) else {
-            continue;
-        };
-        let slope_error = (gap0 - gap1).abs() * h;
-        let score =
-            count as f64 * ((x1 - x0) / span).min(1.0) / (1.0 + slope_error / (span * w) * 12.0);
-        candidates.push((score, reconstructed));
     }
-    candidates
-        .into_iter()
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, court)| court)
+    hypotheses.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hypotheses
+}
+
+fn best_net_for_court(
+    court: [[f64; 2]; 4],
+    nets: &[NetGeometry],
+) -> Option<(NetGeometry, [[f64; 2]; 4], f64)> {
+    let strongest = nets.first()?.score;
+    nets.iter()
+        .filter_map(|&net| {
+            let recovered = far_from_net_ground(court, net.ground)?;
+            let [left, right] = CourtTransform::new(recovered).ok()?.zones()?.ground_divider;
+            let width = right[0] - left[0];
+            let net_width = net.ground[1][0] - net.ground[0][0];
+            let center_error = ((left[0] + right[0]) - (net.ground[0][0] + net.ground[1][0])).abs()
+                * 0.5
+                / net_width;
+            let width_error = (net_width / width - 1.08).abs();
+            let fit = net.score / strongest / (1.0 + center_error * 8.0 + width_error * 3.0);
+            Some((net, recovered, fit))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+}
+
+#[derive(Clone, Copy)]
+struct ColoredCourt {
+    score: f64,
+    rank: f64,
+    court: [[f64; 2]; 4],
+    inferred: bool,
+    net: Option<[[f64; 2]; 2]>,
 }
 
 fn side_evidence(line: Line, pixels: &[(f64, f64)], height: f64) -> Option<(f64, f64, usize)> {
@@ -522,7 +553,8 @@ fn colored_perimeter(
     lines: &[Line],
     width: usize,
     height: usize,
-) -> Option<(f64, [[f64; 2]; 4], bool)> {
+    nets: &[NetGeometry],
+) -> Option<ColoredCourt> {
     let (w, h) = (width as f64, height as f64);
     let supported: Vec<_> = lines
         .iter()
@@ -538,7 +570,7 @@ fn colored_perimeter(
             side_evidence(line, pixels, h).map(|(start, _, count)| (line, start, count))
         })
         .collect();
-    let mut best: Option<(f64, [[f64; 2]; 4], bool)> = None;
+    let mut best: Option<ColoredCourt> = None;
     for &(near, nlo, nhi, ncount) in &supported {
         let Some(ny) = at_x(near, 0.5, w, h) else {
             continue;
@@ -611,8 +643,36 @@ fn colored_perimeter(
                         + fcount * 2.0)
                         * (ny - (fl[1] + fr[1]) * 0.5)
                         * if inferred { 0.62 } else { 1.0 };
-                    if best.as_ref().is_none_or(|b| score > b.0) {
-                        best = Some((score, court, inferred));
+                    let paired = best_net_for_court(court, nets);
+                    if inferred && paired.is_none() {
+                        continue;
+                    }
+                    let (court, inferred, net, rank) = if let Some((net, recovered, fit)) = paired {
+                        let disagreement = (1..=2).any(|i| {
+                            (court[i][0] - recovered[i][0]).hypot(court[i][1] - recovered[i][1])
+                                > 0.06
+                        });
+                        let corrected = inferred || disagreement;
+                        (
+                            if corrected { recovered } else { court },
+                            corrected,
+                            Some(net.top),
+                            score * (1.0 + 2.0 * fit),
+                        )
+                    } else {
+                        (court, inferred, None, score)
+                    };
+                    if best.as_ref().is_none_or(|b| {
+                        (net.is_some() && b.net.is_none())
+                            || (net.is_some() == b.net.is_some() && rank > b.rank)
+                    }) {
+                        best = Some(ColoredCourt {
+                            score,
+                            rank,
+                            court,
+                            inferred,
+                            net,
+                        });
                     }
                 }
             }
@@ -622,30 +682,6 @@ fn colored_perimeter(
 }
 
 fn detect_colored(rgb: &[u8], width: usize, height: usize) -> Option<CourtDetection> {
-    let mut best: Option<(f64, [[f64; 2]; 4], bool, usize)> = None;
-    for family in 0..3 {
-        let pixels = tape_pixels(rgb, width, height, family);
-        if pixels.len() < 65 || pixels.len() > width * height / 10 {
-            continue;
-        }
-        let lines = hough_candidates(
-            &pixels,
-            width,
-            height,
-            (width.min(height) as f64 * 0.035).max(12.0) as u32,
-            28,
-            4,
-        );
-        if let Some((score, court, inferred)) = colored_perimeter(&pixels, &lines, width, height) {
-            if best.as_ref().is_none_or(|b| {
-                (!inferred && b.2)
-                    || (inferred == b.2 && score / pixels.len() as f64 > b.0 / b.3 as f64)
-            }) {
-                best = Some((score, court, inferred, pixels.len()));
-            }
-        }
-    }
-    let (score, mut court, mut inferred, pixel_count) = best?;
     let pixels = tape_pixels(rgb, width, height, 3);
     let lines = if pixels.len() >= 30 && pixels.len() < width * height / 10 {
         hough_candidates(
@@ -659,26 +695,54 @@ fn detect_colored(rgb: &[u8], width: usize, height: usize) -> Option<CourtDetect
     } else {
         Vec::new()
     };
-    let net = observed_net(&lines, &pixels, court, width as f64, height as f64);
-    let reconstructed = net.and_then(|top| {
-        reconstruct_with_net(court, top, &lines, &pixels, width as f64, height as f64)
-    });
-    if let Some(recovered) = reconstructed {
-        let disagreement = (1..=2)
-            .any(|i| (court[i][0] - recovered[i][0]).hypot(court[i][1] - recovered[i][1]) > 0.06);
-        if inferred || disagreement {
-            court = recovered;
-            inferred = true;
+    let nets = net_hypotheses(&lines, &pixels, width as f64, height as f64);
+    let mut best: Option<(ColoredCourt, usize)> = None;
+    for family in 0..3 {
+        let perimeter_pixels = tape_pixels(rgb, width, height, family);
+        if perimeter_pixels.len() < 65 || perimeter_pixels.len() > width * height / 10 {
+            continue;
         }
-    } else if inferred {
-        return None;
+        let perimeter_lines = hough_candidates(
+            &perimeter_pixels,
+            width,
+            height,
+            (width.min(height) as f64 * 0.035).max(12.0) as u32,
+            28,
+            4,
+        );
+        if let Some(candidate) =
+            colored_perimeter(&perimeter_pixels, &perimeter_lines, width, height, &nets)
+        {
+            if best.as_ref().is_none_or(|(b, count)| {
+                let both_paired = candidate.net.is_some() == b.net.is_some();
+                (candidate.net.is_some() && b.net.is_none())
+                    || (both_paired
+                        && ((!candidate.inferred && b.inferred)
+                            || (candidate.inferred == b.inferred
+                                && candidate.rank / perimeter_pixels.len() as f64
+                                    > b.rank / *count as f64)))
+            }) {
+                best = Some((candidate, perimeter_pixels.len()));
+            }
+        }
     }
+    let (candidate, pixel_count) = best?;
+    let net = candidate.net.or_else(|| {
+        observed_net(
+            &lines,
+            &pixels,
+            candidate.court,
+            width as f64,
+            height as f64,
+        )
+    });
     Some(CourtDetection {
-        court,
+        court: candidate.court,
         net,
-        confidence: (score / pixel_count as f64).clamp(0.10, if inferred { 0.28 } else { 0.95 }),
+        confidence: (candidate.score / pixel_count as f64)
+            .clamp(0.10, if candidate.inferred { 0.28 } else { 0.95 }),
         frames_considered: 1,
-        inferred,
+        inferred: candidate.inferred,
     })
 }
 
@@ -1009,6 +1073,13 @@ mod tests {
             paint([63, 216], [297, 216], yellow);
         }
         rgb
+    }
+
+    #[test]
+    fn net_ground_rejects_laterally_shifted_sidelines() {
+        let ground = [[0.15, 0.40], [0.85, 0.40]];
+        let shifted = [[0.05, 0.90], [0.45, 0.20], [1.00, 0.20], [1.05, 0.90]];
+        assert!(far_from_net_ground(shifted, ground).is_none());
     }
 
     #[test]

@@ -138,17 +138,6 @@ fn ffmpeg_output_diagnostics(exit_code: Option<i32>, stdout: &[u8], stderr: &[u8
     )
 }
 
-fn signature_pixels(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut resized = Vec::with_capacity(640 * 360 * 3);
-    for y in 0..360 {
-        for x in 0..640 {
-            let i = (y * height / 360 * width + x * width / 640) * 3;
-            resized.extend_from_slice(&rgb[i..i + 3]);
-        }
-    }
-    resized
-}
-
 pub(crate) async fn detect(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -159,8 +148,6 @@ pub(crate) async fn detect(
         return Err(storage::bad_request("Invalid calibration sample time"));
     }
     let source = crate::video_edits::calibration_source(&state, &req.project_id, &req.video)?;
-    let dimensions = volley_media::probe(&source).map_err(storage::bad_request)?;
-    let aspect_ratio = dimensions.width as f64 / dimensions.height as f64;
     let mut command = tokio::process::Command::new("ffmpeg");
     command
         .args([
@@ -200,25 +187,6 @@ pub(crate) async fn detect(
         ))
     })?;
     let result = detect_frame(pixels, width, height);
-    if result.is_none() {
-        if let Some(mut learned) = crate::training_samples::match_court(
-            &state,
-            &signature_pixels(pixels, width, height),
-            aspect_ratio,
-        ) {
-            if let Ok(corners) = serde_json::from_value::<[[f64; 2]; 4]>(learned["court"].clone()) {
-                let net = serde_json::from_value::<Option<[[f64; 2]; 2]>>(learned["net"].clone())
-                    .unwrap_or(None);
-                learned["zones"] = zone_response(corners, net);
-            }
-            learned["sampled_frames"] = json!(1);
-            learned["supporting_frames"] = json!(0);
-            learned["sample_time_sec"] = json!(req.start_sec);
-            learned["review_required"] = json!(true);
-            learned["message"]=json!("Найден похожий ранее размеченный ракурс. Проверьте углы и сетку перед сохранением.");
-            return Ok(Json(learned));
-        }
-    }
     Ok(Json(match result {
         Some(c) => json!({"detected":true,"court":c.court,"net":c.net,
             "zones":zone_response(c.court,c.net),"confidence":c.confidence,

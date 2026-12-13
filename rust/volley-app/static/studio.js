@@ -1491,23 +1491,15 @@
       if(s.project!==item.project_id)await projects(item.project_id);
       if(s.project!==item.project_id)
         throw Error("Проект примера недоступен в каталоге");
-      if(item.type==="touch"){
-        const source=s.chain?.runToAnalysis.get(item.rally_run_id);
-        if(!source)throw Error("CPU-версия примера больше не доступна");
-        if(s.run!==item.rally_run_id){
-          ui.analysis.value=source;
-          await setAnalysis(item.rally_run_id);
-        }
-        if(s.run!==item.rally_run_id)
-          throw Error("Не удалось открыть CPU-версию примера");
-      }else if(s.video!==item.video){
-        const choice=s.chain?.choices.find(row=>(row.video===item.video&&row.kind==="fusion")||
-          row.members?.some(member=>member.video===item.video&&member.kind==="fusion"));
-        if(!choice)throw Error("Для камеры примера нет доступной GPU-версии");
-        ui.analysis.value=choice.value;
-        const run=(s.chain.byAnalysis.get(choice.value)||[]).find(row=>row.video===item.video);
-        await setAnalysis(run?.rally_run_id||"",true,item.video);
+      if(item.type!=="touch")throw Error("Неподдерживаемый тип обучающего примера");
+      const source=s.chain?.runToAnalysis.get(item.rally_run_id);
+      if(!source)throw Error("CPU-версия примера больше не доступна");
+      if(s.run!==item.rally_run_id){
+        ui.analysis.value=source;
+        await setAnalysis(item.rally_run_id);
       }
+      if(s.run!==item.rally_run_id)
+        throw Error("Не удалось открыть CPU-версию примера");
       if(s.video!==item.video)throw Error("Исходное видео примера не совпало");
       const second=item.frame_index/fps();
       s.seekAt=second;
@@ -1521,18 +1513,14 @@
       training.selectedId=item.id;
       training.track=null;training.frame=null;
       trainingEditorReset();
-      if(item.type==="touch"){
-        training.editId=item.id;
-        training.label.value=item.label;
-        training.save.textContent="Перезаписать кадр и игрока";
-        training.newExample.classList.remove("hidden");
-      }
+      training.editId=item.id;
+      training.label.value=item.label;
+      training.save.textContent="Перезаписать кадр и игрока";
+      training.newExample.classList.remove("hidden");
       for(const row of training.list.querySelectorAll(".studio-training-example"))
         row.classList.toggle("selected",row.dataset.exampleId===item.id);
-      trainingMessage(item.type==="touch"?
-        "Открыт пример ID "+item.track_id+" · кадр "+item.frame_index+
-        ". Тип можно изменить в списке; для замены кадра выберите игрока на паузе и нажмите «Перезаписать».":
-        "Открыт сохранённый кадр разметки поля. Геометрию площадки изменяйте в редакторе анализа.");
+      trainingMessage("Открыт пример ID "+item.track_id+" · кадр "+item.frame_index+
+        ". Тип можно изменить в списке; для замены кадра выберите игрока на паузе и нажмите «Перезаписать».");
     }catch(error){trainingMessage("Не удалось открыть пример: "+error.message,true);}
     finally{training.viewBusy=false;window.VolleyballTasks?.clear("training-open");}
   };
@@ -1548,15 +1536,16 @@
         throw Error("Некорректная версия обучающей базы");
       training.revision=data.revision;
       training.list.replaceChildren();
-      training.count.textContent=String(data.examples.length);
-      for(const item of data.examples){
+      const examples=data.examples.filter(item=>item.type==="touch");
+      training.count.textContent=String(examples.length);
+      for(const item of examples){
         const row=document.createElement("div");
         row.className="studio-training-example"+(item.id===training.selectedId?" selected":"");
         row.dataset.exampleId=item.id;
         const label=document.createElement("span");
-        label.textContent=(item.type==="court"?"Поле и сетка":trainingNames[item.label]||item.label)+
+        label.textContent=(trainingNames[item.label]||item.label)+
           " · "+item.video+" · "+(Number(item.frame_index)/30).toFixed(2)+" с"+
-          (item.type==="touch"?" · ID "+item.track_id:"")+
+          " · ID "+item.track_id+
           (item.project_id===s.project?"":" · другой проект");
         label.title=item.project_id;
         const actions=document.createElement("div");actions.className="studio-training-example-actions";
@@ -1564,48 +1553,46 @@
         open.type="button";open.className="secondary";open.textContent="Просмотреть";
         open.addEventListener("click",()=>void openTrainingExample(item));
         actions.append(open);
-        if(item.type==="touch"){
-          const change=document.createElement("button");
-          change.type="button";change.className="secondary";change.textContent="Изменить";
-          const editor=document.createElement("div");
-          editor.className="studio-training-example-editor hidden";
-          const select=document.createElement("select");
-          select.setAttribute("aria-label","Исправленный тип касания");
-          for(const [value,title] of Object.entries(trainingNames)){
-            const option=document.createElement("option");
-            option.value=value;option.textContent=title;select.append(option);
-          }
-          select.value=item.label;
-          const accept=document.createElement("button");
-          accept.type="button";accept.className="primary";accept.textContent="Сохранить тип";
-          accept.addEventListener("click",async()=>{
-            accept.disabled=true;
-            window.VolleyballTasks?.set("training-relabel",{label:"Дебаг",stage:"Изменение типа касания",progress:null});
-            try{
-              await post("/api/training/examples",{
-                action:"relabel",project_id:item.project_id,
-                id:item.id,label:select.value,revision:training.revision
-              });
-              if(training.editId===item.id)training.label.value=select.value;
-              trainingMessage("Тип касания исправлен. Новая метка применяется в следующем CPU-анализе.");
-              await refreshTraining();
-            }catch(error){
-              trainingMessage("Не удалось изменить пример: "+error.message,true);
-              await refreshTraining();
-            }finally{accept.disabled=false;window.VolleyballTasks?.clear("training-relabel");}
-          });
-          const cancel=document.createElement("button");
-          cancel.type="button";cancel.className="secondary";cancel.textContent="Отмена";
-          cancel.addEventListener("click",()=>editor.classList.add("hidden"));
-          editor.append(select,accept,cancel);
-          change.addEventListener("click",()=>{
-            for(const other of training.list.querySelectorAll(".studio-training-example-editor"))
-              other.classList.add("hidden");
-            editor.classList.remove("hidden");
-          });
-          actions.append(change);
-          row.append(label,actions,editor);
-        }else row.append(label,actions);
+        const change=document.createElement("button");
+        change.type="button";change.className="secondary";change.textContent="Изменить";
+        const editor=document.createElement("div");
+        editor.className="studio-training-example-editor hidden";
+        const select=document.createElement("select");
+        select.setAttribute("aria-label","Исправленный тип касания");
+        for(const [value,title] of Object.entries(trainingNames)){
+          const option=document.createElement("option");
+          option.value=value;option.textContent=title;select.append(option);
+        }
+        select.value=item.label;
+        const accept=document.createElement("button");
+        accept.type="button";accept.className="primary";accept.textContent="Сохранить тип";
+        accept.addEventListener("click",async()=>{
+          accept.disabled=true;
+          window.VolleyballTasks?.set("training-relabel",{label:"Дебаг",stage:"Изменение типа касания",progress:null});
+          try{
+            await post("/api/training/examples",{
+              action:"relabel",project_id:item.project_id,
+              id:item.id,label:select.value,revision:training.revision
+            });
+            if(training.editId===item.id)training.label.value=select.value;
+            trainingMessage("Тип касания исправлен. Новая метка применяется в следующем CPU-анализе.");
+            await refreshTraining();
+          }catch(error){
+            trainingMessage("Не удалось изменить пример: "+error.message,true);
+            await refreshTraining();
+          }finally{accept.disabled=false;window.VolleyballTasks?.clear("training-relabel");}
+        });
+        const cancel=document.createElement("button");
+        cancel.type="button";cancel.className="secondary";cancel.textContent="Отмена";
+        cancel.addEventListener("click",()=>editor.classList.add("hidden"));
+        editor.append(select,accept,cancel);
+        change.addEventListener("click",()=>{
+          for(const other of training.list.querySelectorAll(".studio-training-example-editor"))
+            other.classList.add("hidden");
+          editor.classList.remove("hidden");
+        });
+        actions.append(change);
+        row.append(label,actions,editor);
         const remove=document.createElement("button");
         remove.type="button";remove.className="secondary";remove.textContent="Удалить";
         remove.setAttribute("aria-label","Удалить обучающий пример");
@@ -1626,7 +1613,7 @@
         actions.append(remove);
         training.list.append(row);
       }
-      if(!data.examples.length)training.list.textContent="Пока нет примеров касаний и разметки площадки.";
+      if(!examples.length)training.list.textContent="Пока нет примеров касаний.";
     }catch(error){
       if(epoch===training.epoch)training.list.textContent="Не удалось загрузить примеры: "+error.message;
     }

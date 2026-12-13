@@ -1,9 +1,9 @@
-//! Versioned, auditable human-reviewed pose and camera calibration examples.
+//! Versioned, auditable human-reviewed pose examples.
 //! Stored separately from immutable GPU evidence and CPU replay snapshots.
 use crate::{
     native_preview_overlay, projects,
     storage::{self, ApiError, ApiResult},
-    video_edits, AppState,
+    AppState,
 };
 use axum::{
     extract::{Query, State},
@@ -15,9 +15,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    process::Stdio,
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
 };
 use uuid::Uuid;
 use volley_core::{
@@ -106,10 +104,16 @@ fn read(state: &AppState) -> Result<Library, ApiError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Library::default()),
         Err(e) => return Err(storage::internal(format!("Training library metadata: {e}"))),
     }
-    let library: Library = serde_json::from_slice(
+    decode_library(
         &fs::read(file).map_err(|e| storage::internal(format!("Read training library: {e}")))?,
     )
-    .map_err(|_| storage::bad_request("Invalid training library data"))?;
+}
+fn decode_library(bytes: &[u8]) -> Result<Library, ApiError> {
+    let mut library: Library = serde_json::from_slice(bytes)
+        .map_err(|_| storage::bad_request("Invalid training library data"))?;
+    library
+        .examples
+        .retain(|e| matches!(e, Example::Touch { .. }));
     if library.schema != SCHEMA
         || library.examples.len() > MAX_EXAMPLES
         || library.examples.iter().any(|e| !valid_example(e))
@@ -180,31 +184,7 @@ fn valid_example(e: &Example) -> bool {
                         })
                 })
         }
-        Example::Court {
-            id,
-            project_id,
-            video,
-            frame_index,
-            corners,
-            net,
-            camera_signature,
-            aspect_ratio,
-        } => {
-            Uuid::parse_str(id).is_ok()
-                && !project_id.is_empty()
-                && !video.is_empty()
-                && *frame_index < 48 * 3600 * 30
-                && aspect_ratio.is_finite()
-                && *aspect_ratio > 0.3
-                && *aspect_ratio < 5.0
-                && camera_signature.len() == 432
-                && video_edits::court_is_valid(corners)
-                && net.as_ref().is_none_or(|line| {
-                    line.iter()
-                        .flatten()
-                        .all(|v| v.is_finite() && (-0.5..=1.5).contains(v))
-                })
-        }
+        Example::Court { .. } => false,
     }
 }
 fn write(state: &AppState, library: &Library) -> Result<(), ApiError> {
@@ -240,8 +220,6 @@ pub(crate) struct EditRequest {
     track_id: Option<u64>,
     label: Option<ActionKind>,
     revision: Option<u64>,
-    corners: Option<[[f64; 2]; 4]>,
-    net: Option<[[f64; 2]; 2]>,
     id: Option<String>,
 }
 fn source(state: &AppState, project_id: &str, video: &str) -> Result<(), ApiError> {
@@ -412,132 +390,6 @@ async fn capture_touch(
     }
     Ok(value)
 }
-/// 16x9 low-frequency RGB camera signature; no original frame pixels are retained.
-pub(crate) fn camera_signature(rgb: &[u8]) -> Option<Vec<u8>> {
-    if rgb.len() != 640 * 360 * 3 {
-        return None;
-    }
-    let mut output = Vec::with_capacity(432);
-    for y in 0..9 {
-        for x in 0..16 {
-            let mut totals = [0u64; 3];
-            for yy in y * 40..(y + 1) * 40 {
-                for xx in x * 40..(x + 1) * 40 {
-                    let k = (yy * 640 + xx) * 3;
-                    for channel in 0..3 {
-                        totals[channel] += u64::from(rgb[k + channel]);
-                    }
-                }
-            }
-            output.extend(totals.map(|sum| (sum / 1600) as u8));
-        }
-    }
-    Some(output)
-}
-fn camera_sample_timestamp(frame: u64, duration: f64) -> Option<f64> {
-    (duration.is_finite() && duration > 0.0)
-        .then(|| (frame as f64 / 30.0).min((duration - 0.25).max(0.0)))
-}
-async fn capture_court(
-    state: Arc<AppState>,
-    request: &EditRequest,
-    video: &str,
-) -> Result<Example, ApiError> {
-    let corners = request
-        .corners
-        .ok_or_else(|| storage::bad_request("Missing court corners"))?;
-    if !video_edits::court_is_valid(&corners)
-        || request.net.is_some_and(|n| {
-            n.iter()
-                .flatten()
-                .any(|v| !v.is_finite() || !(-0.5..=1.5).contains(v))
-        })
-    {
-        return Err(storage::bad_request("Invalid court geometry"));
-    }
-    // Geometry must be explicitly saved in the video editor before it can train.
-    let Json(saved) = video_edits::get(
-        State(state.clone()),
-        Query(HashMap::from([
-            ("project_id".into(), request.project_id.clone()),
-            ("video".into(), video.into()),
-        ])),
-    )
-    .await?;
-    if saved["court"] != json!(corners) || saved["net"] != json!(request.net) {
-        return Err(storage::bad_request(
-            "Save the manually reviewed court before teaching",
-        ));
-    }
-    let frame = request
-        .frame_index
-        .ok_or_else(|| storage::bad_request("Missing camera frame"))?;
-    let filename = video_edits::calibration_source(&state, &request.project_id, video)?;
-    let dimensions = volley_media::probe(&filename).map_err(storage::bad_request)?;
-    let sample_seconds = camera_sample_timestamp(frame, dimensions.duration_sec)
-        .ok_or_else(|| storage::bad_request("Invalid camera source duration"))?;
-    let mut process = tokio::process::Command::new("ffmpeg");
-    process
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-ss",
-            &format!("{sample_seconds:.3}"),
-        ])
-        .arg("-i")
-        .arg(&filename)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=640:360:flags=bicubic,format=rgb24",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(
-        Duration::from_secs(20),
-        volley_media::ffmpeg_gpu::preferred_video_output(&mut process),
-    )
-    .await
-    .map_err(|_| storage::bad_request("Training camera sample timeout"))?
-    .map_err(|e| storage::bad_request(format!("FFmpeg camera sample: {e}")))?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr);
-        return Err(storage::bad_request(format!(
-            "FFmpeg camera frame extraction failed: {}",
-            reason.trim().chars().take(240).collect::<String>()
-        )));
-    }
-    let signature = camera_signature(&output.stdout).ok_or_else(|| {
-        storage::bad_request(format!(
-            "Camera training frame unavailable at {sample_seconds:.2}s ({} decoded bytes)",
-            output.stdout.len()
-        ))
-    })?;
-    let value = Example::Court {
-        id: Uuid::new_v4().to_string(),
-        project_id: request.project_id.clone(),
-        video: video.into(),
-        frame_index: (sample_seconds * 30.0).round() as u64,
-        corners,
-        net: request.net,
-        camera_signature: signature,
-        aspect_ratio: dimensions.width as f64 / dimensions.height as f64,
-    };
-    if !valid_example(&value) {
-        return Err(storage::bad_request("Invalid court training sample"));
-    }
-    Ok(value)
-}
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
@@ -550,7 +402,7 @@ pub async fn list(
         .examples
         .iter()
         .rev()
-        .map(|e| match e {
+        .filter_map(|e| match e {
             Example::Touch {
                 id,
                 project_id,
@@ -560,21 +412,12 @@ pub async fn list(
                 label,
                 rally_run_id,
                 ..
-            } => json!({
+            } => Some(json!({
                 "id":id,"type":"touch","project_id":project_id,"video":video,
                 "frame_index":frame_index,"track_id":track_id,"label":label,
                 "rally_run_id":rally_run_id
-            }),
-            Example::Court {
-                id,
-                project_id,
-                video,
-                frame_index,
-                ..
-            } => json!({
-                "id":id,"type":"court","project_id":project_id,"video":video,
-                "frame_index":frame_index,"label":"court_and_net"
-            }),
+            })),
+            Example::Court { .. } => None,
         })
         .collect::<Vec<_>>();
     Ok(Json(
@@ -679,18 +522,6 @@ fn apply_example_edit(
                     ..
                 },
             ) => p != q || v != w || f != g || t != u,
-            (
-                Example::Court {
-                    project_id: p,
-                    video: v,
-                    ..
-                },
-                Example::Court {
-                    project_id: q,
-                    video: w,
-                    ..
-                },
-            ) => p != q || v != w,
             _ => true,
         });
         if library.examples.len() >= MAX_EXAMPLES {
@@ -734,17 +565,13 @@ pub async fn edit(
     }
     projects::existing_project(&state, &req.project_id)?;
     let example = match req.action.as_str() {
-        "touch" | "court" | "replace_touch" => {
+        "touch" | "replace_touch" => {
             let video = req
                 .video
                 .as_deref()
                 .ok_or_else(|| storage::bad_request("Missing training video"))?;
             source(&state, &req.project_id, video)?;
-            Some(if req.action != "court" {
-                capture_touch(state.clone(), &req, video).await?
-            } else {
-                capture_court(state.clone(), &req, video).await?
-            })
+            Some(capture_touch(state.clone(), &req, video).await?)
         }
         "delete" | "relabel" => None,
         _ => return Err(storage::bad_request("Invalid training action")),
@@ -926,61 +753,30 @@ pub(crate) fn predict(
         posture_ratio: geometry.posture_ratio,
     })
 }
-/// Suggest geometry only for near-identical camera views; no camera extrapolation.
-pub(crate) fn match_court(state: &AppState, image: &[u8], aspect: f64) -> Option<Value> {
-    let signature = camera_signature(image)?;
-    let examples = touch_safe_court_examples(state)?;
-    let mut best: Option<(f64, &Example)> = None;
-    for example in &examples {
-        let Example::Court {
-            camera_signature,
-            aspect_ratio,
-            ..
-        } = example
-        else {
-            continue;
-        };
-        if (aspect_ratio / aspect - 1.0).abs() > 0.015 {
-            continue;
-        }
-        let mean = signature
-            .iter()
-            .zip(camera_signature)
-            .map(|(a, b)| a.abs_diff(*b) as f64)
-            .sum::<f64>()
-            / (signature.len() as f64 * 255.0);
-        let score = 1.0 - mean;
-        if score >= 0.955 && best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, example));
-        }
-    }
-    let (
-        score,
-        Example::Court {
-            id, corners, net, ..
-        },
-    ) = best?
-    else {
-        return None;
-    };
-    Some(
-        json!({"detected":true,"court":corners,"net":net,"confidence":score,
-        "learned":true,"example_id":id,"inferred":false,"weak_consensus":false}),
-    )
-}
-fn touch_safe_court_examples(state: &AppState) -> Option<Vec<Example>> {
-    Some(
-        locked(|| read(state))
-            .ok()?
-            .examples
-            .into_iter()
-            .filter(|e| matches!(e, Example::Court { .. }))
-            .collect(),
-    )
-}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_camera_examples_are_discarded_before_use() {
+        let legacy = json!({
+            "schema": SCHEMA, "revision": 7,
+            "examples": [{
+                "type":"court", "id":"old-example", "project_id":"old-project",
+                "video":"old.mp4", "frame_index":30,
+                "corners":[[0.1,0.8],[0.2,0.2],[0.8,0.2],[0.9,0.8]],
+                "net":[[0.1,0.4],[0.9,0.4]], "camera_signature":vec![100u8;432],
+                "aspect_ratio":0.5625
+            }]
+        });
+        let library = decode_library(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(library.revision, 7);
+        assert!(library.examples.is_empty());
+        assert_eq!(
+            serde_json::to_value(library).unwrap()["examples"],
+            json!([])
+        );
+    }
 
     #[test]
     fn movement_capture_rejects_synthetic_pose_in_a_mixed_frame() {
@@ -994,21 +790,6 @@ mod tests {
         assert!(observed_movement(&row, 7).is_some());
         row["players"][0]["interpolated"] = json!(true);
         assert!(observed_movement(&row, 7).is_none());
-    }
-    #[test]
-    fn camera_signature_is_bounded() {
-        assert!(camera_signature(&[]).is_none());
-        let pixels = vec![100u8; 640 * 360 * 3];
-        assert_eq!(camera_signature(&pixels), Some(vec![100u8; 432]));
-    }
-    #[test]
-    fn camera_sample_timestamp_stays_inside_video_at_end() {
-        assert_eq!(camera_sample_timestamp(15, 10.0), Some(0.5));
-        assert_eq!(camera_sample_timestamp(30, 1.0), Some(0.75));
-        assert_eq!(camera_sample_timestamp(90, 1.0), Some(0.75));
-        assert_eq!(camera_sample_timestamp(3, 0.1), Some(0.0));
-        assert_eq!(camera_sample_timestamp(30, 0.0), None);
-        assert_eq!(camera_sample_timestamp(30, f64::NAN), None);
     }
     #[test]
     fn confirmed_pose_and_wrist_motion_match_one_label_but_not_competitor() {
