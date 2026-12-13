@@ -133,7 +133,11 @@
 .quick-card:has(.quick-result:not(.hidden)) .quick-video-status{max-height:75px}
 #studio-quick-progress{width:100%;height:15px;accent-color:#4b99ff}
 .quick-error{color:#ffaaa9;white-space:pre-wrap}
-#studio-quick-browser{margin-top:8px}
+.quick-source-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.quick-source-row>span{min-width:0;overflow-wrap:anywhere}
+.quick-source-remove{flex:0 0 28px;width:28px;height:28px;display:grid;place-items:center;padding:0;border:0;background:transparent;color:#ff7373;font-size:23px;line-height:1;border-radius:5px;cursor:pointer}
+.quick-source-remove:hover:not(:disabled),.quick-source-remove:focus-visible{background:#ff737322;color:#ff9b9b}
+.quick-source-remove:disabled{opacity:.4;cursor:default}
 #studio-quick-view:not(.hidden) ~ .footer{display:none}
 @media(max-width:940px){.quick-layout{grid-template-columns:1fr}}
 @media(min-width:941px) and (max-height:850px){.quick-result video{height:min(25dvh,250px)}.quick-card{padding:12px}.quick-sources,.quick-video-status{max-height:80px}}

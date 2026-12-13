@@ -50,12 +50,18 @@ try{
   await evaluate("("+setup+")()");
   const scenario=(state,count)=>{
     const $=id=>document.getElementById("studio-quick-"+id);
-    $("sources").innerHTML=Array.from({length:count},(_,i)=>"<li>match_"+i+".mp4 · 2.0 GB</li>").join("")||"<li>Видео ещё не выбраны</li>";
+    $("sources").innerHTML=Array.from({length:count},(_,i)=>'<li><div class="quick-source-row"><span>match_'+i+'.mp4 · 2.0 GB</span><button class="quick-source-remove" type="button">×</button></div></li>').join("")||"<li>Видео ещё не выбраны</li>";
     $("videos").innerHTML=state==="idle"?"":Array.from({length:count},(_,i)=>"<li>match_"+i+".mp4: cpu_complete · 100%</li>").join("");
     $("status").textContent=state==="complete"?"Quick Reel готов. Розыгрышей не хватило на всю музыку (3.2 с). Скачайте MP4.":state==="running"?"GPU VballNetV4c: 1":"Выберите видео и музыку.";
     $("cancel").classList.toggle("hidden",state!=="running");
     $("result").classList.toggle("hidden",state!=="complete");
     $("download").classList.toggle("hidden",state!=="complete");
+    const button=$("sources").querySelector(".quick-source-remove");
+    const text=button?.previousElementSibling;
+    if(button&&text){
+      const b=button.getBoundingClientRect(),t=text.getBoundingClientRect();
+      if(b.width<27||b.height<27||b.left<t.right||getComputedStyle(button).color!=="rgb(255, 115, 115)")throw Error("Invalid remove button geometry or color");
+    }
     const content=document.querySelector(".content");
     const rect=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);};
     return {scroll:content.scrollHeight-content.clientHeight,overflow:content.scrollWidth>content.clientWidth+1,
