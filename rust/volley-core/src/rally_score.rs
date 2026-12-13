@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v13";
+pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v14";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -127,7 +127,14 @@ fn ball_center_footprint(court: &CourtTransform, [u, v]: [f64; 2]) -> Option<[f6
 }
 
 pub fn failed_net_return(court: &CourtTransform, points: &[Option<[f64; 2]>]) -> bool {
-    if !(3..=31).contains(&points.len()) {
+    if points.len() > 31 {
+        return false;
+    }
+    descending_below_tape(court, points)
+}
+
+fn descending_below_tape(court: &CourtTransform, points: &[Option<[f64; 2]>]) -> bool {
+    if points.len() < 3 {
         return false;
     }
     let Some([a, b, c, d]) = court.zones().and_then(|zones| zones.net_surface) else {
@@ -169,19 +176,16 @@ pub fn terminal_below_tape_no_crossing(
     points: &[Option<[f64; 2]>],
     floor_position: [f64; 2],
 ) -> bool {
-    if points.len() > 16 {
-        return false;
-    }
     let Some(last) = points.last().copied().flatten() else {
         return false;
     };
     let Some([x, y]) = court.to_court(floor_position) else {
         return false;
     };
-    x.abs() <= 1.2
+    x.abs() <= crate::court_geometry::COURT_LENGTH_M / 2.0
         && y.abs() <= crate::court_geometry::COURT_WIDTH_M / 2.0
         && (last[0] - floor_position[0]).hypot(last[1] - floor_position[1]) <= 0.015
-        && failed_net_return(court, points)
+        && descending_below_tape(court, points)
 }
 
 pub fn terminal_flight_stayed_on_side(
@@ -350,6 +354,35 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn terminal_below_tape_checks_entire_flight_beyond_net_footprint() {
+        let court = CourtTransform::new([[0.1, 0.9], [0.35, 0.3], [0.65, 0.3], [0.9, 0.9]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let floor = court.floor_to_image([-4.0, 0.0]).unwrap();
+        let points = (0..=35)
+            .map(|i| {
+                let t = f64::from(i) / 35.0;
+                Some([0.55 + (floor[0] - 0.55) * t, 0.31 + (floor[1] - 0.31) * t])
+            })
+            .collect::<Vec<_>>();
+        assert!(terminal_below_tape_no_crossing(&court, &points, floor));
+        let mut over = points.clone();
+        over[12] = Some([0.5, 0.20]);
+        assert!(!terminal_below_tape_no_crossing(&court, &over, floor));
+        let mut around = points.clone();
+        around[12] = Some([0.9, 0.4]);
+        assert!(!terminal_below_tape_no_crossing(&court, &around, floor));
+        let mut missing = points.clone();
+        missing[12] = None;
+        assert!(!terminal_below_tape_no_crossing(&court, &missing, floor));
+        assert!(!terminal_below_tape_no_crossing(
+            &court,
+            &points,
+            [0.5, 0.4]
+        ));
+    }
     use super::*;
 
     #[test]
