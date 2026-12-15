@@ -38,7 +38,7 @@ const stages=vm.runInNewContext(definition("const pipelineStages=","const pipeli
 for(const [phase,row] of [["gpu",1],["cpu",2]]){
   const stageCount=stages.filter(stage=>stage[3]===row).length;
   assert.ok(rule('.analysis-flow-phase[data-phase="'+phase+'"] .analysis-flow-cards').includes("grid-template-columns:repeat("+stageCount+",minmax(0,1fr))"),phase+" fills available width");
-  assert.match(css,new RegExp('@container \\(max-width:1070px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+stageCount/2+',minmax\\(0,1fr\\)\\)'));
+  assert.match(css,new RegExp('@container \\(max-width:'+(phase==='gpu'?1450:1070)+'px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+3+',minmax\\(0,1fr\\)\\)'));
 }
 const links=vm.runInNewContext(definition("const pipelineEdges=","const graphLinkState=")+"pipelineEdges;");
 assert.ok(links.some(([from,to,condition])=>from==="touch_detector"&&to==="touches"&&!condition),"Touch Attribution must directly consume Touch Detector candidates");
@@ -57,7 +57,7 @@ const checkRoute=(from,to,expected)=>{
 checkRoute("a","b",[[120,68],[130,68],[130,80],[140,80]]);
 checkRoute("tracking","touches",[[220,266],[200,266]]);
 checkRoute("pose","tracking",[[360,68],[370,68],[370,266],[360,266]]);
-for(const [columns,gpuColumns,cpuColumns] of [[8,8,6],[4,4,3],[2,2,2],[1,1,1]]){
+for(const [columns,gpuColumns,cpuColumns] of [[11,11,6],[8,8,6],[5,5,3],[4,4,3],[3,3,3],[2,2,2],[1,1,1]]){
   const width=columns*140+64;
   const boxes=new Map();
   let top=66;

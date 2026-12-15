@@ -30,6 +30,12 @@ pub(super) fn pipeline_stage_id(name: &str) -> &'static str {
         "Ground Detector" | "ground_detector" | "Rally Detector"
     ) {
         "rallies"
+    } else if name == "Serve Detector" {
+        "serve_detector"
+    } else if name == "Net Detector" {
+        "net_detector"
+    } else if name == "Sand Detector" {
+        "sand_detector"
     } else if name == "Touch Detector" {
         "touch_detector"
     } else if name.contains("Поиск розыгрышей") {

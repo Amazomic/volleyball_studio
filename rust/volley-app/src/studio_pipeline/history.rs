@@ -240,6 +240,7 @@ pub(super) fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         "stage_id":status["stage_id"],"analysis_id":status["analysis_id"],
         "gpu_jobs":status["gpu_jobs"],"cpu_runs":status["cpu_runs"],
         "primary_tracking":status["primary_tracking"],
+        "rally_event_counts":status["gpu_rally_mask"]["rally_events"]["counts"],
         "gpu_rally_count":status["gpu_rally_mask"]["merged"].as_array().map(Vec::len),
         "touch_detector_count":status["touch_detector_count"],
         "touch_attribution_count":status["touch_attribution_count"],

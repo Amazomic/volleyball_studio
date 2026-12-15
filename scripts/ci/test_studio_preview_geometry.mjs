@@ -387,7 +387,10 @@ try{
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-cards").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left,gridRight:g.right,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
-    assert.equal(result.length,14);
+    assert.equal(result.length,17);
+    const group=await evaluate(`(()=>{const group=document.querySelector("#analysis-flow-diagram .analysis-flow-rally"),r=group.getBoundingClientRect();return [...group.querySelectorAll(".analysis-flow-node")].map(n=>{const b=n.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom?n.dataset.stageId:null})})()`);
+    assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector","rallies"]);
+    assert.deepEqual(result.slice(3,9).map(n=>n.id),[...group,"players"]);
     assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);
@@ -399,14 +402,14 @@ try{
       const cards=result.filter(n=>n.phase===phase);
       const rows=Map.groupBy(cards,n=>n.y);
       for(const row of rows.values()){
-        assert.ok(row.every(n=>Math.abs(n.w-cards[0].w)<=1),width+" different widths within "+phase);
+        assert.ok(row.every(n=>Math.abs(n.w-row[0].w)<=1),width+" different widths within row of "+phase);
         assert.ok(Math.abs(Math.min(...row.map(n=>n.x))-row[0].gridLeft)<=1,width+" empty left columns "+phase);
         assert.ok(Math.abs(Math.max(...row.map(n=>n.right))-row[0].gridRight)<=1,width+" empty right columns "+phase);
         assert.ok(row.every((n,i)=>!i||(phase==="gpu"?row[i-1].x<n.x:row[i-1].x>n.x)),width+" stage order "+phase);
       }
     }
   }
-  console.log("Analysis stage geometry: equal widths within each phase, full rows, equal heights and second-phase Spatial Reconstruction across five viewports: PASS");
+  console.log("Analysis stage geometry: equal widths within each row, full rows, equal heights and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
   await evaluate(`document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
   for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){

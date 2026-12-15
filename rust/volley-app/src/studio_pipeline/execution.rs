@@ -598,6 +598,15 @@ pub(super) async fn pipeline(
                                         turn.finish_detector();
                                     }
                                 }
+                                Some(inference_full::JointProgressData::RallyStage(stage)) => {
+                                    return progress_with_frames(
+                                        path,
+                                        status,
+                                        stage,
+                                        8.0 + 72.0 * fraction,
+                                        None,
+                                    );
+                                }
                                 Some(inference_full::JointProgressData::TouchCount(count)) => {
                                     set_rally_touch_count(status, count);
                                     return save(path, status);
@@ -606,10 +615,6 @@ pub(super) async fn pipeline(
                             }
                             let label = if fraction == 0.399999 {
                                 "ball_stabilizer"
-                            } else if fraction == 0.3999995 {
-                                "Rally Detector"
-                            } else if fraction == 0.39999975 {
-                                "Touch Detector"
                             } else if fraction < 0.4 {
                                 "GPU · VBallNet: траектория мяча и розыгрыши"
                             } else {

@@ -50,10 +50,12 @@ pub(crate) use ball_replay::{
     write_ball_trajectory, CanonicalBallFrame, StabilizedReplay,
 };
 mod primary_contacts;
+#[cfg(test)]
+pub(crate) use primary_contacts::trajectory_breaks_report;
 use primary_contacts::*;
 pub(crate) use primary_contacts::{
     confirmed_rally_touch_count, publish_primary_touch_breaks, read_primary_touch_breaks,
-    saved_rally_touch_count, trajectory_breaks, trajectory_breaks_report, RALLY_TOUCH_COUNT_BASIS,
+    saved_rally_touch_count, trajectory_breaks, RALLY_TOUCH_COUNT_BASIS,
 };
 mod contact_sequence;
 use contact_sequence::*;

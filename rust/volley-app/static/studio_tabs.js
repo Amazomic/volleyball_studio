@@ -465,8 +465,11 @@
     ["video","Подготовка видео","input",1],
     ["ball","Детекция мяча","gpu",1],
     ["ball_stabilizer","ball_stabilizer","cpu",1],
-    ["rallies","Розыгрыши","cpu",1],
+    ["serve_detector","Подача","cpu",1],
     ["touch_detector","Touch Detector","cpu",1],
+    ["net_detector","Касание сетки","cpu",1],
+    ["sand_detector","Касание песка","cpu",1],
+    ["rallies","Границы розыгрыша","cpu",1],
     ["players","Поиск игроков","gpu",1],
     ["boxes","Стабилизация рамок","cpu",1],
     ["pose","Позы по стабилизированным рамкам","gpu",1],
@@ -491,7 +494,10 @@
       boxes:[legacy?"ByteTrack · BBox":"Rally Roster","algorithm"],
       tracking:[legacy?"ByteTrack · Track ID":"Track ID · Finalize","algorithm"],
       touch_detector:["Touch Detector","algorithm"],
-      rallies:["Rally Detector","algorithm"],
+      serve_detector:["Подача","algorithm"],
+      net_detector:["Касание сетки","algorithm"],
+      sand_detector:["Касание песка","algorithm"],
+      rallies:["Границы розыгрыша","algorithm"],
       touches:["Touch Attribution","algorithm"],
       rally_score:["Rally Score","algorithm"],
       spatial_reconstruction:["Spatial Reconstruction","algorithm"],
@@ -503,6 +509,9 @@
     video:[["rect",{x:2,y:5,width:14,height:14,rx:3}],["path",{d:"m16 10 6-4v12l-6-4"}]],
     ball_stabilizer:[["path",{d:"M2 18l5-5 4 2 5-9 6 4"}],["circle",{cx:7,cy:13,r:2}]],
     ball:[["path",{d:"M4 20C10 12 18 9 25 9",opacity:.9,"stroke-width":1.8}],["path",{d:"M2 23C9 15 17 12 25 12",opacity:.6,"stroke-width":1.4}],["path",{d:"M10 23C15 18 20 15 26 15",opacity:.35,"stroke-width":1.1}],["circle",{cx:36,cy:12,r:10}],["path",{d:"M2.8 7.4c5.2-1 10.7 2.8 11 7.5m5.4-11.1C14 8 12 15 14.6 21.6M4.1 18.2c4.1-4.4 9.2-5.5 17.4-4.5",transform:"translate(24 0)"}]],
+    serve_detector:[["circle",{cx:5,cy:16,r:3}],["path",{d:"M4 10Q11 1 21 9m-6 0h6V3M2 22h9"}]],
+    net_detector:[["circle",{cx:7,cy:6,r:3}],["path",{d:"M2 10h20M3 10v12m18-12v12M3 18h18M3 14h18M9 10v8m6-8v8"}]],
+    sand_detector:[["circle",{cx:12,cy:14,r:3}],["path",{d:"M2 20h20M3 3l6 7m6 1 5-4M7 16l-3-1m13 1 3-1"}]],
     rallies:[["path",{d:"m12 2 10 6-10 6L2 8l10-6Zm-10 11 10 6 10-6M2 18l10 6 10-6"}]],
     players:[["circle",{cx:9,cy:7,r:3}],["path",{d:"M2 21v-2a7 7 0 0 1 14 0v2M17 4a4 4 0 0 1 0 7m4 10v-2a6 6 0 0 0-4-5.7"}]],
     pose:[["circle",{cx:12,cy:3,r:2}],["path",{d:"M12 5v7m0 0-7 9m7-9 7 9M5 8l7 4 7-4M5 8l-2 6m16-6 2 6"}]],
@@ -565,6 +574,13 @@
   const stageResultText=(id,entry,run,now,done,running)=>{
     if(done&&!running){
       if(id==="video")return "Видео подготовлено";
+      if(["serve_detector","net_detector","sand_detector"].includes(id)){
+        const counts=run?.rally_event_counts??run?.gpu_rally_mask?.rally_events?.counts;
+        const count=counts?.[id];
+        if(count===null)return "Нет калибровки";
+        if(Number.isSafeInteger(count))return (id==="serve_detector"?"Подач":"Касаний")+" · "+count.toLocaleString("ru-RU");
+        return "—";
+      }
       if(id==="tracking")return playerTrackingSummary(run,id)?.text||"Завершено";
       if(id==="publish"){
         const count=run?.rallies_published;
@@ -661,7 +677,7 @@
     ["video","ball"],
     ["ball","ball_stabilizer"],
     ["video","players"],
-    ["touch_detector","players"],
+    ["rallies","players"],
     ["video","pose","pose"],
     ["boxes","pose","pose"],
     ["ball","boxes"],
@@ -669,8 +685,14 @@
     ["rallies","boxes"],
     ["pose","tracking","pose"],
     ["boxes","tracking","no_pose"],
-    ["ball_stabilizer","rallies"],
-    ["rallies","touch_detector"],
+    ["ball_stabilizer","serve_detector"],
+    ["serve_detector","touch_detector"],
+    ["touch_detector","net_detector"],
+    ["net_detector","sand_detector"],
+    ["sand_detector","rallies"],
+    ["serve_detector","rallies"],
+    ["touch_detector","rallies"],
+    ["net_detector","rallies"],
     ["ball_stabilizer","touch_detector"],
     ["ball_stabilizer","touches"],
     ["tracking","touches"],
@@ -716,12 +738,15 @@
     video:"Выбор видео, интервалов анализа и разметки площадки.",
     ball:"VBallNetV4c работает с фиксированным окном из 9 кадров. Детекции мяча поступают в ball_stabilizer.",
     ball_stabilizer:"Отбрасывает ложные точки и интерполирует короткие пропуски. Одна сохранённая траектория используется для поиска розыгрышей, касаний и предпросмотра.",
-    rallies:"Определяет предварительные интервалы по стабилизированной траектории. Внутренний Ground Detector проверяет касания пола и уточняет конец розыгрыша. При наличии геометрии сетки после восстановления траектории требуется минимум три игровых касания: подача и два кандидата касания после перелёта сетки. Пол и сетка не засчитываются. Кандидаты пола передаются в Touch Attribution.",
+    serve_detector:"Ищет начало полёта, похожего на подачу через сетку. Без калибровки использует интервалы движения мяча.",
+    net_detector:"Проверяет изломы траектории у сетки с учётом разметки площадки. Это предположения о касаниях мяча, а не нарушения игроков.",
+    sand_detector:"Ищет отскок, остановку или качение мяча по песку. Найденное касание может завершить розыгрыш.",
+    rallies:"Сопоставляет подачу, касания, сетку и песок. Учитывает потерю мяча, задержку, пролёт под сеткой и паузы между касаниями. При калибровке нужны подача и ещё два игровых касания после перелёта сетки. Передаёт интервалы для поиска игроков.",
     players:"RF-DETR ищет игроков только внутри найденных игровых интервалов.",
     boxes:"Rally Roster назначает ID непосредственно детекциям RF-DETR внутри розыгрыша, от опорного кадра в обе стороны. При включённой интерполяции восстанавливает пропуски между наблюдениями.",
     pose:"RTMPose-M Body7 измеряет точки тела в исходных кадрах. Рядом с кандидатом касания позы измеряются в каждом кадре окна ±8 кадров. Между измерениями позы одного Track ID интерполируются, если включена интерполяция.",
     tracking:"Публикует готовые Track ID и прикрепляет измеренные позы RTMPose. Повторного сопоставления ID нет.",
-    touch_detector:"По стабилизированной траектории мяча находит кандидаты касаний.",
+    touch_detector:"Находит изменения траектории, которые не объясняются свободным полётом под действием гравитации. В счётчик входят только касания внутри принятых розыгрышей.",
     touches:"По траектории мяча, стабилизированным рамкам и точкам RTMPose уточняет контакт, привязывает событие к Track ID и определяет тип касания. Если признаков недостаточно, тип остаётся unknown_touch. Достоверный контакт тела может опровергнуть кандидата пола. ReID выполняется позднее.",
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
     publish:"Сохраняет готовые границы, касания, команды и результаты розыгрышей без повторного анализа.",
@@ -733,10 +758,13 @@
     video:"Проверяет исходное видео и выбранный интервал.",
     ball:"Находит мяч на кадрах видео.",
     ball_stabilizer:"Убирает ошибочные точки и восстанавливает пропуски траектории мяча.",
-    rallies:"Определяет начало и конец розыгрышей по движению мяча и касаниям пола.",
+    serve_detector:"Ищет предполагаемую подачу по началу полёта мяча.",
+    net_detector:"Отмечает вероятные касания мяча о сетку.",
+    sand_detector:"Отмечает отскоки и остановки мяча на песке.",
+    rallies:"Определяет итоговые границы и сохраняет события каждого розыгрыша.",
     players:"Находит игроков на кадрах розыгрыша.",
     boxes:"Связывает рамки одного игрока и восстанавливает пропуски его движения.",
-    touch_detector:"Находит возможные касания мяча по траектории.",
+    touch_detector:"Ищет изменения полёта мяча, не объясняемые гравитацией.",
     pose:"Определяет положение тела игроков.",
     tracking:"Закрепляет устойчивые ID игроков и связывает рамки с позами.",
     touches:"Определяет игрока и тип касания мяча.",
@@ -745,7 +773,7 @@
     spatial_reconstruction:"Вторая фаза: независимое восстановление пространственных координат и сравнение с касаниями.",
     identity:"Сравнивает фотографии и связывает треки с известными игроками."
   };
-  const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",rallies:"CPU",
+  const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",serve_detector:"CPU",net_detector:"CPU",sand_detector:"CPU",rallies:"CPU",
     players:"GPU",boxes:"CPU",touch_detector:"CPU",pose:"GPU",tracking:"CPU",
     touches:"CPU",rally_score:"CPU",publish:"CPU",spatial_reconstruction:"CPU",identity:"GPU/CPU"};
   let graphMoved=[],graphFocus=null,graphHintTarget=null,graphSaving=false;
@@ -1018,6 +1046,10 @@
       phases.set(row,cards);
       grid.append(panel);
     }
+    const rallyGroup=make("section","analysis-flow-rally");
+    const rallyTitle=make("h4","analysis-flow-rally-title","Rally Detector");
+    rallyGroup.setAttribute("aria-label","Rally Detector");
+    rallyGroup.append(rallyTitle);
     for(const [id,,kind,row] of pipelineStages){
       const cell=make("div","analysis-flow-cell");
       const node=make("button","analysis-flow-node");
@@ -1038,7 +1070,9 @@
       const stats=make("small","analysis-flow-node-stats","—");
       cell.append(node,stats);
       if(id==="boxes")cell.append(make("small","analysis-flow-node-stage-metrics hidden"));
-      phases.get(row).append(cell);
+      if(id==="serve_detector")phases.get(row).append(rallyGroup);
+      if(["serve_detector","touch_detector","net_detector","sand_detector","rallies"].includes(id))rallyGroup.append(cell);
+      else phases.get(row).append(cell);
     }
     const svg=graphSvg("svg",{class:"analysis-flow-arrows","aria-hidden":"true"});
     const arrowId="analysis-flow-arrow-"+(++graphId);

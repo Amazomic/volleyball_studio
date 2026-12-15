@@ -337,6 +337,7 @@ fn pose_manifest_identities(
 pub(crate) enum JointProgressData<'a> {
     BallFinished,
     RallyMask(&'a Value, u64),
+    RallyStage(&'static str),
     TouchCount(u64),
 }
 
@@ -674,31 +675,21 @@ fn run_joint_analysis(
             ball_scan.decode.decoded_frames,
             stabilizer_settings,
         )?;
-        report(
-            0.3999995,
-            ball_scan.decode.decoded_frames,
-            total_frames,
-            None,
-        )?;
         let RallyDetection {
             mut mask,
             contacts,
             impacts,
-        } = RallyMask::detect_continuous_with_touch_progress(
+        } = RallyMask::detect_continuous(
             &mut trajectory,
             rally_settings,
             stabilizer_settings,
             court.as_ref().and_then(|c| c.transform.as_ref()),
             dimensions,
             cancelled,
-            |_| Ok(()),
+            |stage| report(0.3999995, 0, 0, Some(JointProgressData::RallyStage(stage))),
         )?;
         let trajectory_sha =
             crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
-        let impacts = match impacts {
-            Some(impacts) => impacts,
-            None => crate::cpu_touches::trajectory_breaks(&trajectory, dimensions, cancelled)?,
-        };
         let touch_detector_sha = crate::cpu_touches::publish_primary_touch_breaks(
             &ball.folder,
             &impacts,
@@ -726,6 +717,12 @@ fn run_joint_analysis(
         let selected_frames = mask.included_frames();
         let mut mask_value = serde_json::to_value(&mask)
             .map_err(|error| format!("Serialize primary rally mask: {error}"))?;
+        mask_value["rally_events"] = mask.rally_events(&contacts);
+        if court.as_ref().and_then(|c| c.transform.as_ref()).is_none() {
+            for id in ["net_detector", "sand_detector"] {
+                mask_value["rally_events"]["counts"][id] = Value::Null;
+            }
+        }
         mask_value["selected_frames"] = json!(selected_frames);
         mask_value["ground_boundary_version"] = json!("ground_ends_rally_v10");
         mask_value["ground_detector"] = ground_summary;
@@ -788,6 +785,17 @@ fn run_joint_analysis(
                 court_revision,
             })));
         }
+        let touch_count = crate::cpu_touches::confirmed_rally_touch_count(
+            &mask_value,
+            impacts.iter().map(|impact| impact.frame),
+        )?;
+        report(
+            0.3999995,
+            0,
+            0,
+            Some(JointProgressData::TouchCount(touch_count)),
+        )?;
+
         let mut player_context = new_context(
             state,
             project_id,
@@ -805,18 +813,6 @@ fn run_joint_analysis(
         player_context.person_tf32 = person_tf32;
         players = player_context;
         person_writer = EvidenceWriter::create(&players.folder)?;
-        report(0.39999975, 0, 0, None)?;
-        let touch_count = crate::cpu_touches::confirmed_rally_touch_count(
-            &mask_value,
-            impacts.iter().map(|impact| impact.frame),
-        )?;
-        report(
-            0.39999975,
-            0,
-            0,
-            Some(JointProgressData::TouchCount(touch_count)),
-        )?;
-
         let player_total = mask.sampled_frames(person_stride);
         player_target = player_total;
         report(0.4, 0, player_total, None)?;

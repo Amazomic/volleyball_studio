@@ -397,6 +397,9 @@ fn pipeline_stage_ids_are_stable() {
         "ball_stabilizer"
     );
     assert_eq!(pipeline_stage_id("Ground Detector"), "rallies");
+    assert_eq!(pipeline_stage_id("Serve Detector"), "serve_detector");
+    assert_eq!(pipeline_stage_id("Net Detector"), "net_detector");
+    assert_eq!(pipeline_stage_id("Sand Detector"), "sand_detector");
     assert_eq!(pipeline_stage_id("Touch Detector"), "touch_detector");
     assert_eq!(pipeline_stage_id("Touch Attribution"), "touches");
     assert_eq!(pipeline_stage_id("Pose Geometry"), "touches");
@@ -560,8 +563,11 @@ async fn real_touch_guided_pose_full_analysis() {
     assert_eq!(result["status"], "complete", "{result}");
     let stages = result["stages"].as_array().unwrap();
     let position = |id| stages.iter().position(|stage| stage["id"] == id).unwrap();
-    assert!(position("rallies") < position("touch_detector"));
-    assert!(position("touch_detector") < position("players"));
+    assert!(position("serve_detector") < position("touch_detector"));
+    assert!(position("touch_detector") < position("net_detector"));
+    assert!(position("net_detector") < position("sand_detector"));
+    assert!(position("sand_detector") < position("rallies"));
+    assert!(position("rallies") < position("players"));
     assert!(position("players") < position("touches"));
     let progress = &result["rally_stage_progress"];
     assert_eq!(progress["boxes"]["state"], "complete");
@@ -688,9 +694,29 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
             .unwrap()
             .iter()
             .filter_map(|stage| stage["id"].as_str())
-            .filter(|id| matches!(*id, "rallies" | "touch_detector" | "players"))
+            .filter(|id| {
+                matches!(
+                    *id,
+                    "serve_detector"
+                        | "touch_detector"
+                        | "net_detector"
+                        | "sand_detector"
+                        | "rallies"
+                        | "players"
+                )
+            })
             .collect::<Vec<_>>();
-        assert_eq!(first_phase_stages, ["rallies", "touch_detector", "players"]);
+        assert_eq!(
+            first_phase_stages,
+            [
+                "serve_detector",
+                "touch_detector",
+                "net_detector",
+                "sand_detector",
+                "rallies",
+                "players"
+            ]
+        );
     }
     assert!(stage_start(&rows[0], "ball") <= stage_start(&rows[1], "ball"));
     let detector_finished = rows[0]["stages"]

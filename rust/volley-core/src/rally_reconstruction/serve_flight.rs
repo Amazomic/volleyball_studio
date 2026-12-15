@@ -13,6 +13,40 @@ pub struct ServeFlightDetector {
     min_arc_length: f64,
 }
 
+struct Flight {
+    launch: u64,
+    finish: u64,
+    side: CourtSide,
+    crossing: u64,
+}
+
+#[derive(Default)]
+pub struct OpeningFlights {
+    regular: Vec<Flight>,
+    high: Vec<(usize, Flight)>,
+}
+
+impl OpeningFlights {
+    pub fn select(&self, start: u64, end: u64, earliest: u64) -> Option<(u64, CourtSide, u64)> {
+        let first = start.saturating_sub(150).max(earliest);
+        let last = start.saturating_add(45).min(end.saturating_sub(24));
+        let regular = self.regular.iter().find(|f| {
+            f.launch >= first
+                && f.launch <= last
+                && (f.launch - first).is_multiple_of(3)
+                && f.finish <= end
+        });
+        let high = self.high.iter().find(|(exit, f)| {
+            f.launch >= first
+                && f.launch <= last
+                && f.finish <= end
+                && regular.is_none_or(|r| f.launch < r.launch && (*exit as u64) < r.launch + 28)
+        });
+        let flight = high.map(|(_, f)| f).or(regular)?;
+        Some((flight.launch, flight.side, flight.crossing))
+    }
+}
+
 impl ServeFlightDetector {
     pub fn new(court: &CourtTransform) -> Option<Self> {
         let projection = court.flight_projection(NET_HEIGHT_M)?;
@@ -68,50 +102,41 @@ impl ServeFlightDetector {
         interval: (u64, u64),
         earliest: u64,
     ) -> Option<(u64, CourtSide, u64)> {
+        self.opening_candidates(trajectory, interval)
+            .select(interval.0, interval.1, earliest)
+    }
+
+    pub fn opening_candidates(
+        &self,
+        trajectory: &StabilizedBallMotion,
+        interval: (u64, u64),
+    ) -> OpeningFlights {
         let (start, end) = interval;
+        let mut flights = OpeningFlights::default();
         if start > end || end >= trajectory.points.len() as u64 {
-            return None;
+            return flights;
         }
-        let first = start.saturating_sub(150).max(earliest);
+        let first = start.saturating_sub(150);
         let last = start.saturating_add(45).min(end.saturating_sub(24));
-        if first > last {
-            return None;
-        }
-        let mut regular = None;
-        'regular: for launch in (first..=last).step_by(3) {
+        for launch in first..=last {
             for span in [24, 30, 36, 45, 54, 63] {
                 if launch + span <= end {
                     if let Some((side, crossing)) = self.flight_origin(
                         &trajectory.points[launch as usize..=(launch + span) as usize],
                         None,
                     ) {
-                        regular = Some((launch, side, launch + crossing));
-                        break 'regular;
+                        flights.regular.push(Flight {
+                            launch,
+                            finish: launch + span,
+                            side,
+                            crossing: launch + crossing,
+                        });
+                        break;
                     }
                 }
             }
         }
-        let high_last = regular.map_or(last, |(launch, _, _)| launch.saturating_sub(1));
-        if regular.is_none_or(|(launch, _, _)| launch > first) {
-            if let Some(high) = self.supports_high_flight(
-                trajectory,
-                first as usize,
-                high_last as usize,
-                end as usize,
-            ) {
-                return Some(high);
-            }
-        }
-        regular
-    }
-
-    fn supports_high_flight(
-        &self,
-        trajectory: &StabilizedBallMotion,
-        first: usize,
-        last: usize,
-        end: usize,
-    ) -> Option<(u64, CourtSide, u64)> {
+        let (first, last, end) = (first as usize, last as usize, end as usize);
         let points = &trajectory.points;
         let observed = |frame: usize| points[frame];
         for exit in first.saturating_add(8)..=last.saturating_add(28).min(end) {
@@ -149,13 +174,22 @@ impl ServeFlightDetector {
                             &points[launch..=finish],
                             Some((exit + 1 - launch, entry - launch)),
                         ) {
-                            return Some((launch as u64, side, launch as u64 + crossing));
+                            flights.high.push((
+                                exit,
+                                Flight {
+                                    launch: launch as u64,
+                                    finish: finish as u64,
+                                    side,
+                                    crossing: launch as u64 + crossing,
+                                },
+                            ));
+                            break;
                         }
                     }
                 }
             }
         }
-        None
+        flights
     }
 
     fn flight_origin(
