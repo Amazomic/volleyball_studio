@@ -4,7 +4,7 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v6";
+pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v7";
 const NET_HEIGHT_M: f64 = 2.43;
 const MIN_ARC_NET_SPAN_RATIO: f64 = 0.6;
 
@@ -47,6 +47,67 @@ impl OpeningFlights {
     }
 }
 
+pub fn preceding_side_exit_contact(
+    trajectory: &StabilizedBallMotion,
+    launch: u64,
+    earliest: u64,
+    touch_frames: &[u64],
+    max_gap: u64,
+) -> Option<u64> {
+    let points = &trajectory.points;
+    let launch = usize::try_from(launch).ok()?;
+    let earliest = usize::try_from(earliest).ok()?;
+    let entry = (launch.saturating_sub(12).max(earliest)..=launch)
+        .rev()
+        .find(|&frame| {
+            frame >= 5
+                && points.get(frame).is_some_and(Option::is_some)
+                && points[frame - 5..frame].iter().all(Option::is_none)
+        })?;
+    let exit = points
+        .get(earliest..entry)?
+        .iter()
+        .rposition(Option::is_some)?
+        + earliest;
+    let missing = entry - exit - 1;
+    if missing as u64 >= max_gap.min(90) {
+        return None;
+    }
+    let a = points[exit]?;
+    let b = points[entry]?;
+    let distance = |p: [f64; 2]| if a[0] < 0.5 { p[0] } else { 1.0 - p[0] };
+    if distance(a) > 0.05 || distance(b) > 0.05 {
+        return None;
+    }
+    let approaching = points[exit.saturating_sub(10).max(earliest)..exit]
+        .iter()
+        .flatten()
+        .any(|&p| distance(p) - distance(a) >= 0.05);
+    let returning = points
+        .get(entry + 1..=(entry + 10).min(points.len() - 1))?
+        .iter()
+        .flatten()
+        .any(|&p| distance(p) - distance(b) >= 0.05);
+    if !approaching || !returning {
+        return None;
+    }
+    let contact_index = touch_frames.partition_point(|&frame| frame <= exit as u64);
+    let contact = *touch_frames.get(contact_index.checked_sub(1)?)?;
+    if contact < earliest as u64 || !(6..=60).contains(&(exit as u64 - contact)) {
+        return None;
+    }
+    let flight = points.get(contact as usize..=exit)?;
+    if flight.first().is_none_or(Option::is_none)
+        || flight
+            .windows(5)
+            .any(|window| window.iter().all(Option::is_none))
+        || flight.iter().flatten().count() * 2 < flight.len()
+        || distance(flight[0]?) - distance(a) < 0.10
+    {
+        return None;
+    }
+    Some(contact)
+}
 impl ServeFlightDetector {
     pub fn new(court: &CourtTransform) -> Option<Self> {
         let projection = court.flight_projection(NET_HEIGHT_M)?;
@@ -342,6 +403,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn side_exit_recovers_short_opening_contact_only_with_matching_return() {
+        let mut points = vec![None; 180];
+        for (frame, point) in points.iter_mut().enumerate().take(35).skip(5) {
+            *point = Some([
+                0.60 - (frame - 5) as f64 * 0.02,
+                0.50 - (frame - 5) as f64 * 0.008,
+            ]);
+        }
+        for (frame, point) in points.iter_mut().enumerate().take(130).skip(71) {
+            *point = Some([0.004 + (frame - 71) as f64 * 0.01, 0.30]);
+        }
+        let mut motion = trajectory([-9.0, 0.0, 2.2], [12.0, 1.0, 5.5]);
+        motion.points = points;
+        assert_eq!(
+            preceding_side_exit_contact(&motion, 71, 0, &[12], 90),
+            Some(12)
+        );
+        assert_eq!(
+            preceding_side_exit_contact(&motion, 71, 13, &[12], 90),
+            None
+        );
+        assert_eq!(preceding_side_exit_contact(&motion, 71, 0, &[], 90), None);
+        assert_eq!(preceding_side_exit_contact(&motion, 71, 0, &[12], 36), None);
+        for point in motion.points[71..130].iter_mut().flatten() {
+            point[0] = 1.0 - point[0];
+        }
+        assert_eq!(preceding_side_exit_contact(&motion, 71, 0, &[12], 90), None);
+    }
     #[test]
     fn opening_flight_crosses_net_from_both_service_zones() {
         let detector = detector();

@@ -6,7 +6,9 @@ use volley_core::ball_interpolation::{
     BALL_STABILIZER_ALGORITHM_VERSION,
 };
 use volley_core::rally_reconstruction::ball_hold::{BALL_HOLD_VERSION, HOLD_FRAMES};
-use volley_core::rally_reconstruction::serve_flight::{ServeFlightDetector, SERVE_FLIGHT_VERSION};
+use volley_core::rally_reconstruction::serve_flight::{
+    preceding_side_exit_contact, ServeFlightDetector, SERVE_FLIGHT_VERSION,
+};
 use volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION;
 use volley_core::{
     court_geometry::CourtTransform,
@@ -809,6 +811,27 @@ impl RallyMask {
                     rejected_no_serve.push((start, end));
                     return false;
                 };
+                let visible_return_launch = launch;
+                let launch = touch_frames
+                    .as_ref()
+                    .and_then(|touches| {
+                        preceding_side_exit_contact(
+                            trajectory,
+                            launch,
+                            limit,
+                            touches,
+                            settings.max_without_touch_frames,
+                        )
+                    })
+                    .filter(|&contact| {
+                        detector
+                            .first_under_net_crossing(trajectory, contact, visible_return_launch)
+                            .is_none()
+                            && detector
+                                .first_ball_hold(trajectory, contact, visible_return_launch)
+                                .is_none()
+                    })
+                    .unwrap_or(launch);
                 let lead = launch.saturating_sub(30).max(limit);
                 let opening = trajectory.points[lead as usize..launch as usize]
                     .iter()
@@ -816,7 +839,7 @@ impl RallyMask {
                     .map_or(lead, |index| lead + index as u64 + 1);
                 let timeout = touch_frames.as_ref().and_then(|touches| {
                     touch_timeout_end(
-                        launch,
+                        visible_return_launch,
                         end,
                         touches,
                         settings.max_without_touch_frames,
