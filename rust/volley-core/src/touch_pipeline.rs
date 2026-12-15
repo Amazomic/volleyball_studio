@@ -6,7 +6,7 @@ mod geometry;
 mod player_gap;
 mod pose_motion;
 mod trajectory_tcn;
-pub use attribution::resolve_touch_player;
+pub use attribution::{attribution_boxes_overlap, resolve_touch_player};
 pub use ball_continuity::{
     exclude_ball_teleports, flag_ball_teleports, flag_local_ball_artifacts,
     repair_accepted_vballnet_trajectory, repair_vballnet_trajectory,

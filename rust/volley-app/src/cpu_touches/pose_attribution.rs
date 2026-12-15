@@ -591,14 +591,31 @@ pub(super) fn resolve_motion_attribution(
     court: Option<&CourtTransform>,
 ) -> PhysicalTouchCandidate {
     let mut resolved = event.clone();
-    let Some(track) = volley_core::touch_pipeline::resolve_touch_player(
-        event,
-        frames,
-        poses,
-        dimensions,
-        settings,
-        Some(eligible),
-    ) else {
+    let constrained = court.and_then(|calibration| {
+        court_touch::incoming_attribution_tracks(
+            event,
+            frames,
+            calibration,
+            eligible,
+            dimensions,
+            settings,
+        )
+    });
+    let resolve = |ids: &[u64]| {
+        volley_core::touch_pipeline::resolve_touch_player(
+            event,
+            frames,
+            poses,
+            dimensions,
+            settings,
+            Some(ids),
+        )
+    };
+    let Some(track) = constrained
+        .as_deref()
+        .and_then(resolve)
+        .or_else(|| resolve(eligible))
+    else {
         return resolved;
     };
     if event.provisional_track_id == Some(track) {
