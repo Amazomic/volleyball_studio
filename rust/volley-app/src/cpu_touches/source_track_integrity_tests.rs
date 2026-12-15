@@ -1057,6 +1057,7 @@ fn td002_single_source_track_is_bound_even_without_pose_or_action_type() {
         TouchSettings::default(),
         &[17],
         None,
+        None,
     );
     assert_eq!(resolved.provisional_track_id, Some(17));
     assert!(resolved.action_prediction.is_none());
@@ -1112,6 +1113,7 @@ fn td002_net_crossing_resolves_opposite_side_overlap_without_changing_touch() {
             TouchSettings::default(),
             &[17, 20],
             calibration,
+            None,
         )
     };
     let mut distant = frames.clone();

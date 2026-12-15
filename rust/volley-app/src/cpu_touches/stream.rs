@@ -630,6 +630,21 @@ pub(super) fn detect_stream_with_pose(
                         continue;
                     }
                 }
+                let prior = pending
+                    .as_ref()
+                    .map(|(_, p)| (p.frame_index, p.court.map(|c| c.side)))
+                    .or(previous_touch)
+                    .filter(|(frame, _)| event.frame_index.saturating_sub(*frame) > separation)
+                    .and_then(|p| {
+                        previous_touch_side(
+                            Some(p),
+                            event.frame_index,
+                            windows,
+                            rally_starts,
+                            &ground_contacts,
+                        )
+                        .map(|side| (p.0, side))
+                    });
                 if let (Some(calibration), Some(poses), Some(row)) = (
                     court,
                     refined.get(&event.frame_index),
@@ -637,19 +652,7 @@ pub(super) fn detect_stream_with_pose(
                         .iter()
                         .find(|row| row.frame_index == event.frame_index),
                 ) {
-                    let prior = pending
-                        .as_ref()
-                        .map(|(_, p)| (p.frame_index, p.court.map(|c| c.side)))
-                        .or(previous_touch);
-                    let side = previous_touch_side(
-                        prior.filter(|(frame, _)| {
-                            event.frame_index.saturating_sub(*frame) > separation
-                        }),
-                        event.frame_index,
-                        windows,
-                        rally_starts,
-                        &ground_contacts,
-                    );
+                    let side = prior.map(|(_, side)| side);
                     let (first_slice, second_slice) = input.as_slices();
                     let eligible_poses = poses
                         .iter()
@@ -726,6 +729,7 @@ pub(super) fn detect_stream_with_pose(
                         settings,
                         &eligible,
                         court,
+                        prior,
                     )
                 } else {
                     event.clone()

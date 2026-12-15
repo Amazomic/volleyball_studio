@@ -581,6 +581,7 @@ pub(super) fn finalize_contact_type(
             refine_observed_pose_motion(poses, event.frame_index, id, &evidence, &geometry);
     }
 }
+#[expect(clippy::too_many_arguments)]
 pub(super) fn resolve_motion_attribution(
     event: &PhysicalTouchCandidate,
     frames: &[TouchFrame],
@@ -589,6 +590,7 @@ pub(super) fn resolve_motion_attribution(
     settings: TouchSettings,
     eligible: &[u64],
     court: Option<&CourtTransform>,
+    prior: Option<(u64, CourtSide)>,
 ) -> PhysicalTouchCandidate {
     let mut resolved = event.clone();
     let constrained = court.and_then(|calibration| {
@@ -599,6 +601,7 @@ pub(super) fn resolve_motion_attribution(
             eligible,
             dimensions,
             settings,
+            prior,
         )
     });
     let resolve = |ids: &[u64]| {
