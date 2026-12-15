@@ -160,7 +160,7 @@ assert.equal(context.model("touch_types"),null);
 assert.equal(context.model("rallies")[1],"algorithm");
 const labelContext=vm.createContext({window:{...previewWasmWindow(),VolleyballUi:{translate:x=>x}},$:context.$});
 vm.runInContext(definitions+extract("const graphLabel=","const graphText=")+"this.label=graphLabel;",labelContext);
-for(const [id,name] of [["ball","VballNetV4c"],["ball_stabilizer","Ball Stabilizer"],["players","RF-DETR Medium"],["touch_detector","Touch Detector"],["boxes","Rally Roster"],["tracking","Track ID · Finalize"],["touches","Touch Attribution"],["rallies","Границы розыгрыша"],["identity","ReID"]])assert.equal(labelContext.label(id),name,id);
+for(const [id,name] of [["ball","VballNetV4c"],["ball_stabilizer","Ball Stabilizer"],["players","RF-DETR Medium"],["touch_detector","Touch Detector"],["boxes","Rally Roster"],["tracking","Track ID · Finalize"],["touches","Touch Attribution"],["rallies","Rally Detector"],["identity","ReID"]])assert.equal(labelContext.label(id),name,id);
 assert.equal(labelContext.label("players",{profile:{gpu:{person_detector:"rfdetr-large"}}}),"RF-DETR Large");
 assert.equal(labelContext.label("boxes",{status:"complete"}),"ByteTrack · BBox");
 assert.equal(labelContext.label("boxes",{status:"complete",player_tracking_stats:{association:"direct_rally_roster_v1"}}),"Rally Roster");
@@ -173,7 +173,7 @@ assert.equal(new Set(ids).size,ids.length);
 assert.equal(stages.length,17);
 assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","identity","touches","rally_score","publish","spatial_reconstruction"]);
 assert.ok(!ids.includes("fusion"));
-assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(11,minmax\(0,1fr\)\)/);
+assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(7,minmax\(0,1fr\)\)/);
 assert.ok(!ids.includes("photos"));
 assert.ok(!ids.includes("touch_types"));
 assert.ok(!ids.includes("ground_detector"));
@@ -302,7 +302,7 @@ const actualInputs=target=>Array.from(dataLinks.links.filter(link=>link[1]===tar
 assert.deepEqual(actualInputs("spatial_reconstruction"),["ball_stabilizer","publish","touches","tracking","video"]);
 assert.deepEqual(actualInputs("ball"),["video"]);
 assert.deepEqual(actualInputs("ball_stabilizer"),["ball"]);
-assert.deepEqual(actualInputs("rallies"),["net_detector","sand_detector","serve_detector","touch_detector"]);
+assert.deepEqual(actualInputs("rallies"),["ball_stabilizer","net_detector","sand_detector","serve_detector","touch_detector"]);
 assert.deepEqual(actualInputs("fusion"),[]);
 assert.deepEqual(actualInputs("boxes"),["ball","players","rallies"]);
 assert.deepEqual(actualInputs("tracking"),["boxes","pose"]);
@@ -393,10 +393,11 @@ assert.equal(inputLink.classList["is-active"],true,"The second input must animat
 assert.equal(inputLink.classList["is-input-active"],true);
 vm.runInContext('paintGraphEdges(inputGraph,{status:"running",stage_id:"boxes"},["boxes"],null);',edgeContext);
 assert.equal(inputLink.classList["is-active"],false,"The input edge must stop animating when VBallNet leaves the stage");
+const rallyCards=["serve_detector","net_detector","sand_detector","rallies"].map(card);
 const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches"),trackingCard=card("tracking"),publishCard=card("publish");
 const graph={
   querySelector:()=>true,
-  querySelectorAll:selector=>selector===".analysis-flow-node"?[videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard]:[]
+  querySelectorAll:selector=>selector===".analysis-flow-node"?[...rallyCards,videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard]:[]
 };
 const stageContext=vm.createContext({graph,window:edgeContext.window,document:{},$:context.$});
 vm.runInContext(definitions+extract("const pipelineEdges=","const graphSettings=")+
@@ -441,6 +442,13 @@ const render=run=>{stageContext.testRun=run;vm.runInContext("updatePipelineGraph
 const cachedRun={status:"complete",gpu_reused:true,result_reused:true,gpu_jobs:{ball:"ball-run",pose:"pose-run"},
   cached_stage_results:{ball:{frames_processed:120,frames_total:120},pose:{frames_processed:75,frames_total:75}},
   cpu_runs:{touches:"touch-run"},touch_detector_count:29,touch_attribution_count:20};
+render({status:"running",stage_id:"net_detector",stages:[{id:"net_detector",started_ms:2000}]});
+assert.equal(rallyCards[1].dataset.status,"running");
+assert.equal(rallyCards[3].dataset.status,"running");
+render({status:"complete",stages:[...rallyCards,detectorCard].map(n=>({id:n.dataset.stageId,finished_ms:3000})),
+  rally_event_counts:{serve_detector:5,net_detector:1,sand_detector:2},touch_detector_count:21,gpu_rally_count:5});
+assert.deepEqual([...rallyCards,detectorCard].map(n=>n.nextElementSibling.textContent),
+  ["Подач · 5","Касаний · 1","Касаний · 2","5 розыгрышей","21 касание"]);
 render({mode:"post",status:"complete",gpu_reused:true,analysis_id:"saved",
   stages:[{id:"tracking",finished_ms:1000},{id:"publish",finished_ms:2000}],
   player_tracking_stats:{total_track_ids:405,short_track_ids:3,track_ids:402,association:"direct_rally_roster_v1"},

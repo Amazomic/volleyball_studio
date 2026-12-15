@@ -379,18 +379,29 @@ try{
     part("const pipelineStages=","const pipelineId="),
     part("const pipelineEdges=","const graphLinkState="),
     part("const graphHoverDescriptions=","let graphMoved="),
-    part("const graphLabel=","const graphRoutes="),
+    part("const graphLabel=","const graphSvg="),
     part("const graphSvg=","const pipelineStageActivity="),
-    'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");createPipelineGraph(document.querySelector("#analysis-flow-diagram"),{});'
+    'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");const diagram=document.querySelector("#analysis-flow-diagram");createPipelineGraph(diagram,{});window.drawTestGraph=()=>drawGraphEdges(diagram);'
   ].join("\n");
   await evaluate("(()=>{"+graphFixture+"})()");
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
-    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-cards").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left,gridRight:g.right,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
+    await evaluate("window.drawTestGraph()");
+    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
     assert.equal(result.length,17);
     const group=await evaluate(`(()=>{const group=document.querySelector("#analysis-flow-diagram .analysis-flow-rally"),r=group.getBoundingClientRect();return [...group.querySelectorAll(".analysis-flow-node")].map(n=>{const b=n.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom?n.dataset.stageId:null})})()`);
-    assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector","rallies"]);
-    assert.deepEqual(result.slice(3,9).map(n=>n.id),[...group,"players"]);
+    assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector"]);
+    assert.deepEqual(result.slice(3,9).map(n=>n.id),[...group,"rallies","players"]);
+    const primary=result.filter(n=>n.phase==="gpu");
+    const rally=primary.find(n=>n.id==="rallies");
+    const children=primary.filter(n=>group.includes(n.id));
+    assert.ok(children.every(n=>n.y+n.h<rally.y));
+    assert.ok(Math.abs((children[0].x+children.at(-1).right)/2-rally.x-rally.w/2)<1);
+    if(width>=1100){
+      assert.equal(new Set(primary.map(n=>n.y)).size,2,"Two primary rows at "+width);
+      assert.equal(primary.filter(n=>n.y===rally.y).length,7);
+    }
+    assert.ok(await evaluate(`[...document.querySelectorAll(".analysis-flow-rally .analysis-flow-node-stats")].filter(n=>n.getBoundingClientRect().height>0).length===4`));
     assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);

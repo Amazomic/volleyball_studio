@@ -497,7 +497,7 @@
       serve_detector:["Подача","algorithm"],
       net_detector:["Касание сетки","algorithm"],
       sand_detector:["Касание песка","algorithm"],
-      rallies:["Границы розыгрыша","algorithm"],
+      rallies:["Rally Detector","algorithm"],
       touches:["Touch Attribution","algorithm"],
       rally_score:["Rally Score","algorithm"],
       spatial_reconstruction:["Spatial Reconstruction","algorithm"],
@@ -685,6 +685,7 @@
     ["rallies","boxes"],
     ["pose","tracking","pose"],
     ["boxes","tracking","no_pose"],
+    ["ball_stabilizer","rallies"],
     ["ball_stabilizer","serve_detector"],
     ["serve_detector","touch_detector"],
     ["touch_detector","net_detector"],
@@ -1003,12 +1004,22 @@
         t:rect.top-origin.top,b:rect.bottom-origin.top}];
     }));
     const ordered=pipelineStages.map(stage=>stage[0]);
+    const group=target.querySelector(".analysis-flow-rally").getBoundingClientRect();
+    const rally=boxes.get("rallies");
+    const inline=boxes.get("ball_stabilizer").t===rally.t;
     const allEdges=[...svg.querySelectorAll(".analysis-flow-edge")];
     const handoffSource=allEdges.some(edge=>edge.dataset.edgeSource==="pose"&&
       edge.dataset.edgeTarget==="tracking"&&edge.dataset.state!=="disabled")?"pose":"boxes";
     const edges=allEdges.filter(edge=>{
       const {edgeSource,edgeTarget,state}=edge.dataset;
-      const consecutive=ordered.indexOf(edgeTarget)===ordered.indexOf(edgeSource)+1;
+      if(edgeSource==="sand_detector"&&edgeTarget==="rallies"){
+        const x=(rally.l+rally.r)/2;
+        edge.setAttribute("d","M"+x+" "+(group.bottom-origin.top)+" V"+rally.t);
+        return false;
+      }
+      const consecutive=edgeSource==="ball_stabilizer"?
+        edgeTarget===(inline?"rallies":"serve_detector"):
+        ordered.indexOf(edgeTarget)===ordered.indexOf(edgeSource)+1;
       const handoff=edgeSource===handoffSource&&edgeTarget==="tracking";
       const local=consecutive||handoff;
       const visible=graphEdgeVisible({local,state});
@@ -1047,9 +1058,7 @@
       grid.append(panel);
     }
     const rallyGroup=make("section","analysis-flow-rally");
-    const rallyTitle=make("h4","analysis-flow-rally-title","Rally Detector");
     rallyGroup.setAttribute("aria-label","Rally Detector");
-    rallyGroup.append(rallyTitle);
     for(const [id,,kind,row] of pipelineStages){
       const cell=make("div","analysis-flow-cell");
       const node=make("button","analysis-flow-node");
@@ -1071,7 +1080,8 @@
       cell.append(node,stats);
       if(id==="boxes")cell.append(make("small","analysis-flow-node-stage-metrics hidden"));
       if(id==="serve_detector")phases.get(row).append(rallyGroup);
-      if(["serve_detector","touch_detector","net_detector","sand_detector","rallies"].includes(id))rallyGroup.append(cell);
+      if(id==="rallies")cell.classList.add("analysis-flow-rally-result");
+      if(["serve_detector","touch_detector","net_detector","sand_detector"].includes(id))rallyGroup.append(cell);
       else phases.get(row).append(cell);
     }
     const svg=graphSvg("svg",{class:"analysis-flow-arrows","aria-hidden":"true"});
@@ -1155,7 +1165,7 @@
     for(const node of target.querySelectorAll(".analysis-flow-node")){
       const id=node.dataset.stageId;
       const hasPose=!!run?.gpu_jobs?.pose||run?.primary_tracking?.pose_ready===true||Number(run?.player_tracking_stats?.refined_poses)>0;
-      const focused=active.includes(id);
+      const focused=active.includes(id)||id==="rallies"&&active.some(key=>key.endsWith("_detector"));
       const otherRuns=parallel.get(id)||[];
       const otherVideos=otherRuns.map(video=>String(video.video||"").split(/[\\/]/).pop()).filter(Boolean);
       const running=focused||otherRuns.length>0;
@@ -1243,7 +1253,7 @@
       const input=!!ballInput&&edgeSource==="video"&&edgeTarget==="ball";
       const ready=state==="available"&&
         (input||partial||source.classList.contains("is-complete")||source.classList.contains("is-reused"));
-      const running=ready&&destination.classList.contains("is-active")&&(input||!active||active.includes(edgeTarget));
+      const running=ready&&destination.classList.contains("is-active")&&(input||!active||active.includes(edgeTarget)||edgeTarget==="rallies"&&edgeSource==="ball_stabilizer");
       edge.classList.toggle("is-input-active",input&&running);
       edge.dataset.state=state;
       edge.classList.toggle("is-complete",!!ready);
