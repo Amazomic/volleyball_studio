@@ -519,18 +519,19 @@ async fn real_touch_guided_pose_full_analysis() {
         repository_root: PathBuf::from(std::env::var("VOLLEY_AB_MODEL_ROOT").unwrap()),
         data_root: base.clone(),
         writes_enabled: true,
-        montage: crate::montage::MontageManager::new(),
-        preparation: crate::preparation::PreparationManager::new(),
-        preview_limit: tokio::sync::Semaphore::new(1),
-        touch_limit: tokio::sync::Semaphore::new(1),
-        continuity_limit: tokio::sync::Semaphore::new(1),
-        reid_limit: tokio::sync::Semaphore::new(1),
-        identity_limit: tokio::sync::Semaphore::new(1),
-        statistics_limit: tokio::sync::Semaphore::new(1),
-        marks_limit: tokio::sync::Semaphore::new(1),
-        quick_reel: crate::quick_reel::QuickReelManager::new(),
-        inference_limit: tokio::sync::Semaphore::new(1),
-        full_inference: crate::inference_full::FullInferenceManager::new(),
+        analysis_write_lease: None,
+        montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+        preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+        preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+        inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     });
     let request = serde_json::from_value::<StartRequest>(json!({
         "project_id":project_id,"video":video,"mode":"full",
@@ -631,18 +632,19 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
         repository_root: PathBuf::from(std::env::var("VOLLEY_AB_MODEL_ROOT").unwrap()),
         data_root: base.clone(),
         writes_enabled: true,
-        montage: crate::montage::MontageManager::new(),
-        preparation: crate::preparation::PreparationManager::new(),
-        preview_limit: tokio::sync::Semaphore::new(1),
-        touch_limit: tokio::sync::Semaphore::new(1),
-        continuity_limit: tokio::sync::Semaphore::new(1),
-        reid_limit: tokio::sync::Semaphore::new(1),
-        identity_limit: tokio::sync::Semaphore::new(1),
-        statistics_limit: tokio::sync::Semaphore::new(1),
-        marks_limit: tokio::sync::Semaphore::new(1),
-        quick_reel: crate::quick_reel::QuickReelManager::new(),
-        inference_limit: tokio::sync::Semaphore::new(1),
-        full_inference: crate::inference_full::FullInferenceManager::new(),
+        analysis_write_lease: None,
+        montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+        preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+        preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+        inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     });
     let reid = std::env::var("VOLLEY_AB_REID_DEVICE").unwrap_or_else(|_| "cpu".into());
     let request = serde_json::from_value::<StartRequest>(json!({
@@ -810,18 +812,19 @@ async fn start_queues_before_source_validation_and_records_validation_failure() 
         repository_root: base.clone(),
         data_root: base.clone(),
         writes_enabled: true,
-        montage: crate::montage::MontageManager::new(),
-        preparation: crate::preparation::PreparationManager::new(),
-        preview_limit: tokio::sync::Semaphore::new(1),
-        touch_limit: tokio::sync::Semaphore::new(1),
-        continuity_limit: tokio::sync::Semaphore::new(1),
-        reid_limit: tokio::sync::Semaphore::new(1),
-        identity_limit: tokio::sync::Semaphore::new(1),
-        statistics_limit: tokio::sync::Semaphore::new(1),
-        marks_limit: tokio::sync::Semaphore::new(1),
-        quick_reel: crate::quick_reel::QuickReelManager::new(),
-        inference_limit: tokio::sync::Semaphore::new(1),
-        full_inference: crate::inference_full::FullInferenceManager::new(),
+        analysis_write_lease: None,
+        montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+        preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+        preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+        inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     });
     let uploads = base.join("uploads/project_sources");
     fs::create_dir_all(&uploads).unwrap();
@@ -904,6 +907,13 @@ async fn start_queues_before_source_validation_and_records_validation_failure() 
         .await
         .unwrap();
     assert_eq!(queued["status"], "queued");
+    assert!(
+        matches!(
+            project_guard::write_guard(&state, project_id),
+            Err((axum::http::StatusCode::CONFLICT, _))
+        ),
+        "queued analysis must hold the project lock"
+    );
     fs::remove_file(&source).unwrap();
     let Json(recovered) = start(State(state.clone()), HeaderMap::new(), Json(request()))
         .await
@@ -924,6 +934,10 @@ async fn start_queues_before_source_validation_and_records_validation_failure() 
     })
     .await
     .unwrap();
+    assert!(
+        project_guard::write_guard(&state, project_id).is_ok(),
+        "lock must be released after failure"
+    );
     let failed = read(&path).unwrap();
     assert_eq!(failed["status"], "failed");
     assert!(failed["error"].as_str().is_some_and(|s| !s.is_empty()));
@@ -972,6 +986,10 @@ async fn start_queues_before_source_validation_and_records_validation_failure() 
     .await
     .unwrap();
     fs::remove_file(&source).unwrap();
+    assert!(matches!(
+        project_guard::write_guard(&state, project_id),
+        Err((axum::http::StatusCode::CONFLICT, _))
+    ));
     let cancelled_id = new_job["id"].as_str().unwrap().to_owned();
     let cancelled_path = base
         .join("projects")
@@ -999,6 +1017,10 @@ async fn start_queues_before_source_validation_and_records_validation_failure() 
     .await
     .unwrap();
     assert_eq!(read(&cancelled_path).unwrap()["status"], "cancelled");
+    assert!(
+        project_guard::write_guard(&state, project_id).is_ok(),
+        "lock must be released after cancellation"
+    );
     fs::remove_dir_all(base).unwrap();
 }
 

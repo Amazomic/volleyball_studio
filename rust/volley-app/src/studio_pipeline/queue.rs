@@ -193,7 +193,7 @@ async fn start_batch(
             "GPU занят отдельным запуском или быстрым рилсом",
         ));
     }
-    let _guard = project_guard::write_guard(&state, &request.project_id)?;
+    let scoped_state = project_guard::analysis_scope(&state, &request.project_id)?;
     let project_id = request.project_id.clone();
     let start_video = request.video.clone();
     if all_videos
@@ -306,8 +306,7 @@ async fn start_batch(
         cancel: cancelled.clone(),
         queue_runs: ids,
     });
-    drop(_guard);
-    tokio::spawn(run_project_queue(state, project_id, jobs, cancelled));
+    tokio::spawn(run_project_queue(scoped_state, project_id, jobs, cancelled));
     Ok(Json(
         json!({"schema":SCHEMA,"id":id,"status":"queued","queue_id":queue_id}),
     ))
@@ -501,6 +500,8 @@ async fn run_project_queue(
         );
     }
     let mut slot = manager().lock().await;
+    drop(queue_permit);
+    drop(state);
     if slot
         .as_ref()
         .is_some_and(|active| active.contains_run(&project, &first))

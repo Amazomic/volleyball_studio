@@ -609,6 +609,7 @@ fn update_record(state: &AppState, request: Value) -> Result<Value, ApiError> {
         .ok_or_else(|| storage::bad_request("Укажите идентификатор проекта"))?
         .to_owned();
     storage::project_id(&id)?;
+    let _guard = crate::project_guard::write_guard(state, &id)?;
     with_registry_lock(state, || {
         let mut projects = load_projects(state)?;
         let index = projects
@@ -1027,18 +1028,19 @@ mod tests {
             repository_root: root.join("original"),
             data_root: root.join("sandbox"),
             writes_enabled: true,
-            montage: crate::montage::MontageManager::new(),
-            preparation: crate::preparation::PreparationManager::new(),
-            preview_limit: tokio::sync::Semaphore::new(1),
-            touch_limit: tokio::sync::Semaphore::new(1),
-            continuity_limit: tokio::sync::Semaphore::new(1),
-            reid_limit: tokio::sync::Semaphore::new(1),
-            identity_limit: tokio::sync::Semaphore::new(1),
-            statistics_limit: tokio::sync::Semaphore::new(1),
-            marks_limit: tokio::sync::Semaphore::new(1),
-            quick_reel: crate::quick_reel::QuickReelManager::new(),
-            inference_limit: tokio::sync::Semaphore::new(1),
-            full_inference: crate::inference_full::FullInferenceManager::new(),
+            analysis_write_lease: None,
+            montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+            preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+            preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+            inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
         };
         let id = "123456abcdef";
         let video = "shared.mp4";

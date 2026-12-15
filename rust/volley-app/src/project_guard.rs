@@ -7,7 +7,10 @@ use crate::{
 use fs2::FileExt;
 use std::{
     fs::{self, File, OpenOptions},
-    io, thread,
+    io,
+    path::PathBuf,
+    sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -30,17 +33,45 @@ fn retry_project_lock<T>(
     }
 }
 
-pub(crate) fn write_guard_for_postprocessing(state: &AppState, id: &str) -> Result<File, ApiError> {
+#[derive(Debug)]
+pub(crate) struct ProjectWriteLease {
+    project_id: String,
+    data_root: PathBuf,
+    _file: File,
+}
+
+pub(crate) fn analysis_scope(state: &AppState, id: &str) -> Result<Arc<AppState>, ApiError> {
+    if state.analysis_write_lease.is_some() {
+        return Err(storage::conflict("Analysis already owns a project"));
+    }
+    let lease = write_guard(state, id)?;
+    let mut scoped = state.clone();
+    scoped.analysis_write_lease = Some(lease);
+    Ok(Arc::new(scoped))
+}
+
+pub(crate) fn write_guard_for_postprocessing(
+    state: &AppState,
+    id: &str,
+) -> Result<Arc<ProjectWriteLease>, ApiError> {
     retry_project_lock(Duration::from_secs(30), || write_guard(state, id))
 }
 
-pub(crate) fn write_guard(state: &AppState, id: &str) -> Result<File, ApiError> {
+pub(crate) fn write_guard(state: &AppState, id: &str) -> Result<Arc<ProjectWriteLease>, ApiError> {
     if !state.writes_enabled {
         return Err(storage::conflict(
             "Изменения проекта требуют отдельного рабочего хранилища",
         ));
     }
     storage::project_id(id)?;
+    if let Some(lease) = &state.analysis_write_lease {
+        if lease.project_id != id || lease.data_root != state.data_root {
+            return Err(storage::conflict(
+                "Analysis project lock belongs to another project",
+            ));
+        }
+        return Ok(lease.clone());
+    }
     let root = storage::project_root(state);
     fs::create_dir_all(&root).map_err(|e| storage::internal(format!("Project root: {e}")))?;
     let root_metadata = fs::symlink_metadata(&root)
@@ -82,7 +113,11 @@ pub(crate) fn write_guard(state: &AppState, id: &str) -> Result<File, ApiError> 
         .open(&path)
         .map_err(|e| storage::internal(format!("Open project lock: {e}")))?;
     match lock.try_lock_exclusive() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(Arc::new(ProjectWriteLease {
+            project_id: id.to_owned(),
+            data_root: state.data_root.clone(),
+            _file: lock,
+        })),
         Err(e)
             if e.kind() == io::ErrorKind::WouldBlock
                 || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
