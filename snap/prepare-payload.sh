@@ -7,13 +7,14 @@ gui="$4"
 out="$5"
 source_sha="$6"
 snap_version="${7:-1.01}"
-[[ "$snap_version" == 1.01 || "$snap_version" == "1.01-dev.${source_sha:0:12}" ]]
+stable_version="${snap_version%%-dev.*}"
+[[ "$stable_version" =~ ^[0-9]+\.[0-9]{2}$ && ( "$snap_version" == "$stable_version" || "$snap_version" == "$stable_version-dev.${source_sha:0:12}" ) ]]
 [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
 [[ "$(sha256sum "$previous" | cut -d' ' -f1)" == "$expected" ]]
 [[ "$(dpkg-deb -f "$previous" Package)" == volleyball-studio ]]
 [[ "$(dpkg-deb -f "$previous" Architecture)" == amd64 ]]
-[[ "$(dpkg-deb -f "$previous" Version)" == 1.01-2 ]]
+[[ "$(dpkg-deb -f "$previous" Version)" == "$stable_version-2" ]]
 [[ -x "$gui/bin/zenity" && -f "$gui/licenses/source-packages.tsv" ]]
 [[ ! -e "$out" ]]
 mkdir -p "$out/studio" "$out/gui" "$out/bin" "$out/meta/gui"
@@ -22,10 +23,10 @@ trap 'rm -rf -- "$work"' EXIT
 dpkg-deb -x "$previous" "$work/deb"
 cp -a "$work/deb/usr/lib/volleyball-studio/." "$out/studio/"
 [[ "$(cat "$out/studio/source-sha.txt")" == "$source_sha" ]]
-python3 - "$out/studio/app/BUILD-INFO.json" "$source_sha" <<'PYBUILD'
+python3 - "$out/studio/app/BUILD-INFO.json" "$source_sha" "$stable_version" <<'PYBUILD'
 import json,sys
 with open(sys.argv[1]) as f: build=json.load(f)
-assert build['source_sha']==sys.argv[2] and build['version']=='v1.01' and build['platform']=='linux-x86_64'
+assert build['source_sha']==sys.argv[2] and build['version']=='v'+sys.argv[3] and build['platform']=='linux-x86_64'
 PYBUILD
 cp -a "$gui/." "$out/gui/"
 install -m 755 "$repo/scripts/linux-installer/start-studio.sh" "$out/studio/start-studio"

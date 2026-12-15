@@ -13,7 +13,7 @@ assert.doesNotMatch(view,/02 \/ ПОЛНЫЙ ЦИКЛ/);
 assert.doesNotMatch(view,/studio-post-ball-stabilizer-score/);
 assert.match(css,/@property --stage-progress\{syntax:"<percentage>"/);
 assert.match(css,/analysis-stage-pulse 2\.2s ease-in-out infinite/);
-assert.match(css,/analysis-flow-node\{.*padding:19px 12px 19px/);
+assert.match(css,/analysis-flow-node\{.*height:112px;padding:19px 6px 19px/);
 
 // All parameter names have visible hover/focus explanations and a11y descriptions.
 const labels=[...view.matchAll(/<label\b([^>]*data-analysis-hint="([^"]+)"[^>]*)>([\s\S]*?)<\/label>/g)];
@@ -68,6 +68,14 @@ for(const c of controls){
   if(c.id==="studio-gpu-stride"){
     assert.equal(c.baseline,"9");
     assert.match(view,/id="studio-gpu-stride"[^>]*readonly/);
+    continue;
+  }
+  if(c.id==="studio-gpu-touch-pose-stride"){
+    assert.equal(c.baseline,"1");
+    assert.match(view,/id="studio-gpu-touch-pose-stride"[^>]*readonly/);
+    state.set(c.id,"2");
+    assert.equal(snapshot(),original,"TD-003 must always sample every contact frame");
+    state.set(c.id,c.baseline);
     continue;
   }
   const next=c.id==="studio-post-reid-device"?"cpu":c.id==="studio-gpu-person-detector"?"rfdetr-large":c.check?(c.baseline==="1"?"0":"1"):

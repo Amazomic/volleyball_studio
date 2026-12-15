@@ -26,7 +26,8 @@ const playerGallery=element(),groupingControls=element(),viewLabel=element(),vie
 modeInfo.append(modeTabs,viewLabel);
 autoAssignControls.append(modeInfo);
 const context={state,tracksPanel,singlesMode,groupsMode,playerMode,modeTabs,modeSwitch,modeInfo,
-  autoAssignControls,playerGallery,groupingControls,viewLabel,viewBar};
+  autoAssignControls,playerGallery,groupingControls,viewLabel,viewBar,
+  galleryAutoLabel:element(),galleryAuto:element(),autoAssignStatus:element()};
 runInNewContext(source.slice(start,end)+"\nthis.setMode=setMode;",context);
 context.setMode("singles");
 assert.equal(singlesMode.textContent,"Привязанные ID");

@@ -63,13 +63,27 @@ stationary_net_post, never_inside_court; также фиксируются об�
 
 При no_roster_assignment сохраняются направление прохода, seed_offset,
 candidates с candidate_track_id, candidate_source_track_id, gap_frames,
-last_matched_offset, predicted_bbox_xyxy_norm, association_score,
+last_matched_offset, last_measured_bbox_xyxy_norm, association_score,
 association_rejection, continuation_cost и occupied_by_source_track_id.
 Коды причины включают player_gap_exceeds_limit (previously different_source_gap_exceeds_120),
-predicted_distance_exceeds_limit, different_source_box_width_ratio_exceeds_limit,
+observed_distance_exceeds_limit (formerly predicted_distance_exceeds_limit), box_width_ratio_exceeds_limit,
 invalid_box_size, association_score_too_low, slot_already_assigned,
 assignment_not_selected. Оба offset прибавляются к rally_roster_window
 для получения индекса кадра анализа.
+
+В `direct_rally_roster_v39` сопоставление опирается на измеренные рамки без
+экстраполяции скорости. После двух проходов по розыгрышу фрагменты ID
+сопоставляются по реальным наблюдениям до и после разрыва, включая возврат
+с того же края кадра. Объединение выполняется до интерполяции; совместные
+несовместимые наблюдения и неоднозначные кандидаты не объединяются.
+Лимит разрыва задаётся тем же `max_gap_frames`; состав не ограничен числом игроков.
+
+В `direct_rally_roster_v40` кратковременные раздельные рамки на границе
+кадра не считаются свидетельством двух игроков, если наблюдения с обеих
+сторон перехода подтверждают общую полную рамку. Связь устанавливается
+при финализации состава всего розыгрыша до интерполяции, без прогноза
+движения и без фиксированного размера состава. Независимые одновременные
+наблюдения и неоднозначные связи не объединяются.
 
 С версии bytetrack_rally_pose_gap_v33_short_anchors короткие треки сохраняются
 до сопоставления с составом розыгрыша. Восстановленная рамка сохраняет

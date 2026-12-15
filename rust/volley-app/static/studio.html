@@ -28,14 +28,41 @@
 <body>
   <div class="shell">
     <aside class="sidebar" aria-label="Панель проекта">
-      <div class="brand"><button class="logo" type="button" aria-label="Ударить по мячу" title="Ударить по мячу"><span class="volleyball-ball-stage" aria-hidden="true"><img class="volleyball-ball" src="/studio/volleyball-photo.png" alt=""></span></button><div><strong>VOLLEYBALL</strong><span>STUDIO</span></div></div>
-      <div class="sidebar-heading">Навигация</div>
+      <div class="brand"><button class="logo" type="button" aria-label="Ударить по мячу" title="Ударить по мячу"><span class="volleyball-ball-stage" aria-hidden="true"><img class="volleyball-ball" src="/studio/volleyball-photo.png" alt=""></span></button><div><strong>VOLLEYBALL</strong><span>STUDIO</span></div>
+        <button id="studio-quick-open" class="studio-quick-reel-launch" data-studio-tab="quick" type="button" aria-label="Создать быстрый рилс" title="Создать быстрый рилс">
+            <svg class="studio-quick-reel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path class="quick-reel-stopwatch" d="M7 7.5A8.5 8.5 0 1 1 7 19.5M11 2h4M13 2v3M19.5 5.5l1 1M2 9h6M1 13h7M3 17h5"/>
+              <path d="m12 9 6 4-6 4z" fill="currentColor" stroke="none"/>
+            </svg>
+          </button></div>
+      <div class="sidebar-heading" aria-hidden="true">
+        <svg class="sidebar-net" width="100%" height="42" display="block" fill="none" focusable="false">
+          <defs>
+            <pattern id="sidebar-net-mesh" x="50%" y="10.111111" width="7" height="7" patternUnits="userSpaceOnUse">
+              <path d="M.35 0V7 M0 .35H7" stroke="#9cafc6" stroke-opacity=".8" stroke-width=".7"/>
+            </pattern>
+          </defs>
+          <rect x="3.773585%" y="10.111111" width="92.45283%" height="21" fill="#8099b4" fill-opacity=".06"/>
+          <rect x="3.773585%" y="10.111111" width="92.45283%" height="21" fill="url(#sidebar-net-mesh)"/>
+          <svg width="100%" height="100%" viewBox="4 0 212 54" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="sidebar-net-post" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f8dfac"/><stop offset=".48" stop-color="#b58a54"/><stop offset="1" stop-color="#8f693d" stop-opacity="0"/></linearGradient>
+            </defs>
+            <path d="M12 13H208" stroke="#edf4ff" stroke-width="3.1" stroke-linecap="round"/>
+            <path d="M12 40H208" stroke="#a3b6cb" stroke-width="1.6"/>
+            <rect x="7" y="6" width="6" height="48" rx="1.5" fill="url(#sidebar-net-post)"/>
+            <rect x="207" y="6" width="6" height="48" rx="1.5" fill="url(#sidebar-net-post)"/>
+            <circle cx="10" cy="5.5" r="4" fill="#f3d9a8"/><circle cx="210" cy="5.5" r="4" fill="#f3d9a8"/>
+            <path d="M8.5 4.5h3M208.5 4.5h3" stroke="#fff1d2" stroke-linecap="round"/>
+          </svg>
+        </svg>
+      </div>
       <nav class="menu">
-        <a id="studio-nav-players" href="#players" data-studio-tab="players"><span>♙</span> Игроки</a>
-        <a id="studio-nav-analysis" href="#analysis" data-studio-tab="analysis"><span>▤</span> Анализ</a>
-        <a id="studio-nav-preview" class="active" href="#preview" data-studio-tab="preview" aria-current="page"><span>▣</span> Предпросмотр</a>
-        <a id="studio-nav-report" href="#report" data-studio-tab="report"><span>▥</span> Отчёт</a>
-        <a id="studio-nav-montage" href="#montage" data-studio-tab="montage"><span>◧</span> Монтаж</a>
+        <a id="studio-nav-analysis" href="#analysis" data-studio-tab="analysis"><span class="studio-nav-icon-wrap"><svg class="studio-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="nav-base" d="M2 9.5 12 4.5l10 5-10 5zM2 13.5l10 5 10-5M2 17.5l10 5 10-5"/><path class="nav-detail" d="m7 7 5 2 6-7"/><circle class="nav-accent" cx="7" cy="7" r="1.2" fill="currentColor" stroke="none"/><circle class="nav-accent" cx="12" cy="9" r="1.2" fill="currentColor" stroke="none"/><circle class="nav-accent" cx="18" cy="2" r="1.2" fill="currentColor" stroke="none"/></svg></span> Анализ</a>
+        <a id="studio-nav-players" href="#players" data-studio-tab="players"><span class="studio-nav-icon-wrap"><svg class="studio-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle class="nav-accent" cx="12" cy="6" r="3.1"/><path class="nav-accent" d="M5.5 21v-1.6a6.5 6.5 0 0 1 13 0V21"/><path class="nav-base" d="M2 19v-1a4 4 0 0 1 3.5-4"/><path class="nav-detail" d="M22 19v-1a4 4 0 0 0-3.5-4"/><circle class="nav-base" cx="4.5" cy="10" r="2"/><circle class="nav-detail" cx="19.5" cy="10" r="2"/></svg></span> Игроки</a>
+        <a id="studio-nav-preview" class="active" href="#preview" data-studio-tab="preview" aria-current="page"><span class="studio-nav-icon-wrap"><svg class="studio-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect class="nav-base" x="2" y="3" width="20" height="15" rx="3"/><path class="nav-detail" d="M7 21h10"/><path class="nav-accent" d="m10 7 5 3.5-5 3.5z" fill="currentColor" stroke="none"/></svg></span> Предпросмотр</a>
+        <a id="studio-nav-report" href="#report" data-studio-tab="report"><span class="studio-nav-icon-wrap"><svg class="studio-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="nav-base" d="M8 4.5H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-12a3 3 0 0 0-3-3h-1"/><path class="nav-accent" d="M8.5 6V3.5h2a1.5 1.5 0 0 1 3 0h2V6z"/><path class="nav-detail" d="M8 11h8M8 15h8M8 19h5"/></svg></span> Отчёт</a>
+        <a id="studio-nav-montage" href="#montage" data-studio-tab="montage"><span class="studio-nav-icon-wrap"><svg class="studio-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="nav-base" d="M3 9h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path class="nav-accent" d="M3 9 2 5l18-4 1 4zM7 4l-2 4M13 2.5l-2 4M19 1l-2 4"/><path class="nav-detail" d="M7 13h10M7 18h10"/><path class="nav-accent" d="M10 11.5v3M15 16.5v3"/></svg></span> Монтаж</a>
       </nav>
       <div class="studio-sidebar-bottom">
         <section id="studio-sidebar-tasks" class="studio-sidebar-tasks hidden" aria-label="Активные процессы" aria-live="polite">
@@ -48,7 +75,7 @@
             <svg class="studio-sidebar-action-icon" viewBox="0 0 28 28" aria-hidden="true" fill="none"><rect x="3.5" y="3.5" width="21" height="21" rx="5" stroke="currentColor" opacity=".55"/><path d="M20 11a7 7 0 1 0 1 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 6v5h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <button id="studio-video-library-toggle" class="studio-sidebar-video-toggle" type="button" title="Все созданные видео" aria-label="Открыть библиотеку видео" aria-controls="studio-video-library" aria-expanded="false">
-            <svg class="studio-sidebar-action-icon" viewBox="0 0 40 40" aria-hidden="true" fill="none"><path d="M20 8v26M4 16h32M4 25h32M4 34h32" stroke="currentColor" opacity=".5" stroke-width="1.2"/><circle cx="23" cy="5" r="2.5" fill="currentColor"/><circle cx="11" cy="13" r="2.6" fill="currentColor"/><circle cx="31" cy="12" r="2.6" fill="currentColor"/><path d="m10 17-2 7-4 5m6-10 6-5 3-6m-9 11 5 6-1 8m17-17-5 6-3-8m8 7 4 5m-7-9-5-6-2-7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="studio-sidebar-action-icon" viewBox="0 0 48 48" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 8 H40 V32 M15 3 H45 V27"/><rect x="3" y="13" width="32" height="29" rx="4"/><path d="M15 21 L25 27.5 L15 34 Z" fill="currentColor"/></svg>
           </button>
         </div>
         <small id="studio-restart-status" class="studio-sidebar-restart-status hidden" role="status" aria-live="polite"></small>
@@ -87,14 +114,6 @@
             <label class="field-label" for="studio-run">03 · 2 фаза</label>
             <select id="studio-run" aria-label="Выберите результат 2 фазы" disabled><option value="">Сначала выберите анализ</option></select>
           </div>
-          <button id="studio-quick-open" class="studio-quick-reel-launch" data-studio-tab="quick" type="button" aria-label="Создать быстрый рилс" title="Создать быстрый рилс">
-            <svg class="studio-quick-reel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <path d="M4 9h16v11H4z"/>
-              <path d="m4 9 2-5h14l-2 5"/>
-              <path d="m10 4-2 5M16 4l-2 5"/>
-              <path d="m10 12 5 3-5 3z" fill="currentColor" stroke="none"/>
-            </svg>
-          </button>
         </div>
       </header>
       <dialog id="studio-project-dialog" class="studio-create-dialog" aria-labelledby="studio-project-dialog-title">
@@ -141,46 +160,46 @@
           <div class="quick-layout">
             <section class="quick-card">
               <h2>Исходные видео</h2>
-              <div id="studio-quick-drop" class="quick-drop" role="button" tabindex="0" aria-label="Открыть выбор видеозаписей на устройстве">
-                <strong>Нажмите для выбора видео на устройстве</strong>
-                <span>Или перетащите файлы сюда</span>
-                <small>Выбор оригиналов в Windows и WSL. До 30 файлов.</small>
+              <div class="quick-drop-grid">
+                <div id="studio-quick-drop" class="quick-drop" role="button" tabindex="0" aria-label="Добавить видео для рилса">
+                  <strong>Добавить видео для рилса</strong>
+                  <span class="quick-drop-hint">Перетащи или нажми</span>
+                </div>
+                <div id="studio-quick-music-drop" class="quick-drop" role="button" tabindex="0" aria-label="Добавить музыку для рилса">
+                  <strong>Добавить<br>музыку для рилса</strong>
+                  <span class="quick-drop-hint">Перетащи или нажми</span>
+                </div>
               </div>
-              <button id="studio-quick-browser" class="secondary" type="button">Открыть выбор файлов</button>
-              <input id="studio-quick-files" type="file" accept=".mp4,.mov,.mkv,.avi,.webm,.m4v,.mts,video/*" multiple class="sr-only" tabindex="-1" aria-label="Файлы для Quick Reel">
-              <p class="panel-note">Через выбор файлов добавляется ссылка на оригинал. При перетаскивании браузер создаёт временную копию (до 32 ГиБ на файл).</p>
-              <ol id="studio-quick-sources" class="quick-sources" aria-label="Видео для рилса">
-                <li>Видео ещё не выбраны</li>
-              </ol>
-              <div class="quick-actions">
-                <button id="studio-quick-clear" class="secondary" type="button">Очистить выбор</button>
-                <span id="studio-quick-selection-count" class="panel-note">0 / 30</span>
+              <input id="studio-quick-files" type="file" accept=".mp4,.mov,.mkv,.avi,.webm,.m4v,.mts" multiple class="sr-only" tabindex="-1" aria-label="Файлы для Quick Reel">
+              <div class="quick-file-lists">
+                <div class="quick-file-list">
+                  <h3 id="studio-quick-sources-label">Добавленные видео</h3>
+                  <ol id="studio-quick-sources" class="quick-sources" aria-labelledby="studio-quick-sources-label"></ol>
+                </div>
+                <div class="quick-file-list">
+                  <h3 id="studio-quick-music-label">Добавленная музыка</h3>
+                  <ol id="studio-quick-music-name" class="quick-sources" aria-labelledby="studio-quick-music-label"></ol>
+                </div>
               </div>
-              <label class="field-label" for="studio-quick-music">Музыка для рилса (10–600 секунд)</label>
-              <input id="studio-quick-music" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus,audio/*">
-              <p class="panel-note">Загрузите музыку перед запуском. Используются параметры профиля по умолчанию, без повторного использования GPU-результатов.</p>
-              <label class="field-label" for="studio-quick-layout">Формат вертикального кадра</label>
-              <select id="studio-quick-layout">
-                <option value="vertical_blur" selected>Весь кадр · размытый фон</option>
-                <option value="vertical_follow">Слежение за мячом · кадрирование</option>
-              </select>
+              <input id="studio-quick-music" class="sr-only" tabindex="-1" type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus" aria-label="Добавить музыку для рилса">
               <button id="studio-quick-start" type="button" class="primary full" disabled>Создать быстрый рилс</button>
             </section>
             <section class="quick-card" aria-label="Ход создания рилса">
               <div class="quick-progress-head">
                 <h2>Обработка</h2>
-                <span id="studio-quick-percent">0%</span>
+                <div class="quick-progress-values"><span id="studio-quick-elapsed" aria-label="Время обработки" title="Время обработки">00:00:00</span><span id="studio-quick-percent">0%</span></div>
               </div>
               <progress id="studio-quick-progress" max="100" value="0" aria-label="Общий прогресс рилса"></progress>
               <p id="studio-quick-status" role="status" aria-live="polite">Ожидание выбора видео.</p>
-              <div id="studio-quick-stages" class="quick-stages" aria-label="Этапы обработки">
-                <span>1. Подготовка</span><span>2. GPU</span><span>3. CPU</span><span>4. Монтаж</span>
-              </div>
+
               <ul id="studio-quick-videos" class="quick-video-status" aria-label="Состояние видео"></ul>
               <div class="quick-actions">
                 <button id="studio-quick-cancel" class="secondary hidden" type="button">Отменить обработку</button>
               </div>
-              <a id="studio-quick-download" class="download hidden" download="quick_reel.mp4" href="#">Скачать готовый MP4</a>
+              <div id="studio-quick-result" class="quick-result hidden">
+                <video id="studio-quick-preview" controls playsinline preload="metadata" aria-label="Предпросмотр"></video>
+                <a id="studio-quick-download" class="download hidden" download="quick_reel.mp4" href="#">Скачать готовый MP4</a>
+              </div>
               <p id="studio-quick-error" class="panel-note quick-error hidden" role="alert"></p>
               <p class="panel-note">Состояние последнего запуска восстанавливается при обновлении страницы. Для отменённого или ошибочного запуска MP4 недоступен.</p>
             </section>
@@ -326,7 +345,7 @@
                 <span id="studio-video-time">—</span>
               </div>
               <div class="video-wrap">
-                <video id="studio-video" tabindex="0" preload="metadata" playsinline muted aria-label="Просмотр исходного видео. Пробел — воспроизведение или пауза"></video>
+                <video id="studio-video" tabindex="0" preload="auto" playsinline muted aria-label="Просмотр исходного видео. Пробел — воспроизведение или пауза"></video>
                 <canvas id="studio-video-overlay" class="video-overlay" aria-hidden="true"></canvas>
                 <span id="studio-debug-manual-point" class="studio-debug-manual-point" hidden aria-hidden="true"></span>
                 <div class="video-overlay-controls">
@@ -346,7 +365,8 @@
                     <button type="button" id="studio-overlay-raw" role="tab" aria-selected="false">Сырые</button>
                   </div>
                 </div>
-                <div id="studio-debug-trajectory-switch" class="video-overlay-trajectory-switch hidden" role="group" aria-label="Источник траектории мяча в дебаге">
+                <div class="video-overlay-trajectory-switch spatial-view-control" role="group" aria-label="Spatial Reconstruction"><label for="studio-spatial-view">Spatial Reconstruction</label><select id="studio-spatial-view" aria-label="Вид пространственной реконструкции"><option value="camera">Камера</option><option value="top">Сверху</option><option value="side">Сбоку</option><option value="3d">3D</option></select></div>
+                  <div id="studio-debug-trajectory-switch" class="video-overlay-trajectory-switch hidden" role="group" aria-label="Источник траектории мяча в дебаге">
                   <span>Траектория мяча</span>
                   <button type="button" id="studio-debug-trajectory-before" aria-pressed="false" title="Исходные положения мяча до Ball Stabilizer">Сырые</button>
                   <button type="button" id="studio-debug-trajectory-after" aria-pressed="true" title="Единый сохранённый файл Ball Stabilizer, используемый при поиске касаний">После Ball Stabilizer</button>
@@ -412,17 +432,20 @@
                 <div id="studio-event-summary" class="event-summary"></div>
               </div>
             </section>
-            <aside class="rallies-panel" aria-label="Список розыгрышей">
+            <aside class="rallies-panel" aria-label="Розыгрыши">
               <div class="rallies-panel-head">
-                <div class="rallies-panel-titles"><strong>Список розыгрышей</strong><span>Тестирование алгоритмов в плеере</span></div>
+                <div class="rallies-panel-titles"><strong>Розыгрыши</strong><span hidden></span></div>
                 <div class="studio-rallies-sort-control">
                   <label class="sr-only" for="studio-filter">Фильтр розыгрышей</label>
                   <select id="studio-filter" aria-label="Фильтр и сортировка розыгрышей" title="Фильтр и сортировка розыгрышей">
                     <option value="all">Все</option>
-                    <option value="duration_desc">Длительность ↓</option>
-                    <option value="touches_desc">Касания ↓</option>
+                    <option value="duration_desc">Длительность</option>
+                    <option value="touches_desc">Касания</option>
                     <option value="marked">Избранное</option>
                   </select>
+                  <button type="button" id="studio-sort-direction" class="studio-sort-direction" aria-pressed="false" aria-label="Изменить направление сортировки" title="Изменить направление сортировки">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 20V4m-4 4 4-4 4 4M13 5h8m-8 5h6m-6 5h4m-4 5h2"/></svg>
+                  </button>
                 </div>
                 <div class="studio-training-rally-visibility" role="group" aria-label="Отображение тестовых розыгрышей">
                   <label class="studio-training-source studio-training-source-cpu" hidden>
@@ -474,12 +497,9 @@
                   <span>00:00</span><span id="studio-timeline-middle">—</span><span id="studio-timeline-end">—</span>
                 </div>
                 <div class="video-timeline-legend">
-                  <span id="studio-timeline-rally-key" hidden><i class="rally-key"></i> Архивные розыгрыши</span>
                   <span id="studio-timeline-ball-key" hidden><i class="trajectory-rally-key"></i> Розыгрыши по мячу</span>
-                  <span id="studio-timeline-touch-key"><i class="touch-key"></i> Касания CPU (автоматические)</span>
                   <span id="studio-timeline-manual-key" hidden><i class="manual-touch-key"></i> Ручная разметка</span>
                   <span id="studio-timeline-candidates-key" hidden><i class="ball-candidate-key"></i> Кандидаты по мячу (не подтверждены)</span>
-                  <span>Клик или перетаскивание — переход</span>
                 </div>
               </div>
           </div>
@@ -522,6 +542,7 @@
                   <div id="studio-montage-sdvg-offset-field" class="hidden"><label class="field-label" for="studio-montage-sdvg-offset">Начало клипа, сек.</label><input id="studio-montage-sdvg-offset" type="number" min="0" step="0.001" value="0"></div>
                   <div id="studio-montage-sdvg-report-field" class="montage-builder-statistics hidden"><label class="montage-builder-check"><input id="studio-montage-sdvg-report" type="checkbox"> Включать отчёт</label></div>
                   <div id="studio-montage-statistics-field" class="montage-builder-statistics hidden"><label class="montage-builder-check"><input id="studio-montage-statistics" type="checkbox"> Включить статистику</label></div>
+                  <div id="studio-montage-report-date-field" class="hidden"><label class="field-label" for="studio-montage-report-date">Дата отчётной игры</label><input id="studio-montage-report-date" type="date" min="0001-01-01" max="9999-12-31"></div>
                   <div id="studio-montage-player-field"><label class="field-label" for="studio-montage-player">Игрок</label><select id="studio-montage-player"><option value="">Выберите игрока</option></select></div>
                   <div id="studio-montage-action-field"><label class="field-label" for="studio-montage-action">Тип касаний</label>
                     <select id="studio-montage-action">
@@ -582,7 +603,6 @@
                 <div id="studio-montage-sources" class="montage-builder-sources hidden">
                   <h3>Источники и версии CPU-анализа</h3>
                   <div id="studio-montage-source-list" class="montage-builder-source-list"></div>
-                  <button id="studio-montage-refresh" class="secondary" type="button">Обновить источники</button>
                 </div>
                 <div id="studio-montage-preview-list" class="montage-builder-preview" aria-live="polite"></div>
               </div>
@@ -597,7 +617,6 @@
                 <p id="studio-montage-recognition-note" class="panel-note">ZIP с видео, траекторией мяча, Track ID и точками тела для каждого кадра монтажа.</p>
                 <button id="studio-montage-preview" class="secondary full" type="button">Проверить подборку</button>
                 <button id="studio-montage-start" class="primary full" type="button">Создать видео <span>↗</span></button>
-                <button id="studio-render" class="hidden" type="button" disabled>Внутренний запуск избранного</button>
                 <div id="studio-job" class="job" role="status" aria-live="polite"></div>
                 <button id="studio-cancel" class="secondary full hidden" type="button">Отменить монтаж</button>
                 <a id="studio-download" class="download hidden" href="#" download="montage.mp4">Скачать MP4</a>
@@ -676,7 +695,7 @@
                 </div>
                 <div>
                   <label class="field-label analysis-setting-help" for="studio-gpu-touch-pose-stride" tabindex="0" data-analysis-hint="Шаг расчёта RTMPose для игроков рядом с предполагаемым касанием мяча. 1 — каждый кадр." aria-description="Шаг расчёта RTMPose для игроков рядом с предполагаемым касанием мяча. 1 — каждый кадр." data-analysis-hint-en="RTMPose frame interval for players near a candidate ball contact. 1 means every frame.">Шаг кадра для игроков рядом с касанием</label>
-                  <input id="studio-gpu-touch-pose-stride" type="number" min="1" max="30" step="1" value="1" data-default="1">
+                  <input id="studio-gpu-touch-pose-stride" type="number" min="1" max="1" step="1" value="1" data-default="1" readonly>
                 </div>
                 <div>
                   <label class="field-label analysis-setting-help" for="studio-gpu-background-pose-stride" tabindex="0" data-analysis-hint="Шаг расчёта RTMPose для остальных игроков и вне окна касания." aria-description="Шаг расчёта RTMPose для остальных игроков и вне окна касания." data-analysis-hint-en="RTMPose frame interval for other players and outside contact windows.">Шаг кадров для всех остальных игроков</label>
@@ -923,15 +942,17 @@
           </div>
           <p id="studio-stats-status" class="panel-note" role="status" aria-live="polite">Выберите проект для просмотра статистики.</p>
           <div id="studio-native-stats-panel"><div id="studio-stats-summary" class="report-summary hidden" aria-live="polite">
-            <div><span>Розыгрыши</span><strong id="studio-stats-rallies">—</strong></div>
+            <div><span>Розыгрыши</span><strong id="studio-stats-rallies">—</strong><small>3 и более касаний</small></div>
             <div><span>Касания игроков</span><strong id="studio-stats-total">—</strong></div>
+            <div><span>Общее время розыгрышей</span><strong id="studio-stats-total-duration">—</strong></div>
             <div><span>Самый длинный розыгрыш</span><strong id="studio-stats-max-duration">—</strong></div>
             <div><span>Среднее время розыгрыша</span><strong id="studio-stats-mean-duration">—</strong></div>
+            <div><span>Макс. касаний в розыгрыше</span><strong id="studio-stats-max-touches">—</strong></div>
+            <div><span>Среднее число касаний в розыгрыше</span><strong id="studio-stats-mean-touches">—</strong></div>
           </div>
-          <p class="panel-note">≈ Подачи взяты из начала траектории розыгрыша. Учитываются только подачи, привязанные к игрокам. Это кандидаты, а не подтверждённые касания.</p>
           </div>
           <section class="report-roster" aria-labelledby="studio-report-players-heading">
-            <div class="report-roster-heading"><h3 id="studio-report-players-heading">Игроки</h3><div id="studio-activity-legend" class="report-activity-legend" aria-label="Активность относительно среднего"></div></div>
+            <div class="report-roster-heading"><h3 id="studio-report-players-heading">Игроки</h3></div>
             <div id="studio-stats-players" class="report-players" aria-labelledby="studio-report-players-heading" aria-live="polite"></div>
           </section>
         </section>

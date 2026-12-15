@@ -2,12 +2,16 @@
 Данные исходного анализа не изменяются. Классификация игровых действий требует ручного подтверждения.	Existing analysis data remain untouched. Game actions require manual verification.
 БЫСТРЫЙ РИЛС / ОТДЕЛЬНЫЙ АНАЛИЗ	QUICK REEL / INDEPENDENT ANALYSIS
 Каждый запуск выполняет новый GPU и CPU анализ. Результаты проектов не переиспользуются. Только подготовленные видео могут быть взяты из общего кэша. Формат: вертикальный 9:16 с музыкой.	Every run performs fresh GPU and CPU analysis. Project inference is never reused; only video preparation may be cached. Output is vertical 9:16 with music.
-Нажмите для выбора видео на устройстве	Click to select videos on your device
-Или перетащите файлы сюда	Or drag files here
-Выбор оригиналов в Windows и WSL. До 30 файлов.	Select originals on Windows and WSL. Up to 30 files.
-Через выбор файлов добавляется ссылка на оригинал. При перетаскивании браузер создаёт временную копию (до 32 ГиБ на файл).	Choosing files links to the originals. Dragging files creates temporary copies (up to 32 GiB each).
+Добавить видео для рилса	Add videos for the reel
+Добавить музыку для рилса	Add music for the reel
+музыку для рилса	music for the reel
+Добавленные видео	Added videos
+Добавленная музыка	Added music
+Перетащи или нажми	Drag here or click
+Выберите один аудиофайл.	Select one audio file.
+Неподдерживаемый формат музыки.	Unsupported audio format.
+Музыка выбрана.	Music selected.
 Видео ещё не выбраны	No videos selected
-Загрузите музыку перед запуском. Используются параметры профиля по умолчанию, без повторного использования GPU-результатов.	Add music before starting. Default GPU/CPU settings apply; inference is not reused.
 Ожидание выбора видео.	Waiting for video selection.
 Состояние последнего запуска восстанавливается при обновлении страницы. Для отменённого или ошибочного запуска MP4 недоступен.	The last run is restored on reload. Cancelled or failed runs cannot download an MP4.
 01 / АНАЛИЗ МАТЧА	01 / MATCH ANALYSIS
@@ -35,7 +39,6 @@
 Вертикальный 9:16 (весь кадр)	Vertical 9:16 (full frame)
 Музыка для лучших атак (необязательно)	Highlight music (optional)
 Громкость музыки	Music volume
-Обновить источники	Refresh sources
 Показать атаки	Preview attacks
 Собрать нарезку	Render highlights
 02 / GPU И CPU	02 / GPU AND CPU
@@ -84,8 +87,8 @@ Volleyball Studio — анализ матчей, игроков и видеом�
 Файлы для Quick Reel	Quick Reel files
 Видео для рилса	Reel videos
 Ход создания рилса	Quick Reel progress
+Время обработки	Elapsed time
 Общий прогресс рилса	Overall Quick Reel progress
-Этапы обработки	Processing stages
 Состояние видео	Video status
 Фильтр видимых карточек	Filter visible cards
 Просмотр выбранного розыгрыша	Selected rally preview
@@ -93,7 +96,7 @@ Volleyball Studio — анализ матчей, игроков и видеом�
 CPU-версии для атак	CPU versions for attacks
 Имя игрока	Player name
 Выбранные версии касаний по видео	Selected touch runs by video
-Открыть выбор файлов	Choose files
+Удалить видео	Remove video
 Volleyball Studio — анализ волейбольных матчей	Volleyball Studio — volleyball match analysis
 Анализ матчей и монтаж	Match analysis and editing
 01 · Проект	01 · Project
@@ -174,8 +177,7 @@ MP4, MOV, MKV, AVI, WEBM, M4V, MTS · до 30 файлов · до 32 ГиБ к�
 Выберите для просмотра	Choose to watch
 Фильтр розыгрышей	Rally filter
 Все	All
-Длительность ↓	Duration ↓
-Касания ↓	Touches ↓
+Изменить направление сортировки	Reverse sort order
 Избранное	Favorites
 Обычные	Regular
 Шкала всего видео	Whole-video timeline
@@ -269,6 +271,8 @@ CPU-параметры создают отдельную постобработ�
 Обработанные	Processed
 Мяч	Ball
 Касания	Touches
+Всего касаний	Total touches
+Не определён	Unclassified
 Мяч: голубой — VballNet, оранжевый — RF-DETR + RTMPose. Жёлтая рамка — вероятность касания.	Ball: cyan is VballNet, orange is RF-DETR + RTMPose. A yellow box marks touch probability.
 Виды касаний — оценка CPU	Touch types — CPU estimates
 Типы касаний — оценка CPU	Touch types — CPU estimates
@@ -322,9 +326,9 @@ RTMPose · шаг кадров (1–9)	RTMPose · frame stride (1–9)
 ○ ниже 0,8×	○ below 0.8×
 ◈ 0,8–1,3×	◈ 0.8–1.3×
 ✦ от 1,3×	✦ from 1.3×
-Активность относительно среднего	Activity relative to the mean
+Коэффициент касаний относительно среднего	Touch ratio relative to the mean
 Следующее фото игрока	Next player photo
-Активность	Activity
+Коэф. касаний	Touch ratio
 Разметить сетку	Mark net
 Отметьте два конца верхней линии сетки	Mark both ends of the net top line
 Выберите оригинальные видео с диска	Choose original videos from disk
@@ -364,7 +368,13 @@ RTMPose-M · плавные точки (между измерениями — и
 Все подтверждённые касания	All verified contacts
 Подачи	Serves
 Приёмы	Receptions
+Приёмов снизу	Digs
 Верхние передачи	Overhead passes
+Верхних передач	Overhead passes
+Победные касания	Winning touches
+из них	of which
+от касания игрока	from the player's touch
+Победное касание	Winning touch
 Нижние передачи	Forearm passes
 Контекст вокруг касания, сек.	Context around contact, seconds
 0,5 · быстрый	0.5 · fast
@@ -687,7 +697,6 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Записать ручные касания и типы в эталон	Save manual touches and types as reference
 
 ≈ Подачи	≈ Serves
-≈ Подачи взяты из начала траектории розыгрыша. Учитываются только подачи, привязанные к игрокам. Это кандидаты, а не подтверждённые касания.	≈ Serves come from the start of a rally's ball trajectory. Only serves assigned to players are included. These are candidates, not confirmed touches.
 1 фаза · Первичный анализ	Phase 1 · Primary analysis
 2 фаза · Постобработка	Phase 2 · Post-processing
 Нейросеть · GPU	Neural network · GPU
@@ -766,8 +775,13 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Касание снизу	Low contact
 Общая длительность всех розыгрышей	Total duration of all rallies
 Касания игроков	Player touches
+3 и более касаний	3 or more touches
 Самый длинный розыгрыш	Longest rally
+Общее время розыгрышей	Total rally duration
 Среднее время розыгрыша	Average rally duration
+Макс. касаний в розыгрыше	Max touches per rally
+Среднее число касаний в розыгрыше	Average touches per rally
+Некорректное количество касаний в розыгрышах	Invalid rally touch counts
 Без привязки	Unassigned
 СДВГ	ADHD
 Клип для нижней части	Bottom video clip
@@ -780,3 +794,10 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Касания без типа	Unclassified contacts
 Касания снизу	Low contacts
 Включать отчёт	Include report
+Коэф. касаний относительно среднего	Touch ratio relative to the mean
+Дистанция	Distance
+Оценка пройденного пути во время розыгрышей по геометрии площадки	Estimated distance during rallies based on court geometry
+Частичная дистанция: не все видео имеют калибровку площадки	Partial distance: not all videos have court calibration
+Дата отчётной игры	Game report date
+Укажите дату отчётной игры	Enter the game report date
+Побед команды в розыгрышах	Team rally wins

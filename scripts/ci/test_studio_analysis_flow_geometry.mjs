@@ -10,6 +10,12 @@ const rule=selector=>{
   assert.ok(match,"Missing CSS rule "+selector);
   return match[1];
 };
+for(const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)){
+  if(match[1].includes(".analysis-flow-edge"))assert.doesNotMatch(match[2],/stroke-dasharray|stroke-dashoffset/,"Every arrow must remain solid");
+}
+assert.match(rule(".analysis-flow-edge.is-active"),/stroke:var\(--flow-active\);stroke-width:2\.2;opacity:1;animation:analysis-flow-pulse .8s ease-in-out infinite/);
+assert.match(css,/@keyframes analysis-flow-pulse\{0%,100%\{opacity:1\}50%\{opacity:\.6\}\}/);
+assert.match(css,/@media\(prefers-reduced-motion:reduce\)\{\.analysis-flow-edge\.is-active,[^{}]+\{animation:none\}/);
 assert.match(rule(".analysis-flow-diagram"),/container-type:inline-size/);
 assert.match(rule(".analysis-flow-node"),/min-height:76px/);
 for(const selector of [".analysis-flow-node-title",".analysis-flow-node-stats"]){
@@ -29,6 +35,11 @@ assert.ok(start>=0&&end>start,"The graph must route arrows between actual stage 
 const route=vm.runInNewContext(flow.slice(start,end)+"graphRoutes;");
 const definition=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,flow.indexOf(begin)));
 const stages=vm.runInNewContext(definition("const pipelineStages=","const pipelineNames=")+"pipelineStages;");
+for(const [phase,row] of [["gpu",1],["cpu",2]]){
+  const stageCount=stages.filter(stage=>stage[3]===row).length;
+  assert.ok(rule('.analysis-flow-phase[data-phase="'+phase+'"] .analysis-flow-cards').includes("grid-template-columns:repeat("+stageCount+",minmax(0,1fr))"),phase+" fills available width");
+  assert.match(css,new RegExp('@container \\(max-width:1070px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+stageCount/2+',minmax\\(0,1fr\\)\\)'));
+}
 const links=vm.runInNewContext(definition("const pipelineEdges=","const graphLinkState=")+"pipelineEdges;");
 assert.ok(links.some(([from,to,condition])=>from==="touch_detector"&&to==="touches"&&!condition),"Touch Attribution must directly consume Touch Detector candidates");
 assert.ok(links.some(([from,to,condition])=>from==="ball_stabilizer"&&to==="touch_detector"&&!condition),"Touch Detector must consume stabilized trajectory");
@@ -46,13 +57,13 @@ const checkRoute=(from,to,expected)=>{
 checkRoute("a","b",[[120,68],[130,68],[130,80],[140,80]]);
 checkRoute("tracking","touches",[[220,266],[200,266]]);
 checkRoute("pose","tracking",[[360,68],[370,68],[370,266],[360,266]]);
-for(const columns of [8,7,4,3,2,1]){
+for(const [columns,gpuColumns,cpuColumns] of [[8,8,6],[4,4,3],[2,2,2],[1,1,1]]){
   const width=columns*140+64;
   const boxes=new Map();
   let top=66;
   for(const phase of [1,2]){
     const cards=stages.filter(stage=>stage[3]===phase);
-    const count=Math.min(columns,cards.length);
+    const count=phase===1?gpuColumns:cpuColumns;
     const pitch=(width-64)/count;
     for(const [index,[id]] of cards.entries()){
       const column=phase===2?count-1-index%count:index%count;
@@ -87,7 +98,7 @@ assert.equal(visible({local:true,state:"disabled",focus:"players",focused:false}
 assert.equal(visible({local:false,state:"available",input:true}),false);
 assert.equal(visible({local:true,state:"available"}),true);
 assert.equal(visible({local:false,state:"available"}),false);
-assert.equal(visible({local:false,state:"optional",focus:"pose",focused:true}),true);
+assert.equal(visible({local:false,state:"optional",focus:"pose",focused:true}),false);
 assert.equal(visible({local:false,state:"available",focus:"ball",focused:false,active:true}),false);
 assert.equal(visible({local:true,state:"disabled",focused:true,active:true}),false);
 
@@ -95,7 +106,7 @@ const draw=vm.runInNewContext(
   definition("const pipelineStages=","const pipelineNames=")+
   definition("const graphRoutes=","const graphSvg=")+"drawGraphEdges;");
 const mockNodes=stages.map(([id,,,phase],index)=>{
-  const col=phase===1?index:11-index;
+  const col=phase===1?index:17-index;
   const left=20+col*120,top=phase===1?20:220;
   return {dataset:{stageId:id},getBoundingClientRect:()=>({left,right:left+100,top,bottom:top+76})};
 });
@@ -106,7 +117,7 @@ const mockEdges=links.map(([edgeSource,edgeTarget,condition])=>({
   removeAttribute(name){delete this[name];}
 }));
 const mockSvg={querySelectorAll:()=>mockEdges,setAttribute:()=>{}};
-const mockTarget={dataset:{},clientWidth:980,clientHeight:340,
+const mockTarget={dataset:{},clientWidth:1120,clientHeight:340,
   getBoundingClientRect:()=>({left:0,top:0}),
   querySelector:()=>mockSvg,querySelectorAll:()=>mockNodes};
 const phaseOf=id=>stages.find(stage=>stage[0]===id)[3];
@@ -134,12 +145,12 @@ for(const poseEnabled of [true,false]){
         const {edgeSource:from,edgeTarget:to,state}=edge.dataset;
         const local=consecutive(from,to)||!poseEnabled&&from==="boxes"&&to==="tracking";
         const enabled=state!=="disabled";
-        const highlight=enabled&&!local&&focus===to;
-        assert.equal(Boolean(edge.d),enabled&&(local||highlight),from+" -> "+to+" on focus "+focus);
-        assert.equal(Boolean(edge.classList["is-highlighted"]),highlight,from+" -> "+to+" highlight");
+
+        assert.equal(Boolean(edge.d),enabled&&local,from+" -> "+to+" on focus "+focus);
+        assert.equal(Boolean(edge.classList["is-highlighted"]),false,from+" -> "+to+" highlight");
         assert.equal(edge.classList.contains("is-active"),running);
       }
     }
   }
 }
-console.log("PASS: sequential edges remain visible and active during hover; only extra inputs are highlighted");
+console.log("PASS: only sequential edges and the enabled phase handoff remain visible, independently of hover or focus");

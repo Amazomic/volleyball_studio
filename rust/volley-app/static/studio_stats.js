@@ -5,9 +5,10 @@
   const get=id=>document.getElementById(id);
   const ui={project:get("studio-project"),status:get("studio-stats-status"),
     summary:get("studio-stats-summary"),total:get("studio-stats-total"),
-    rallies:get("studio-stats-rallies"),maxDuration:get("studio-stats-max-duration"),
-    meanDuration:get("studio-stats-mean-duration"),players:get("studio-stats-players"),
-    legend:get("studio-activity-legend"),recalculate:get("studio-stats-recalculate")};
+    rallies:get("studio-stats-rallies"),totalDuration:get("studio-stats-total-duration"),maxDuration:get("studio-stats-max-duration"),
+    meanDuration:get("studio-stats-mean-duration"),maxTouches:get("studio-stats-max-touches"),
+    meanTouches:get("studio-stats-mean-touches"),players:get("studio-stats-players"),
+    recalculate:get("studio-stats-recalculate")};
   const state={token:0,project:"",selections:new Map(),savedRevision:"absent",photos:new Map()};
   const el=(tag,klass,value)=>{
     const n=document.createElement(tag);if(klass)n.className=klass;
@@ -52,31 +53,7 @@
     return new Map((Array.isArray(library.players)?library.players:[]).map(player=>
       [player.id,{cover:player.cover_reference_id,count:player.saved_photo_count}]));
   };
-  const activityFigures=[
-    {level:"very-low",range:"< 0,5×",head:[7,6],path:"M7 9 L8 14 L14 14 M8 10 L4 13 M9 10 L12 12 M14 14 L17 19 M8 14 L6 19"},
-    {level:"low",range:"0,5–<0,9×",head:[10,5],path:"M10 8 L11 14 M10 9 L7 12 M11 9 L14 12 M11 14 L8 20 M11 14 L15 19"},
-    {level:"medium",range:"0,9–1,1×",head:[12,4],path:"M12 7 L12 15 M12 9 L7 12 M12 9 L17 12 M12 15 L9 21 M12 15 L15 21"},
-    {level:"high",range:">1,1–1,5×",head:[15,4],path:"M14 7 L11 13 M13 8 L18 10 M13 8 L9 7 M11 13 L7 18 M11 13 L16 15 L18 20"},
-    {level:"very-high",range:">1,5×",head:[12,4],path:"M12 7 L12 14 M12 9 L6 5 M12 9 L18 5 M12 14 L7 20 M12 14 L17 20"}
-  ];
-  const activityFigure=figure=>{
-    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-    svg.setAttribute("class","report-activity-"+figure.level);
-    svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
-    const head=document.createElementNS("http://www.w3.org/2000/svg","circle");
-    head.setAttribute("cx",figure.head[0]);head.setAttribute("cy",figure.head[1]);head.setAttribute("r","2");
-    const body=document.createElementNS("http://www.w3.org/2000/svg","path");body.setAttribute("d",figure.path);
-    svg.append(head,body);return svg;
-  };
-  const renderActivityLegend=()=>{
-    ui.legend.replaceChildren(el("span","report-legend-label","Активность относительно среднего"));
-    for(const figure of activityFigures){
-      const item=el("span","report-legend-item");
-      item.append(activityFigure(figure),el("span","",figure.range));ui.legend.append(item);
-    }
-  };
-  renderActivityLegend();
-  const playerCard=(player,classification)=>{
+  const playerCard=(player,classification,distancePartial)=>{
     const card=el("article","report-player-card");
     const header=el("div","report-player-header");
     const photo=state.photos.get(player.player_id)||{};
@@ -121,29 +98,30 @@
     const identity=el("div","report-player-identity");
     identity.append(el("h4","report-player-name",player.name));
     const touches=el("div","report-player-touch-count");
-    touches.append(el("strong","",player.touches),el("span","","Касания"));
-    header.append(avatar,identity,touches);
+    touches.append(el("strong","",player.touches),el("span","","Всего касаний"));
+    header.append(identity,avatar,touches);
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
-    for(const [key,label] of [["attack","Атаки"],["serve","≈ Подачи"],["block","Блоки"],
-      ["dig","Приёмы"],["overhead_pass","Передачи"]]){
+    for(const [key,label] of [["attack","Атаки"],["serve","Подачи"],["block","Блоки"],
+      ["dig","Приёмов снизу"],["overhead_pass","Верхних передач"],["unknown","Не определён"]]){
       const metric=el("div","report-player-metric report-action-"+key);
       metric.append(el("span","",label),el("strong","",
-        key==="serve"?player.initial_serve_candidates:(classification?(actions[key]??0):"—")));
+        key==="serve"?player.initial_serve_candidates:key==="unknown"?player.unclassified_touches:(classification?(actions[key]??0):"—")));
       metrics.append(metric);
     }
     const footer=el("div","report-player-footer");
-    const activity=el("div","report-player-activity"+(player.activity===null?" is-unavailable":""));
-    if(player.activity!==null){
-      activity.style.setProperty("--report-activity",String(player.activity));
-      const icon=el("span","report-activity-icon");icon.setAttribute("aria-hidden","true");
-      icon.append(...activityFigures.map(activityFigure));
-      activity.append(icon);
-    }
-    const ratio=player.activity===null?"—":Number(player.activity).toLocaleString("ru-RU",{maximumFractionDigits:4})+"×";
-    activity.append(el("span","report-activity-caption","Активность"),el("span","report-activity-value",ratio));
-    activity.setAttribute("aria-label","Активность "+ratio+" от среднего по составу");
-    footer.append(activity);
+    const wins=el("div","report-player-wins");
+    const winCounts=el("div","report-win-counts");
+    const contribution=el("span","report-win-contribution");
+    contribution.append(el("span","","из них"),el("b","",player.winning_touches),el("span","","от касания игрока"));
+    contribution.setAttribute("title","Победные касания");
+    winCounts.append(el("strong","",player.won_rallies),contribution);
+    wins.append(el("span","","Побед команды в розыгрышах"),winCounts);
+    const distance=el("div","report-player-distance");
+    const distanceText=player.distance_m===null?"—":(distancePartial?"≈ ":"")+Math.round(player.distance_m).toLocaleString("ru-RU")+" м";
+    distance.append(el("span","","Дистанция"),el("strong","",distanceText));
+    distance.setAttribute("title",distancePartial?"Частичная дистанция: не все видео имеют калибровку площадки":"Оценка пройденного пути во время розыгрышей по геометрии площадки");
+    footer.append(wins,distance);
     card.append(header,metrics,footer);
     return card;
   };
@@ -173,6 +151,7 @@
         !hash(src.source_replay_sha256)||!hash(src.source_touch_sha256)||
         !hash(src.source_rally_sha256)||
         !(hash(src.identity_revision)||src.identity_revision==="absent")||
+        !(src.distance_court_revision===null||hash(src.distance_court_revision))||
         !finiteCount(src.total_touch_candidates)||
         !finiteCount(src.unassigned_touch_candidates)||
         !finiteCount(src.initial_serve_candidates)||
@@ -198,6 +177,9 @@
     if(![total,assigned,unknown,perSourceTotal,perSourceUnknown].every(finiteCount)||
       total!==assigned+unknown||total!==perSourceTotal||unknown!==perSourceUnknown||
       data.players.some(p=>!finiteCount(p.touches)||!finiteCount(p.unclassified_touches)||
+        !finiteCount(p.won_rallies)||p.won_rallies>data.rally_candidates||
+        !finiteCount(p.winning_touches)||p.winning_touches>p.won_rallies||
+        !(p.distance_m===null||(typeof p.distance_m==="number"&&Number.isFinite(p.distance_m)&&p.distance_m>=0))||
         !(p.activity===null||(typeof p.activity==="number"&&Number.isFinite(p.activity)&&p.activity>=0)))||
       data.players.reduce((sum,p)=>sum+p.touches,0)!==assigned)
       throw Error("Количество касаний не согласуется с проверенными источниками");
@@ -212,22 +194,36 @@
     // unmatched source Track IDs remain internal diagnostics, never cards.
     ui.total.textContent=String(assigned);
     ui.rallies.textContent=String(data.rally_candidates);
-    const maxDuration=data.max_rally_duration_sec,meanDuration=data.mean_rally_duration_sec;
+    const maxDuration=data.max_rally_duration_sec,meanDuration=data.mean_rally_duration_sec,totalDuration=data.total_rally_duration_sec;
     if(data.rally_candidates===0
-      ? maxDuration!==null||meanDuration!==null
-      : !Number.isFinite(maxDuration)||!Number.isFinite(meanDuration)||meanDuration<=0||meanDuration>maxDuration)
+      ? maxDuration!==null||meanDuration!==null||totalDuration!==0
+      : !Number.isFinite(maxDuration)||!Number.isFinite(meanDuration)||meanDuration<=0||meanDuration>maxDuration||
+        !Number.isFinite(totalDuration)||totalDuration<maxDuration||
+        Math.abs(totalDuration-meanDuration*data.rally_candidates)>1e-6*Math.max(1,totalDuration))
       throw Error("Некорректная длительность розыгрышей");
     const duration=value=>value===null?"—":value.toFixed(1)+" с";
+    const totalSeconds=Math.round(totalDuration);
+    const hours=Math.floor(totalSeconds/3600),minutes=Math.floor(totalSeconds/60)%60;
+    const seconds=String(totalSeconds%60).padStart(2,"0");
+    ui.totalDuration.textContent=hours?hours+":"+String(minutes).padStart(2,"0")+":"+seconds:minutes+":"+seconds;
     ui.maxDuration.textContent=duration(maxDuration);
     ui.meanDuration.textContent=duration(meanDuration);
+    const maxTouches=data.max_rally_touches,meanTouches=data.mean_rally_touches;
+    if(data.rally_candidates===0
+      ? maxTouches!==null||meanTouches!==null
+      : !finiteCount(maxTouches)||!Number.isFinite(meanTouches)||meanTouches<0||meanTouches>maxTouches||maxTouches>total)
+      throw Error("Некорректное количество касаний в розыгрышах");
+    ui.maxTouches.textContent=maxTouches===null?"—":String(maxTouches);
+    ui.meanTouches.textContent=meanTouches===null?"—":meanTouches.toFixed(1);
     ui.summary.classList.remove("hidden");
     clear(ui.players);
+    const distancePartial=data.sources.some(src=>src.distance_court_revision===null);
     for(const player of data.players){
       if(!["manually_reviewed_native_track_ids","photo_auto_or_reviewed_native_track_ids"].includes(player.identity_source))
         throw Error("Отчёт содержит игрока без привязки к составу");
-      ui.players.append(playerCard(player,data.automatic_action_classification));
+      ui.players.append(playerCard(player,data.automatic_action_classification,distancePartial));
     }
-    note(data.players.length?"Учтены касания игроков внутри розыгрышей. Для обновления после изменения привязок нажмите «Пересчитать статистику».":
+    note(data.players.length?"":
       "Добавьте игроков и подтвердите их привязки, чтобы увидеть персональную статистику.");
   };
   const discover=async()=>{

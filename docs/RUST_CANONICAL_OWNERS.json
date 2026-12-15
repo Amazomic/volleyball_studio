@@ -541,6 +541,14 @@
                                            "handler":  "player_catalog::edit"
                                        },
                                        {
+                                           "path":  "/api/players/library/export",
+                                           "handler":  "player_catalog::export_library"
+                                       },
+                                       {
+                                           "path":  "/api/players/library/import",
+                                           "handler":  "player_catalog::import_library"
+                                       },
+                                       {
                                            "path":  "/api/players/library",
                                            "handler":  "catalog::get_library"
                                        }
@@ -632,6 +640,7 @@
                         "adapters":  [
                                          "scripts/volley-rust.sh",
                                          "scripts/start-volley-rust-dev.ps1",
+        "scripts/deploy-volley-queue.ps1",
                                          "start-volley-ui.cmd",
                                          "Dockerfile",
                                          "scripts/ci/build_rust_docker_local.sh"

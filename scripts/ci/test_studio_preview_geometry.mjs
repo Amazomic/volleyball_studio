@@ -46,13 +46,241 @@ try{
     for(const child of preview.parentElement.children)if(child!==preview)child.classList.add("hidden");
     preview.classList.remove("hidden");
     const list=document.querySelector("#studio-rallies");
-    const card='<article class="rally-card" tabindex="0"><div class="card-top"><button class="id-label rally-id-copy">ID abc123</button><strong>12:34–12:56</strong></div><div class="rally-card-foot"><span>Players 6</span><button class="gold-toggle">★</button></div><div class="rally-card-techniques">Touch events</div><div class="rally-card-progress" tabindex="0"></div></article>';
+    const card='<article class="rally-card" tabindex="0"><div class="card-top"><button class="id-label rally-id-copy">ID abc123</button><strong>12:34–12:56</strong></div><div class="rally-card-foot"><span>Players 6</span><button class="gold-toggle">★</button></div><div class="rally-card-teams"><div class="rally-card-team">Team 1</div><div class="rally-card-team">Team 2</div></div><div class="rally-card-progress" tabindex="0"></div></article>';
     window.fixtureCard=card;
     list.innerHTML=card.repeat(30);
   };
   await evaluate("("+setup+")()");
+  for(const [width,height,deviceScaleFactor] of [[2514,1332,1],[1734,919,1.45],[1676,888,1.5],[1440,900,1],[1280,720,1]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor,mobile:false});
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+    await evaluate('document.querySelector(".content").scrollTop=0;document.querySelector("#studio-preview-view").style.marginBottom="2px";document.querySelector("#studio-rallies").scrollTop=0');
+    const fixedGeometry=()=>Object.fromEntries([".topbar",".sidebar",".content","#studio-preview-view",".viewer-layout",".viewer-head",".video-wrap","#studio-video","#studio-video-overlay",".viewer-playback-controls",".rallies-panel-head",".video-timeline"].map(selector=>{
+      const r=document.querySelector(selector).getBoundingClientRect();
+      return [selector,[r.x,r.y,r.width,r.height]];
+    }));
+    const baseline=await evaluate("("+fixedGeometry+")()");
+    const viewport=await evaluate('(()=>{const c=document.querySelector(".content");c.scrollTop=2;return {scroll:c.scrollTop,overflow:getComputedStyle(c).overflowY};})()');
+    assert.equal(viewport.scroll,0,"Desktop preview must never scroll the outer workspace "+width+" "+JSON.stringify(viewport));
+    assert.deepEqual(await evaluate("("+fixedGeometry+")()"),baseline,"A 2px outer overflow must not move any preview element "+width);
+    await evaluate("window.fixtureGeometry="+fixedGeometry.toString()+";window.fixtureFrames=[];window.fixtureSampling=true;requestAnimationFrame(function sample(){if(window.fixtureSampling){window.fixtureFrames.push(window.fixtureGeometry());requestAnimationFrame(sample);}})");
+    const points=await evaluate('(()=>{const list=document.querySelector("#studio-rallies"),r=list.getBoundingClientRect();return [...list.children].map(c=>c.getBoundingClientRect()).filter(c=>c.top+12<r.bottom&&c.top>=r.top).map(c=>({x:c.x+12,y:c.y+12}));})()');
+    assert.ok(points.length>=2,"Multiple visible rallies "+width);
+    for(const point of points.slice(0,4)){
+      await call("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+      await delay(45);
+      await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+      await delay(45);
+    }
+    await call("Input.dispatchMouseEvent",{type:"mouseWheel",...points[0],deltaX:0,deltaY:180});
+    await delay(200);
+    const railScroll=await evaluate('document.querySelector("#studio-rallies").scrollTop');
+    assert.ok(railScroll>0,"Rally list must remain independently scrollable "+width);
+    const samples=await evaluate("window.fixtureSampling=false;window.fixtureFrames");
+    assert.ok(samples.length>=5,"Sample actual animation frames "+width);
+    for(const sample of samples)assert.deepEqual(sample,baseline,"Transient layout shift at "+width+" / "+deviceScaleFactor);
+    await evaluate('document.querySelector("#studio-preview-view").style.removeProperty("margin-bottom");document.querySelector("#studio-rallies").scrollTop=0');
+  }
+  console.log("Desktop preview: zero outer scrolling and zero frame-by-frame movement while hovering and scrolling rallies at five viewport scales: PASS");
+
+  assert.doesNotMatch(html,/Архивные розыгрыши|Касания CPU \(автоматические\)|Клик или перетаскивание — переход/);
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".video-timeline-legend")).display'),"none","Normal preview has no empty legend row");
+  const legend=await evaluate(`(()=>{const preview=document.querySelector("#studio-preview-view");preview.classList.add("training-workspace");const legend=document.querySelector(".video-timeline-legend");const result={display:getComputedStyle(legend).display,keys:[...legend.querySelectorAll("span")].map(node=>node.id)};preview.classList.remove("training-workspace");return result;})()`);
+  assert.equal(legend.display,"flex");
+  assert.deepEqual(legend.keys,["studio-timeline-ball-key","studio-timeline-manual-key","studio-timeline-candidates-key"]);
+  const sortSrc=readFileSync(new URL("studio.js",root),"utf8");
+  const sortBinding=sortSrc.slice(sortSrc.indexOf("  const refreshRallySort="),sortSrc.indexOf('  ui.list.addEventListener("scroll"'));
+  await evaluate(`(()=>{const s={rallySortReversed:false},ui={filter:document.querySelector("#studio-filter"),sortDirection:document.querySelector("#studio-sort-direction"),list:document.querySelector("#studio-rallies")};const releaseRallyWarm=()=>{},cards=()=>{},failed=()=>{},loadPage=async()=>{};`+sortBinding+`})()`);
+  for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const result=await evaluate(`(()=>{const select=document.querySelector("#studio-filter"),button=document.querySelector("#studio-sort-direction"),head=button.closest(".rallies-panel-head"),r=select.getBoundingClientRect(),b=button.getBoundingClientRect(),h=head.getBoundingClientRect();const states=[];for(const value of ["all","duration_desc","touches_desc","marked"]){select.value=value;select.dispatchEvent(new Event("change"));const before=button.dataset.descending;button.click();states.push([value,before,button.dataset.descending,button.getAttribute("aria-pressed")]);button.click();}select.value="all";select.dispatchEvent(new Event("change"));return {gap:b.left-r.right,dy:Math.abs((b.top+b.bottom-r.top-r.bottom)/2),inside:b.right<=h.right&&r.left>=h.left,states};})()`);
+    assert.ok(result.gap>=0&&result.gap<=8&&result.dy<=1&&result.inside,"Sort control adjacency "+width+" "+JSON.stringify(result));
+    assert.deepEqual(result.states,[["all","false","true","true"],["duration_desc","true","false","true"],["touches_desc","true","false","true"],["marked","false","true","true"]]);
+  }
+  console.log("PASS: button adjacent to dropdown in five viewports; actual DOM click changes direction for all filters");
   await evaluate("window.VolleyballStudioActivity={fetch:async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,80));return {ok:true,json:async()=>({state:\"pending\"})}}};window.fixtureWarmRequests=0");
   await evaluate(readFileSync(new URL("studio_playback.js",root),"utf8"));
+  const source=readFileSync(new URL("studio.js",root),"utf8");
+  const colorStart=source.indexOf("  const playerTeamColor=");
+  const spatialDraw=source.slice(colorStart,source.indexOf(";",colorStart)+1)+source.slice(source.indexOf("  const drawSpatialPreview="),source.indexOf("  const drawOverlay="));
+  const contextSource=source.slice(source.indexOf("  const overlayContext="),source.indexOf("  const overlayLabels="));
+  const selectorSource=source.slice(source.indexOf("  const spatialView="),source.indexOf("  const overlayWindowStart="));
+  const drawStart=source.indexOf("  const drawOverlay=");
+  const drawHead=source.slice(drawStart,source.indexOf("    const point=ball=>",drawStart))+"};";
+  await evaluate(`(()=>{const canvas=document.querySelector("#studio-video-overlay"),selector=document.querySelector("#studio-spatial-view");
+    const overlay={canvas,spatialMode:selector,raw:false,source:{},flags:{players:true,trajectory:true,court:true},cache:new Map(),presentedTime:1};
+    const s={project:"p",video:"v",run:"r",videoKey:"p:v",analysisOffset:0};
+    const ui={video:{src:"fixture",seeking:true,readyState:1,currentTime:1.1,videoWidth:1920,videoHeight:1080,requestVideoFrameCallback(){}}};
+    const timeline={data:null},fps=()=>30,overlaySourceId=()=>"r",overlayWindowStart=()=>0,overlayWindowKey=()=>"key",cachedOverlayForFrame=()=>null,requestOverlayWindow=()=>{},showBallCandidates=()=>false,overlayMessage=()=>{};
+    const record={start_frame:0,end_frame:180,width:1920,height:1080,replay_sha256:"a".repeat(64)};
+    const playerLabelKey=(...args)=>args.join(":");
+    const overlayLabels={key:playerLabelKey("p","r","v",record.replay_sha256),names:new Map([["42","Player A"]]),loaded:true};
+    let labelRequests=0,passedName=null;
+    const requestOverlayLabels=()=>labelRequests++;
+    let painted=[],cameraPaints=0;
+    const drawSpatialPreview=(_box,data,frame,names)=>{if(data){painted.push(frame);passedName=names?.get("42")??null;}};
+    const drawCourtPreview=({ctx})=>{cameraPaints++;ctx.fillStyle=overlay.presentedTime===1?"#ff0000":"#00ff00";ctx.fillRect(0,0,20,20);};
+    `+selectorSource+contextSource+drawHead+`
+    window.fixtureCameraSeek=()=>{
+      selector.value="camera";overlay.cache.set("key",record);
+      const pixel=()=>Array.from(canvas.getContext("2d").getImageData(5,5,1,1).data);
+      const render=(seeking,readyState,presentedTime)=>{Object.assign(ui.video,{seeking,readyState});overlay.presentedTime=presentedTime;drawOverlay();return pixel();};
+      const before=render(false,2,1);
+      const pending=render(true,1,null);
+      const seeked=render(false,2,null);
+      const after=render(false,2,1.1);
+      const reverse=render(true,1,null);
+      s.run="new-run";
+      const changedRun=render(true,1,null);
+      s.run="r";
+      render(false,2,1);
+      selector.value="top";drawOverlay();
+      selector.value="camera";
+      const changedProjection=render(true,1,null);
+      render(false,2,1);
+      s.videoKey="p:other";
+      const changedVideo=render(true,1,null);
+      s.videoKey="p:v";overlay.presentedTime=1;
+      return {before,pending,seeked,after,reverse,changedRun,changedProjection,changedVideo};
+    };
+    window.fixtureProjectionSeek=(mode,hasRecord,seeking=true,stale=false)=>{overlayLabels.key=playerLabelKey("p",stale?"old":"r","v",record.replay_sha256);labelRequests=0;passedName=null;selector.value=mode;overlay.cache.clear();if(hasRecord)overlay.cache.set("key",record);
+      ui.video.seeking=seeking;ui.video.readyState=seeking?1:2;overlay.presentedTime=1;
+      painted=[];cameraPaints=0;drawOverlay();
+      const video=document.querySelector("#studio-video"),style=getComputedStyle(video),r=video.getBoundingClientRect();
+      return {opacity:style.opacity,display:style.display,width:r.width,height:r.height,painted,cameraPaints,labelRequests,passedName};
+    };})()`);
+  const seekPixels=await evaluate("fixtureCameraSeek()");
+  assert.deepEqual(seekPixels.before,[255,0,0,255],"Initial overlay is visible");
+  assert.deepEqual(seekPixels.pending,seekPixels.before,"Keep canvas during decoding");
+  assert.deepEqual(seekPixels.seeked,seekPixels.before,"Keep canvas until presentation callback");
+  assert.deepEqual(seekPixels.after,[0,255,0,255],"Replace overlay on next presented frame");
+  assert.deepEqual(seekPixels.reverse,seekPixels.after,"Keep overlay on backward seek");
+  for(const key of ["changedRun","changedProjection","changedVideo"])assert.deepEqual(seekPixels[key],[0,0,0,0],"Clear stale overlay: "+key);
+  const camera=await evaluate('fixtureProjectionSeek("camera",true)');
+  assert.equal(camera.opacity,"1");
+  assert.deepEqual(camera.painted,[]);
+  for(const mode of ["top","side","3d"]){
+    for(const cached of [true,false]){
+      const result=await evaluate("fixtureProjectionSeek("+JSON.stringify(mode)+","+cached+")");
+      assert.equal(result.opacity,"0",mode+" must hide the source even with a cleared canvas");
+      assert.equal(result.display,camera.display,"Video remains mounted for playback");
+      assert.equal(result.width,camera.width,"No layout shift");
+      assert.equal(result.height,camera.height,"No layout shift");
+      assert.deepEqual(result.painted,cached?[33]:[],mode+" draws requested timeline frame, not last decoded video frame");
+      assert.equal(result.cameraPaints,0);
+    }
+    const after=await evaluate("fixtureProjectionSeek("+JSON.stringify(mode)+",true,false)");
+    assert.deepEqual(after.painted,[33]);
+    assert.equal(after.labelRequests,1,"Spatial view must request labels without opening camera view");
+    assert.equal(after.passedName,"Player A");
+    const stale=await evaluate("fixtureProjectionSeek("+JSON.stringify(mode)+",true,false,true)");
+    assert.equal(stale.passedName,null,"Never use labels from another analysis");
+  }
+  assert.equal((await evaluate('fixtureProjectionSeek("camera",true)')).opacity,"1");
+  console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
+  await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
+  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
+    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
+      const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
+      let links=0,dashed=0,labels=[],position=null,markers=0;
+      const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx),arc=ctx.arc.bind(ctx);
+      ctx.arc=(x,y,r,...args)=>{if(r===6)markers++;if(r===5)position=[x,y];arc(x,y,r,...args);};
+      ctx.stroke=()=>{if(ctx.strokeStyle==="#f1bd51"){links++;if(ctx.getLineDash().length)dashed++;}stroke();};
+      ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
+      const make=(frame,p,link,interpolated=false)=>({frame,ball:[.3+frame*.001,.4],ball_interpolated:!interpolated,spatial:{ball_xyz_m:p,ball_link_previous:link,ball_interpolated:interpolated,players:[]}});
+      const frames=[make(26,[0,0,2],false),make(27,[.2,.1,2.1],true,true),make(28,null,false),make(29,[5,0,2],false),make(30,missing?null:lastPoint,false)];
+      frames[1].spatial.contacts=[{source}];
+      drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames},30);
+      delete ctx.stroke;delete ctx.fillText;delete ctx.arc;
+      return {links,dashed,labels,position,markers};
+    };})()`);
+  for(const mode of ["top","side","3d"]){
+    const shown=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false)");
+    const candidate=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,'ball_3d_flight')");
+    assert.equal(candidate.markers,1);
+    assert.ok(candidate.labels.some(label=>label.includes("возможное касание")));
+    assert.equal((await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,'saved_timeline_diagnostics')")).markers,0);
+    assert.equal(shown.links,1,"Only physically linked consecutive points are connected");
+    assert.equal(shown.dashed,1,"Interpolated observation keeps a distinct trail");
+    assert.equal((await evaluate("fixtureTrail("+JSON.stringify(mode)+",false,false)")).links,0,"Trajectory toggle works in spatial view");
+    const missing=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,true)");
+    assert.ok(!missing.labels.includes("2D · камера"),"Uncertain height never exposes the camera in a projection");
+    assert.ok(missing.labels.includes("Мяч: недостаточно данных для оценки высоты"));
+  }
+  const farLeft=await evaluate('fixtureTrail("top",true,false,[10,-3,1])');
+  const farRight=await evaluate('fixtureTrail("top",true,false,[10,3,1])');
+  const nearLeft=await evaluate('fixtureTrail("top",true,false,[-10,-3,1])');
+  assert.ok(farLeft.position[0]<farRight.position[0],"Camera-left remains left in the overhead view");
+  assert.ok(farLeft.position[1]<nearLeft.position[1],"Far service zone remains above the near service zone");
+  console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and projection-only missing-data display: PASS");
+
+  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
+    window.fixtureBody=(mode,kind,enabled=true,poseEnabled=true,interpolated=false,linked=false,conflict=false,far=false,crossed=false,missing=false,unknown=false,touch=false)=>{
+      overlay.spatialMode.value=mode;overlay.flags.players=enabled;overlay.flags.pose=poseEnabled;
+      const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
+      let lines=0,dots=[],labels=[],paint=[];
+      const color=unknown?"#b8c2ce":far?"#ff626e":"#71acff";
+      const stroke=ctx.stroke.bind(ctx),arc=ctx.arc.bind(ctx),text=ctx.fillText.bind(ctx),fill=ctx.fill.bind(ctx);
+      ctx.stroke=()=>{if(ctx.strokeStyle===color)lines++;if([color,"#9aaabd","#c084fc"].includes(ctx.strokeStyle))paint.push([ctx.strokeStyle,ctx.globalAlpha]);stroke();};
+      ctx.arc=(x,y,r,...args)=>{if(r>0)dots.push([x,y,r]);arc(x,y,r,...args);};
+      ctx.fillText=(label,...args)=>{labels.push(String(label));text(label,...args);};
+      ctx.fill=()=>{if([color,"#9aaabd","#c084fc"].includes(ctx.fillStyle))paint.push([ctx.fillStyle,ctx.globalAlpha]);fill();};
+      const p={id:42,touch_highlight:touch,team_side:unknown?null:far?"far":"near",floor_xy_m:[(far!==crossed)?2:-2,0],interpolated,body_height_m:1.8,body_pose_source:"schematic"};
+      if(kind==="pose"){
+        const joints=Array(17).fill(null);
+        for(const [i,v] of [[0,[-2,0,1.7]],[5,[-2.2,-.18,1.4]],[6,[-1.8,.18,1.4]],[7,[-2.45,-.22,1.9]],[9,[-2.7,-.24,2.4]],[11,[-2.12,-.12,.9]],[12,[-1.88,.12,.9]],[13,[-2.15,-.12,.45]],[14,[-1.85,.12,.45]],[15,[-2.2,-.12,.05]],[16,[-1.8,.12,.05]]])joints[i]=v;
+        p.body_joints_xyz_m=joints;p.body_pose_source=interpolated?"rtmpose_interpolated_plane_estimate":"rtmpose_plane_estimate";
+      }
+      drawSpatialPreview({ctx},{spatial_reconstruction:{state:"complete",court_length_m:18,court_width_m:9,vertical_calibrated:true,trajectory_space_bounds_m:[20,10,10]},frames:[{frame:30,players:missing?[]:[{id:42,identity_conflict:conflict}],spatial:{players:[p]}}]},30,linked?new Map([["42","Player A"]]):undefined);
+      delete ctx.stroke;delete ctx.arc;delete ctx.fillText;delete ctx.fill;
+      return {lines,dots,labels,paint};
+    };})()`);
+  const topBody=await evaluate('fixtureBody("top","pose")');
+  assert.equal(topBody.lines,0,"Overhead still uses a floor dot");
+  assert.equal(topBody.dots.length,1);
+  for(const mode of ["side","3d"]){
+    const generic=await evaluate("fixtureBody("+JSON.stringify(mode)+',"schematic")');
+    const pose=await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose")');
+    assert.ok(generic.lines>=4 && generic.dots.length>=1,"Missing pose must render a figure, not just a dot");
+    assert.ok(pose.lines>=7,"Pose joints must render connected body parts");
+    assert.ok(pose.labels.includes("42"));
+    assert.deepEqual(await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",false)'),{lines:0,dots:[],paint:[],labels:(await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",false)')).labels});
+    const disabledPose=await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",true,false)');
+    assert.equal(disabledPose.lines,generic.lines,"Pose visibility toggle selects schematic figure");
+  }
+  for(const mode of ["top","side","3d"])for(const kind of ["pose","schematic"])for(const far of [false,true]){
+    const query=(interpolated,linked,conflict)=>"fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,"+[interpolated,linked,conflict,far].join(",")+")";
+    const measured=await evaluate(query(false,false,false));
+    const inferred=await evaluate(query(true,true,false));
+    assert.ok(measured.paint.length>0);
+    assert.deepEqual(inferred.paint,measured.paint,"Interpolation must not change player color or opacity");
+    const crossed=await evaluate("fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,true,true,false,"+far+",true,true)");
+    assert.deepEqual(crossed.paint,measured.paint,"Saved team color survives crossing net and missing camera detection");
+    const unknown=await evaluate("fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,true,false,false,"+far+",false,true,true)");
+    assert.ok(unknown.paint.length>0&&unknown.paint.every(([color])=>color==="#b8c2ce"),"Unknown team must not be inferred from position");
+    const touching=await evaluate("fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,true,true,false,"+far+",true,true,false,true)");
+    assert.ok(touching.paint.length>0&&touching.paint.every(([color,alpha])=>color==="#c084fc"&&alpha===1),"Attributed contact highlights the entire player purple");
+    assert.deepEqual((await evaluate(query(false,false,false))).paint,measured.paint,"Team color returns after contact");
+    assert.ok(inferred.labels.includes("Player A")&&!inferred.labels.includes("42"),"Bound player name");
+    assert.ok((await evaluate(query(true,false,false))).labels.includes("42"),"Unbound ID");
+    assert.ok((await evaluate(query(true,true,true))).labels.includes("42"),"Conflicting ID");
+  }
+  console.log("Spatial players: consistent colors, linked names, unbound/conflicting ID, body rendering and toggles: PASS");
+  const keyboardStart=source.indexOf("  // Left/right arrows scrub the one source-wide timeline");
+  const keyboardEnd=source.indexOf('  ui.video.addEventListener("keydown"',keyboardStart);
+  const keyboard=source.slice(keyboardStart,keyboardEnd);
+  await evaluate(`(()=>{const s={project:"p",video:"v",videoKey:"p:v",current:"a",generation:1,seekAt:100};const ui={video:{readyState:2,currentTime:100,paused:true,pause(){this.paused=true;}},list:document.querySelector("#studio-rallies")};const overlay={presentedTime:null};const timeline={data:null},training={active:false};const previewIsVisible=()=>true,timelineDuration=()=>200,alignActiveRally=()=>{};window.fixtureKeyActions=[];const toggleVideoPlayback=()=>fixtureKeyActions.push("space");const seekTimeline=(t)=>{fixtureKeyActions.push(t>ui.video.currentTime?"right":"left");s.seekAt=t;ui.video.currentTime=t;};window.VolleyballUi={engine:{volley_preview_seek_step:(t,d)=>t+d*.1,volley_preview_seek_hold_delta:()=>0}};window.resetFixtureKeys=()=>{fixtureKeyActions.length=0;s.current="a";ui.list.innerHTML='<article class="rally-card" data-rally-id="a"></article><article class="rally-card" data-rally-id="b"></article>';for(const c of ui.list.children)c.addEventListener("click",()=>{s.current=c.dataset.rallyId;fixtureKeyActions.push(s.current);});};`+keyboard+"})()");
+  for(const mode of ["camera","top","side","3d"]){
+    await evaluate("resetFixtureKeys();document.querySelector('#studio-spatial-view').value="+JSON.stringify(mode)+";document.querySelector('#studio-spatial-view').focus()");
+    for(const [key,code,vk] of [[" ","Space",32],["ArrowRight","ArrowRight",39],["ArrowLeft","ArrowLeft",37],["ArrowDown","ArrowDown",40],["ArrowUp","ArrowUp",38]]){
+      await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode:vk});
+      await call("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode:vk});
+    }
+    const result=await evaluate("({actions:fixtureKeyActions,mode:document.querySelector('#studio-spatial-view').value})");
+    assert.deepEqual(result.actions,["space","right","left","b","a"],mode+" keyboard focus");
+    assert.equal(result.mode,mode,"Keyboard never changes the spatial selection");
+  }
+  console.log("Preview keyboard: real browser focus on spatial selector in all four views: PASS");
   const measure=()=>Object.fromEntries([".viewer-layout",".viewer-panel",".viewer-head",".video-wrap",".video-timeline",".rallies-panel"].map(s=>{const {x,y,width,height}=document.querySelector("#studio-preview-view "+s).getBoundingClientRect();return [s,[x,y,width,height]];}));
   const snapshot=()=>evaluate("("+measure+")()");
   const changes=[];
@@ -62,9 +290,20 @@ try{
   }
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const quick=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};return {button:box("#studio-quick-open"),brand:box(".brand"),text:box(".brand strong"),sidebar:box(".sidebar"),sourceColumns:getComputedStyle(q(".studio-source-chain")).gridTemplateColumns.split(" ").length};})()`);
+    assert.ok(quick.button.left>=quick.text.right-1&&quick.button.right<=quick.brand.right+1&&quick.button.right<=quick.sidebar.right+1,"Quick Reel fits to the right of the brand at "+width+": "+JSON.stringify(quick));
+    assert.ok(Math.abs((quick.button.top+quick.button.bottom)/2-(quick.text.top+quick.text.bottom)/2)<15,"Quick Reel aligns with brand at "+width);
+    assert.equal(quick.sourceColumns,width<=1080?2:3,"No empty Quick Reel column at "+width);
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
-    await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-touch-key").hidden=false;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
+    await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-manual-key").hidden=true;`);
 
+    const toolbar=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width};};const actions=q('#studio-overlay-actions');actions.classList.remove('hidden');const result={filters:box('.video-overlay-filters'),actions:box('#studio-overlay-actions'),spatial:box('.spatial-view-control'),modes:box('.video-overlay-modes'),video:box('#studio-preview-view .video-wrap')};actions.classList.add('hidden');return result;})()`);
+    const precedingBottom=Math.max(toolbar.filters.bottom,toolbar.modes.bottom);
+    assert.ok(toolbar.actions.top>=toolbar.filters.bottom-1&&toolbar.actions.top-precedingBottom<=10,`Touch filters must follow the display filters without a blank row at ${width}: ${JSON.stringify(toolbar)}`);
+    if(toolbar.video.width>1000){assert.ok(Math.abs(toolbar.actions.top-toolbar.spatial.top)<=1,"Touch filters and spatial selector share the second row at "+width);assert.ok(toolbar.actions.right<=toolbar.spatial.left,"Overlay columns do not overlap at "+width);}
+    const compact=await evaluate(`(()=>{const card=document.querySelector(".rally-card");const rows=getComputedStyle(card).gridTemplateRows.split(" ").length;const height=card.getBoundingClientRect().height;const note=document.createElement("div");note.className="rally-card-techniques";note.textContent="Touch events";card.insertBefore(note,card.querySelector(".rally-card-teams"));card.style.gridTemplateAreas='"head" "foot" "types" "teams" "progress"';const extra=card.getBoundingClientRect().height-height;const expected=note.getBoundingClientRect().height+parseFloat(getComputedStyle(card).rowGap);note.remove();card.style.removeProperty("grid-template-areas");return {rows,extra,expected};})()`);
+    assert.equal(compact.rows,4,"No reserved breakdown row at "+width);
+    assert.ok(compact.extra>0&&Math.abs(compact.extra-compact.expected)<=1,"Card shrinks by the removed row and gap at "+width);
     if(width<=780)await evaluate('document.querySelector(".rally-card").scrollIntoView({block:"center"})');
     await evaluate('(()=>{window.fixtureWarmRequests=0;const card=document.querySelector(".rally-card");const video=document.querySelector("#studio-video");card.addEventListener("pointerenter",()=>window.VolleyballPlayback.warmSource(video,"fixture","alternate.mp4",12));})()');
     const hoverBefore=await snapshot();
@@ -80,13 +319,108 @@ try{
       compare(hoverBefore,await snapshot(),width+" active/focus");
     }
     const before=await snapshot();
-    await evaluate(`document.querySelector("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";document.querySelector("#studio-rally-total").textContent="12:34:56";document.querySelector("#studio-rally-favorite-total").textContent="01:23:45";document.querySelector("#studio-timeline-status").textContent="Шкала недоступна: "+"длинное сообщение об ошибке ".repeat(20);document.querySelector("#studio-timeline-touch-key").hidden=true;document.querySelector("#studio-timeline-rally-key").hidden=true;`);
+    for(const mode of ["top","side","3d","camera"]){
+      await evaluate("drawFixtureSpatial("+JSON.stringify(mode)+")");
+      compare(before,await snapshot(),width+" spatial "+mode);
+    }
+    await evaluate(`document.querySelector("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";document.querySelector("#studio-rally-total").textContent="12:34:56";document.querySelector("#studio-rally-favorite-total").textContent="01:23:45";document.querySelector("#studio-timeline-status").textContent="Шкала недоступна: "+"длинное сообщение об ошибке ".repeat(20);document.querySelector("#studio-timeline-manual-key").hidden=false;`);
     compare(before,await snapshot(),width+" data/status");
     await evaluate('document.querySelector("#studio-rallies").innerHTML=fixtureCard');
     compare(before,await snapshot(),width+" short list");
   }
+  const activitySource=readFileSync(new URL("studio_ui.js",root),"utf8").split("// Minimal browser adapters")[0];
+  await evaluate(`window.fetch=async()=>{window.fixtureWarmRequests++;await new Promise(r=>setTimeout(r,350));return {ok:true,json:async()=>({state:"pending"})}};`);
+  await evaluate(activitySource);
+  for(const [width,height] of [[1920,1080],[1440,900],[1280,720],[1100,539],[800,600],[781,540],[780,539],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
+    await evaluate(`(()=>{
+      const q=s=>document.querySelector(s),list=q("#studio-rallies");
+      q(".content").scrollTop=0;list.innerHTML=fixtureCard.repeat(30);
+      q("#studio-timeline-middle").textContent="00:00.0";q("#studio-timeline-end").textContent="12:34:56";
+      const card=list.children[2],video=q("#studio-video");
+      list.scrollTop=card.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop;
+      card.addEventListener("pointerenter",()=>window.VolleyballPlayback.warmSource(video,"fixture","long-"+${width}+".mp4",12));
+      if(${width}<=780)card.scrollIntoView({block:"center"});
+      window.fixtureWarmRequests=0;
+    })()`);
+    const before=await snapshot();
+    const point=await evaluate(`(()=>{const list=document.querySelector("#studio-rallies"),r=list.children[2].getBoundingClientRect(),l=list.getBoundingClientRect();return {x:r.x+15,y:Math.max(r.y+8,l.y+2)}})()`);
+    assert.ok(point.y>=0&&point.y<height,"Scrolled rally visible "+width+" "+JSON.stringify(point));
+    await call("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+    await delay(220);
+    assert.equal(await evaluate('document.querySelector("#studio-rallies").children[2].matches(":hover")'),true,"Actual scrolled hover "+width);
+    assert.equal(await evaluate("window.fixtureWarmRequests"),1,"Slow prewarm started "+width);
+    compare(before,await snapshot(),width+" slow hover in scrolled list");
+    await delay(250);
+    compare(before,await snapshot(),width+" slow hover completed");
+    await evaluate(`(()=>{
+      const q=s=>document.querySelector(s);
+      q("#studio-timeline-middle").textContent="12345:12:34.567";
+      q("#studio-timeline-end").textContent="12:34:56 / "+("long duration ".repeat(50));
+      q("#studio-video-time").textContent="01:23:45.678 / 12:34:56.789";
+      q("#studio-overlay-status").classList.remove("hidden");
+      q("#studio-overlay-status").textContent="Loading… ".repeat(100);
+      q("#studio-video-empty").classList.add("hidden");
+      const layer=document.createElement("div");layer.className="studio-preview-handoff";layer.innerHTML='<canvas width="3840" height="2160"></canvas><span>Loading…</span>';q(".video-wrap").append(layer);
+    })()`);
+    compare(before,await snapshot(),width+" async media/timeline status");
+    await evaluate('document.querySelector("#studio-rallies").children[2].focus({preventScroll:true});');
+    compare(before,await snapshot(),width+" focus after media/status");
+    await evaluate(`document.querySelector(".studio-preview-handoff").remove();document.querySelector("#studio-overlay-status").classList.add("hidden");`);
+  }
   assert.equal(changes.length,0,changes.join("\n"));
+  console.log("Preview isolation: slow background prewarm, scrolled rail and media/status changes at eight viewports: PASS");
+  const flow=readFileSync(new URL("studio_tabs.js",root),"utf8");
+  const part=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,flow.indexOf(begin)));
+  const graphFixture=[
+    'const $=id=>document.getElementById(id);window.VolleyballUi={translate:x=>x};const openGraphSettings=()=>{};',
+    part("const make=","const api="),
+    part("const pipelineStages=","const pipelineId="),
+    part("const pipelineEdges=","const graphLinkState="),
+    part("const graphHoverDescriptions=","let graphMoved="),
+    part("const graphLabel=","const graphRoutes="),
+    part("const graphSvg=","const pipelineStageActivity="),
+    'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");createPipelineGraph(document.querySelector("#analysis-flow-diagram"),{});'
+  ].join("\n");
+  await evaluate("(()=>{"+graphFixture+"})()");
+  for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-cards").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left,gridRight:g.right,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
+    assert.equal(result.length,14);
+    assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
+    assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
+    assert.ok(result[0].w>0&&result[0].h>0);
+    for(const n of result){
+      assert.ok(Math.abs(n.h-result[0].h)<=1,width+" different stage height "+JSON.stringify(n));
+      assert.ok(n.inside,width+" clipped title "+n.id);
+    }
+    for(const phase of ["gpu","cpu"]){
+      const cards=result.filter(n=>n.phase===phase);
+      const rows=Map.groupBy(cards,n=>n.y);
+      for(const row of rows.values()){
+        assert.ok(row.every(n=>Math.abs(n.w-cards[0].w)<=1),width+" different widths within "+phase);
+        assert.ok(Math.abs(Math.min(...row.map(n=>n.x))-row[0].gridLeft)<=1,width+" empty left columns "+phase);
+        assert.ok(Math.abs(Math.max(...row.map(n=>n.right))-row[0].gridRight)<=1,width+" empty right columns "+phase);
+        assert.ok(row.every((n,i)=>!i||(phase==="gpu"?row[i-1].x<n.x:row[i-1].x>n.x)),width+" stage order "+phase);
+      }
+    }
+  }
+  console.log("Analysis stage geometry: equal widths within each phase, full rows, equal heights and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
+  await evaluate(`document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
+  for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){
+    await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    for(const density of ["comfortable","compact"]){
+      const footer=await evaluate(`(()=>{document.body.dataset.uiDensity="${density}";const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width};};return {nav:box(${JSON.stringify(width>650?".menu .active":".menu")}),sidebar:box(".sidebar"),first:box("#studio-language-toggle"),middle:box("#studio-restart"),last:box("#studio-video-library-toggle"),commit:box(".studio-build-commit")};})()`);
+      const label=width+" "+density+": "+JSON.stringify(footer);
+      assert.ok(Math.abs(footer.first.left-footer.nav.left)<=1&&Math.abs(footer.last.right-footer.nav.right)<=1,"Sidebar actions align with navigation: "+label);
+      assert.ok(Math.abs((footer.middle.left-footer.first.right)-(footer.last.left-footer.middle.right))<=1,"Equal action spacing: "+label);
+      assert.ok(Math.abs((footer.commit.top-footer.first.bottom)-(footer.sidebar.bottom-footer.commit.bottom))<=1,"Commit centered between actions and bottom: "+label);
+      assert.ok(Math.abs((footer.commit.left+footer.commit.right)/2-(footer.nav.left+footer.nav.right)/2)<=1,"Commit centered horizontally: "+label);
+    }
+  }
+  console.log("Sidebar footer: aligned buttons and symmetric commit at four viewports and two densities: PASS");
 }finally{
   ws?.close();
   processHandle.kill();

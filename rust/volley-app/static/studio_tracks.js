@@ -67,7 +67,6 @@
       option.value=String(row[valueField]);select.append(option);
     }
   };
-  const active=()=>location.hash==="#players";
   // Library identities and project membership are different entities. Always
   // show the global library, but require an explicit project edit before a
   // library athlete becomes eligible for manual Track ID assignment.
@@ -357,7 +356,7 @@
     finally{
       if(state.loadingKey===loadingKey){
         state.loadingKey=null;
-        if(retryStale&&active())queueMicrotask(()=>void loadVideos());
+        if(retryStale&&ui.project.value)queueMicrotask(()=>void loadVideos());
       }
     }
   };
@@ -502,7 +501,7 @@
       if(preserveCards)animateTrackCards(updateCards);else updateCards();
       // ReID group calculation is a secondary read, not part of the gallery
       // response. Never block card interaction while it is being refreshed.
-      if(reviewReady()&&(preserveCards||!state.groupLoaded))void reviewLoad();
+      if(!state.grouping&&reviewReady()&&(preserveCards||!state.groupLoaded))void reviewLoad();
       const health=result.automatic_link_health||{};
       const missing=Math.max(0,Number(health.saved_count||0)-Number(health.effective_count||0));
       if(missing){
@@ -539,7 +538,7 @@
     button.setAttribute("aria-label",button.title);
     const image=node("img");
     image.alt="Игрок, Track ID "+id;
-    image.loading="lazy";image.decoding="async";
+    image.loading="eager";image.decoding="async";
     const fallback=node("span","track-portrait-fallback","Фото недоступно");
     fallback.hidden=true;
     image.addEventListener("error",()=>{image.hidden=true;fallback.hidden=false;});
@@ -588,7 +587,7 @@
     return items;
   };
 
-  const attachSuggestions=(card,ids)=>{
+  const attachSuggestions=(card,ids,showDiagnostics=true)=>{
     const panel=node("div","track-link-suggestions");
     const candidates=playerCandidates(ids);
     const controls=node("div","track-card-link-actions");
@@ -612,15 +611,6 @@
       select.append(option);
     }
     if(candidates.length&&reliableDefault)select.value=candidates[0].playerId;
-    const kind=candidates[0]?.referenceKind==="reviewed_track"?
-      " · с подтверждённым ID":" · с фото";
-    const emptySimilarity=state.similarityStatus==="no_reference_photos"?
-      "Нет эталонных фото игроков":state.similarityStatus==="calculated"?
-      "Совпадений с игроками не найдено":"Не рассчитано при постобработке · проверьте журнал";
-    const similarity=node("small","track-match-score",candidates.length?
-      "Сходство: "+candidates[0].name+" · "+(candidates[0].score*100).toFixed(1)+"%"+
-      (ids.length>1?" · по "+candidates[0].supported+" из "+ids.length+" ID":"")+kind:
-      emptySimilarity);
     const link=node("button","primary","Добавить игроку");
     link.type="button";
     const updateLink=()=>updateCardLink(controls);
@@ -637,6 +627,20 @@
     link.addEventListener("click",()=>bindSelected(ids,select.value));
     controls.append(select,link);
     updateLink();
+    if(!showDiagnostics){
+      panel.append(controls);
+      card.append(panel);
+      return;
+    }
+    const kind=candidates[0]?.referenceKind==="reviewed_track"?
+      " · с подтверждённым ID":" · с фото";
+    const emptySimilarity=state.similarityStatus==="no_reference_photos"?
+      "Нет эталонных фото игроков":state.similarityStatus==="calculated"?
+      "Совпадений с игроками не найдено":"Не рассчитано при постобработке · проверьте журнал";
+    const similarity=node("small","track-match-score",candidates.length?
+      "Сходство: "+candidates[0].name+" · "+(candidates[0].score*100).toFixed(1)+"%"+
+      (ids.length>1?" · по "+candidates[0].supported+" из "+ids.length+" ID":"")+kind:
+      emptySimilarity);
     const blocked=ids.flatMap(id=>{
       const row=(state.rows||[]).find(item=>Number(item.track_id)===Number(id));
       return Array.isArray(row?.automatic_conflicting_track_ids)?
@@ -646,13 +650,19 @@
       manually_suppressed:"привязка снята · проверьте повторно",
       below_similarity_threshold:"ниже порога "+state.appliedAutoThreshold+"%",
       insufficient_observations:"недостаточно наблюдений (нужно 5)",
-      identity_conflict_or_ambiguity:"конфликт ID или неоднозначное сходство",
+      co_visible_identity_conflict:"конфликт ID — одновременная видимость",
+      invalid_photo_match:"нет допустимого совпадения",
+      assignment_not_applied:"привязка не применена — повторите автопривязку",
+      identity_conflict_or_ambiguity:"причина не уточнена — повторите автопривязку",
       no_photo_match:"нет совпадения с эталонами"
     };
     const reasons=ids.map(id=>{
       const row=(state.rows||[]).find(item=>Number(item.track_id)===Number(id));
       const reason=state.unassignedReasons?.[String(id)]||row?.automatic_unassigned_reason;
-      return reason&&descriptions[reason]?"ID "+id+": "+descriptions[reason]:null;
+      if(!reason||!descriptions[reason])return null;
+      const conflictingIds=reason==="co_visible_identity_conflict"&&Array.isArray(row?.automatic_conflicting_track_ids)?
+        row.automatic_conflicting_track_ids.map(other=>"ID "+other):[];
+      return "ID "+id+": "+descriptions[reason]+(conflictingIds.length?" с "+conflictingIds.join(", "):"");
     }).filter(Boolean);
     if(reasons.length){
       const summary=reasons.slice(0,4).join(" · ")+
@@ -700,6 +710,16 @@
       if(before)container.insertBefore(card,retained);else container.append(card);
     }
   };
+  const trackTimeMark=row=>{
+    if(!Number.isFinite(row.best_time_sec)||row.best_time_sec<0)return null;
+    const target={project_id:state.project,video:state.video,rally_run_id:state.rallyRun,
+      seconds:row.best_time_sec};
+    const time=node("button","track-time-mark",window.VolleyballStudioTimeLabel(target.seconds));
+    time.type="button";
+    time.title="Открыть кадр в предпросмотре";
+    time.addEventListener("click",()=>void Promise.resolve(window.VolleyballStudioOpenTrackTime(target)).catch(error=>note(error.message,true)));
+    return time;
+  };
   const renderRows=()=>{
     const cards=[];
     ui.page.textContent=state.filteredTotal?
@@ -737,15 +757,8 @@
       const heading=node("div","track-card-title");
       const idLabel=node("span","track-id-label");
       idLabel.append(node("strong","","ID "+id));
-      // The initial portrait comes from the best measured frame of this Track ID.
-      // Show that video's timestamp only for IDs awaiting assignment.
-      if(!row.assigned_player_id&&!row.excluded&&
-          Number.isSafeInteger(row.best_frame)&&row.best_frame>=0){
-        const seconds=(row.best_frame/30).toFixed(1).replace(".",",")+"с";
-        const time=node("span","track-time-mark",seconds);
-        time.title="Момент кадра на фото";
-        idLabel.append(time);
-      }
+      const time=trackTimeMark(row);
+      if(time)idLabel.append(time);
       heading.append(idLabel,
         node("span","track-owner"+(row.assigned_player_name?" assigned":""),
           row.excluded?"Исключён":row.assigned_player_name?(row.assigned_player_name+(row.identity_source==="automatic_photo"?" · авто":"")+(row.identity_conflict?" · конфликт ID":"")):row.identity_conflict?"Конфликт одновременной видимости":"Не привязан"));
@@ -988,6 +1001,7 @@
   const reviewThreshold=node("input");
   reviewThreshold.type="range";reviewThreshold.min="1";reviewThreshold.max="99";
   reviewThreshold.step="1";reviewThreshold.value="30";
+  let appliedReviewThreshold=30,reviewLoadEpoch=0;
   reviewThreshold.setAttribute("aria-label","Порог ReID cosine в процентах");
   const reviewRead=node("button","secondary","Обновить группы");
   const reviewExtract=node("button","secondary","Извлечь признаки");
@@ -1014,8 +1028,7 @@
     const sidebar=node("aside","players-sidebar-column");
     sidebar.setAttribute("aria-label","Игроки проекта");
     const title=node("h3","","Игроки проекта");
-    const sidebarNote=node("p","players-sidebar-note",
-      "Выберите игрока на карточке Track ID");
+
     const sidebarCards=node("div","players-sidebar-list");
     sidebarCards.id="studio-players-sidebar-list";
     sidebarCards.append(node("span","players-sidebar-loading","Загрузка игроков…"));
@@ -1061,7 +1074,57 @@
       });
       picker.append(create);
     });
-    heading.append(title,add,picker);
+
+    const transferTools=node("div","players-sidebar-transfer");
+    const transferButton=(label,down)=>{
+      const button=node("button","players-sidebar-add");
+      button.type="button";button.title=label;button.setAttribute("aria-label",label);
+      const ns="http://www.w3.org/2000/svg";
+      const svg=document.createElementNS(ns,"svg");
+      for(const [key,value] of Object.entries({"aria-hidden":"true",width:"18",height:"18",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor","stroke-width":"1.8","stroke-linecap":"round","stroke-linejoin":"round"}))svg.setAttribute(key,value);
+      for(const d of ["M4 16v4h16v-4",down?"M12 3v12m-5-5 5 5 5-5":"M12 15V3m-5 5 5-5 5 5"]){
+        const path=document.createElementNS(ns,"path");path.setAttribute("d",d);svg.append(path);
+      }
+      button.append(svg);
+      return button;
+    };
+    const exportPlayers=transferButton("Экспорт игроков и фотографий",true);
+    const importPlayers=transferButton("Импорт игроков и фотографий",false);
+    const importFile=node("input");importFile.type="file";importFile.accept=".zip,application/zip";importFile.hidden=true;
+    const transferBusy=busy=>{exportPlayers.disabled=busy;importPlayers.disabled=busy;};
+    exportPlayers.addEventListener("click",async()=>{
+      transferBusy(true);
+      try{
+        const response=await window.VolleyballStudioActivity.fetch("/api/players/library/export",{credentials:"same-origin",cache:"no-store"});
+        if(!response.ok){const body=await response.json().catch(()=>({}));throw Error(body.message||body.error||"HTTP "+response.status);}
+        const url=URL.createObjectURL(await response.blob());
+        const link=node("a");link.href=url;link.download="volley-players.zip";
+        document.body.append(link);link.click();link.remove();
+        window.setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }catch(error){note("Ошибка экспорта игроков: "+error.message,true);}
+      finally{transferBusy(false);}
+    });
+    importPlayers.addEventListener("click",()=>importFile.click());
+    importFile.addEventListener("change",async()=>{
+      const file=importFile.files?.[0];importFile.value="";
+      if(!file)return;
+      transferBusy(true);
+      try{
+        const response=await window.VolleyballStudioActivity.fetch("/api/players/library/import",{
+          method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/zip"},body:file
+        });
+        const result=await response.json().catch(()=>({}));
+        if(!response.ok)throw Error(result.message||result.error||"HTTP "+response.status);
+        await loadLibraryRoster();
+        window.dispatchEvent(new Event("volley:player-library-updated"));
+        window.dispatchEvent(new Event("volley:player-photo-saved"));
+        window.alert("Импортировано игроков: "+result.imported+". Новых: "+result.added+".");
+      }catch(error){note("Ошибка импорта игроков: "+error.message,true);}
+      finally{transferBusy(false);}
+    });
+    transferTools.append(exportPlayers,importPlayers,add,importFile);
+    heading.append(title,transferTools,picker);
+
     const refreshReferences=node("button","secondary players-sidebar-refresh","Обновить признаки");
     refreshReferences.type="button";
     refreshReferences.title="Сопоставить подтверждённые Track ID с фотографиями игроков и сохранить новые непохожие эталоны";
@@ -1169,7 +1232,7 @@
         resetLinks.disabled=false;state.busy=false;unlock();
       }
     });
-    sidebar.append(heading,sidebarNote,refreshReferences,refreshStatus,sidebarCards,resetLinks);
+    sidebar.append(heading,refreshReferences,refreshStatus,sidebarCards,resetLinks);
     add.setAttribute("aria-expanded","false");
     const closePicker=()=>{picker.hidden=true;add.setAttribute("aria-expanded","false");};
     document.addEventListener("pointerdown",event=>{
@@ -1222,7 +1285,7 @@
   const autoAssignMessage=(message,kind="action")=>{
     autoAssignStatus.textContent=message;
     autoAssignStatus.dataset.kind=kind;
-    autoAssignStatus.hidden=!message;
+    autoAssignStatus.hidden=!message||tracksPanel.dataset.trackMode==="groups";
   };
   const autoAssignScope=()=>JSON.stringify([
     state.project,state.video,state.replay,state.rallyRun,state.sourceSha
@@ -1284,9 +1347,12 @@
     groupsMode.setAttribute("aria-pressed",String(mode==="groups"));
     playerMode.setAttribute("aria-pressed",String(mode==="player"));
     playerGallery.hidden=mode!=="player";
-    groupingControls.hidden=mode!=="groups";
+    groupingControls.hidden=mode!=="groups"||viewingPlayer;
+    galleryAutoLabel.hidden=mode==="groups";
+    galleryAuto.hidden=mode==="groups";
+    autoAssignStatus.hidden=mode==="groups"||!autoAssignStatus.textContent;
     autoAssignControls.hidden=viewingPlayer;
-    modeSwitch.hidden=!viewingPlayer&&mode!=="groups";
+    modeSwitch.hidden=!viewingPlayer;
     modeInfo.append(viewLabel);
   };
   singlesMode.addEventListener("click",()=>setMode("singles"));
@@ -1294,11 +1360,11 @@
   playerMode.addEventListener("click",()=>{setMode("player");void loadAlbum();});
   modeTabs.append(singlesMode,groupsMode,playerMode);
   const groupingControls=node("div","track-grouping-controls");
-  const thresholdLabel=node("label","","Сходство ID: ");
+  const thresholdLabel=node("label","track-auto-threshold","Сходство ID от");
   const thresholdValue=node("output","","30%");
-  thresholdLabel.append(thresholdValue,reviewThreshold);
+  thresholdLabel.append(reviewThreshold,thresholdValue);
   reviewThreshold.addEventListener("input",()=>{thresholdValue.textContent=reviewThreshold.value+"%";});
-  const groupButton=node("button","primary","Обновить признаки и совпадения");
+  const groupButton=node("button","primary","Сгруппировать");
   groupButton.type="button";groupButton.disabled=true;
   groupingControls.append(thresholdLabel,groupButton);
   const viewBar=node("div","track-view-bar");
@@ -1323,7 +1389,8 @@
     viewBack.hidden=false;groupsMode.hidden=true;playerMode.hidden=false;setMode("singles");void loadPage();
   });
   viewBar.append(viewBack);
-  modeSwitch.append(viewBar,groupingControls);
+  modeSwitch.append(viewBar);
+  autoAssignControls.append(groupingControls);
   ui.status.before(modeSwitch);
   ui.status.before(autoAssignControls);
   ui.list.before(playerGallery);
@@ -1425,7 +1492,7 @@
         reviewNote("Выбрана группа из "+ids.length+" ID. Назначение требует подтверждения.");
       });
       item.append(mosaics,meta);
-      attachSuggestions(item,ids);
+      attachSuggestions(item,ids,false);
       item.append(choose);
       cards.push(item);
     }
@@ -1470,7 +1537,7 @@
   reviewPanel.append(continuityControls,continuityOutput);
   const reviewScope=()=>({
     project_id:state.project,video:state.video,replay_id:state.replay,rally_run_id:state.rallyRun,
-    expected_source_sha256:state.sourceSha,threshold_percent:Number(reviewThreshold.value)
+    expected_source_sha256:state.sourceSha,threshold_percent:appliedReviewThreshold
   });
   const reviewReady=()=>Boolean(state.project&&state.video&&state.replay)&&
     /^[a-f0-9]{64}$/.test(state.sourceSha)&&
@@ -1571,7 +1638,9 @@
         (remaining?" · нет совпадений: "+count("no_photo_match")+
           " · мало наблюдений: "+count("insufficient_observations")+
           " · ниже порога: "+count("below_similarity_threshold")+
-          " · конфликт: "+count("identity_conflict_or_ambiguity")+
+          " · конфликт: "+count("co_visible_identity_conflict")+
+          " · недопустимое совпадение: "+count("invalid_photo_match")+
+          " · привязка не применена: "+count("assignment_not_applied")+
           " · вручную отключено: "+count("manually_suppressed"):"");
       reviewNote("Автопривязка выполнена: "+projection.count+
         ". Ручные назначения сохранены; одновременные ID одного игрока не объединяются.");
@@ -1652,17 +1721,18 @@
       ", визуальная неоднозначность "+(record.ambiguous_lookalike_veto_count||0)+
       ". Для новых групп выберите ID и извлеките признаки.");
   };
-  const reviewLoad=async({deferRender=false}={})=>{
+  const reviewLoad=async({deferRender=false,thresholdPercent=appliedReviewThreshold}={})=>{
     if(!reviewReady()){reviewNote("Выберите CPU-версию и порог 1–99%.",true);return;}
-    const scope=reviewScope(),token=state.token;
+    const scope={...reviewScope(),threshold_percent:thresholdPercent},token=state.token,epoch=++reviewLoadEpoch;
     reviewNote("Проверяем исходный SHA и ReID-кэш…");
     try{
       const record=await post("/api/players/native/reid-review",{...scope,action:"read"});
-      if(token!==state.token||scope.replay_id!==state.replay)return;
+      if(epoch!==reviewLoadEpoch||token!==state.token||scope.replay_id!==state.replay)return;
       state.groupRevision=String(record.revision);reviewRender(record,{deferRender:deferRender||state.bindingHold});
+      appliedReviewThreshold=thresholdPercent;
       return true;
     }catch(e){
-      if(token!==state.token||scope.replay_id!==state.replay)return;
+      if(epoch!==reviewLoadEpoch||token!==state.token||scope.replay_id!==state.replay)return;
       state.groupRevision=null;state.groupLoaded=true;
       state.groups=[];state.grouped.clear();state.singleCount=state.total;
       // Preserve persisted photo scores when group loading fails.
@@ -1671,42 +1741,16 @@
     }finally{reidUnlock();}
   };
   groupButton.addEventListener("click",async()=>{
-    if(!reviewReady()||state.busy||!state.writable)return;
-    const ids=[...state.unassignedIds],scope=reviewScope(),token=state.token;
-    if(ids.length>2500){note("Для группировки доступно не более 2500 ID за одну обработку.",true);return;}
+    if(!reviewReady()||state.busy||!state.writable||!state.unassignedIds.size)return;
+    const token=state.token,thresholdPercent=Number(reviewThreshold.value);
     state.busy=true;state.grouping=true;unlock();reidUnlock();renderGroupCards();
     window.VolleyballTasks?.set("track-grouping",{
-      label:"Обновление признаков и совпадений",stage:"Подготовка признаков: 0 / "+ids.length,progress:0
+      label:"Группировка ID",stage:"Группировка похожих ID",progress:null
     });
     try{
-      for(let offset=0;offset<ids.length;offset+=48){
-        if(token!==state.token)return;
-        note("Подготовка признаков: "+Math.min(offset+48,ids.length)+" / "+ids.length);
-        const result=await post("/api/players/native/embeddings",{
-          project_id:scope.project_id,video:scope.video,replay_id:scope.replay_id,
-          rally_run_id:state.rallyRun,expected_source_sha256:scope.expected_source_sha256,
-          track_ids:ids.slice(offset,offset+48)
-        });
-        if(token!==state.token)return;
-        if(result.computed_count>0&&!result.cache_persisted)throw Error("Не удалось сохранить признаки для группировки");
-        const done=Math.min(offset+48,ids.length);
-        window.VolleyballTasks?.set("track-grouping",{
-          label:"Обновление признаков и совпадений",stage:"Подготовка признаков: "+done+" / "+ids.length,
-          progress:ids.length?done/ids.length*100:0
-        });
-      }
+      if(!await reviewLoad({thresholdPercent}))throw Error("Не удалось получить группы");
       if(token!==state.token)return;
-      window.VolleyballTasks?.set("track-grouping",{label:"Обновление признаков и совпадений",stage:"Группировка похожих ID",progress:null});
-      if(!await reviewLoad())throw Error("Не удалось получить группы");
-      if(token!==state.token)return;
-      window.VolleyballTasks?.set("track-grouping",{
-        label:"Обновление признаков и совпадений",stage:"Обновление сходства с сохранёнными фото",progress:null
-      });
-      const summary=await refreshPhotoMatches(scope,token);
-      if(!summary)return;
-      setMode("groups");
-      note("Группировка завершена. Сходство пересчитано по "+summary.photoCount+
-        " сохранённым фото. Проверьте ID перед привязкой к игроку.");
+      note("Группировка завершена · сходство ID от "+thresholdPercent+"%.");
     }catch(error){if(token===state.token)note("Группировка не завершена: "+String(error.message||error),true);}
     finally{
       window.VolleyballTasks?.clear("track-grouping");
@@ -1810,10 +1854,6 @@
   });  reviewRead.addEventListener("click",reviewLoad);
   reviewMerge.addEventListener("click",()=>reviewEdit("merge"));
   reviewSplit.addEventListener("click",()=>reviewEdit("split"));
-  reviewThreshold.addEventListener("change",()=>{
-    state.groupRevision=null;state.groupLoaded=false;
-    reidUnlock();if(reviewReady())reviewLoad();
-  });
   reviewExtract.addEventListener("click",async()=>{
     if(!reviewReady()||state.busy||!state.selected.size||state.selected.size>8)return;
     const scope=reviewScope(),token=state.token;
@@ -1846,21 +1886,24 @@
   ui.unassign.addEventListener("click",()=>edit("unassign"));
   ui.exclude.addEventListener("click",()=>edit("exclude"));
   ui.restore.addEventListener("click",()=>edit("restore"));
+  const prepareTracks=()=>{
+    if(!window.VolleyballUi.isReady())return;
+    const project=ui.project.value,selected=get("studio-run")?.value||"";
+    if(state.project===project&&state.tracksLoaded&&
+      (selected?state.rallyRun===selected:state.fallback))return;
+    if(project||state.project)void loadVideos();
+  };
   window.addEventListener("volley:tab-change",event=>{
     if(event.detail?.tab==="players")loadVideos();
   });
-  window.addEventListener("volley:project-ready",()=>{
-    if(active()&&window.VolleyballUi.isReady())loadVideos();
-  });
-  window.addEventListener("volley:postprocessing-change",()=>{
-    if(active()&&window.VolleyballUi.isReady())loadVideos();
-  });
+  window.addEventListener("volley:project-ready",prepareTracks);
+  window.addEventListener("volley:postprocessing-change",prepareTracks);
   window.addEventListener("volley:player-library-updated",()=>{
-    if(active())void loadLibraryRoster();
+    if(state.project)void loadLibraryRoster();
   });
   window.addEventListener("volley:player-photo-saved",()=>{
-    if(active()&&state.tracksLoaded&&!state.bindingHold&&!state.assignmentPending.size)
+    if(state.tracksLoaded&&!state.bindingHold&&!state.assignmentPending.size)
       void loadPage({preserveCards:true});
   });
-  window.VolleyballUi.ready.then(()=>{if(active())loadVideos();}).catch(error=>note(error.message,true));
+  window.VolleyballUi.ready.then(prepareTracks).catch(error=>note(error.message,true));
 })();

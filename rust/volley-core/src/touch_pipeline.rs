@@ -1,10 +1,12 @@
 //! VBallNet motion-first Touch proposals associated with observed player Tracks.
 //! Detection remains an unverified hypothesis, not a confirmed game action.
+mod attribution;
 mod ball_continuity;
 mod geometry;
 mod player_gap;
 mod pose_motion;
 mod trajectory_tcn;
+pub use attribution::resolve_touch_player;
 pub use ball_continuity::{
     exclude_ball_teleports, flag_ball_teleports, flag_local_ball_artifacts,
     repair_accepted_vballnet_trajectory, repair_vballnet_trajectory,
@@ -14,9 +16,10 @@ pub use ball_continuity::{
 pub use player_gap::reconstruct as reconstruct_track_gaps;
 pub use pose_motion::{
     attribute_unique_rebound_without_pose, evaluate_pose_block, observed_pose_motion,
-    overlapping_active_contact, overlapping_overhead_release, pose_contact_at_frame,
-    pose_contact_from_nearby_sample, refine_observed_overhead_motion, refine_observed_pose_motion,
-    refine_occluded_touch, PoseFrame, PosePlayer,
+    overlapping_active_contact, overlapping_forearm_receive, overlapping_overhead_release,
+    pose_contact_at_frame, pose_contact_from_nearby_sample, refine_contact_pose_motion,
+    refine_observed_overhead_motion, refine_observed_pose_motion, refine_occluded_touch, PoseFrame,
+    PosePlayer,
 };
 pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 
@@ -24,7 +27,7 @@ pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 /// impact inside the bounded (at most ten-frame) missing-ball island.
 /// Occluded impacts retain observed flight anchors and a same-frame tracked player.
 pub const MAX_OBSERVED_TOUCH_OFFSET_FRAMES: u64 = 9;
-pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v20";
+pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v26";
 pub const INTERPOLATED_BALL_SOURCE: &str = "ball_stabilizer_interpolated";
 pub const STABILIZED_BALL_SOURCE: &str = "ball_stabilizer";
 

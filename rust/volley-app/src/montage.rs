@@ -31,9 +31,9 @@ use uuid::Uuid;
 use volley_media::{
     montage::{
         can_stream_copy, compose_args_for_layout, compose_follow_args, concat_playlist,
-        encode_flags, native_clip_format, original_audio_args, output_profile_for_layout,
-        soundtrack_args, soundtrack_is_audio, verify_mp4_quality, verify_original_segment,
-        CameraPoint, OriginalClip, SelectedClip, VideoLayout,
+        native_clip_format, original_audio_args, output_profile_for_layout, soundtrack_args,
+        soundtrack_is_audio, verify_mp4_quality, verify_original_segment, CameraPoint,
+        OriginalClip, SelectedClip, VideoLayout,
     },
     probe,
 };
@@ -332,17 +332,7 @@ fn prepare_request(state: &AppState, mut request: MontageRequest) -> Result<Plan
         clips.push(original);
     }
     if let Some(target) = request.target_duration_sec {
-        let outro_sec = if request.report_outro.is_some() {
-            5.0
-        } else {
-            0.0
-        };
-        if target <= outro_sec + 1.0 {
-            return Err(storage::bad_request(
-                "Видео с отчётом должно быть длиннее 6 секунд",
-            ));
-        }
-        let mut remaining = ((target - outro_sec) * 30.0).round() as u64;
+        let mut remaining = (target * 30.0).round() as u64;
         let mut fitted = Vec::new();
         for mut clip in clips {
             if remaining == 0 {
@@ -681,8 +671,8 @@ async fn render(
         fs::create_dir_all(&segments).map_err(|e| format!("Нельзя создать папку монтажа: {e}"))?;
         let mut paths = Vec::new();
         let mut formats = Vec::new();
-        let mut total_duration: f64 = plan.clips.iter().map(OriginalClip::duration_sec).sum();
-        let mut follow_tracks = plan.camera_tracks.clone().unwrap_or_default();
+        let total_duration: f64 = plan.clips.iter().map(OriginalClip::duration_sec).sum();
+        let follow_tracks = plan.camera_tracks.clone().unwrap_or_default();
         for (index, clip) in plan.clips.iter().enumerate() {
             if *cancel.borrow() {
                 return Err("cancelled".into());
@@ -717,63 +707,6 @@ async fn render(
         }
 
         let mut final_profile = output_profile_for_layout(&formats, plan.layout)?;
-        if let Some(outro) = &plan.report_outro {
-            let text = outro["lines"].as_array()
-                .ok_or("Missing validated report statistics lines")?
-                .iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
-            if text.len() > 2200 || text.is_empty() {
-                return Err("Invalid verified report summary".into());
-            }
-            let text_path = segments.join("report-stats.txt");
-            fs::write(&text_path, text.as_bytes())
-                .map_err(|e| format!("Cannot write report statistics: {e}"))?;
-            // FFmpeg parses ':' in Windows drive letters and the filter's
-            // escaping separately. Use a relative textfile in the controlled
-            // montage temporary directory by changing the FFmpeg cwd.
-            let card = segments.join("report-outro.mp4");
-            let filter_path = text_path.to_string_lossy()
-                .replace('\\', "/").replace(':', "\\:");
-            let font_size = (final_profile.1 / 34).clamp(20, 66);
-            let fonts = [
-                Path::new(r"C:\Windows\Fonts\segoeui.ttf"),
-                Path::new(r"C:\Windows\Fonts\arial.ttf"),
-                Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-                Path::new("/System/Library/Fonts/Supplemental/Arial.ttf"),
-            ];
-            let font = fonts.iter().find(|font|font.is_file())
-                .ok_or("Шрифт для титров статистики не найден на сервере")?;
-            let font_path = font.to_string_lossy()
-                .replace('\\', "/").replace(':', "\\:");
-            let filter = format!(
-                "drawtext=fontfile='{}':textfile='{}':fontcolor=white:fontsize={}:line_spacing=12:x=(w-text_w)/2:y=(h-text_h)/2",
-                font_path, filter_path, font_size
-            );
-            let card_args = |hardware| {
-                let mut args = vec![
-                "-nostdin".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(),
-                "-y".into(), "-f".into(), "lavfi".into(), "-i".into(),
-                format!("color=c=0x111827:s={}x{}:r={:.8}:d=5", final_profile.0, final_profile.1, final_profile.2),
-                "-vf".into(), filter.clone(),
-                "-frames:v".into(), format!("{}", (final_profile.2 * 5.0).round() as u64),
-                ];
-                args.extend(encode_flags(hardware));
-                args.extend(["-movflags".into(), "+faststart".into(), card.to_string_lossy().into_owned()]);
-                args
-            };
-            encode_with_fallback(card_args, 5.0, &plan.encoder, &status, paths.len(), "Статистика матча", &mut cancel).await?;
-            let check_card = card.clone();
-            let card_format = tokio::task::spawn_blocking(move || {
-                validate_rendered(&check_card, 5.0)?;
-                native_clip_format(&check_card)
-            }).await.map_err(|e| format!("Statistics card verification: {e}"))??;
-            paths.push(card);
-            formats.push(card_format);
-            if plan.layout == VideoLayout::VerticalFollow {
-                // Statistics slate must remain centered and fully visible, no zoom.
-                follow_tracks.push(vec![CameraPoint{time_sec:0.0,x:0.5,y:0.5}]);
-            }
-            total_duration += 5.0;
-        }
         let join_index = paths.len();
         let joined = segments.join("joined.mp4");
         let playlist = segments.join("sources.concat.txt");
@@ -823,7 +756,13 @@ async fn render(
             } else {
                 compose_args_for_layout(&paths, &formats, &joined, None, false, plan.layout)?
             };
-            if plan.layout != VideoLayout::Original {
+            if let Some(report) = &plan.report_outro {
+                let deck: volley_media::report_cards::Deck = serde_json::from_value(report["cards"].clone()).map_err(|e| e.to_string())?;
+                for args in [&mut gpu_args, &mut cpu_args] {
+                    volley_media::report_cards::attach(args, &segments, &deck, final_profile.0, final_profile.1, total_duration)?;
+                }
+            }
+            if plan.layout != VideoLayout::Original || plan.report_outro.is_some() {
                 externalize_montage_filter(&mut gpu_args, &segments.join("montage-gpu.filtergraph"))?;
                 externalize_montage_filter(&mut cpu_args, &segments.join("montage-cpu.filtergraph"))?;
             }
@@ -2173,8 +2112,9 @@ mod highlight_cancellation_tests {
             .output()
             .is_ok_and(|r| r.status.success())
         {
-            eprintln!("SKIP FFmpeg cancellation: executable unavailable");
-            return;
+            panic!(
+                "Required test dependency unavailable: FFmpeg cancellation: executable unavailable"
+            );
         }
         let root =
             std::env::temp_dir().join(format!("volley-ffmpeg-kill-{}", uuid::Uuid::new_v4()));

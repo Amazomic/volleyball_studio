@@ -34,8 +34,11 @@ assert.match(studio,/VolleyballTasks\?\.set\("training-save"/);
 assert.match(studio,/VolleyballTasks\?\.clear\("training-save"/);
 assert.match(report,/VolleyballTasks\?\.set\("report-recalculate"/);
 assert.match(report,/VolleyballTasks\?\.clear\("report-recalculate"/);
-assert.match(montageBuilder,/VolleyballTasks\?\.set\("montage"/);
-assert.match(studio,/VolleyballTasks\?\.set\("montage"/);
+assert.match(montageBuilder,/VolleyballTasks\.set\("montage"/);
+assert.doesNotMatch(studio,/VolleyballTasks\?\.set\("montage"/);
+assert.doesNotMatch(studio,/api\/montage\/native\/cancel/);
+assert.match(src,/volley:montage-status/);
+assert.doesNotMatch(montageBuilder,/setInterval\(poll/);
 assert.match(montageServer,/"overall_percent":self\.overall_percent/);
 
 class Node {

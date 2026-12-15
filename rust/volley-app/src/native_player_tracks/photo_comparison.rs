@@ -182,12 +182,13 @@ pub(super) struct Snapshot {
 }
 
 pub(super) fn snapshot(state: &AppState, req: &ReidReviewRequest) -> Result<Snapshot, ApiError> {
-    let ctx = source_for_rallies(
+    let ctx = source_for_reid(
         state,
         &req.project_id,
         &req.video,
         &req.replay_id,
         req.rally_run_id.as_deref(),
+        req.primary_scope.as_ref(),
     )?;
     if ctx.source_sha != req.expected_source_sha256 {
         return Err(storage::conflict(
@@ -405,23 +406,13 @@ pub(super) fn strict_visual_identity_groups(
         let Some(rows) = matches[id.to_string()].as_array() else {
             continue;
         };
-        let Some(best) = rows.first() else { continue };
-        let (Some(player), Some(score)) = (
-            best["player_id"].as_str(),
-            best["cosine_similarity"].as_f64(),
-        ) else {
+        let Some((best, score)) = best_photo_candidate(ctx, rows) else {
             continue;
         };
-        let competitor = rows
-            .iter()
-            .skip(1)
-            .filter_map(|row| row["cosine_similarity"].as_f64())
-            .fold(0.0_f64, f64::max);
-        if !ctx.roster.contains_key(player)
-            || !score.is_finite()
-            || score < 0.65
-            || score - competitor < 0.08
-        {
+        let Some(player) = best["player_id"].as_str() else {
+            continue;
+        };
+        if score < 0.65 {
             continue;
         }
         by_player.entry(player.to_owned()).or_default().push(id);
@@ -559,6 +550,7 @@ pub(super) async fn compare_with_crops(
                 video: req.video.clone(),
                 replay_id: req.replay_id.clone(),
                 rally_run_id: req.rally_run_id.clone(),
+                primary_scope: req.primary_scope.clone(),
                 expected_source_sha256: req.expected_source_sha256.clone(),
                 track_ids: chunk.to_vec(),
                 // Source crop provenance is now part of the SHA/model-bound
@@ -893,15 +885,17 @@ pub(super) async fn compare_with_crops(
                 let writer = state.clone();
                 let scope = independent_scope.clone();
                 let rally_run = req.rally_run_id.clone();
+                let primary_scope = req.primary_scope.clone();
                 let source_path = source.clone();
                 tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
                     let _guard = project_guard::write_guard(&writer, &scope.project_id)?;
-                    let current = source_for_rallies(
+                    let current = source_for_reid(
                         &writer,
                         &scope.project_id,
                         &scope.video,
                         &scope.replay_id,
                         rally_run.as_deref(),
+                        primary_scope.as_ref(),
                     )?;
                     if current.source_sha != scope.replay_sha256
                         || inference_stream::source_stamp(&source_path)

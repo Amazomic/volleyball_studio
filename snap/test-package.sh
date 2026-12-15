@@ -3,7 +3,8 @@ set -euo pipefail
 payload="$1"
 expected="$2"
 snap_version="${3:-1.01}"
-[[ "$snap_version" == 1.01 || "$snap_version" == "1.01-dev.${expected:0:12}" ]]
+stable_version="${snap_version%%-dev.*}"
+[[ "$stable_version" =~ ^[0-9]+\.[0-9]{2}$ && ( "$snap_version" == "$stable_version" || "$snap_version" == "$stable_version-dev.${expected:0:12}" ) ]]
 [[ "$expected" =~ ^[a-f0-9]{40}$ ]]
 [[ "$(cat "$payload/studio/source-sha.txt")" == "$expected" ]]
 [[ -x "$payload/studio/app/volley-app" && -x "$payload/bin/launch" ]]
@@ -20,7 +21,7 @@ import json,pathlib,sys,yaml
 p=pathlib.Path(sys.argv[1])
 build=json.loads((p/'studio/app/BUILD-INFO.json').read_text())
 assert build['source_sha']==sys.argv[2] and build['platform']=='linux-x86_64'
-assert build['version']=='v1.01'
+assert build['version']=='v'+sys.argv[3].split('-dev.')[0]
 spec=yaml.safe_load((p/'meta/snap.yaml').read_text())
 assert spec['name']=='volleyball-studio' and spec['version']==sys.argv[3]
 assert spec['confinement']=='strict' and spec['architectures']==['amd64']

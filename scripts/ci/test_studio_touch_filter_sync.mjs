@@ -67,11 +67,11 @@ const events=[
   {frame_index:20,kind:"serve",touch_attributed:true},
   {frame_index:30,kind:null,contact_verified:true}
 ];
-const timeline={canvas,data:{rallies:[],touch_annotations:events,surface_contact_candidates:[{frame_index:35,surface:"net",outcome:"possible_deflection"},{frame_index:40,surface:"floor",outcome:"line_uncertain"},{frame_index:47,surface:"floor",outcome:"out"}]}};
+const timeline={canvas,data:{rallies:[{start_frame:0,end_frame:49,candidate_id:"r"}],serve_proposals:[{trajectory_start_frame:5}],touch_annotations:events,surface_contact_candidates:[{frame_index:35,surface:"net",outcome:"possible_deflection"},{frame_index:40,surface:"floor",outcome:"line_uncertain"},{frame_index:47,surface:"floor",outcome:"out"}]}};
 const dummy={hidden:false};
 const timelineCtx={
   timeline,overlay,window:{devicePixelRatio:1},
-  s:{analysisOffset:0},training:{active:false},fps:()=>10,
+  s:{analysisOffset:0,current:"r",gold:new Set()},training:{active:false},fps:()=>10,
   timelineDuration:()=>10,updateTimelineProgress(){},showBallCandidates:()=>false,
   cpuTouchStyle:filterCtx.cpuTouchStyle,cpuTouchKind:filterCtx.cpuTouchKind,
   surfaceContacts:filterCtx.surfaceContacts,surfaceContactColor:filterCtx.surfaceContactColor,
@@ -81,18 +81,19 @@ runInNewContext(part("  const drawTimeline=()=>{","  const clearTimeline=()=>{")
   "\nthis.draw=drawTimeline;",timelineCtx);
 overlay.flags.touches=true;
 paints.length=0;timelineCtx.draw();
-assert.ok(!paints.includes("#ff6b6b"),"Attack markers obey the unchecked filter");
-assert.ok(paints.includes("#f29d49"),"Selected serve remains on timeline");
-assert.ok(!paints.includes("#c6bf96"),"Unclassified markers follow their own disabled filter");
-assert.ok(paints.includes(filterCtx.floorContactColor),"Floor markers remain independent of player touch type filters");
-assert.ok(paints.includes("#a2a3ff"),"Net markers remain separate from player and floor contacts");
+assert.deepEqual(paints,["#192e49","#57c9e099","#8ae4f6"],"Full video timeline paints only selected rally bands, even with enabled touches, serves, floor and net events");
 overlay.actionFlags.attack=true;overlay.actionFlags.unknown_touch=true;
 paints.length=0;timelineCtx.draw();
-assert.ok(paints.includes("#ff6b6b"));
-assert.ok(paints.includes("#c6bf96"),"All selected restores every touch type");
+assert.deepEqual(paints,["#192e49","#57c9e099","#8ae4f6"],"Changing touch filters cannot alter the overview");
 overlay.flags.touches=false;
 paints.length=0;timelineCtx.draw();
-assert.equal(paints.length,1,"Disabling touches removes all timeline markers");
+assert.deepEqual(paints,["#192e49","#57c9e099","#8ae4f6"],"Disabling touches preserves rally bands");
+timelineCtx.s.gold.add("r");
+paints.length=0;timelineCtx.draw();
+assert.deepEqual(paints,["#192e49","#cfaf6959","#eac77dc7"],"Favorite rally styling is preserved");
+overlay.flags.rallies=false;
+paints.length=0;timelineCtx.draw();
+assert.deepEqual(paints,["#192e49"],"Rally visibility toggle is preserved");
 
 assert.match(js,/overlay\.actionFlags\[input\.dataset\.overlayAction\]=input\.checked;\s*drawOverlay\(\);drawTimeline\(\);refreshRallyCardTouchTicks\(\);/);
 assert.ok(js.includes('validTimeline&&(typeof training==="undefined"||!training.active)&&'),

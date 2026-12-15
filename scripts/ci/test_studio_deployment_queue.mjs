@@ -33,6 +33,35 @@ assert.match(text,/Invoke-Launcher "\/status"/);
 assert.match(text,/if\(\$local -eq \$published -and \(Get-LiveSha\) -eq \$published\)/);
 assert.ok(text.indexOf("if($local -eq $published") < text.indexOf("        Wait-For-Idle",text.indexOf("function Invoke-Deployment")),"Already-live SHA must skip before waiting for active jobs");
 if(process.platform==="win32"){
+  const launcher=readFileSync(join(root,"scripts","start-volley-rust-dev.ps1"),"utf8");
+  const extract=(source,name)=>{
+    const start=source.indexOf("function "+name+" {");
+    assert.ok(start>=0,name);
+    const end=source.indexOf("\nfunction ",start+1);
+    assert.ok(end>start,name);
+    return source.slice(start,end);
+  };
+  const probe=[
+    '$ErrorActionPreference="Stop"',
+    'Add-Type -AssemblyName System.Net.Http',
+    extract(text,"Get-LiveSha"),extract(text,"Get-LivePid"),extract(text,"Wait-For-Idle"),extract(launcher,"Read-Status"),
+    '$IdleTimeoutSeconds=1; $bindUrl="http://127.0.0.1:1"',
+    'function Invoke-WebRequest {throw $script:offline}',
+    'function Invoke-RestMethod {throw $script:offline}',
+    'foreach($offline in @([System.Net.WebException]::new("offline"),[System.Net.Http.HttpRequestException]::new("offline"))){',
+    '  if((Get-LiveSha) -ne "" -or (Get-LivePid) -ne 0 -or $null -ne (Read-Status)){throw "cold start regression"}',
+    '  Wait-For-Idle',
+    '}',
+    '$offline=[System.InvalidOperationException]::new("unexpected failure")',
+    '$caught=$false; try {Get-LiveSha} catch {$caught=$true}; if(-not $caught){throw "unexpected error swallowed"}',
+  ].join("\n");
+  for(const shell of ["powershell.exe","pwsh.exe"]){
+    const result=spawnSync(shell,["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(probe,"utf16le").toString("base64")],{encoding:"utf8",windowsHide:true});
+    if(shell==="pwsh.exe"&&result.error?.code==="ENOENT"){console.log("NOT TESTED: PowerShell 7 executable not installed");continue;}
+    assert.equal(result.status,0,result.stderr||String(result.error||""));
+  }
+}
+if(process.platform==="win32"){
   const start=text.indexOf("function Restart-Satisfied {"),end=text.indexOf("function Invoke-Deployment {",start);
   assert.ok(start>=0&&end>start);
   const probe=text.slice(start,end)+[

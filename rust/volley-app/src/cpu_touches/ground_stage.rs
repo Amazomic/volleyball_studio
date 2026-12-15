@@ -223,6 +223,16 @@ pub(crate) fn reconcile_terminal_net_returns(
                     Some((net, floor.clone()))
                 })
         else {
+            if existing_floor.is_none() && !net.iter().any(|c| touch < c.frame && c.frame <= end) {
+                if let Some(contact) = volley_core::motion::terminal_net_contact_without_floor(
+                    &motion.points,
+                    court,
+                    touch,
+                    end,
+                ) {
+                    additional_net.push(contact);
+                }
+            }
             continue;
         };
         if existing_floor
@@ -244,10 +254,11 @@ pub(crate) fn reconcile_terminal_net_returns(
         let net_frame = existing_net.map_or(contact.frame, |c| c.frame);
         if floor_frame >= motion.points.len() as u64
             || net.iter().any(|c| c.frame == floor_frame)
-            || !volley_core::rally_score::failed_net_return(
-                court,
-                &motion.points[net_frame as usize..=floor_frame as usize],
-            )
+            || ((existing_net.is_some() || existing_floor.is_none_or(|c| c.frame != floor.frame))
+                && !volley_core::rally_score::failed_net_return(
+                    court,
+                    &motion.points[net_frame as usize..=floor_frame as usize],
+                ))
         {
             continue;
         }
@@ -351,18 +362,16 @@ pub(crate) fn prepare_touch_detection(
         return Err("Ground Detector source lineage mismatch".into());
     }
     let mask: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let saved_breaks = read_primary_touch_breaks(
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    let mut breaks = read_primary_touch_breaks(
         &stabilized.project_root,
         &replay,
         dim.width,
         dim.height,
         stabilized.frames,
     )?;
-    let primary_breaks_reused = saved_breaks.is_some();
-    let mut breaks = match saved_breaks {
-        Some(breaks) => breaks,
-        None => trajectory_breaks(&stabilized.motion, dimensions, cancel)?,
-    };
     breaks.retain(|impact| {
         impact.frame >= 0
             && impact.frame < stabilized.frames as i64
@@ -386,7 +395,13 @@ pub(crate) fn prepare_touch_detection(
         && primary["calibrated"] == court.as_ref().is_some_and(|c| c.transform.is_some());
     let intervals =
         align_primary_intervals(&scope.intervals, scope.source_frames, stabilized.frames)?;
-    let mut contacts = if reusable {
+    if !reusable {
+        return Err(
+            "Ground Detector or court calibration changed; run the first analysis phase again"
+                .into(),
+        );
+    }
+    let mut contacts = {
         let bytes = fs::read(safe_file(
             &mask_folder,
             FILE,
@@ -424,16 +439,6 @@ pub(crate) fn prepare_touch_detection(
             return Err("Invalid Ground Detector candidates".into());
         }
         rows
-    } else {
-        candidates(
-            &stabilized.motion,
-            &breaks,
-            &intervals,
-            court.as_ref().and_then(|c| c.transform.as_ref()),
-            dim.width,
-            dim.height,
-            cancel,
-        )?
     };
     contacts.retain(|c| c.frame < stabilized.frames);
     let folder = stabilized
@@ -448,8 +453,8 @@ pub(crate) fn prepare_touch_detection(
         stabilized.frames,
         court.as_ref(),
     )?;
-    summary["primary_reused"] = json!(reusable);
-    summary["primary_breaks_reused"] = json!(primary_breaks_reused);
+    summary["primary_reused"] = json!(true);
+    summary["primary_breaks_reused"] = json!(true);
     contacts.retain(|contact| {
         let index = intervals.partition_point(|&(_, end)| end < contact.frame);
         let Some(&(start, end)) = intervals.get(index) else {
@@ -537,6 +542,7 @@ mod tests {
             interpolated: vec![false; joined.len()],
             points: joined,
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             confidence_frames: 60,
             observed_frames: 60,
         };
@@ -605,6 +611,7 @@ mod tests {
             interpolated: vec![false; points.len()],
             points,
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             confidence_frames: 35,
             observed_frames: 35,
         };
@@ -643,6 +650,54 @@ mod tests {
     }
 
     #[test]
+    fn terminal_mesh_stall_without_floor_retains_only_net_contact() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let mut points = (0..=16)
+            .map(|i| Some([0.40 + 0.008 * i as f64, 0.35 - 0.005 * i as f64]))
+            .collect::<Vec<_>>();
+        points.extend([
+            Some([0.533, 0.270]),
+            Some([0.534, 0.270]),
+            Some([0.532, 0.286]),
+            Some([0.530, 0.293]),
+        ]);
+        points.extend([None; 15]);
+        let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 21,
+            observed_frames: 21,
+        };
+        let mut ground = Vec::new();
+        let mut net = Vec::new();
+        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
+            .unwrap();
+        assert!(ground.is_empty());
+        assert_eq!(net.len(), 1);
+        assert!((16..=17).contains(&net[0].frame));
+        net.clear();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 35)],
+            &[0, 20],
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert!(net.is_empty());
+        motion.points[16] = Some([0.528, 0.23]);
+        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
+            .unwrap();
+        assert!(net.is_empty());
+    }
+
+    #[test]
     fn short_rally_tail_has_observation_context_after_preliminary_end() {
         let court =
             CourtTransform::new([[0.05, 0.99], [0.33, 0.28], [0.62, 0.28], [0.92, 0.99]]).unwrap();
@@ -663,6 +718,7 @@ mod tests {
             points,
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 20,
             observed_frames: 20,
         };
@@ -693,6 +749,7 @@ mod tests {
                 .collect(),
             interpolated: vec![false; 9],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 9,
             observed_frames: 9,
         };
@@ -753,6 +810,7 @@ mod tests {
                 .collect(),
             interpolated: vec![false; 9],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 9,
             observed_frames: 9,
         };
@@ -855,6 +913,7 @@ mod tests {
             points: vec![None; 240],
             interpolated: vec![false; 240],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 10,
             observed_frames: 10,
         };
@@ -893,6 +952,7 @@ mod tests {
             points: vec![None; 60],
             interpolated: vec![false; 60],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 20,
             observed_frames: 16,
         };
@@ -942,6 +1002,7 @@ mod tests {
             points: vec![None; 300],
             interpolated: vec![false; 300],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 8,
             observed_frames: 7,
         };
@@ -975,6 +1036,7 @@ mod tests {
             points: vec![None; 100],
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 41,
             observed_frames: 37,
         };
@@ -1052,6 +1114,7 @@ mod tests {
             points: vec![None; 100],
             interpolated: vec![false; 100],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             confidence_frames: 60,
             observed_frames: 60,
         };

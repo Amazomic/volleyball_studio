@@ -18,7 +18,7 @@ use axum::{
     Json,
 };
 use fs2::FileExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashSet,
@@ -52,29 +52,13 @@ pub struct SelectRequest {
 pub struct ReleaseRequest {
     pub selection_ids: Vec<String>,
 }
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QuickReelLayout {
-    #[default]
-    VerticalBlur,
-    VerticalFollow,
-}
-impl QuickReelLayout {
-    fn montage_layout(self) -> VideoLayout {
-        match self {
-            Self::VerticalBlur => VideoLayout::VerticalBlur,
-            Self::VerticalFollow => VideoLayout::VerticalFollow,
-        }
-    }
-}
+const QUICK_REEL_LAYOUT: VideoLayout = VideoLayout::VerticalBlur;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartRequest {
     pub selection_ids: Vec<String>,
     pub audio_file: String,
-    #[serde(default)]
-    pub layout: QuickReelLayout,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +100,6 @@ struct PreparedRun {
     plans: Vec<PreparationPlan>,
     audio: String,
     audio_duration: f64,
-    layout: QuickReelLayout,
     root: PathBuf,
 }
 fn root(state: &AppState) -> PathBuf {
@@ -702,11 +685,14 @@ fn completed_quick_media(state: &AppState, id: &str) -> Result<PathBuf, ApiError
                 "volley-native-quick-reel/2"
                     | "volley-native-quick-reel/3"
                     | "volley-native-quick-reel/4"
+                    | "volley-native-quick-reel/5"
             )
         )
-        || (receipt["schema"] == "volley-native-quick-reel/4"
-            && (receipt["layout"] != status["layout"]
-                || receipt["output"]["layout"] != receipt["layout"]))
+        || (matches!(
+            receipt["schema"].as_str(),
+            Some("volley-native-quick-reel/4" | "volley-native-quick-reel/5")
+        ) && (receipt["layout"] != status["layout"]
+            || receipt["output"]["layout"] != receipt["layout"]))
         || receipt["id"] != id
         || receipt["project_created"] != false
         || receipt["source_type"] != "fresh_native_gpu_cpu"
@@ -997,20 +983,20 @@ fn audio_for(state: &AppState, filename: &str) -> Result<(String, f64), ApiError
         (duration * 1000.0).round() / 1000.0,
     ))
 }
-fn default_analysis(layout: QuickReelLayout) -> Value {
+fn default_analysis() -> Value {
     json!({
-        "schema":"volley-quick-reel-defaults/3",
+        "schema":"volley-quick-reel-defaults/5",
         "inference_cache_reuse":false,
         "model_ball":"VballNetV4c",
         "ball_backend":"onnx-cuda",
         "gpu_memory_limit_mb":0,
         "beach_volleyball":true,
-        "no_court_fallback":true,
-        "cpu_golden_profile":"primary_ball_stabilizer_rally_mask",
+        "automatic_court_calibration":true,"no_court_fallback":false,
+        "cpu_golden_profile":"canonical_shared_primary_rallies",
         "rally_selection_strategy":"longest_first",
         "montage_mode":"montage",
-        "follow_ball":layout == QuickReelLayout::VerticalFollow,
-        "layout":layout,
+        "follow_ball":false,
+        "layout":QUICK_REEL_LAYOUT,
         "soundtrack_volume_percent":40
     })
 }
@@ -1054,7 +1040,6 @@ fn checked_request(state: &AppState, input: StartRequest) -> Result<PreparedRun,
         plans,
         audio,
         audio_duration,
-        layout: input.layout,
         root,
     })
 }
@@ -1080,7 +1065,7 @@ fn running_json(
         "videos":videos,
         "error":error,
         "music_duration":run.audio_duration,
-        "layout":run.layout,
+        "layout":QUICK_REEL_LAYOUT,
         "native_inference_available":true,
         "default_analysis":true,
         "output":Value::Null
@@ -1097,8 +1082,8 @@ fn planned_request(run: &PreparedRun) -> Value {
         "audio_path":run.audio,
         "duration":run.audio_duration,
         "default_analysis":true,
-        "layout":run.layout,
-        "defaults":default_analysis(run.layout),
+        "layout":QUICK_REEL_LAYOUT,
+        "defaults":default_analysis(),
         "inference_cache_reuse":false,
         "analysis_cache_salt":run.id,
         "state":"preparing",
@@ -1503,7 +1488,7 @@ pub async fn start(
     })
     .await;
     let id = run.id.clone();
-    let layout = run.layout;
+    let layout = QUICK_REEL_LAYOUT;
     let (tx, rx) = watch::channel(false);
     *slot = Some(Running {
         id: id.clone(),
@@ -1538,6 +1523,23 @@ fn status_in_folder(folder: &Path, id: &str) -> Result<Value, ApiError> {
     }
     Ok(status)
 }
+fn elapsed_seconds(folder: &Path, active: bool) -> Option<f64> {
+    let modified = |name: &str| {
+        let meta = fs::symlink_metadata(folder.join(name)).ok()?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return None;
+        }
+        meta.modified().ok()
+    };
+    let start = modified("request.json")?;
+    let end = if active {
+        std::time::SystemTime::now()
+    } else {
+        modified("status.json")?
+    };
+    Some(end.duration_since(start).ok()?.as_secs_f64())
+}
+
 pub async fn status(
     State(state): State<Arc<AppState>>,
     Query(query): Query<StatusQuery>,
@@ -1589,6 +1591,8 @@ pub async fn status(
             );
         }
     }
+    let active = matches!(result["status"].as_str(), Some("queued" | "running"));
+    result["elapsed_sec"] = json!(elapsed_seconds(&run_folder(&state, &id)?, active));
     Ok(Json(result))
 }
 pub async fn cancel(
@@ -1667,6 +1671,24 @@ mod tests {
         }
     }
     #[test]
+    fn elapsed_time_uses_persisted_request_and_terminal_status() {
+        let temp = std::env::temp_dir().join(format!("quick-elapsed-{}", Uuid::new_v4()));
+        fs::create_dir(&temp).unwrap();
+        assert_eq!(elapsed_seconds(&temp, false), None);
+        let start = std::time::SystemTime::now() - Duration::from_secs(125);
+        let request = File::create(temp.join("request.json")).unwrap();
+        request.set_modified(start).unwrap();
+        let status = File::create(temp.join("status.json")).unwrap();
+        status
+            .set_modified(start + Duration::from_secs(65))
+            .unwrap();
+        assert_eq!(elapsed_seconds(&temp, false), Some(65.0));
+        assert!(elapsed_seconds(&temp, true).unwrap() >= 125.0);
+        drop(request);
+        drop(status);
+        fs::remove_dir_all(&temp).unwrap();
+    }
+    #[test]
     fn new_reel_collects_only_stale_browser_upload_copies() {
         let temp = std::env::temp_dir().join(format!("quick-prune-{}", Uuid::new_v4()));
         let state = fixture_state(&temp);
@@ -1716,7 +1738,6 @@ mod tests {
             plans: vec![],
             audio: String::new(),
             audio_duration: 0.0,
-            layout: QuickReelLayout::default(),
             root: run_folder,
         };
         storage::write_json_atomic(&run.root.join("request.json"), &json!({"id": run.id})).unwrap();
@@ -1767,8 +1788,7 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success())
         {
-            eprintln!("SKIP stage78 Quick Reel pipeline isolation: FFmpeg not installed");
-            return;
+            panic!("Required test dependency unavailable: stage78 Quick Reel pipeline isolation: FFmpeg not installed");
         }
         let base = std::env::temp_dir().join(format!("quick-reel-78-{}", Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
@@ -1784,7 +1804,7 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=640x360:rate=30:duration=3",
+                "color=c=black:s=640x360:r=30:d=3",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -1840,7 +1860,6 @@ mod tests {
             plans: vec![plan],
             audio: music.to_string_lossy().into_owned(),
             audio_duration: 1.0,
-            layout: QuickReelLayout::default(),
             root: root.clone(),
         };
         storage::write_json_atomic(&root.join("request.json"), &planned_request(&run)).unwrap();
@@ -1867,6 +1886,53 @@ mod tests {
         );
         assert_eq!(inspected.source, video.canonicalize().unwrap());
         assert!(inspected.ready_path().is_some());
+        assert_eq!(
+            crate::video_edits::calibration_source(&work.app, &work.project_id, &work.aliases[0])
+                .unwrap(),
+            inspected.source
+        );
+        let project = |[x, y, z]: [f64; 3]| {
+            [
+                (0.5 + 0.03 * x + 0.04 * y) / (1.0 + 0.05 * x),
+                (0.5 - 0.01 * x - 0.09 * z) / (1.0 + 0.05 * x),
+            ]
+        };
+        let edit = serde_json::from_value(json!({
+            "project_id":work.project_id,"video":work.aliases[0],
+            "trim_start_sec":0.0,"trim_end_sec":null,
+            "court":([[-9., -4.5, 0.], [9., -4.5, 0.], [9., 4.5, 0.], [-9., 4.5, 0.]].map(project)),
+            "net":([[0., -4.5, 2.43], [0., 4.5, 2.43]].map(project)),
+            "geometry_source":"automatic"
+        }))
+        .unwrap();
+        let _ = crate::video_edits::set(State(work.app.clone()), HeaderMap::new(), Json(edit))
+            .await
+            .unwrap();
+        let saved =
+            crate::video_edits::court_snapshot(&work.app, &work.project_id, &work.aliases[0])
+                .unwrap()
+                .unwrap();
+        assert!(saved.net.is_some());
+        assert!(saved
+            .transform
+            .as_ref()
+            .and_then(volley_core::rally_reconstruction::serve_flight::ServeFlightDetector::new)
+            .is_some());
+        let err = crate::studio_pipeline::run_quick_primary_rallies(
+            &work.app,
+            &work.project_id,
+            &work.aliases[0],
+            &inspected.source,
+            inspected.duration_sec,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_, _, _, _| Ok(()),
+        )
+        .err()
+        .expect("Missing fixture models must fail");
+        assert!(
+            err.contains("GPU") && err.contains("models"),
+            "Missing real model must give explicit GPU failure: {err}"
+        );
         assert!(work
             .app
             .data_root
@@ -1883,19 +1949,18 @@ mod tests {
         // An actual start always allocates its own new private workspace;
         // discard the inspected fixture before re-entering the runner.
         fs::remove_dir_all(private_path).unwrap();
-        // With no ONNX models in the fixture's original_repo, the real CUDA
-        // model job must fail, never publish fabricated CPU/MP4 evidence.
+
         let (_, receiver) = watch::channel(false);
         let result = tokio::time::timeout(
             Duration::from_secs(25),
             run_native_pipeline(&state, &run, vec![json!({"video":"rally.mp4"})], receiver),
         )
         .await
-        .expect("Fresh CUDA/ONNX model load never terminated");
+        .expect("Automatic geometry validation never terminated");
         let err = result.unwrap_err();
         assert!(
-            err.contains("GPU") && err.contains("models"),
-            "Missing real model must give explicit GPU failure: {err}"
+            err.contains("геометрию поля и сетки"),
+            "Missing court geometry must fail before model inference: {err}"
         );
         assert!(!root.join("quick_reel.mp4").exists());
         assert_eq!(video.metadata().unwrap().len(), run.sources[0].size);
@@ -1916,7 +1981,6 @@ mod tests {
             plans: vec![],
             audio: String::new(),
             audio_duration: 0.0,
-            layout: QuickReelLayout::default(),
             root: root.join("no-run"),
         };
         let (_, receiver) = watch::channel(true);
@@ -2048,8 +2112,7 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success())
         {
-            eprintln!("SKIP HTTP browser drop integration without FFmpeg");
-            return;
+            panic!("Required test dependency unavailable: HTTP browser drop integration without FFmpeg");
         }
         let root = std::env::temp_dir().join(format!("quick-http-79-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
@@ -2318,57 +2381,34 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn quick_camera_track_uses_only_selected_stabilized_frames() {
-        let points = (0..400)
-            .map(|i| Some([i as f64 / 400.0, 0.5]))
-            .collect::<Vec<_>>();
-        let track = pipeline::camera_track_for_clip(&points, 60, 300).unwrap();
-        assert_eq!(track.len(), 100);
-        assert_eq!(track[0].time_sec, 0.0);
-        assert_eq!(track[0].x, 0.15);
-        assert_eq!(track.last().unwrap().time_sec, 8.0);
-        assert_eq!(track.last().unwrap().x, 0.75);
-        assert!(track
-            .windows(2)
-            .all(|pair| pair[0].time_sec < pair[1].time_sec));
-        assert!(pipeline::camera_track_for_clip(&points, 390, 400).is_err());
-        assert!(pipeline::camera_track_for_clip(&[None, None], 0, 1).is_err());
-        assert_eq!(
-            pipeline::camera_track_for_clip(&points, 100, 100)
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn quick_layout_request_defaults_to_blur_and_rejects_non_portrait_modes() {
+    fn quick_layout_is_fixed_on_server_and_cannot_be_overridden() {
         let request = json!({"selection_ids":[],"audio_file":"track.wav"});
-        let default: StartRequest = serde_json::from_value(request.clone()).unwrap();
-        assert_eq!(default.layout, QuickReelLayout::VerticalBlur);
-        let mut follow = request.clone();
-        follow["layout"] = json!("vertical_follow");
-        let follow: StartRequest = serde_json::from_value(follow).unwrap();
-        assert_eq!(follow.layout.montage_layout(), VideoLayout::VerticalFollow);
-        let mut wrong = request;
-        wrong["layout"] = json!("original");
-        assert!(serde_json::from_value::<StartRequest>(wrong).is_err());
+        assert!(serde_json::from_value::<StartRequest>(request.clone()).is_ok());
+        assert_eq!(QUICK_REEL_LAYOUT, VideoLayout::VerticalBlur);
+        for layout in ["original", "vertical_follow", "vertical_blur"] {
+            let mut custom = request.clone();
+            custom["layout"] = json!(layout);
+            assert!(serde_json::from_value::<StartRequest>(custom).is_err());
+        }
     }
 
     #[test]
     fn golden_config_forces_new_analysis() {
-        let config = default_analysis(QuickReelLayout::default());
+        let config = default_analysis();
         assert_eq!(config["inference_cache_reuse"], false);
         assert_eq!(config["beach_volleyball"], true);
         assert_eq!(config["ball_backend"], "onnx-cuda");
+        assert_eq!(config["automatic_court_calibration"], true);
+        assert_eq!(config["no_court_fallback"], false);
+        assert_eq!(
+            config["cpu_golden_profile"],
+            "canonical_shared_primary_rallies"
+        );
         assert!(config["model_players"].is_null());
         assert_eq!(config["rally_selection_strategy"], "longest_first");
         assert_eq!(config["gpu_memory_limit_mb"], 0);
         assert_eq!(config["follow_ball"], false);
-        assert_eq!(
-            default_analysis(QuickReelLayout::VerticalFollow)["follow_ball"],
-            true
-        );
+        assert_eq!(config["layout"], "vertical_blur");
     }
     #[test]
     fn incomplete_quick_reel_never_claims_finished_output() {
@@ -2378,7 +2418,6 @@ mod tests {
             plans: vec![],
             audio: String::new(),
             audio_duration: 120.0,
-            layout: QuickReelLayout::default(),
             root: PathBuf::new(),
         };
         let status = running_json(

@@ -772,8 +772,8 @@ fn rfdetr_detector_observations(mut candidates: Vec<(f32, [f64; 4])>) -> Vec<Per
             score.is_finite()
                 && *score >= RFDETR_MIN_SCORE
                 && bbox.iter().all(|value| value.is_finite())
-                && (bbox[2] - bbox[0]) * W as f64 >= 8.0
-                && (bbox[3] - bbox[1]) * H as f64 >= 20.0
+                && bbox[2] > bbox[0]
+                && bbox[3] > bbox[1]
         })
         .take(MAX_PERSONS)
         .map(|(score, bbox)| PersonObservation {
@@ -858,7 +858,7 @@ fn decode_rfdetr(boxes: &[f32], logits: &[f32]) -> Result<Vec<(f32, [f64; 4])>, 
             (cy + h * 0.5) as f64,
         ]
         .map(|v| v.clamp(0.0, 1.0));
-        if (b[2] - b[0]) * (W as f64) < 8.0 || (b[3] - b[1]) * (H as f64) < 20.0 {
+        if b[2] <= b[0] || b[3] <= b[1] {
             continue;
         }
         proposals.push((confidence, b));
@@ -950,7 +950,7 @@ mod tests {
     fn rfdetr_detection_returns_boxes_without_recomputing_or_inventing_pose() {
         let primary = [0.1, 0.1, 0.3, 0.7];
         let observations = rfdetr_detector_observations(vec![
-            (0.4, [0.5, 0.5, 0.505, 0.6]),
+            (0.4, [0.5, 0.5, 0.5, 0.6]),
             (0.5, [0.4, 0.2, 0.6, 0.9]),
             (0.9, primary),
             (f32::NAN, primary),
@@ -975,6 +975,17 @@ mod tests {
         assert_eq!(boxes[0].bbox, [0.2, 0.2, 0.3, 0.8]);
     }
 
+    #[test]
+    fn distant_server_bbox_survives_detector_output() {
+        let mut boxes = vec![0.0f32; 300 * 4];
+        let mut logits = vec![-20.0f32; 300 * 91];
+        boxes[0..4].copy_from_slice(&[0.353, 0.334, 0.054, 0.046]);
+        logits[1] = 0.71;
+        let decoded = decode_rfdetr(&boxes, &logits).unwrap();
+        let observations = rfdetr_detector_observations(decoded);
+        assert_eq!(observations.len(), 1);
+        assert!(observations[0].score > 0.66);
+    }
     #[test]
     fn rfdetr_rejects_invalid_frame_and_preserves_flat_color() {
         assert!(preprocess_rfdetr(&[], 576).is_err());

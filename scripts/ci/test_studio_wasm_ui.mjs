@@ -25,7 +25,7 @@ assert.match(playersCss,/@media\(max-width:650px\)\{\s*#studio-players-view \.pl
   "Narrow Players layout must render the roster above the Track ID gallery");
 assert.match(playersCss,/grid-area:roster;position:sticky;top:18px;align-self:start/,
   "Desktop roster must align with the gallery top and stick near the viewport top");
-assert.deepEqual(navOrder,["players","analysis","preview","report","montage"],
+assert.deepEqual(navOrder,["analysis","players","preview","report","montage"],
   "Sidebar must omit the removed Debug tab");
 const reportStart=markup.indexOf('id="studio-report-view"');
 const statsStart=markup.indexOf('id="studio-native-stats-panel"');
@@ -355,7 +355,7 @@ a.nodes.get("studio-analysis-start").dispatch("click");
 await tick();
 assert.equal(pipelineStarts().length,2,"Second explicit pipeline launch only");
 const override=JSON.parse(pipelineStarts()[1].options.body);
-assert.deepEqual(override.gpu,{stride:9,parallel_rally_poses:true,person_detector:"rfdetr-large",gpu_memory_limit_mb:8192,cpu_threads:12,pose_enabled:true,pose_mode:"photo",pose_stride:1,touch_pose_stride:2,background_pose_stride:15,primary_rallies:{min_trajectory_seconds:1.5,merge_gap_seconds:4,stationary_ball_ms:1000,padding_before_ms:750,padding_after_ms:0}});
+assert.deepEqual(override.gpu,{stride:9,parallel_rally_poses:true,person_detector:"rfdetr-large",gpu_memory_limit_mb:8192,cpu_threads:12,pose_enabled:true,pose_mode:"photo",pose_stride:1,touch_pose_stride:1,background_pose_stride:15,primary_rallies:{min_trajectory_seconds:1.5,merge_gap_seconds:4,stationary_ball_ms:1000,padding_before_ms:750,padding_after_ms:0}});
 assert.equal(override.post.tracking.min_player_score,0.28);
 assert.equal(override.post.reid_device,"gpu");
 assert.equal(override.post.reid_buffer_mib,768);
@@ -455,15 +455,28 @@ assert.equal(b.runtime.get("tab"),2,"Deep-link route set by WASM");
 assert.equal(b.nodes.has("studio-ui-reset"),false,
   "Removed header must not expose the old preferences reset control");
 stored.delete("volley.rust.ui.preferences.v1");
-const delayed=createTestEnvironment("#players",{delayPlayers:true});
+const delayed=createTestEnvironment("#preview",{delayPlayers:true});
 await delayed.runtime.ready;await tick();
-assert.equal(typeof delayed.releasePlayers,"function","A real delayed players request is pending");
+delayed.window.dispatchEvent({type:"volley:project-ready"});
+await tick();
+assert.equal(typeof delayed.releasePlayers,"function","A hidden Players request is pending");
+assert.equal(delayed.runtime.get("tab"),0);
+delayed.nodes.get("studio-nav-players").dispatch("click");
+await tick();
+assert.equal(delayed.requests.filter(row=>row.path==="/api/players/library/native").length,1,
+  "Opening Players joins the existing preload");
 delayed.nodes.get("studio-quick-open").dispatch("click");
 await tick();
 assert.equal(delayed.runtime.get("tab"),4);
-delayed.releasePlayers({players:[{id:"f".repeat(12),name:"Stale user"}],revision:"new"});
+delayed.releasePlayers({players:[{id:"f".repeat(12),name:"Prepared player"}],revision:"new"});
 await tick();
+assert.equal(delayed.runtime.get("tab"),4,"Hidden library completion must not navigate away");
+assert.equal(delayed.nodes.get("studio-players-view").classList.contains("hidden"),true);
 assert.equal(delayed.nodes.get("studio-player-list").children.length,1);
-assert.equal(delayed.nodes.get("studio-player-list").children[0].textContent,
-  "Загрузка библиотеки игроков…","Old player response must not replace the new tab state");
+assert.equal(delayed.nodes.get("studio-player-list").children[0].children[1].children[0].textContent,
+  "Prepared player","The current library request must populate the hidden tab");
+delayed.nodes.get("studio-nav-players").dispatch("click");
+await tick();
+assert.equal(delayed.requests.filter(row=>row.path==="/api/players/library/native").length,1,
+  "Prepared library remains available on returning to Players");
 console.log("Real Rust/WASM browser bridge: six routes/deep links, safe loading, bilingual labels, persisted visual settings and golden full-pipeline defaults passed");

@@ -433,7 +433,7 @@
       if(token!==generation||epoch!==editEpoch)return;
       if(!result.detected){message(result.message||"Не удалось уверенно распознать разметку. Отметьте углы вручную.",true);return;}
       corners=result.court;net=result.net||null;geometrySource="automatic";setMarking(true);markModified();draw();
-      message((result.learned?"Найден похожий размеченный ракурс. ":result.inferred?"Часть границ достроена по видимым линиям — проверьте каждую точку. ":"Найдена разметка на выбранном кадре. ")+(net?"Сетка распознана. ":"Сетка не распознана, отметьте её вручную. ")+"Проверьте геометрию и нажмите «Готово».");
+      message((result.inferred?"Часть границ достроена по видимым линиям — проверьте каждую точку. ":"Найдена разметка на выбранном кадре. ")+(net?"Сетка распознана. ":"Сетка не распознана, отметьте её вручную. ")+"Проверьте геометрию и нажмите «Готово».");
     }catch(error){if(token===generation)message(error.message,true);}
     finally{button.disabled=!valid();}
   });  modeButton.addEventListener("click",()=>setMarking(!marking));
@@ -568,21 +568,6 @@
         baseRevision=revision(data);
         if(epoch===editEpoch){dirty=false;removeDraft();}else{flushDraft();}
         message("Обрезка и разметка площадки сохранены.");
-        if(court.length===4){
-          try{
-            const learned=await api("/api/training/examples",{
-              method:"POST",headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({action:"court",project_id:project,video:source,
-                frame_index:Math.max(0,Math.floor(cursor()*30)),corners:court,net})
-            });
-            if(token===generation&&learned.ok)
-              message("Разметка сохранена и добавлена в обучающие примеры.");
-          }catch(error){
-            if(token===generation)
-              message("Поле сохранено, но обучающий пример не записан: "+error.message,true);
-            return false;
-          }
-        }
       }
       return token===generation&&!dirty;
     }catch(error){

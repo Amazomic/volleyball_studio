@@ -923,6 +923,84 @@ pub(super) fn source_for_rallies(
     }
     let windows =
         crate::native_rally_evidence::verified_track_windows(&run).map_err(storage::bad_request)?;
+    source_with_rally_windows(
+        state,
+        project_id,
+        video,
+        replay_id,
+        (&run.replay_sha, run.frames),
+        (&run.rally_sha, &windows),
+    )
+}
+
+pub(super) fn source_for_reid(
+    state: &AppState,
+    project_id: &str,
+    video: &str,
+    replay_id: &str,
+    rally_run_id: Option<&str>,
+    primary: Option<&crate::cpu_touches::PrimaryRallyScope>,
+) -> Result<Inputs, ApiError> {
+    let Some(primary) = primary else {
+        return source_for_rallies(state, project_id, video, replay_id, rally_run_id);
+    };
+    storage::project_id(project_id)?;
+    storage::video_name(video)?;
+    if rally_run_id.is_some() || !opaque_id(replay_id) {
+        return Err(storage::bad_request("Invalid primary ReID source"));
+    }
+    let replay_dir = projects::project_root(state)
+        .join(project_id)
+        .join("native_cpu_replays")
+        .join(replay_id);
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(
+            safe_file(&replay_dir, "manifest.json", MAX_MANIFEST).map_err(storage::bad_request)?,
+        )
+        .map_err(|e| storage::internal(format!("Read primary ReID source: {e}")))?,
+    )
+    .map_err(|e| storage::bad_request(format!("Invalid primary ReID source: {e}")))?;
+    if manifest["player_frame_scope_version"] != "primary_gpu_selected_intervals_v1"
+        || manifest["player_frame_scope_sha256"] != primary.sha256
+        || manifest["player_frame_scope_ball_job_id"] != primary.ball_job_id
+    {
+        return Err(storage::conflict(
+            "Primary ReID scope does not match tracking",
+        ));
+    }
+    let sha = manifest["sha256"]
+        .as_str()
+        .ok_or_else(|| storage::bad_request("Missing replay SHA"))?;
+    let frames = manifest["frames"]
+        .as_u64()
+        .ok_or_else(|| storage::bad_request("Missing replay frames"))?;
+    let windows = crate::native_rally_evidence::RallyWindows {
+        intervals: crate::cpu_touches::align_primary_intervals(
+            &primary.intervals,
+            primary.source_frames,
+            frames,
+        )
+        .map_err(storage::bad_request)?,
+        contexts: BTreeMap::new(),
+    };
+    source_with_rally_windows(
+        state,
+        project_id,
+        video,
+        replay_id,
+        (sha, frames),
+        (&primary.sha256, &windows),
+    )
+}
+
+fn source_with_rally_windows(
+    state: &AppState,
+    project_id: &str,
+    video: &str,
+    replay_id: &str,
+    (replay_sha, frames): (&str, u64),
+    (scope_sha, windows): (&str, &crate::native_rally_evidence::RallyWindows),
+) -> Result<Inputs, ApiError> {
     let replay_dir = projects::project_root(state)
         .join(project_id)
         .join("native_cpu_replays")
@@ -930,10 +1008,10 @@ pub(super) fn source_for_rallies(
     let (scoped, full) = index_rally_replay(
         &safe_file(&replay_dir, "tracked_frames.jsonl", MAX_EVIDENCE)
             .map_err(storage::bad_request)?,
-        &run.replay_sha,
-        run.frames,
-        &run.rally_sha,
-        &windows,
+        replay_sha,
+        frames,
+        scope_sha,
+        windows,
     )
     .map_err(storage::bad_request)?;
     // The same verified scan collected *both* the rally subset and all IDs.
@@ -942,9 +1020,9 @@ pub(super) fn source_for_rallies(
         project_id,
         video,
         replay_id,
-        Some((&run.replay_sha, run.frames, full)),
+        Some((replay_sha, frames, full)),
     )?;
-    if run.replay_sha != ctx.source_sha {
+    if replay_sha != ctx.source_sha {
         return Err(storage::bad_request("Rally/CPU replay checksum mismatch"));
     }
     ctx.tracks = scoped;

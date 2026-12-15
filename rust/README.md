@@ -46,8 +46,7 @@ This is the Rust application, not a Python-backed interim runtime. It does not c
 The former Python application is retained in Git history/checkpoint; optional
 Python development, training and benchmark tools remain. Legacy media and
 snapshots remain readable through Rust data adapters but are
-never silently modified. See `../docs/RUST_MIGRATION.md` for historical
-features, decisions and test evidence.
+never silently modified. See Git history for historical features, decisions and test evidence.
 ## Development UI assets
 
 The local development launcher sets `VOLLEY_DEV_UI_ROOT` to `rust/volley-app/static`. In debug builds, HTML, CSS, SVG and JavaScript are read from that directory on each request with caching disabled. Refresh the browser after editing them. Release builds and debug builds without this variable use embedded assets. WASM and PNG remain embedded and require rebuilding the server.

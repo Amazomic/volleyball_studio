@@ -317,11 +317,12 @@ fn sustained_down_to_up_rebounds(
     points: &[BallObservation],
     config: DirectionBreakConfig,
     extended: bool,
+    long_departure: bool,
 ) -> Vec<TrajectoryBreak> {
     let mut candidates: Vec<TrajectoryBreak> = Vec::new();
     for at in 4..points.len().saturating_sub(4) {
         let contact = points[at];
-        let displacement_needed = 10.0 * config.max_fit_error_px;
+        let displacement_needed = 10.0 * config.max_fit_error_px - 1e-4;
         let before_count = if extended {
             if at < 6 || contact.y - points[at - 4].y >= displacement_needed {
                 continue;
@@ -330,9 +331,36 @@ fn sustained_down_to_up_rebounds(
         } else {
             4
         };
-        let window = &points[at - before_count..=at + 4];
+        let after_count = if long_departure {
+            if contact.y - points[at + 4].y >= displacement_needed || at + 7 >= points.len() {
+                continue;
+            }
+            let departure = &points[at..=at + 7];
+            let tolerance = config.max_fit_error_px;
+            let plateau = departure[..3].iter().any(|p| {
+                p.frame > contact.frame
+                    && (p.x - contact.x).hypot(p.y - contact.y) <= 2.0 * tolerance
+            });
+            if !plateau
+                || contact.y - departure[7].y < displacement_needed
+                || departure
+                    .windows(2)
+                    .any(|p| p[1].frame - p[0].frame != 1 || p[1].y > p[0].y + 2.0 * tolerance)
+                || departure
+                    .windows(2)
+                    .filter(|p| p[0].y - p[1].y > tolerance)
+                    .count()
+                    < 3
+            {
+                continue;
+            }
+            7
+        } else {
+            4
+        };
+        let window = &points[at - before_count..=at + after_count];
         let last = window.len() - 1;
-        if window[last].frame - window[0].frame > (before_count + 6) as i64
+        if window[last].frame - window[0].frame > (before_count + after_count + 2) as i64
             || window.windows(2).any(|pair| {
                 pair[1].frame - pair[0].frame > 2
                     || (pair[1].x - pair[0].x).abs() > 4.0 * config.max_join_error_px
@@ -340,22 +368,77 @@ fn sustained_down_to_up_rebounds(
         {
             continue;
         }
+        let incoming_reversals = window[..=before_count]
+            .windows(2)
+            .filter(|pair| pair[1].y + 2.0 * config.max_fit_error_px < pair[0].y)
+            .collect::<Vec<_>>();
+        let coherent_noisy_approach = incoming_reversals.len() == 1
+            && at >= 6
+            && incoming_reversals[0][0].y - incoming_reversals[0][1].y
+                <= (4.0 * config.max_fit_error_px).min(0.35 * (contact.y - window[0].y))
+            && {
+                let approach = &points[at - 6..=at];
+                let departure = &points[at..=at + 4];
+                let coherent = |samples: &[BallObservation], rms_limit: f64, max_limit: f64| {
+                    let first = samples[0];
+                    let last = samples[samples.len() - 1];
+                    let span = (last.frame - first.frame) as f64;
+                    if samples.windows(2).any(|p| p[1].frame - p[0].frame != 1) {
+                        return false;
+                    }
+                    let mut sum = 0.0;
+                    for p in samples {
+                        let t = (p.frame - first.frame) as f64 / span;
+                        let error = (p.x - first.x - t * (last.x - first.x))
+                            .hypot(p.y - first.y - t * (last.y - first.y));
+                        if error > max_limit {
+                            return false;
+                        }
+                        sum += error * error;
+                    }
+                    (sum / samples.len() as f64).sqrt() <= rms_limit
+                };
+                contact.y - approach[0].y >= displacement_needed
+                    && coherent(
+                        approach,
+                        6.0 * config.max_fit_error_px,
+                        10.0 * config.max_fit_error_px,
+                    )
+                    && coherent(
+                        departure,
+                        3.0 * config.max_fit_error_px,
+                        5.0 * config.max_fit_error_px,
+                    )
+            };
         if contact.y - window[0].y < displacement_needed
             || contact.y - window[last].y < displacement_needed
-            || window[..=before_count]
-                .windows(2)
-                .any(|pair| pair[1].y + 2.0 * config.max_fit_error_px < pair[0].y)
+            || (!incoming_reversals.is_empty() && !coherent_noisy_approach)
             || window[before_count..]
                 .windows(2)
                 .any(|pair| pair[1].y > pair[0].y + 2.0 * config.max_fit_error_px)
         {
             continue;
         }
-        if before_count > 4
-            && (window.iter().any(|p| p.y > contact.y)
-                || contact.y - points[at - 4].y < 4.0 * config.max_fit_error_px)
-        {
-            continue;
+        if before_count > 4 {
+            let recent_descent = contact.y - points[at - 4].y;
+            let tolerance = config.max_fit_error_px;
+            let plateau = recent_descent >= 0.0
+                && recent_descent <= 4.0 * tolerance
+                && points[at - 4..=at]
+                    .windows(2)
+                    .filter(|pair| {
+                        (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y) <= 2.0 * tolerance
+                    })
+                    .count()
+                    >= 3
+                && points[at - 4..=at]
+                    .iter()
+                    .all(|p| (p.x - contact.x).hypot(p.y - contact.y) <= 4.0 * tolerance);
+            if window.iter().any(|p| p.y > contact.y)
+                || (recent_descent < 4.0 * tolerance && !plateau)
+            {
+                continue;
+            }
         }
         let before_span = (contact.frame - window[0].frame) as f64;
         let after_span = (window[last].frame - contact.frame) as f64;
@@ -1055,6 +1138,107 @@ fn descending_lateral_impulses(
     }
     found
 }
+fn descending_short_lateral_redirects(
+    points: &[BallObservation],
+    config: DirectionBreakConfig,
+) -> Vec<TrajectoryBreak> {
+    if config.min_turn_angle_deg > 60.0 {
+        return Vec::new();
+    }
+    let tolerance = config.max_fit_error_px;
+    let velocity = |a: BallObservation, b: BallObservation| {
+        let span = (b.frame - a.frame) as f64;
+        [(b.x - a.x) / span, (b.y - a.y) / span]
+    };
+    let mut found: Vec<TrajectoryBreak> = Vec::new();
+    for at in 6..points.len().saturating_sub(9) {
+        let contact = points[at];
+        let left = &points[at - 6..=at];
+        let right = &points[at..=at + 4];
+        let tail = &points[at + 4..=at + 9];
+        if points[at - 6..=at + 9]
+            .windows(2)
+            .any(|p| p[1].frame - p[0].frame != 1)
+        {
+            continue;
+        }
+        let before = velocity(left[0], contact);
+        let after = velocity(contact, right[4]);
+        let later = velocity(tail[0], tail[5]);
+        let speed_before = before[0].hypot(before[1]);
+        let speed_after = after[0].hypot(after[1]);
+        let direction = before[0].signum();
+        if before[1] < 6.0 * tolerance
+            || after[1] < 3.0 * tolerance
+            || before[0].abs() < tolerance
+            || after[0].abs() < tolerance
+            || before[0] * after[0] >= 0.0
+            || (after[0] - before[0]).abs() < 2.75 * tolerance
+            || speed_after > 1.15 * speed_before
+            || later[0] * after[0] <= 0.0
+            || later[0].abs() < 1.5 * tolerance
+            || later[1] < -tolerance
+            || later[1] > 0.65 * before[1]
+            || left
+                .iter()
+                .chain(right)
+                .any(|p| (p.x - contact.x) * direction > tolerance)
+            || points[at - 6..=at + 9]
+                .windows(2)
+                .any(|p| p[1].y + tolerance < p[0].y)
+        {
+            continue;
+        }
+        let line_error = |segment: &[BallObservation], v: [f64; 2]| {
+            let origin = segment[0];
+            (segment
+                .iter()
+                .map(|p| {
+                    let t = (p.frame - origin.frame) as f64;
+                    (p.x - origin.x - v[0] * t).powi(2) + (p.y - origin.y - v[1] * t).powi(2)
+                })
+                .sum::<f64>()
+                / segment.len() as f64)
+                .sqrt()
+        };
+        let error = line_error(left, before).max(line_error(right, after));
+        let angle = ((before[0] * after[0] + before[1] * after[1]) / (speed_before * speed_after))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        if error > 3.5 * tolerance || angle < (config.min_turn_angle_deg * 0.28).max(12.0) {
+            continue;
+        }
+        let residual = (after[0] - before[0]).hypot(after[1] - before[1]);
+        let candidate = TrajectoryBreak {
+            frame: contact.frame,
+            position: [contact.x, contact.y],
+            motion: MotionEvidence {
+                motion_frame: contact.frame,
+                speed_before,
+                speed_after,
+                angle,
+                residual,
+            },
+            fit_error: error,
+            before_frames: left[..6].iter().map(|p| p.frame).collect(),
+            after_frames: right[1..].iter().map(|p| p.frame).collect(),
+            contact_observed: true,
+        };
+        if let Some(previous) = found
+            .last_mut()
+            .filter(|p| contact.frame - p.frame <= config.min_separation_frames)
+        {
+            if residual / (1.0 + error) > previous.motion.residual / (1.0 + previous.fit_error) {
+                *previous = candidate;
+            }
+        } else {
+            found.push(candidate);
+        }
+    }
+    found
+}
+
 fn descending_speed_brakes(
     points: &[BallObservation],
     config: DirectionBreakConfig,
@@ -1092,7 +1276,9 @@ fn descending_speed_brakes(
             || left.windows(2).any(|p| p[1].y < p[0].y)
             || right
                 .windows(2)
-                .any(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y) > 3.0 * tolerance)
+                .filter(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y) < speed_before)
+                .count()
+                < 3
         {
             continue;
         }
@@ -1109,9 +1295,6 @@ fn descending_speed_brakes(
                 .sqrt()
         };
         let error = line_error(left, before).max(line_error(right, after));
-        if error > 2.5 * tolerance {
-            continue;
-        }
         let residual = (after[0] - before[0]).hypot(after[1] - before[1]);
         let angle = if speed_after > 1e-6 {
             ((before[0] * after[0] + before[1] * after[1]) / (speed_before * speed_after))
@@ -1272,6 +1455,40 @@ fn short_contact_deflections(
                 }
             }
         }
+        if candidate.is_none() && left.len() == 5 && index + 9 < points.len() {
+            let right = &points[index + 1..=index + 5];
+            let later = &points[index + 5..=index + 9];
+            let after = velocity(right[0], right[4]);
+            let resumed = velocity(later[0], later[4]);
+            let transition = velocity(contact, right[0]);
+            let join = (right[0].x - after[0] - contact.x).hypot(right[0].y - after[1] - contact.y);
+            let error = right
+                .iter()
+                .map(|p| {
+                    let t = (p.frame - right[0].frame) as f64;
+                    (p.x - right[0].x - after[0] * t).hypot(p.y - right[0].y - after[1] * t)
+                })
+                .fold(0.0, f64::max);
+            if contiguous(&points[index..=index + 9])
+                && before[1] >= 7.0 * tolerance
+                && before[0].abs() <= 0.45 * before[1]
+                && after[0].abs() >= 3.0 * tolerance
+                && after[0].abs() >= before[0].abs() + 2.0 * tolerance
+                && after[1].abs() <= 0.35 * before[1]
+                && resumed[1] >= after[1] + 2.0 * tolerance
+                && resumed[0] * after[0] > 0.0
+                && transition[0] * after[0] > 0.0
+                && join <= 2.0 * config.max_join_error_px
+                && error <= 6.0 * tolerance
+                && right
+                    .windows(2)
+                    .all(|p| (p[1].x - p[0].x) * after[0].signum() > 0.0)
+                && later.windows(2).all(|p| p[1].y + 4.0 * tolerance >= p[0].y)
+            {
+                candidate = make(after, right, error * 0.25 + join * 0.25)
+                    .filter(|e| e.motion.residual >= 6.0 * tolerance);
+            }
+        }
         let Some(candidate) = candidate else { continue };
         if let Some(prior) = found
             .last_mut()
@@ -1289,6 +1506,78 @@ fn short_contact_deflections(
     found
 }
 
+fn sustained_direction_reversal(
+    points: &[BallObservation],
+    at: usize,
+    config: DirectionBreakConfig,
+) -> Option<TrajectoryBreak> {
+    let contact = points[at];
+    let left = points.get(at.checked_sub(6)?..at)?;
+    let right = points.get(at + 1..at + 8)?;
+    let window = points.get(at - 6..at + 8)?;
+    if window.windows(2).any(|p| p[1].frame - p[0].frame != 1) {
+        return None;
+    }
+    let velocity = |a: BallObservation, b: BallObservation| {
+        let span = (b.frame - a.frame) as f64;
+        [(b.x - a.x) / span, (b.y - a.y) / span]
+    };
+    let before = velocity(left[0], left[left.len() - 1]);
+    let after = velocity(right[0], right[right.len() - 1]);
+    let speed_before = before[0].hypot(before[1]);
+    let speed_after = after[0].hypot(after[1]);
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    if before[1] <= 0.0
+        || after[1] >= 0.0
+        || before[0] * after[0] >= 0.0
+        || speed_before < 8.0
+        || speed_after < 8.0
+    {
+        return None;
+    }
+    let angle = (dot(before, after) / (speed_before * speed_after))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    if angle < config.min_turn_angle_deg.max(90.0) {
+        return None;
+    }
+    let coherent = |samples: &[BallObservation], direction: [f64; 2]| {
+        let aligned = samples
+            .windows(2)
+            .filter(|p| dot(velocity(p[0], p[1]), direction) > 0.0)
+            .count();
+        aligned * 3 >= (samples.len() - 1) * 2
+    };
+    let incoming = velocity(left[left.len() - 1], contact);
+    let outgoing = velocity(contact, right[0]);
+    if !coherent(left, before)
+        || !coherent(right, after)
+        || dot(incoming, before) <= 0.0
+        || dot(outgoing, after) <= 0.0
+        || incoming[0].hypot(incoming[1]) > 4.0 * speed_before.max(speed_after)
+        || outgoing[0].hypot(outgoing[1]) > 4.0 * speed_before.max(speed_after)
+    {
+        return None;
+    }
+    Some(TrajectoryBreak {
+        frame: contact.frame,
+        position: [contact.x, contact.y],
+        motion: MotionEvidence {
+            motion_frame: contact.frame,
+            speed_before,
+            speed_after,
+            angle,
+            residual: (after[0] - before[0]).hypot(after[1] - before[1]),
+        },
+        fit_error: fit(left, contact.frame)?
+            .error
+            .max(fit(right, contact.frame)?.error),
+        before_frames: left.iter().map(|p| p.frame).collect(),
+        after_frames: right.iter().map(|p| p.frame).collect(),
+        contact_observed: true,
+    })
+}
 pub fn trajectory_direction_breaks(
     points: &[BallObservation],
     config: DirectionBreakConfig,
@@ -1444,7 +1733,7 @@ pub fn trajectory_direction_breaks(
             found.push(candidate);
         }
     }
-    for rebound in sustained_down_to_up_rebounds(points, config, false) {
+    for rebound in sustained_down_to_up_rebounds(points, config, false, false) {
         if let Some(nearby) = found.iter_mut().find(|event| {
             event.frame.abs_diff(rebound.frame) <= config.min_separation_frames as u64
         }) {
@@ -1486,7 +1775,7 @@ pub fn trajectory_direction_breaks(
             found.push(launch);
         }
     }
-    for rebound in sustained_down_to_up_rebounds(points, config, true) {
+    for rebound in sustained_down_to_up_rebounds(points, config, true, false) {
         if !found
             .iter()
             .any(|event| event.frame.abs_diff(rebound.frame) <= config.min_separation_frames as u64)
@@ -1530,12 +1819,43 @@ pub fn trajectory_direction_breaks(
             found.push(impulse);
         }
     }
+    for impact in descending_short_lateral_redirects(points, config) {
+        if !found
+            .iter()
+            .any(|e| e.frame.abs_diff(impact.frame) <= config.min_separation_frames as u64)
+        {
+            found.push(impact);
+        }
+    }
     for impact in short_contact_deflections(points, config) {
         if !found
             .iter()
             .any(|e| e.frame.abs_diff(impact.frame) <= config.min_separation_frames as u64)
         {
             found.push(impact);
+        }
+    }
+    for rebound in sustained_down_to_up_rebounds(points, config, false, true) {
+        if let Some(existing) = found.iter_mut().find(|event| {
+            event.frame.abs_diff(rebound.frame) <= config.min_separation_frames as u64
+        }) {
+            if rebound.position[1] > existing.position[1] + 2.0 * config.max_fit_error_px
+                && rebound.frame.abs_diff(existing.frame) > 1
+            {
+                *existing = rebound;
+            }
+        } else {
+            found.push(rebound);
+        }
+    }
+    for at in 6..points.len().saturating_sub(7) {
+        if let Some(impact) = sustained_direction_reversal(points, at, config) {
+            if !found
+                .iter()
+                .any(|e| e.frame.abs_diff(impact.frame) <= config.min_separation_frames as u64)
+            {
+                found.push(impact);
+            }
         }
     }
     found.sort_by_key(|event| event.frame);
@@ -1561,6 +1881,199 @@ pub fn downward_to_upward_breaks(points: &[BallObservation]) -> Vec<TrajectoryBr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sustained_reversal_does_not_require_ballistic_fit() {
+        let coords = [
+            [100., 100.],
+            [111., 128.],
+            [120., 140.],
+            [128., 168.],
+            [132., 207.],
+            [128., 221.],
+            [128., 221.],
+            [170., 274.],
+            [195., 355.],
+            [132., 341.],
+            [132., 355.],
+            [128., 355.],
+            [115., 341.],
+            [103., 328.],
+            [82., 301.],
+            [82., 288.],
+            [86., 274.],
+            [12., 257.],
+            [-16., 253.],
+            [-46., 253.],
+            [-78., 257.],
+            [-111., 265.],
+        ];
+        let points: Vec<_> = coords
+            .iter()
+            .enumerate()
+            .map(|(frame, p)| BallObservation {
+                frame: frame as i64,
+                x: p[0] + 500.0,
+                y: p[1] + 1000.0,
+            })
+            .collect();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert_eq!(
+            events.iter().filter(|e| (7..=9).contains(&e.frame)).count(),
+            1,
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn descending_attack_redirects_ball_sideways_without_full_reversal() {
+        let coords = [
+            [1076., 973.],
+            [1084., 1013.],
+            [1088., 1040.],
+            [1101., 1093.],
+            [1105., 1147.],
+            [1114., 1173.],
+            [1118., 1227.],
+            [1114., 1267.],
+            [1160., 1240.],
+            [1169., 1240.],
+            [1190., 1240.],
+            [1202., 1267.],
+            [1236., 1253.],
+            [1249., 1280.],
+            [1265., 1306.],
+            [1283., 1333.],
+            [1300., 1347.],
+            [1325., 1387.],
+        ];
+        let points = coords
+            .iter()
+            .enumerate()
+            .map(|(i, p)| BallObservation {
+                frame: i as i64,
+                x: p[0],
+                y: p[1],
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| (6..=8).contains(&e.frame)),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn short_plateau_with_sustained_outgoing_flight_is_detected() {
+        let coords = [
+            (100.0, 100.0),
+            (101.0, 113.0),
+            (102.0, 126.0),
+            (103.0, 126.0),
+            (104.0, 150.0),
+            (105.0, 176.0),
+            (106.0, 189.0),
+            (107.0, 216.0),
+            (107.0, 216.0),
+            (107.0, 216.0),
+            (107.3, 214.0),
+            (108.5, 208.0),
+            (110.0, 198.0),
+            (112.0, 183.0),
+            (115.0, 163.0),
+            (119.0, 139.0),
+            (124.0, 112.0),
+        ];
+        let points = coords
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| BallObservation {
+                frame: i as i64,
+                x,
+                y,
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| (7..=9).contains(&e.frame)),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn threshold_roundoff_does_not_hide_quantized_slow_rebound() {
+        let coords = [
+            (100.0, 100.0),
+            (100.0, 100.0),
+            (100.0, 100.0),
+            (100.0, 113.0),
+            (90.0, 100.0),
+            (100.0, 126.66666),
+            (100.0, 126.66666),
+            (100.0, 139.99999),
+            (104.0, 139.99999),
+            (104.0, 126.66666),
+            (104.0, 126.66666),
+            (104.0, 113.33333),
+            (100.0, 73.33333),
+            (112.0, 60.0),
+            (120.0, 46.0),
+            (132.0, 20.0),
+            (140.0, 6.0),
+        ];
+        let points = coords
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| BallObservation {
+                frame: i as i64,
+                x,
+                y,
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| (7..=9).contains(&e.frame)),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn small_incoming_localization_reversal_does_not_hide_sustained_rebound() {
+        let coords = [
+            (1155.0, 1235.0),
+            (1136.0, 1241.0),
+            (1114.0, 1252.0),
+            (1090.0, 1267.0),
+            (1098.0, 1300.0),
+            (1075.0, 1351.0),
+            (1064.0, 1351.0),
+            (1020.0, 1338.0),
+            (1006.0, 1359.0),
+            (992.0, 1380.0),
+            (978.0, 1401.0),
+            (975.0, 1375.0),
+            (972.0, 1349.0),
+            (969.0, 1323.0),
+            (961.0, 1307.0),
+            (950.0, 1281.0),
+            (944.0, 1244.0),
+            (937.0, 1216.0),
+        ];
+        let points = coords
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| BallObservation {
+                frame: i as i64,
+                x,
+                y,
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| e.frame.abs_diff(10) <= 1),
+            "{events:?}"
+        );
+    }
 
     #[test]
     fn short_quantized_rebound_before_resumed_descent_is_detected() {
@@ -2044,6 +2557,36 @@ mod tests {
     }
 
     #[test]
+    fn short_sticky_contact_plateau_preserves_sustained_rebound() {
+        let points = (0..35)
+            .map(|frame| {
+                let t = frame as f64 - 20.0;
+                let (x, y) = if frame < 15 {
+                    (500.0 + 1.0 * t, 900.0 + 24.0 * (t + 6.0))
+                } else if frame == 15 {
+                    (495.0, 950.0)
+                } else if frame < 20 {
+                    (495.0, 963.0)
+                } else if frame == 20 {
+                    (495.0, 976.0)
+                } else if frame < 24 {
+                    (495.0 + 6.0 * t - 3.0 * t * t, 976.0 - 73.0 * t)
+                } else {
+                    (
+                        480.0 - 20.0 * (t - 4.0),
+                        976.0 - 73.0 * t + 0.7 * (t - 4.0).powi(2),
+                    )
+                };
+                BallObservation { frame, x, y }
+            })
+            .collect::<Vec<_>>();
+        let config = DirectionBreakConfig::default();
+        let impacts = trajectory_direction_breaks(&points, config);
+        assert_eq!(impacts.len(), 1, "{impacts:?}");
+        assert!(impacts[0].frame.abs_diff(20) <= 1, "{impacts:?}");
+    }
+
+    #[test]
     fn rebound_precedes_noisy_upper_apex_and_is_timed_at_first_turn() {
         let points: Vec<_> = (40..=108)
             .map(|frame| {
@@ -2096,6 +2639,42 @@ mod tests {
         assert!(hits.iter().any(|e| e.frame.abs_diff(10) <= 2), "{hits:?}");
         let smooth = flight(false);
         assert!(trajectory_direction_breaks(&smooth, DirectionBreakConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn regression_descending_brake_survives_quantized_canonical_trajectory() {
+        let coords = [
+            (847.97, 973.33),
+            (856.41, 1000.00),
+            (856.41, 1053.33),
+            (860.63, 1080.00),
+            (860.63, 1133.33),
+            (860.63, 1160.00),
+            (864.84, 1186.67),
+            (864.84, 1200.00),
+            (860.63, 1253.33),
+            (864.65, 1251.30),
+            (865.16, 1276.34),
+            (864.84, 1293.33),
+            (864.84, 1293.33),
+            (864.84, 1306.67),
+            (869.06, 1306.67),
+            (877.50, 1440.00),
+            (856.41, 1493.33),
+            (856.41, 1506.67),
+        ];
+        let points = coords
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, y))| BallObservation {
+                frame: 23841 + i as i64,
+                x,
+                y,
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].frame.abs_diff(23849) <= 1, "{events:?}");
     }
 
     #[test]
@@ -2664,5 +3243,64 @@ mod tests {
         assert_eq!(find(samples(0.0, true)), 1);
         assert_eq!(find(samples(120.0, true)), 0);
         assert_eq!(find(samples(0.0, false)), 0);
+    }
+
+    #[test]
+    fn short_descending_lateral_redirect_before_floor() {
+        let coords = [
+            [1071., 1260.],
+            [1075., 1300.],
+            [1076., 1330.],
+            [1084., 1380.],
+            [1080., 1425.],
+            [1092., 1465.],
+            [1096., 1518.],
+            [1100., 1570.],
+            [1105., 1597.],
+            [1101., 1637.],
+            [1088., 1690.],
+            [1101., 1717.],
+            [1080., 1786.],
+            [1065., 1800.],
+            [1050., 1814.],
+            [1036., 1828.],
+            [1021., 1842.],
+            [1007., 1857.],
+            [992., 1871.],
+            [977., 1885.],
+            [963., 1899.],
+            [948., 1913.],
+            [934., 1927.],
+            [919., 1941.],
+        ];
+        let points = coords
+            .iter()
+            .enumerate()
+            .map(|(frame, p)| BallObservation {
+                frame: frame as i64,
+                x: p[0],
+                y: p[1],
+            })
+            .collect::<Vec<_>>();
+        let events = trajectory_direction_breaks(&points, DirectionBreakConfig::default());
+        assert!(
+            events.iter().any(|e| (7..=10).contains(&e.frame)),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn short_descending_flight_without_lateral_redirect_is_not_contact() {
+        let points = (0..24)
+            .map(|frame| {
+                let t = frame as f64;
+                BallObservation {
+                    frame,
+                    x: 1071.0 + 4.0 * t,
+                    y: 1260.0 + 38.0 * t + 0.2 * t * t,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(trajectory_direction_breaks(&points, DirectionBreakConfig::default()).is_empty());
     }
 }

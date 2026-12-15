@@ -22,12 +22,17 @@ const autoAssignControls=area();
 modeInfo.append(viewLabel);autoAssignControls.append(modeInfo);
 const context={state:{viewPlayer:""},tracksPanel:{dataset:{}},singlesMode:button(),
   groupsMode:button(),playerMode:button(),playerGallery:{},groupButton:{},
-  groupingControls:{},autoAssignControls,viewBar,modeInfo,modeTabs,modeSwitch,viewLabel};
+  groupingControls:{},galleryAutoLabel:{},galleryAuto:{},autoAssignStatus:{},autoAssignControls,viewBar,modeInfo,modeTabs,modeSwitch,viewLabel};
 runInNewContext(source.slice(start,end)+"\nthis.setMode=setMode;",context);
 context.setMode("singles");assert.equal(context.groupingControls.hidden,true);
+assert.equal(context.galleryAutoLabel.hidden,false);assert.equal(context.galleryAuto.hidden,false);
 assert.equal(viewLabel.parent,modeInfo);assert.equal(context.modeSwitch.hidden,true);
 assert.equal(context.singlesMode.attributes["aria-pressed"],"true");
-context.setMode("groups");assert.equal(context.groupingControls.hidden,false);assert.equal(context.modeSwitch.hidden,false);
+context.setMode("groups");assert.equal(context.groupingControls.hidden,false);assert.equal(context.modeSwitch.hidden,true);
+assert.equal(context.galleryAutoLabel.hidden,true);
+assert.equal(context.galleryAuto.hidden,true);
+assert.equal(context.autoAssignStatus.hidden,true);
+assert.equal(modeInfo.parent,autoAssignControls);
 assert.equal(context.groupsMode.attributes["aria-pressed"],"true");
 assert.equal(context.singlesMode.attributes["aria-pressed"],"false");
 context.state.viewPlayer="player-a";

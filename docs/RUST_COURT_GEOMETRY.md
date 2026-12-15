@@ -146,10 +146,17 @@ aspect-preserving size bounded by 1280 pixels on either axis. It does not sample
 nearby frames or require temporal consensus.
 
 Colored tape evidence is separated into blue, green and red contrast families.
-Hough candidates merge disconnected segments; supported perimeter lines and
-their projective intersections define the court. A provisional estimate from
-side extents is only used to locate candidate net tape, never as the final
-missing far boundary. With independent upper and lower net tape evidence,
+Hough candidates merge disconnected segments. The detector first builds
+net-plane hypotheses from independently supported upper and lower net tape,
+then ranks perimeter candidates by their observed line support and geometric
+agreement with those hypotheses, including center alignment and net overhang.
+Short sideline fragments at different depths are eligible only with paired
+net-plane evidence; the projected divider constrains their extrapolation.
+An additional Hough search below the estimated net-ground line recovers weak
+floor tape without competition from roof and wall structures. Full-frame
+line candidates remain available for the far boundary.
+A provisional estimate from side extents is never the final missing far boundary.
+With independent upper and lower net tape evidence,
 the vertical net-plane homography is extrapolated to floor level using the
 existing 2.43 m net height prior and a 1.0 m mesh height prior. The estimated
 ground line intersects the observed sidelines at the court midpoint.
@@ -157,13 +164,16 @@ The reconstructed near half is extended projectively by one equal physical
 half-length to obtain the far corners (court aspect ratio 2:1); equal image
 distances are not assumed. The extrapolated net span must be 0.90–1.30 times
 the projected court span at the divider, allowing for tape endpoint
-uncertainty and overhang. A conflicting candidate far line is replaced only
+uncertainty and overhang; the court center at the divider must agree with the
+net center within 12% of the projected tape span. A conflicting candidate far line is replaced only
 when the paired net geometry is valid and the far corners disagree by more
 than 0.06 normalized image distance; the result remains marked inferred.
 For colored three-boundary inference, a single net top is insufficient.
 The net-height prior is not an observed measurement; visually overlapping
 far endline and net tape projections can be physically possible. Neutral
-light-line recognition and same-frame learned calibration fallback remain.
+light-line recognition remains. Court proposals are never copied from training examples. The editor no longer
+records camera examples, and old camera records are excluded when reading the
+touch-example library (and omitted on its next write).
 
 The proposal remains editable and is never saved automatically. A missing
 boundary is not a measured boundary, and a detected net top is not evidence

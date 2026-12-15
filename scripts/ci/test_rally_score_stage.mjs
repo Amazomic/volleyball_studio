@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const read = path => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
-const pipeline = read("rust/volley-app/src/studio_pipeline.rs");
+const pipeline = read("rust/volley-app/src/studio_pipeline/execution.rs");
 const preview = read("rust/volley-app/src/native_rally_preview.rs");
 const tabs = read("rust/volley-app/static/studio_tabs.js");
 assert.match(pipeline, /progress\(path, status, "Rally Score",/);

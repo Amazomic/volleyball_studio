@@ -16,16 +16,13 @@
     projectCreateStatus:$("studio-project-create-status"),
     projectCancel:$("studio-project-cancel"),projectClose:$("studio-project-close"),
 
-    list:$("studio-rallies"),filter:$("studio-filter"),
+    list:$("studio-rallies"),filter:$("studio-filter"),sortDirection:$("studio-sort-direction"),
     selectedCount:$("studio-selected-count"),banner:$("studio-banner"),
     video:$("studio-video"),
     emptyVideo:$("studio-video-empty"),videoTime:$("studio-video-time"),rallyTotal:$("studio-rally-total"),rallyFavoriteTotal:$("studio-rally-favorite-total"),
     viewTitle:$("studio-view-title"),viewDescription:$("studio-view-description"),
     events:$("studio-event-summary"),selectionText:$("studio-selection-text"),
-    picked:$("studio-picked"),encoder:$("studio-encoder"),music:$("studio-music"),
-    layout:$("studio-layout"),volume:$("studio-volume"),
-    render:$("studio-render"),job:$("studio-job"),cancel:$("studio-cancel"),
-    download:$("studio-download")
+    picked:$("studio-picked")
   };
   const previewIsVisible=()=>!document.hidden&&
     !$("studio-preview-view").classList.contains("hidden");
@@ -33,9 +30,9 @@
     project:"",analysis:"",run:"",video:"",items:[],total:0,offset:0,limit:24,
     projectCatalog:[],projectVideos:[],chain:null,chainEpoch:0,catalogEpoch:0,
     pipelineBlocks:new Map(),pipelineCompleted:new Map(),projectRallies:new Map(),queueRallyUpdates:new Map(),
-    filtered:0,gold:new Set(),revision:"absent",writable:false,marksLoaded:false,selected:new Map(),
+    rallySortReversed:false,filtered:0,gold:new Set(),revision:"absent",writable:false,marksLoaded:false,selected:new Map(),
     current:"",videoKey:"",seekAt:0,stopAt:null,clipStart:null,clipEnd:null,analysisOffset:0,
-    playbackMode:"sequence",generation:0,busy:false,jobId:"",timer:null,
+    playbackMode:"sequence",generation:0,busy:false,
     loadingMore:false,canLoadMore:true,pageLoading:false,pageError:""
   };
   const previewLoad={key:"",epoch:0,pending:false,retries:0,timer:null,sourceFps:0,autoplay:false};
@@ -93,6 +90,8 @@
   })();
   const url=(path,params)=>path+(params?"?"+new URLSearchParams(params).toString():"");
   const request=async(path,opts={})=>{
+    if(!opts.method&&path.startsWith("/api/studio/pipeline/status?")&&window.VolleyballStudioActivity.statusJson)
+      return window.VolleyballStudioActivity.statusJson(path);
     const res=await window.VolleyballStudioActivity.fetch(path,{cache:"no-store",credentials:"same-origin",...opts});
     let data={};try{data=await res.json();}catch{}
     if(!res.ok)throw Error(typeof data.message==="string"?data.message:
@@ -395,6 +394,7 @@
   // Canvas uses saved CPU frame evidence; toggles are local viewing preferences.
   const overlay = {
     canvas:$("studio-video-overlay"),status:$("studio-overlay-status"),
+    spatialMode:$("studio-spatial-view"),
     rallies:$("studio-overlay-rallies"),touches:$("studio-overlay-touches"),
     trajectory:$("studio-overlay-trajectory"),players:$("studio-overlay-players"),
     pose:$("studio-overlay-pose"),court:$("studio-overlay-court"),teams:$("studio-overlay-teams"),
@@ -444,6 +444,8 @@
     if(!ctx)return null;
     ctx.setTransform(dpr,0,0,dpr,0,0);
     ctx.clearRect(0,0,cw,ch);
+    overlay.cameraPaintKey=null;
+    if(spatialView())return {ctx,x:0,y:0,width:cw,height:ch};
     const vw=ui.video.videoWidth,vh=ui.video.videoHeight;
     if(!vw||!vh)return null;
     const scale=Math.min(cw/vw,ch/vh);
@@ -544,9 +546,10 @@
     input.disabled=!fusion;
     $("studio-raw-player-interpolated-option")?.classList.toggle("hidden",!["rfdetr-medium","rfdetr-large"].includes(variant));
   };
+  const spatialView=()=>!overlay.raw&&(overlay.spatialMode?.value||"camera")!=="camera";
   const overlayWindowStart=frame=>Math.max(0,Math.floor(frame/90)*90-60);
   const overlayWindowKey=(project,run,video,start)=>
-    [project,overlay.raw?(overlay.stabilizerView?"gpu-stabilizer":"gpu"):"cpu",run,video,start,...(!overlay.raw&&overlay.flags.pose?["pose"]:[]),...(!overlay.raw&&overlay.flags.teams?["teams"]:[])].join(":");
+    [project,overlay.raw?(overlay.stabilizerView?"gpu-stabilizer":"gpu"):"cpu",run,video,start,...(!overlay.raw&&overlay.flags.pose?["pose"]:[]),...(!overlay.raw&&overlay.flags.teams?["teams"]:[]),...(spatialView()?["spatial"]:[])].join(":");
   const rawFrameLimit=(project,run,video)=>overlay.rawFrames.get([project,run,video].join(":"));
   // The API returns overlapping 180-frame windows every 90 frames.
   // Keep drawing from a previous window while the next one loads.
@@ -599,7 +602,7 @@
       ...(overlay.stabilizerView?{stabilizer:true}:{})
     }):url("/api/cpu/native/rallies/overlays",{
       project_id:project,rally_run_id:run,start_frame:start,count:180,
-      ...(overlay.flags.pose?{pose:true}:{}),...(overlay.flags.teams?{team_sides:true}:{})
+      ...(overlay.flags.pose?{pose:true}:{}),...(overlay.flags.teams?{team_sides:true}:{}),...(spatialView()?{spatial:true}:{})
     });
     request(path,controller?{signal:controller.signal}:{}).then(value=>{
       if(controller?.signal.aborted)return;
@@ -649,7 +652,7 @@
       while(overlay.cache.size>16)overlay.cache.delete(overlay.cache.keys().next().value);
       if(isRaw&&overlay.stabilizerView){
         const stats=value.ball_stabilizer;
-        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24"].includes(stats?.version)||
+        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24","ball_stabilizer_v25","ball_stabilizer_v26","ball_stabilizer_v27","ball_stabilizer_v28","ball_stabilizer_v29","ball_stabilizer_v30","ball_stabilizer_v31"].includes(stats?.version)||
            value.frames.some(row=>!Object.hasOwn(row,"stabilized_ball")||
              typeof row.ball_interpolated!=="boolean"||typeof row.ball_rejected!=="boolean"))
           throw Error("Нет результата Ball Stabilizer");
@@ -936,25 +939,175 @@
     ctx.fillStyle="#ffdb8f";ctx.fillText(message,tx,ty);
     ctx.restore();
   };
+  const drawSpatialPreview=(box,record,frame,names)=>{
+    const {ctx}=box,cw=overlay.canvas.clientWidth,ch=overlay.canvas.clientHeight;
+    ctx.save();
+    try{
+      ctx.fillStyle="#101b29";ctx.fillRect(0,0,cw,ch);
+      ctx.font="12px Inter, sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";
+      const stage=record?.spatial_reconstruction;
+      if(stage?.state!=="complete"){
+        ctx.fillStyle="#dce8f5";
+        ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
+        return;
+      }
+      const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
+      if(!Number.isFinite(L)||!Number.isFinite(W)||L<=0||W<=0)return;
+      const top=mode==="top",side=mode==="side";
+      const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
+      const bounds=valid(stage.trajectory_space_bounds_m,3)?stage.trajectory_space_bounds_m:[20,10,10];
+      const X=Math.max(L/2+2,bounds[0]),Y=Math.max(W/2+2,bounds[1]),H=Math.max(8,bounds[2]);
+      const transform=([x,y,z])=>top?[y,-x]:side?[x,-z]:[x+0.55*y,0.40*y-z];
+      const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
+      const extent=[[-X,-Y,0],[X,-Y,0],[X,Y,0],[-X,Y,0]];
+      const projected=(top?extent:[...extent,...extent.map(([x,y])=>[x,y,H])]).map(transform);
+      const loX=Math.min(...projected.map(p=>p[0]))-0.8,hiX=Math.max(...projected.map(p=>p[0]))+0.8;
+      const loY=Math.min(...projected.map(p=>p[1]))-0.7,hiY=Math.max(...projected.map(p=>p[1]))+0.7;
+      const header=Math.min(65,ch*.23),footer=Math.min(42,ch*.18);
+      const scale=Math.min((cw-24)/(hiX-loX),(ch-header-footer)/(hiY-loY));
+      if(scale<=0)return;
+      const point=p=>{const [x,y]=transform(p);return [cw/2+(x-(loX+hiX)/2)*scale,(header+ch-footer)/2+(y-(loY+hiY)/2)*scale];};
+      const path=(points,color,width=1,close=false,fill=null)=>{
+        ctx.beginPath();points.forEach((p,i)=>{const [x,y]=point(p);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+        if(close)ctx.closePath();
+        if(fill){ctx.fillStyle=fill;ctx.fill();}
+        ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+      };
+      const dot=(p,color,r=4,outline=null)=>{
+        const [x,y]=point(p);ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);
+        ctx.fillStyle=color;ctx.fill();
+        if(outline){ctx.strokeStyle=outline;ctx.lineWidth=1.5;ctx.stroke();}
+        return [x,y];
+      };
+      ctx.lineJoin="round";ctx.lineCap="round";
+      if(side){
+        for(let z=0;z<=H;z+=2){
+          path([[-X,0,z],[X,0,z]],"#263c54");
+          const [x,y]=point([-X,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x+16,y-8);
+        }
+        if(overlay.flags.court)path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
+      }else{
+        for(let x=Math.ceil(-X/2)*2;x<=X;x+=2)path([[x,-Y,0],[x,Y,0]],"#263c54");
+        for(let y=Math.ceil(-Y/2)*2;y<=Y;y+=2)path([[-X,y,0],[X,y,0]],"#263c54");
+        if(overlay.flags.court){
+          path(corners,"#e3c18d",2,true,"rgba(184,143,84,.18)");
+          path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
+        }
+      }
+      if(overlay.flags.court&&!top&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
+        const h=stage.net_height_m;
+        if(side)path([[0,0,0],[0,0,h]],"#53c5df",3);
+        else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
+      }
+      const rows=record.frames.filter(row=>row.frame>=frame-44&&row.frame<=frame);
+      const row=record.frames.find(row=>row.frame===frame),current=row?.spatial;
+      if(overlay.flags.trajectory){
+        let previous=null;
+        for(const row of rows){
+          const p=row.spatial?.ball_xyz_m;
+          if(!valid(p,3)){previous=null;continue;}
+          ctx.globalAlpha=.35+.65*(1-(frame-row.frame)/45);
+          if(previous&&row.frame===previous.frame+1&&row.spatial.ball_link_previous===true){
+            ctx.setLineDash(row.spatial.ball_interpolated||previous.interpolated?[5,4]:[]);
+            path([previous.p,p],"#f1bd51",2.5);
+            ctx.setLineDash([]);
+          }else dot(p,"#f1bd51",2);
+          if(row.spatial.contacts?.some(c=>c.source==="ball_3d_flight"))dot(p,"#c084fc",6,"#f3e8ff");
+          previous={frame:row.frame,p,interpolated:row.spatial.ball_interpolated===true};
+        }
+        ctx.globalAlpha=1;
+      }
+
+      if(overlay.flags.players){
+        const bones=[[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
+        const midpoint=(a,b)=>a.map((v,i)=>(v+b[i])/2);
+        for(const player of current?.players||[]){
+          if(!valid(player.floor_xy_m,2))continue;
+          const p=[...player.floor_xy_m,0],ink=player.touch_highlight===true?"#c084fc":playerTeamColor(player.team_side,true);
+          let label;
+          if(top){
+            label=dot(p,ink,5,"#101b29");
+          }else{
+            const j=player.body_joints_xyz_m;
+            const hasPose=overlay.flags.pose!==false&&Array.isArray(j)&&j.length===17;
+            const joint=i=>hasPose&&valid(j[i],3)?j[i]:null;
+            const head=joint(0);
+            const shoulders=joint(5)&&joint(6)?midpoint(j[5],j[6]):joint(5)||joint(6);
+            const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
+            const width=Math.max(1.7,scale*.085);
+            if(head&&shoulders&&hips){
+              path([hips,shoulders],ink,Math.max(3,scale*.22));
+              path([shoulders,head],ink,width);
+              for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
+              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+              label=point(head);
+              ctx.globalAlpha=1;
+            }else{
+              const h=Number.isFinite(player.body_height_m)?player.body_height_m:1.8;
+              const at=(l,z)=>side?[p[0]+l,p[1],z*h]:[p[0],p[1]+l,z*h];
+              const neck=at(0,.82),hip=at(0,.51),head=at(0,.94);
+              path([hip,neck],ink,Math.max(3,scale*.22));
+              path([at(-.19,.78),at(-.25,.48)],ink,width);
+              path([at(.19,.78),at(.25,.48)],ink,width);
+              path([at(-.09,.51),at(-.15,0)],ink,width);
+              path([at(.09,.51),at(.15,0)],ink,width);
+              path([at(-.19,.78),at(.19,.78)],ink,width);
+              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+              label=point(head);
+            }
+          }
+          const conflict=row.players?.some(p=>p.id===player.id&&p.identity_conflict===true);
+          const name=(!conflict&&names?.get(String(player.id)))||String(player.id);
+          ctx.fillStyle="#e8f3ff";ctx.fillText(name,label[0],label[1]-10,Math.min(220,cw-16));
+        }
+      }
+
+      if(overlay.flags.trajectory&&valid(current?.ball_xyz_m,3)){
+        const p=current.ball_xyz_m;
+        if(!top){
+          ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
+        }
+        const [x,y]=dot(p,"#f1bd51",5,"#fff0c1");
+        ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
+      }
+      ctx.fillStyle="#dce8f5";
+      const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
+      ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
+      ctx.fillStyle="#b6c8dc";
+      const marked=overlay.flags.trajectory&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"));
+      const estimated=marked&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"&&c.estimated_frame));
+      const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
+      ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
+      if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
+    }finally{ctx.restore();}
+  };
+
   const drawOverlay=()=>{
-    const box=overlayContext(),source=overlay.source;
-    if(!box||!s.video||!ui.video.src||ui.video.seeking||
-       s.videoKey!==s.project+":"+s.video||
-       (ui.video.readyState!==undefined&&ui.video.readyState<2))return;
-    drawCourtPreview(box);
+    const spatial=spatialView(),source=overlay.source;
+    const validSource=!!(s.video&&ui.video.src&&s.videoKey===s.project+":"+s.video);
+    const waiting=!spatial&&(ui.video.seeking||(ui.video.readyState!==undefined&&ui.video.readyState<2)||
+      (typeof ui.video.requestVideoFrameCallback==="function"&&!Number.isFinite(overlay.presentedTime)));
+    const paintKey=!spatial&&validSource&&source?JSON.stringify([s.project,s.video,s.run,
+      ui.video.src,overlaySourceId(),overlay.raw,overlay.stabilizerView,overlay.trajectoryVariant,
+      overlay.flags,overlay.actionFlags]):null;
+    if(waiting&&paintKey&&overlay.cameraPaintKey===paintKey)return;
+    const box=overlayContext();
+    overlay.cameraPaintKey=null;
+    if(!box)return;
+    if(spatial)drawSpatialPreview(box,null,0);
+    if(!validSource||waiting)return;
+    if(!spatial)drawCourtPreview(box);
     if(!source||(!overlay.raw&&!s.run))return;
-    // Until the next decoded frame arrives, keep the canvas transparent.
-    if(typeof ui.video.requestVideoFrameCallback==="function"&&
-       !Number.isFinite(overlay.presentedTime))return;
-    if(!overlay.raw&&!overlay.flags.touches&&!overlay.flags.trajectory&&!overlay.flags.players&&
+    if(!spatial)overlay.cameraPaintKey=paintKey;
+    if(!spatial&&!overlay.raw&&!overlay.flags.touches&&!overlay.flags.trajectory&&!overlay.flags.players&&
        !overlay.flags.pose&&!showBallCandidates())return;
     // HTMLVideoElement.currentTime can advance before a frame is decoded.
     // requestVideoFrameCallback.mediaTime is the actual frame on screen.
-    const shown=Number.isFinite(overlay.presentedTime)?
+    const shown=!spatial&&Number.isFinite(overlay.presentedTime)?
       overlay.presentedTime:ui.video.currentTime;
     const localTime=shown-(Number(s.analysisOffset)||0);
     if(localTime<0)return;
-    const frame=Math.max(0,Number.isFinite(overlay.presentedTime)?
+    const frame=Math.max(0,spatial||Number.isFinite(overlay.presentedTime)?
       Math.round(localTime*fps()):Math.floor(localTime*fps()+0.001));
     const project=s.project,run=overlaySourceId(),video=s.video;
     if(!run){if(overlay.raw)overlayMessage("Для просмотра сырых данных выберите объединённый GPU-анализ (fusion).");return;}
@@ -973,6 +1126,7 @@
       if(nextStart!==start&&(!Number.isSafeInteger(total)||nextStart<total))
         requestOverlayWindow(project,run,video,nextStart);
     }
+    if(spatial&&!record)return;
     if(!record){
       // Saved CPU Touch positions already belong to the validated timeline.
       // Don't make them wait for the much larger, SHA-indexed player replay.
@@ -1006,6 +1160,10 @@
     }
     if(!overlay.raw&&overlay.flags.players)
       requestOverlayLabels(project,run,video,record.replay_sha256);
+    if(spatial){
+      const names=overlayLabels.loaded&&overlayLabels.key===playerLabelKey(project,run,video,record.replay_sha256)?overlayLabels.names:undefined;
+      drawSpatialPreview(box,record,frame,names);return;
+    }
     const {ctx,x,y,width,height}=box;
     const point=ball=>[x+ball[0]*width,y+ball[1]*height];
     const frames=record.frames;
@@ -1254,9 +1412,11 @@
       overlay.controllers.clear();overlay.fetching.clear();
       overlay.cache.clear();overlay.rawFrames.clear();overlay.failed.clear();
       overlay.canvas.width=overlay.canvas.width;
+      overlay.cameraPaintKey=null;
     }
     drawOverlay();
   };
+  overlay.spatialMode?.addEventListener("change",()=>{drawOverlay();});
   window.addEventListener("volley:court-calibration-updated",event=>{
     if(s.project===event.detail?.project_id&&s.video===event.detail?.video){
       courtPreview.data=null;courtPreview.failed=false;
@@ -1334,23 +1494,15 @@
       if(s.project!==item.project_id)await projects(item.project_id);
       if(s.project!==item.project_id)
         throw Error("Проект примера недоступен в каталоге");
-      if(item.type==="touch"){
-        const source=s.chain?.runToAnalysis.get(item.rally_run_id);
-        if(!source)throw Error("CPU-версия примера больше не доступна");
-        if(s.run!==item.rally_run_id){
-          ui.analysis.value=source;
-          await setAnalysis(item.rally_run_id);
-        }
-        if(s.run!==item.rally_run_id)
-          throw Error("Не удалось открыть CPU-версию примера");
-      }else if(s.video!==item.video){
-        const choice=s.chain?.choices.find(row=>(row.video===item.video&&row.kind==="fusion")||
-          row.members?.some(member=>member.video===item.video&&member.kind==="fusion"));
-        if(!choice)throw Error("Для камеры примера нет доступной GPU-версии");
-        ui.analysis.value=choice.value;
-        const run=(s.chain.byAnalysis.get(choice.value)||[]).find(row=>row.video===item.video);
-        await setAnalysis(run?.rally_run_id||"",true,item.video);
+      if(item.type!=="touch")throw Error("Неподдерживаемый тип обучающего примера");
+      const source=s.chain?.runToAnalysis.get(item.rally_run_id);
+      if(!source)throw Error("CPU-версия примера больше не доступна");
+      if(s.run!==item.rally_run_id){
+        ui.analysis.value=source;
+        await setAnalysis(item.rally_run_id);
       }
+      if(s.run!==item.rally_run_id)
+        throw Error("Не удалось открыть CPU-версию примера");
       if(s.video!==item.video)throw Error("Исходное видео примера не совпало");
       const second=item.frame_index/fps();
       s.seekAt=second;
@@ -1364,18 +1516,14 @@
       training.selectedId=item.id;
       training.track=null;training.frame=null;
       trainingEditorReset();
-      if(item.type==="touch"){
-        training.editId=item.id;
-        training.label.value=item.label;
-        training.save.textContent="Перезаписать кадр и игрока";
-        training.newExample.classList.remove("hidden");
-      }
+      training.editId=item.id;
+      training.label.value=item.label;
+      training.save.textContent="Перезаписать кадр и игрока";
+      training.newExample.classList.remove("hidden");
       for(const row of training.list.querySelectorAll(".studio-training-example"))
         row.classList.toggle("selected",row.dataset.exampleId===item.id);
-      trainingMessage(item.type==="touch"?
-        "Открыт пример ID "+item.track_id+" · кадр "+item.frame_index+
-        ". Тип можно изменить в списке; для замены кадра выберите игрока на паузе и нажмите «Перезаписать».":
-        "Открыт сохранённый кадр разметки поля. Геометрию площадки изменяйте в редакторе анализа.");
+      trainingMessage("Открыт пример ID "+item.track_id+" · кадр "+item.frame_index+
+        ". Тип можно изменить в списке; для замены кадра выберите игрока на паузе и нажмите «Перезаписать».");
     }catch(error){trainingMessage("Не удалось открыть пример: "+error.message,true);}
     finally{training.viewBusy=false;window.VolleyballTasks?.clear("training-open");}
   };
@@ -1391,15 +1539,16 @@
         throw Error("Некорректная версия обучающей базы");
       training.revision=data.revision;
       training.list.replaceChildren();
-      training.count.textContent=String(data.examples.length);
-      for(const item of data.examples){
+      const examples=data.examples.filter(item=>item.type==="touch");
+      training.count.textContent=String(examples.length);
+      for(const item of examples){
         const row=document.createElement("div");
         row.className="studio-training-example"+(item.id===training.selectedId?" selected":"");
         row.dataset.exampleId=item.id;
         const label=document.createElement("span");
-        label.textContent=(item.type==="court"?"Поле и сетка":trainingNames[item.label]||item.label)+
+        label.textContent=(trainingNames[item.label]||item.label)+
           " · "+item.video+" · "+(Number(item.frame_index)/30).toFixed(2)+" с"+
-          (item.type==="touch"?" · ID "+item.track_id:"")+
+          " · ID "+item.track_id+
           (item.project_id===s.project?"":" · другой проект");
         label.title=item.project_id;
         const actions=document.createElement("div");actions.className="studio-training-example-actions";
@@ -1407,48 +1556,46 @@
         open.type="button";open.className="secondary";open.textContent="Просмотреть";
         open.addEventListener("click",()=>void openTrainingExample(item));
         actions.append(open);
-        if(item.type==="touch"){
-          const change=document.createElement("button");
-          change.type="button";change.className="secondary";change.textContent="Изменить";
-          const editor=document.createElement("div");
-          editor.className="studio-training-example-editor hidden";
-          const select=document.createElement("select");
-          select.setAttribute("aria-label","Исправленный тип касания");
-          for(const [value,title] of Object.entries(trainingNames)){
-            const option=document.createElement("option");
-            option.value=value;option.textContent=title;select.append(option);
-          }
-          select.value=item.label;
-          const accept=document.createElement("button");
-          accept.type="button";accept.className="primary";accept.textContent="Сохранить тип";
-          accept.addEventListener("click",async()=>{
-            accept.disabled=true;
-            window.VolleyballTasks?.set("training-relabel",{label:"Дебаг",stage:"Изменение типа касания",progress:null});
-            try{
-              await post("/api/training/examples",{
-                action:"relabel",project_id:item.project_id,
-                id:item.id,label:select.value,revision:training.revision
-              });
-              if(training.editId===item.id)training.label.value=select.value;
-              trainingMessage("Тип касания исправлен. Новая метка применяется в следующем CPU-анализе.");
-              await refreshTraining();
-            }catch(error){
-              trainingMessage("Не удалось изменить пример: "+error.message,true);
-              await refreshTraining();
-            }finally{accept.disabled=false;window.VolleyballTasks?.clear("training-relabel");}
-          });
-          const cancel=document.createElement("button");
-          cancel.type="button";cancel.className="secondary";cancel.textContent="Отмена";
-          cancel.addEventListener("click",()=>editor.classList.add("hidden"));
-          editor.append(select,accept,cancel);
-          change.addEventListener("click",()=>{
-            for(const other of training.list.querySelectorAll(".studio-training-example-editor"))
-              other.classList.add("hidden");
-            editor.classList.remove("hidden");
-          });
-          actions.append(change);
-          row.append(label,actions,editor);
-        }else row.append(label,actions);
+        const change=document.createElement("button");
+        change.type="button";change.className="secondary";change.textContent="Изменить";
+        const editor=document.createElement("div");
+        editor.className="studio-training-example-editor hidden";
+        const select=document.createElement("select");
+        select.setAttribute("aria-label","Исправленный тип касания");
+        for(const [value,title] of Object.entries(trainingNames)){
+          const option=document.createElement("option");
+          option.value=value;option.textContent=title;select.append(option);
+        }
+        select.value=item.label;
+        const accept=document.createElement("button");
+        accept.type="button";accept.className="primary";accept.textContent="Сохранить тип";
+        accept.addEventListener("click",async()=>{
+          accept.disabled=true;
+          window.VolleyballTasks?.set("training-relabel",{label:"Дебаг",stage:"Изменение типа касания",progress:null});
+          try{
+            await post("/api/training/examples",{
+              action:"relabel",project_id:item.project_id,
+              id:item.id,label:select.value,revision:training.revision
+            });
+            if(training.editId===item.id)training.label.value=select.value;
+            trainingMessage("Тип касания исправлен. Новая метка применяется в следующем CPU-анализе.");
+            await refreshTraining();
+          }catch(error){
+            trainingMessage("Не удалось изменить пример: "+error.message,true);
+            await refreshTraining();
+          }finally{accept.disabled=false;window.VolleyballTasks?.clear("training-relabel");}
+        });
+        const cancel=document.createElement("button");
+        cancel.type="button";cancel.className="secondary";cancel.textContent="Отмена";
+        cancel.addEventListener("click",()=>editor.classList.add("hidden"));
+        editor.append(select,accept,cancel);
+        change.addEventListener("click",()=>{
+          for(const other of training.list.querySelectorAll(".studio-training-example-editor"))
+            other.classList.add("hidden");
+          editor.classList.remove("hidden");
+        });
+        actions.append(change);
+        row.append(label,actions,editor);
         const remove=document.createElement("button");
         remove.type="button";remove.className="secondary";remove.textContent="Удалить";
         remove.setAttribute("aria-label","Удалить обучающий пример");
@@ -1469,7 +1616,7 @@
         actions.append(remove);
         training.list.append(row);
       }
-      if(!data.examples.length)training.list.textContent="Пока нет примеров касаний и разметки площадки.";
+      if(!examples.length)training.list.textContent="Пока нет примеров касаний.";
     }catch(error){
       if(epoch===training.epoch)training.list.textContent="Не удалось загрузить примеры: "+error.message;
     }
@@ -1509,9 +1656,10 @@
     const titles=document.querySelector("#studio-preview-view .rallies-panel-titles");
     if(titles){
       titles.querySelector("strong").textContent=reference.active?
-        "Эталонные розыгрыши":"Список розыгрышей";
+        "Эталонные розыгрыши":"Розыгрыши";
+      titles.querySelector("span").hidden=!reference.active;
       titles.querySelector("span").textContent=reference.active?
-        "Проверенные розыгрыши и касания":"Тестирование алгоритмов в плеере";
+        "Проверенные розыгрыши и касания":"";
     }
     $("studio-overlay-rallies").disabled=reference.active;
     hideAnnotationContext();
@@ -1533,6 +1681,7 @@
       return;
     }
     ui.video.pause();
+    if(overlay.spatialMode)overlay.spatialMode.value="camera";
     reference.active=true;
     updateReferenceModeUi();
     updateTrainingRallyLayers();
@@ -2857,7 +3006,7 @@
       drawOverlay();
     };
     overlay.mode.addEventListener("click",()=>selectMode(false));
-    overlay.rawMode.addEventListener("click",()=>selectMode(true));
+    overlay.rawMode.addEventListener("click",()=>{if(overlay.spatialMode)overlay.spatialMode.value="camera";selectMode(true);});
     const selectDebugComparison=comparison=>{
       if(!training.active)return;
       if(comparison&&!rawFusion()){
@@ -2904,6 +3053,7 @@
     overlay.debugAfter.addEventListener("click",()=>selectTrajectoryVariant("after"));
     const selectTrainingMode=()=>{
       if(training.active)return;
+      if(overlay.spatialMode)overlay.spatialMode.value="camera";
       ui.video.pause();
       overlay.raw=false;overlay.stabilizerView=false;training.active=true;training.track=null;training.frame=null;
       reference.active=false;reference.epoch++;reference.entries=[];
@@ -2981,7 +3131,7 @@
   ui.video.addEventListener("seeking",()=>{
     updateRallyCardProgress();
     resetOverlayFrameClock();
-    overlayContext(); // Never leave previous-frame boxes on a pending seek.
+    drawOverlay();
     startOverlayFrameLoop();
   });
   ui.video.addEventListener("seeked",()=>{
@@ -2989,14 +3139,14 @@
     startOverlayFrameLoop();
   });
   ui.video.addEventListener("timeupdate",()=>{
-    if(typeof ui.video.requestVideoFrameCallback!=="function"&&!ui.video.seeking)
+    if(spatialView()||(typeof ui.video.requestVideoFrameCallback!=="function"&&!ui.video.seeking))
       drawOverlay();
   });
   ui.video.addEventListener("emptied",()=>{
-    resetOverlayFrameClock();overlayContext();
+    resetOverlayFrameClock();overlay.cameraPaintKey=null;overlayContext();
   });
   ui.video.addEventListener("loadedmetadata",()=>{
-    resetOverlayFrameClock();startOverlayFrameLoop();drawOverlay();
+    resetOverlayFrameClock();overlay.cameraPaintKey=null;startOverlayFrameLoop();drawOverlay();
   });
   window.addEventListener("resize",drawOverlay);
   const wipe=node=>{while(node.firstChild)node.firstChild.remove();};
@@ -3137,6 +3287,10 @@
       String(minutes%60).padStart(2,"0")+":"+s:
       String(minutes).padStart(2,"0")+":"+s;
   };
+  const preciseTimeLabel=value=>{
+    const tenths=Math.floor(Math.max(0,Number(value)||0)*10);
+    return timeLabel(tenths/10)+"."+String(tenths%10);
+  };
   const timelineDuration=()=>{
     const data=timeline.data;
     const actual=s.videoKey===s.project+":"+s.video?ui.video.duration:0;
@@ -3154,8 +3308,7 @@
       Number.isFinite(ui.video.currentTime)&&s.videoKey===s.project+":"+s.video?
         ui.video.currentTime:s.seekAt));
     timeline.playhead.style.left=duration?(100*position/duration)+"%":"0%";
-    const tenths=Math.floor(position*10);
-    timeline.middle.textContent=timeLabel(tenths/10)+"."+String(tenths%10);
+    timeline.middle.textContent=preciseTimeLabel(position);
     timeline.track.setAttribute("aria-valuemax",String(Math.ceil(duration)));
     timeline.track.setAttribute("aria-valuenow",String(Math.floor(position)));
     timeline.track.setAttribute("aria-valuetext",
@@ -3175,7 +3328,6 @@
     ctx.fillStyle="#192e49";ctx.fillRect(0,y,width,bandHeight);
     const data=timeline.data,duration=timelineDuration();
     if(!overlay.raw&&data&&duration){
-      // A single shared seek lane: Touch ticks are overlaid on rally bands.
       if((training.active?timelineRallyLayers.touches.checked:overlay.flags.rallies)){
         for(const rally of (training.active?trainingRallyGroups().touches:
           data.rallies)){
@@ -3235,43 +3387,9 @@
           ctx.fillRect(x,y,Math.max(2,Math.ceil(dpr)),bandHeight);
         }
       }
-      if(!training.active&&overlay.flags.touches&&overlay.actionFlags.serve&&
-        Array.isArray(data.serve_proposals)){
-        for(const serve of data.serve_proposals){
-          if(serve.matched_physical_touch)continue;
-          const frame=Number(serve.trajectory_start_frame??serve.rally_start_frame);
-          const x=Math.floor(((Number(s.analysisOffset)||0)+frame/fps())/duration*width);
-          if(Number.isFinite(x)&&x>=0&&x<width){
-            ctx.fillStyle="#f3a350";
-            ctx.fillRect(x,y,Math.max(3,Math.ceil(dpr)),bandHeight);
-          }
-        }
-      }
-      if(!training.active&&overlay.flags.touches){
-        for(const event of surfaceContacts(data)){
-          const x=Math.floor(((Number(s.analysisOffset)||0)+event.frame_index/fps())/duration*width);
-          if(!Number.isFinite(x)||x<0||x>=width)continue;
-          ctx.fillStyle=surfaceContactColor(event);
-          ctx.fillRect(x,y,Math.max(3,Math.ceil(dpr)),bandHeight);
-        }
-      }
-      if(!training.active&&overlay.flags.touches&&Array.isArray(data.touch_annotations)){
-        for(const classified of [false,true]){
-          for(const touch of data.touch_annotations){
-            const kind=cpuTouchKind(touch.kind),style=cpuTouchStyle[kind];
-            if((kind!=="unknown_touch")!==classified||!overlay.actionFlags[kind])continue;
-            const x=Math.floor(((Number(s.analysisOffset)||0)+Number(touch.frame_index)/fps())/duration*width);
-            if(!Number.isFinite(x)||x<0||x>=width)continue;
-            ctx.fillStyle=style[0];
-            ctx.fillRect(x,y,Math.max(2,Math.ceil(dpr)),bandHeight);
-          }
-        }
-      }
     }
-    $("studio-timeline-rally-key").hidden=overlay.raw||(training.active?!timelineRallyLayers.touches.checked:!overlay.flags.rallies);
     $("studio-timeline-ball-key").hidden=!training.active||overlay.raw||!timelineRallyLayers.ball.checked||
       !comparisonMatches(comparison.data)||comparison.data.trajectory_status!=="ready";
-    $("studio-timeline-touch-key").hidden=overlay.raw||training.active||!overlay.flags.touches;
     $("studio-timeline-manual-key").hidden=!training.active||
       !(reference.active||timelineRallyLayers.touches.checked);
     $("studio-timeline-candidates-key").hidden=!showBallCandidates()||
@@ -3682,7 +3800,6 @@
     ui.videoTime.textContent="—";wipe(ui.events);
     updateTimelineProgress();
   };
-  const stopPoll=()=>{if(s.timer)clearInterval(s.timer);s.timer=null;};
   // Persisted favorites are the only source of montage candidates. WebAssembly
   // remains the bounded (80 IDs) source-order selection engine, never a second
   // user-facing toggle. A timeline index supplies labels for all preview pages.
@@ -3724,10 +3841,6 @@
       count?
         "В избранном "+count+" розыгрышей. Добавьте нужные эпизоды в монтажную ленту и настройте порядок.":
         "Отмечайте розыгрыши как «Избранное» в предпросмотре — они появятся здесь для монтажа.";
-    const draft=window.VolleyballMontageDraft?.ids(s.project,s.run)||[];
-    ui.render.disabled=!wasmReady||s.busy||!s.run||!s.marksLoaded||
-      count===0||count>80||s.selected.size!==count||
-      draft.length===0||draft.some(id=>!s.selected.has(id));
     const material=timeline.data?.project_id===s.project&&
       timeline.data?.rally_run_id===s.run?timeline.data:null;
     const verified=new Map((Array.isArray(material?.montage_plan)?material.montage_plan:[])
@@ -3757,9 +3870,8 @@
     s.generation++;s.run="";s.video="";s.items=[];s.total=0;s.filtered=0;s.offset=0;s.analysisOffset=0;
     s.loadingMore=false;s.canLoadMore=true;s.pageLoading=false;s.pageError="";s.fps=0;
     s.gold=new Set();s.revision="absent";s.writable=false;s.marksLoaded=false;s.selected.clear();
-    s.jobId="";stopPoll();clearVideo(keepFrame);clearTimeline();wipe(ui.list);
-    ui.job.textContent="";ui.cancel.classList.add("hidden");
-    ui.download.classList.add("hidden");renderSelection();
+    clearVideo(keepFrame);clearTimeline();wipe(ui.list);
+    renderSelection();
   };
   const options=(select,rows,value,label,placeholder,allowEmpty=true)=>{
     wipe(select);
@@ -4120,7 +4232,7 @@
     const choice=ui.filter.value;
     return {
       gold_filter:choice==="marked"||choice==="unmarked"?choice:"all",
-      sort_by:choice==="duration_desc"||choice==="touches_desc"?choice:"time"
+      sort_by:choice==="duration_desc"?(s.rallySortReversed?"duration_asc":"duration_desc"):choice==="touches_desc"?(s.rallySortReversed?"touches_asc":"touches_desc"):(s.rallySortReversed?"time_desc":"time")
     };
   };
   const loadPage=async()=>{
@@ -4213,23 +4325,6 @@
       failed(e);
     }finally{s.busy=false;renderSelection();cards();}
   };
-  // The *complete* server-side counts, not the 14-event card preview,
-  // determine which action types are shown on a rally card.
-  const estimatedTypes=item=>{
-    const labels={attack:"Атака",block:"Блок",serve:"Подача",
-      overhead_pass:"Передача сверху",dig:"Приём снизу"};
-    const counts=item?.estimated_action_counts;
-    const known=counts&&typeof counts==="object"&&!Array.isArray(counts)?
-      Object.entries(labels).filter(([kind])=>
-        Number.isSafeInteger(counts[kind])&&counts[kind]>0)
-        .map(([kind,label])=>label+" ×"+counts[kind]):[];
-    const unknown=(Number(item?.unclassified_action_count)||0)+
-      (Number(counts?.low_touch)||0);
-    if(Number.isSafeInteger(unknown)&&unknown>0)
-      known.push("Касание ×"+unknown);
-    return known.length?"≈ "+known.join(" · "):"Типы не определены";
-  };
-  // Card timelines use the same authoritative CPU Touchs and palette as the video.
   // The short motion_events preview is not a source of contact markers.
   // Preview follows the highlighted detection on the full-video timeline.
   // manual_clip carries deliberate montage padding and must not shift playback.
@@ -4634,13 +4729,13 @@
       }
     }
   };
-  const projectRallyEntries=(sources,activeRun,items,activeMarks,filter)=>{
+  const projectRallyEntries=(sources,activeRun,items,activeMarks,filter,reversed=false)=>{
     const detailed=new Map(items.map(item=>[item.candidate_id,item]));
     const entries=[];
     for(const source of sources){
       const active=source.run===activeRun;
       const marked=(active?activeMarks:null)||source.marked;
-      for(const row of source.rows||(active?items:[])){
+      for(const row of source.rows||(active?[...items].sort((a,b)=>rallyClipFrames(a).start-rallyClipFrames(b).start):[])){
         const id=row.candidate_id;
         if(filter==="marked"&&!(marked?.has(id)||active&&!marked&&detailed.has(id)))continue;
         if(filter==="unmarked"&&(marked?.has(id)||!marked&&!active))continue;
@@ -4657,7 +4752,7 @@
     });
     if(filter==="touches_desc")entries.sort((a,b)=>
       (b.item.motion_event_count||0)-(a.item.motion_event_count||0));
-    return entries;
+    return reversed?entries.reverse():entries;
   };
   const openProjectRally=async(source,item,follow=false,requestedTime=null)=>{
     if(source.analysis!==s.analysis||!s.chain?.byAnalysis.get(source.analysis)?.some(row=>row.rally_run_id===source.run))return;
@@ -4674,7 +4769,7 @@
   const nextListedRally=()=>{
     const entries=s.projectRallies?.size?
       projectRallyEntries(s.projectRallies.values(),s.run,s.items,
-        s.marksLoaded?s.gold:null,ui.filter.value):
+        s.marksLoaded?s.gold:null,ui.filter.value,s.rallySortReversed):
       s.items.map(item=>({item}));
     if(!s.current){
       const active=entries.filter(entry=>!entry.source||entry.source.run===s.run);
@@ -4778,7 +4873,7 @@
         kind:"ball",item:group,start:group.start
       })):
       s.projectRallies?.size?projectRallyEntries(s.projectRallies.values(),s.run,cpuItems,
-        s.marksLoaded?s.gold:null,ui.filter.value):cpuItems.map(item=>({kind:"touch",item}));
+        s.marksLoaded?s.gold:null,ui.filter.value,s.rallySortReversed):cpuItems.map(item=>({kind:"touch",item}));
     if(!visible.length){
       const text=trainingList&&!timelineRallyLayers.ball.checked?
         "Включите розыгрыши по траектории мяча.":
@@ -4922,8 +5017,6 @@
       const foot=make("div","rally-card-foot");
       bottom.append(favorite);
       foot.append(stats,bottom);
-      const types=make("div","rally-card-techniques",estimatedTypes(item));
-      types.title="Автоматические оценки по всем кандидатам касаний в розыгрыше; не подтверждены человеком";
       const progress=make("div","rally-card-progress");
       progress.tabIndex=0;
       progress.setAttribute("role","slider");
@@ -4986,13 +5079,24 @@
         ids.forEach((id,index)=>{
           if(index)members.append(document.createTextNode(", "));
           const name=(sameSource&&typeof overlayLabels!=="undefined"&&overlayLabels.loaded&&overlayLabels.key.startsWith([s.project,s.run,s.video].join(":")+":")?overlayLabels.names.get(String(id)):source?.names?.get(String(id)))||"ID "+id;
-          if(serveIds.has(id)){
+          const winningTouch=metadata?.winning_touch_track_id===id;
+          if(serveIds.has(id)||winningTouch){
             const member=make("span","rally-serving-member");
-            const palm=make("span","rally-serve-icon");
-            palm.setAttribute("role","img");
-            palm.setAttribute("aria-label","Подающий");
-            palm.title="Подающий";
-            member.append(palm,document.createTextNode(name));
+            if(serveIds.has(id)){
+              const palm=make("span","rally-serve-icon");
+              palm.setAttribute("role","img");
+              palm.setAttribute("aria-label","Подающий");
+              palm.title="Подающий";
+              member.append(palm);
+            }
+            if(winningTouch){
+              const marker=make("span","rally-winning-touch-icon");
+              marker.setAttribute("role","img");
+              marker.setAttribute("aria-label","Победное касание");
+              marker.title="Победное касание";
+              member.append(marker);
+            }
+            member.append(document.createTextNode(name));
             members.append(member);
           }else members.append(document.createTextNode(name));
         });
@@ -5000,7 +5104,7 @@
         if(winner===key)team.append(make("strong","rally-team-point","+1"));
         result.append(team);
       }
-      card.append(top,foot,types,result,progress);ui.list.append(card);
+      card.append(top,foot,result,progress);ui.list.append(card);
     }
     ui.list.scrollTop=previousScroll;
     refreshRallyCardTouchTicks();updateRallyCardProgress();
@@ -5008,7 +5112,7 @@
   // Fetch next rally pages when the right-hand list is scrolled to its end.
   const loadMore=async()=>{
     if(s.loadingMore)return s.loadingMore;
-    if(reference.active||!s.canLoadMore||!s.project||!s.run||
+    if(s.pageLoading||reference.active||!s.canLoadMore||!s.project||!s.run||
        (training.active&&!timelineRallyLayers.touches.checked))return;
     const token=s.generation,project=s.project,run=s.run;
     const offset=s.items.length;
@@ -5036,97 +5140,14 @@
     s.loadingMore=pending;
     try{await pending;}finally{if(s.loadingMore===pending)s.loadingMore=false;}
   };
-  const uploadAudio=async()=>{
-    const file=ui.music.files&&ui.music.files[0];
-    if(!file)return null;
-    if(file.size>90*1024*1024)throw Error("Файл музыки превышает 90 МиБ.");
-    const form=new FormData();form.append("file",file,file.name);
-    const data=await request("/api/montage/native/audio",{method:"POST",body:form});
-    const name=data.audio_file||data.file||data.filename;
-    if(typeof name!=="string"||!name)throw Error("Сервер не вернул имя аудиотрека.");
-    if(document.getElementById("studio-montage-audio-fit")?.checked&&
-      Number.isFinite(Number(data.duration_sec))&&Number(data.duration_sec)>0){
-      const limit=document.getElementById("studio-montage-duration");
-      if(limit)limit.value=String(Math.min(600,Math.max(8,Math.round(Number(data.duration_sec)))));
-    }
-    return name;
-  };
-  const updateJob=async()=>{
-    if(!s.jobId)return;
-    try{
-      const result=await request("/api/montage/native/status");
-      if(result.id!==s.jobId){
-        stopPoll();ui.cancel.classList.add("hidden");ui.render.disabled=false;
-        ui.job.textContent=result.state==="idle"?
-          "Монтаж не найден на сервере. Запустите его повторно.":"Запущен другой монтаж.";return;
-      }
-      const percentage=Number(result.overall_percent);
-      ui.job.textContent=(result.stage||result.state||"Монтаж")+
-        " · "+(Number.isFinite(percentage)?percentage.toFixed(0)+"%":"—");
-      if(["complete","completed","done"].includes(result.state)){
-        stopPoll();ui.cancel.classList.add("hidden");ui.render.disabled=false;
-        if(typeof result.media_url==="string"&&
-          result.media_url.startsWith("/api/montage/native/media?")){
-          ui.download.href=result.media_url;ui.download.classList.remove("hidden");
-          window.dispatchEvent(new CustomEvent("volley:montage-complete",{detail:result}));
-        }else{
-          ui.job.textContent="Монтаж завершён, но сервер не вернул готовое видео.";
-          message(ui.job.textContent,"error");return;
-        }
-        const archive=document.getElementById("studio-download-archive");
-        if(archive&&typeof result.archive_url==="string"&&
-          result.archive_url.startsWith("/api/montage/native/media?")&&
-          result.archive_url.endsWith("&archive=1")){
-          archive.href=result.archive_url;archive.classList.remove("hidden");
-        }
-        message("Монтаж завершён. Видео доступно для просмотра и скачивания.","ok");
-      }else if(["cancelled","failed","error"].includes(result.state)){
-        stopPoll();ui.cancel.classList.add("hidden");ui.render.disabled=false;
-        message(result.error||"Ошибка монтажа.","error");
-      }
-    }catch(e){failed(e);}
-  };
-  const startMontage=async()=>{
+  const favoriteMontageSelection=()=>{
     const ids=window.VolleyballMontageDraft?.ids(s.project,s.run)||[];
     if(!wasmReady||s.busy||!s.run||!s.marksLoaded||!s.gold.size||
       s.gold.size>80||s.selected.size!==s.gold.size||!ids.length||
-      ids.some(id=>!s.selected.has(id))){
-      ui.job.textContent="Монтаж не запущен: проверьте монтажную ленту и выбранный анализ.";
-      return;
-    }
-    const project=s.project,run=s.run;
-    s.busy=true;ui.render.disabled=true;ui.download.classList.add("hidden");
-    document.getElementById("studio-download-archive")?.classList.add("hidden");
-    try{
-      ui.job.textContent="Загрузка музыки и проверка исходников…";
-      const layout=ui.layout.value==="vertical"&&
-        document.getElementById("studio-montage-camera")?.value==="on"?
-        "vertical_follow":ui.layout.value;
-      const camera_zoom=Number(document.getElementById("studio-montage-zoom")?.value)||1.25;
-      const volume=Number(ui.volume.value);
-      const encoder=ui.encoder.value;
-      const music=await uploadAudio();
-      const result=await post("/api/montage/native/start-from-rally-candidates",{
-        project_id:project,rally_run_id:run,candidate_ids:ids,
-        audio_file:music,audio_volume:volume,
-        target_duration_sec:Number(document.getElementById("studio-montage-duration")?.value)||60,
-        layout,camera_zoom,encoder,
-        include_recognition_data:document.getElementById("studio-montage-recognition")?.checked===true
-      });
-      const id=result.id||result.job_id;
-      if(typeof id!=="string"||!id)throw Error("Сервер не вернул ID монтажа.");
-      s.jobId=id;ui.cancel.classList.remove("hidden");
-      window.VolleyballTasks?.set("montage",{label:"Монтаж",stage:"В очереди",progress:0});
-      window.VolleyballTasks?.refresh();
-      ui.job.textContent="Монтаж запущен.";
-      message("Сборка избранных розыгрышей из оригинального видео.","ok");
-      stopPoll();await updateJob();
-      if(s.jobId&&!ui.cancel.classList.contains("hidden")){
-        s.timer=setInterval(updateJob,1500);
-      }
-    }catch(e){failed(e);ui.job.textContent="Монтаж не запущен.";ui.render.disabled=false;}
-    finally{s.busy=false;}
+      ids.some(id=>!s.selected.has(id)))return null;
+    return {project_id:s.project,rally_run_id:s.run,candidate_ids:ids};
   };
+  window.VolleyballFavoriteMontageSelection=favoriteMontageSelection;
   // The project dialog accepts browser-owned drop/chooser uploads and athlete links.
   // Both use the existing Rust API and isolated storage; never infer local file paths.
   if(ui.projectNew){
@@ -5453,24 +5474,6 @@
         throw Error("Новая CPU-постобработка не привязана к GPU-версии");
     }catch(e){failed(e);}
   });
-  window.VolleyballStudioApplyMontageAnalysis=async ({project_id,source_run_ids})=>{
-    if(!/^[a-f0-9]{12}$/.test(project_id||"")||
-        !Array.isArray(source_run_ids)||!source_run_ids.length)
-      throw Error("У ролика не сохранена исходная версия анализа");
-    await projects(project_id);
-    if(s.project!==project_id)throw Error("Не удалось выбрать исходный проект");
-    const source=new Set(source_run_ids.filter(id=>/^[a-f0-9]{32}$/.test(id)));
-    const matched=[...(s.chain?.byAnalysis||new Map())].flatMap(([analysis,runs])=>
-      runs.filter(row=>source.has(row.rally_run_id)).map(row=>({
-        analysis,run:row.rally_run_id
-      })));
-    if(!matched.length)throw Error("Исходная CPU-версия недоступна в проекте");
-    const selected=matched.find(row=>row.run===source_run_ids[0])||matched[0];
-    ui.analysis.value=selected.analysis;
-    await setAnalysis(selected.run);
-    if(s.run!==selected.run)throw Error("Выбранная версия анализа не восстановлена");
-    $("studio-nav-preview")?.click();
-  };
   window.addEventListener("volley:open-legacy-project",async event=>{
     const id=event.detail?.project_id;
     if(typeof id!=="string"||!/^[a-f0-9]{12}$/.test(id))return;
@@ -5482,23 +5485,23 @@
       document.getElementById("studio-nav-preview").click();
     }catch(e){failed(e);}
   });
-  ui.filter.addEventListener("change",()=>{
+  const refreshRallySort=()=>{
+    const metric=ui.filter.value==="duration_desc"||ui.filter.value==="touches_desc";
+    ui.sortDirection.setAttribute("aria-pressed",String(s.rallySortReversed));
+    ui.sortDirection.dataset.descending=String(metric!==s.rallySortReversed);
     ui.list.scrollTop=0;
     releaseRallyWarm();
     cards();void loadPage().catch(failed);
+  };
+  ui.filter.addEventListener("change",refreshRallySort);
+  ui.sortDirection.addEventListener("click",()=>{
+    s.rallySortReversed=!s.rallySortReversed;
+    refreshRallySort();
   });
   ui.list.addEventListener("scroll",()=>{
     if(ui.list.scrollTop+ui.list.clientHeight>=ui.list.scrollHeight-240)
       void loadMore();
   },{passive:true});
-  ui.render.addEventListener("click",startMontage);
-  ui.cancel.addEventListener("click",async()=>{
-    if(!s.jobId)return;
-    try{
-      await post("/api/montage/native/cancel",{job_id:s.jobId});
-      message("Отмена отправлена.","ok");await updateJob();
-    }catch(e){failed(e);}
-  });
   ui.video.addEventListener("loadedmetadata",()=>{
     if(s.videoKey)try{
       const duration=ui.video.duration;
@@ -5587,7 +5590,7 @@
   });
   ui.video.addEventListener("error",()=>{
     videoDecodeErrorShown=true;
-    overlay.presentedTime=null;overlayContext();
+    overlay.presentedTime=null;overlay.cameraPaintKey=null;overlayContext();
     if(s.videoKey)overlayMessage("Видео не декодируется (код "+
       (ui.video.error?.code||"?")+"). Нажмите «Воспроизвести» для повторной загрузки.");
     if(s.videoKey)ui.viewDescription.textContent=
@@ -5778,7 +5781,7 @@
     const tag=target?.tagName?.toUpperCase();
     return target?.isContentEditable||
       !!target?.closest?.('[contenteditable], [role="textbox"]')||
-      tag==="TEXTAREA"||tag==="SELECT"||
+      tag==="TEXTAREA"||(tag==="SELECT"&&!target.closest?.("#studio-preview-view"))||
       (tag==="INPUT"&&!["button","submit","reset","checkbox","radio",
         "range","color","file"].includes(target.type?.toLowerCase()||"text"));
   };
@@ -5839,5 +5842,31 @@
   window.addEventListener("volley:tab-change",event=>{
     if(event.detail?.tab==="preview"&&s.projectRallies?.size)refreshProjectCardNames();
   });
+  window.VolleyballStudioTimeLabel=preciseTimeLabel;
+  const openTrackTime=async target=>{
+    const {project_id:project,video,rally_run_id:run,seconds}=target;
+    if(project!==s.project||!Number.isFinite(seconds)||seconds<0)
+      throw Error("Источник Track ID изменился");
+    const analysis=s.chain?.runToAnalysis.get(run);
+    if(!analysis)throw Error("CPU-версия Track ID недоступна");
+    if(s.run!==run||s.video!==video){
+      ui.analysis.value=analysis;
+      refreshPicker(ui.analysis);
+      await setAnalysis(run,true,video);
+    }
+    if(s.project!==project||s.run!==run||s.video!==video)
+      throw Error("Источник Track ID изменился");
+    if(!timeline.data)await loadTimeline();
+    if(s.project!==project||s.run!==run||s.video!==video)
+      throw Error("Источник Track ID изменился");
+    if(!timeline.data)throw Error("Временная шкала Track ID недоступна");
+    $("studio-nav-preview").click();
+    await Promise.resolve();
+    if(s.project!==project||s.run!==run||s.video!==video)return;
+    ui.video.pause();
+    previewLoad.autoplay=false;
+    seekTimeline(seconds,false,true);
+  };
+  window.VolleyballStudioOpenTrackTime=openTrackTime;
   projects().catch(failed);
 })();

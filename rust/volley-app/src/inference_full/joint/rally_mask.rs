@@ -1034,6 +1034,7 @@ mod tests {
             points: vec![Some([0.5, 0.5]); 500],
             interpolated: vec![false; 500],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             observed_frames: 500,
             confidence_frames: 500,
         };
@@ -1229,6 +1230,7 @@ mod tests {
             confidence_frames: points.iter().flatten().count(),
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized(
@@ -1346,6 +1348,7 @@ mod tests {
             confidence_frames: points.iter().filter(|p| p.is_some()).count(),
             interpolated: vec![false; points.len()],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             points,
         };
         let court = CourtTransform::new([[0.06, 1.02], [0.34, 0.294], [0.60, 0.288], [0.89, 1.03]])
@@ -1422,6 +1425,7 @@ mod tests {
             confidence_frames: points.iter().filter(|p| p.is_some()).count(),
             interpolated: vec![false; points.len()],
             rejected_frames: vec![],
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized(
@@ -1541,32 +1545,6 @@ mod tests {
         assert_eq!(result.mask.ball_stabilizer.continuity.internal_gap_count, 0);
         assert!(trajectory.interpolated[130..155].iter().all(|&v| v));
         assert!(trajectory.points[251..450].iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn quick_reel_uses_primary_rallies_without_player_scope_or_padding() {
-        let mut samples = moving_samples(60, 250);
-        samples.extend(moving_samples(450, 660));
-        let mask =
-            RallyMask::from_ball_samples(&samples, 900, PrimaryRallySettings::default()).unwrap();
-        assert_eq!(mask.merged.len(), 2);
-        let mut evidence = crate::inference_fusion::VerifiedBallSamples {
-            samples,
-            frames: 900,
-            sha256: String::new(),
-            original_source: serde_json::Value::Null,
-        };
-        assert_eq!(
-            super::super::quick_rally_analysis(&evidence)
-                .unwrap()
-                .intervals,
-            mask.merged
-        );
-        evidence.samples.clear();
-        assert!(super::super::quick_rally_analysis(&evidence)
-            .unwrap()
-            .intervals
-            .is_empty());
     }
 
     #[test]
@@ -1774,6 +1752,7 @@ mod tests {
             confidence_frames: 133,
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized(
@@ -1842,6 +1821,7 @@ mod tests {
             confidence_frames: 211,
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized_with_contacts(
@@ -1947,6 +1927,7 @@ mod tests {
             confidence_frames: 211,
             interpolated: vec![false; points.len()],
             rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
             points,
         };
         let mask = RallyMask::from_stabilized_with_contacts(

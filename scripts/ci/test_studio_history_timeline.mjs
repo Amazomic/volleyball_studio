@@ -109,10 +109,13 @@ assert.equal(graphSource,null);
 assert.equal(ui.historyList.children.length,0);
 const projectReadyStart=source.indexOf('  window.addEventListener("volley:project-ready",()=>{');
 const projectReadyEnd=source.indexOf("  for(const nav",projectReadyStart);
-let projectReady,resolveHistory,notice="old project",noticeError=true;
+let projectReady,resolveHistory,notice="old project",noticeError=true,playerPreloads=0;
 const loadHistory=runInNewContext(source.slice(to,source.indexOf("  ui.historyRefresh.addEventListener",to))+
   source.slice(projectReadyStart,projectReadyEnd)+"\nloadHistory",{
     state,ui,projectId:()=>project,renderHistory,liveHistory:()=>null,resetLog:()=>{},
+    renderSidebarPlayers:()=>{},loadPlayers:force=>{
+      assert.equal(force,true);playerPreloads++;state.playersLoaded=true;return Promise.resolve();
+    },failure:error=>{throw error;},
     saveMessage:(message,error=false)=>{notice=message;noticeError=error;},
     get:()=>new Promise(resolve=>{resolveHistory=resolve;}),
     window:{addEventListener:(event,callback)=>{projectReady=callback;}}
@@ -128,6 +131,9 @@ assert.notEqual(notice,"old project");
 assert.equal(noticeError,false);
 project=current.project_id;
 projectReady();
+assert.equal(playerPreloads,2,"Each new project prepares Players independently");
+projectReady();
+assert.equal(playerPreloads,2,"Repeated project-ready does not restart the same preload");
 resolveHistory({schema:"volley-studio-pipeline-history/1",project_id:project,
   runs:[other],next_offset:1});
 await pending;

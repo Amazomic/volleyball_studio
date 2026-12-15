@@ -26,7 +26,7 @@ const context={
   reconcileTrackCards:(element,cards)=>{element.children=cards;},clear:element=>{element.children=[];},
   node:makeNode,
   path:(url,args)=>url+"?"+new URLSearchParams(args),
-  attachSuggestions(){},
+  attachSuggestions(card,ids,showDiagnostics){assert.equal(showDiagnostics,false,"Group cards must disable diagnostic text");},
   visibleUnassigned:id=>state.unassignedIds.has(id)&&!state.assignmentPending.has(id),
   sortBySimilarity:groups=>groups,
   reviewEdit:async(action,ids)=>{splits.push([action,...ids]);}
@@ -107,8 +107,8 @@ const candidateEnd=source.indexOf("  const renderRows=()=>{",candidateStart);
 assert.ok(candidateStart>0&&candidateEnd>candidateStart);
 const candidateState={
   roster:[{id:"athlete",name:"Player A"}],
-  rows:[],unassignedReasons:{
-    "101":"identity_conflict_or_ambiguity","102":"insufficient_observations",
+  rows:[{track_id:101,automatic_conflicting_track_ids:[99]}],unassignedReasons:{
+    "101":"co_visible_identity_conflict","102":"insufficient_observations",
     "103":"no_photo_match"},
   appliedAutoThreshold:75,
   playerMatches:{
@@ -123,7 +123,7 @@ runInNewContext(source.slice(candidateStart,candidateEnd)+
 candidateContext.attachSuggestions(cardWithReasons,[101,102,103]);
 const panel=cardWithReasons.children[0];
 const warning=panel.children.find(item=>item.klass.includes("track-auto-warning"));
-assert.match(warning.text,/ID 101: конфликт/);
+assert.match(warning.text,/ID 101: конфликт ID — одновременная видимость с ID 99/);
 assert.match(warning.text,/ID 102: недостаточно наблюдений \(нужно 5\)/);
 assert.match(warning.text,/ID 103: нет совпадения/);
 const controls=panel.children.find(item=>item.klass==="track-card-link-actions");
@@ -131,6 +131,17 @@ const select=controls.children[0];
 assert.equal(select.children[0].text,"Выберите игрока",
   "A group with only two matching ID out of three must not silently select the athlete");
 assert.match(select.children[1].text,/по 2 из 3 ID/);
+const cleanGroup=makeNode("article");
+candidateContext.attachSuggestions(cleanGroup,[101,102,103],false);
+const cleanPanel=cleanGroup.children[0];
+assert.deepEqual(cleanPanel.children.map(item=>item.klass),["track-card-link-actions"],
+  "Group cards show only assignment controls, without conflict and similarity diagnostics");
+assert.equal(cleanPanel.children[0].children[0].children[0].text,"Выберите игрока");
+assert.match(cleanPanel.children[0].children[0].children[1].text,/по 2 из 3 ID/);
+const singletonGroup=makeNode("article");
+candidateContext.attachSuggestions(singletonGroup,[101],false);
+assert.deepEqual(singletonGroup.children[0].children.map(item=>item.klass),["track-card-link-actions"],
+  "A single-ID group also hides diagnostic messages");
 
 const css=readFileSync(new URL("../../rust/volley-app/static/studio.css",import.meta.url),"utf8");
 assert.match(css,/#studio-players-view \.track-group-arrow-top\{left:8px;top:8px\}/,

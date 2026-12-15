@@ -182,6 +182,83 @@ struct NativeRally {
     metadata: Option<Value>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct WinningTouch {
+    track_id: u64,
+    frame: u64,
+    floor_frame: u64,
+}
+
+fn winning_touch_candidate(
+    metadata: &Value,
+    floor: &NativeSurfaceEvent,
+    start: u64,
+    end: u64,
+    offset: f64,
+) -> Option<WinningTouch> {
+    if floor.surface != "floor" || !floor.valid(start, end) {
+        return None;
+    }
+    let (winner, loser) = match floor.outcome.as_str() {
+        "near_half" => ("team_2", "team_1"),
+        "far_half" => ("team_1", "team_2"),
+        _ => return None,
+    };
+    if metadata["winning_team"].as_str() != Some(winner) {
+        return None;
+    }
+    let mut last = None::<(u64, &Value)>;
+    for touch in metadata["touches"].as_array()? {
+        let frame = (touch["time_sec"].as_f64()? - offset) * 30.0;
+        if !frame.is_finite() || frame < start as f64 - 0.001 || frame > end as f64 + 0.001 {
+            return None;
+        }
+        let rounded = frame.round();
+        if (frame - rounded).abs() > 0.001 {
+            return None;
+        }
+        let frame = rounded as u64;
+        if frame >= floor.frame_index {
+            continue;
+        }
+        if last.is_none_or(|(at, _)| frame >= at) {
+            last = Some((frame, touch));
+        }
+    }
+    let (frame, touch) = last?;
+    let track_id = touch["track_id"].as_u64().filter(|id| *id > 0)?;
+    if !metadata[winner]
+        .as_array()?
+        .iter()
+        .any(|id| id.as_u64() == Some(track_id))
+        || metadata[loser]
+            .as_array()?
+            .iter()
+            .any(|id| id.as_u64() == Some(track_id))
+    {
+        return None;
+    }
+    Some(WinningTouch {
+        track_id,
+        frame,
+        floor_frame: floor.frame_index,
+    })
+}
+
+fn check_winning_touch(candidate: &mut Option<WinningTouch>, frame: u64, track: Option<u64>) {
+    if candidate.is_some_and(|touch| {
+        touch.frame <= frame && frame < touch.floor_frame && track != Some(touch.track_id)
+    }) {
+        *candidate = None;
+    }
+}
+
+fn attach_winning_touch(metadata: &mut Value, candidate: Option<WinningTouch>) {
+    if metadata.is_object() {
+        metadata["winning_touch_track_id"] = json!(candidate.map(|touch| touch.track_id));
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NativeMotion {
@@ -641,7 +718,15 @@ fn generate_inner(
                 || limit > MAX_PREVIEW
                 || offset > MAX_RALLIES
                 || !matches!(filter.as_str(), "all" | "marked" | "unmarked")
-                || !matches!(sort_by.as_str(), "time" | "duration_desc" | "touches_desc")
+                || !matches!(
+                    sort_by.as_str(),
+                    "time"
+                        | "time_desc"
+                        | "duration_desc"
+                        | "duration_asc"
+                        | "touches_desc"
+                        | "touches_asc"
+                )
             {
                 return Err("Invalid preview page, gold filter or sort order".into());
             }
@@ -670,6 +755,9 @@ fn generate_inner(
         ),
     };
     let mut timeline_rallies = Vec::<Value>::new();
+    let mut winning_touches = Vec::<Option<WinningTouch>>::new();
+    let mut ignored_winning_frames = HashSet::<u64>::new();
+    let source_offset = run.analysis_range.map_or(0.0, |range| range.start_sec);
     let mut surface_timeline = Vec::<Value>::new();
     let mut timeline_contexts = HashMap::<u64, (Option<u64>, bool, Option<ActionKind>)>::new();
     let mut reader = BoundedReader::open(&run.rally_file)?;
@@ -736,6 +824,25 @@ fn generate_inner(
         }
         let index = intervals.len();
         intervals.push(Interval { start, end });
+        let winning = item.metadata.as_ref().and_then(|metadata| {
+            let floor = item
+                .surface_event_candidates
+                .iter()
+                .find(|event| event.surface == "floor")?;
+            winning_touch_candidate(metadata, floor, start, end, source_offset)
+        });
+        if winning.is_some() {
+            if let Some(context) = &item.court_contact_context {
+                ignored_winning_frames.extend(
+                    context
+                        .events
+                        .iter()
+                        .filter(|touch| touch.ignored_serve_toss)
+                        .map(|touch| touch.frame_index),
+                );
+            }
+        }
+        winning_touches.push(winning);
         if timeline {
             for event in &item.surface_event_candidates {
                 if surface_timeline.len() >= 30_000 {
@@ -822,13 +929,20 @@ fn generate_inner(
     }
     if sorting {
         // Rank the whole SHA-verified snapshot before paging, never just the
-        // currently displayed cards. Ties retain original chronological order.
+        // currently displayed cards.
         match sort_by.as_str() {
-            "duration_desc" => {
-                ranks.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)))
+            "time_desc" => ranks.reverse(),
+            "duration_desc" | "duration_asc" => {
+                ranks.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                if sort_by == "duration_asc" {
+                    ranks.reverse();
+                }
             }
-            "touches_desc" => {
-                ranks.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)))
+            "touches_desc" | "touches_asc" => {
+                ranks.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+                if sort_by == "touches_asc" {
+                    ranks.reverse();
+                }
             }
             _ => unreachable!("sort_by was validated"),
         }
@@ -996,6 +1110,13 @@ fn generate_inner(
             if contextual.is_some_and(|(_, ignored, _)| *ignored) {
                 continue;
             }
+            if in_rally {
+                check_winning_touch(
+                    &mut winning_touches[rally_index],
+                    event.frame_index,
+                    event.provisional_track_id,
+                );
+            }
             touch_frames.push(event.frame_index);
             let touch_attributed = final_touch.attributed;
             let verified_contact = final_touch.pose_supported;
@@ -1026,6 +1147,9 @@ fn generate_inner(
         }
         if raw_touch_count != run.expected_touches || contacts.finish() != run.touch_sha {
             return Err("Touch count or SHA-256 mismatch during rally timeline".into());
+        }
+        for (row, candidate) in timeline_rallies.iter_mut().zip(winning_touches) {
+            attach_winning_touch(&mut row["metadata"], candidate);
         }
         for proposal in &mut serve_proposals {
             if proposal["trajectory_start_frame"]
@@ -1180,8 +1304,11 @@ fn generate_inner(
     let mut count = 0u64;
     let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); cards.len()];
 
+    let check_winners = selected_indices
+        .iter()
+        .any(|&index| winning_touches[index].is_some());
     while let Some(bytes) = contacts.line()? {
-        if saved_only {
+        if saved_only && !check_winners {
             count += 1;
             continue;
         }
@@ -1194,6 +1321,23 @@ fn generate_inner(
         }
         prior = Some(event.frame_index);
         count += 1;
+        if check_winners && !ignored_winning_frames.contains(&event.frame_index) {
+            let rally_index =
+                intervals.partition_point(|interval| interval.end < event.frame_index);
+            if intervals
+                .get(rally_index)
+                .is_some_and(|interval| interval.start <= event.frame_index)
+            {
+                check_winning_touch(
+                    &mut winning_touches[rally_index],
+                    event.frame_index,
+                    event.provisional_track_id,
+                );
+            }
+        }
+        if saved_only {
+            continue;
+        }
         if let Some((idx, _)) = selected_indices.iter().enumerate().find(|(_, index)| {
             let interval = intervals[**index];
             event.frame_index >= interval.start && event.frame_index <= interval.end
@@ -1304,6 +1448,9 @@ fn generate_inner(
     if count != run.expected_touches || contacts.finish() != run.touch_sha {
         return Err("Touch count or SHA-256 mismatch during rally preview".into());
     }
+    for (row, &index) in cards.iter_mut().zip(&selected_indices) {
+        attach_winning_touch(&mut row["metadata"], winning_touches[index]);
+    }
     Ok(PreviewContent {
         value: json!({
             "schema":"volley-native-rally-preview/1",
@@ -1378,6 +1525,12 @@ pub(crate) fn verified_track_windows(run: &ValidatedRun) -> Result<RallyWindows,
 pub(crate) fn verified_track_windows_with_serves(
     run: &ValidatedRun,
 ) -> Result<(RallyWindows, Vec<Value>), String> {
+    verified_track_windows_with_report_metadata(run).map(|(windows, serves, _)| (windows, serves))
+}
+
+pub(crate) fn verified_track_windows_with_report_metadata(
+    run: &ValidatedRun,
+) -> Result<(RallyWindows, Vec<Value>, Vec<Value>), String> {
     let timeline = generate(run, Choice::Timeline)?.value;
     let serve_proposals = timeline["serve_proposals"]
         .as_array()
@@ -1408,6 +1561,7 @@ pub(crate) fn verified_track_windows_with_serves(
             contexts,
         },
         serve_proposals,
+        rows.iter().map(|row| row["metadata"].clone()).collect(),
     ))
 }
 

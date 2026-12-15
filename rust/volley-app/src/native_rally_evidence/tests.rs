@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn winning_touch_requires_last_player_and_opponent_floor() {
+    let mut metadata = json!({
+        "team_1":[25,27],"team_2":[42],"winning_team":"team_1",
+        "touches":[{"track_id":27,"kind":"overhead_pass","time_sec":11.0},
+                   {"track_id":25,"kind":"attack","time_sec":12.0}]
+    });
+    let mut floor: NativeSurfaceEvent = serde_json::from_value(json!({
+        "frame_index":90,"surface":"floor","outcome":"far_half",
+        "evidence":"trajectory_ground_contact_v3","position":[0.5,0.5],"provisional":true
+    }))
+    .unwrap();
+    let candidate = winning_touch_candidate(&metadata, &floor, 20, 100, 10.0).unwrap();
+    assert_eq!(candidate.track_id, 25);
+    let mut checked = Some(candidate);
+    check_winning_touch(&mut checked, 65, None);
+    assert!(checked.is_none());
+    let mut checked = Some(candidate);
+    check_winning_touch(&mut checked, 65, Some(42));
+    assert!(checked.is_none());
+    let mut checked = Some(candidate);
+    check_winning_touch(&mut checked, 95, Some(42));
+    assert!(checked.is_some());
+    floor.outcome = "out".into();
+    assert!(winning_touch_candidate(&metadata, &floor, 20, 100, 10.0).is_none());
+    floor.outcome = "near_half".into();
+    assert!(winning_touch_candidate(&metadata, &floor, 20, 100, 10.0).is_none());
+    floor.outcome = "far_half".into();
+    metadata["touches"][1]["track_id"] = json!(42);
+    assert!(winning_touch_candidate(&metadata, &floor, 20, 100, 10.0).is_none());
+    metadata["touches"][1]["track_id"] = json!(25);
+    floor.evidence = "terminal_loss_inside_court_v1".into();
+    assert_eq!(
+        winning_touch_candidate(&metadata, &floor, 20, 100, 10.0)
+            .unwrap()
+            .track_id,
+        25
+    );
+}
+
+#[test]
+fn report_and_saved_preview_agree_on_winning_touch() {
+    let (mut run, root) = fixture();
+    let mut rows: Vec<Value> = fs::read_to_string(&run.rally_file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    rows[0]["metadata"] = json!({
+        "team_1":[3],"team_2":[4],"winning_team":"team_2",
+        "touches":[{"track_id":3,"time_sec":40.0/30.0,"kind":"dig"},
+                   {"track_id":4,"time_sec":70.0/30.0,"kind":"attack"}]
+    });
+    rows[0]["surface_event_candidates"] = json!([{
+        "frame_index":75,"surface":"floor","outcome":"near_half",
+        "evidence":"terminal_loss_inside_court_v1","position":[0.5,0.7],"provisional":true
+    }]);
+    let bytes = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    fs::write(&run.rally_file, &bytes).unwrap();
+    run.rally_sha = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+    let (_, _, metadata) = verified_track_windows_with_report_metadata(&run).unwrap();
+    assert_eq!(metadata[0]["winning_touch_track_id"], 4);
+    let page = generate_saved(
+        &run,
+        Choice::Page {
+            offset: 0,
+            limit: 1,
+            filter: "all".into(),
+            sort_by: "time".into(),
+            marked: BTreeSet::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        page.value["items"][0]["metadata"]["winning_touch_track_id"],
+        4
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn overhead_motion_estimate_survives_without_verified_landmark() {
     let (mut run, root) = fixture();
     let mut events: Vec<Value> = fs::read_to_string(&run.touch_file)
@@ -957,6 +1040,30 @@ fn global_rally_sort_respects_pagination_and_verified_touch_counts() {
     assert_eq!(by_touches.value["items"][1]["motion_event_count"], 2);
     assert_eq!(by_touches.value["items"][2]["detected_start_frame"], 30);
     assert_eq!(by_touches.value["items"][2]["motion_event_count"], 1);
+    let first = expected_id(&run.replay_id, &run.touch_id, 30, 80);
+    let last = expected_id(&run.replay_id, &run.touch_id, 310, 380);
+    for (sort, filter, expected) in [
+        ("time_desc", "all", vec![310, 95, 30]),
+        ("duration_asc", "all", vec![30, 95, 310]),
+        ("touches_asc", "all", vec![30, 310, 95]),
+        ("time_desc", "marked", vec![310, 30]),
+    ] {
+        for (offset, start) in expected.iter().enumerate() {
+            let page = generate(
+                &run,
+                Choice::Page {
+                    offset,
+                    limit: 1,
+                    filter: filter.into(),
+                    sort_by: sort.into(),
+                    marked: BTreeSet::from([first.clone(), last.clone()]),
+                },
+            )
+            .unwrap();
+            assert_eq!(page.value["filtered_candidates"], expected.len());
+            assert_eq!(page.value["items"][0]["detected_start_frame"], *start);
+        }
+    }
     assert!(generate(
         &run,
         Choice::Page {

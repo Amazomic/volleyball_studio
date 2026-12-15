@@ -11,32 +11,23 @@ use crate::rally_handoff::{
 pub(crate) use rally_mask::{PrimaryRallySettings, GAMEPLAY_CONTACT_FILTER_VERSION};
 use rally_mask::{RallyDetection, RallyMask};
 pub(crate) struct QuickRallyAnalysis {
+    pub ball_job_id: String,
     pub intervals: Vec<(u64, u64)>,
     pub points: Vec<Option<[f64; 2]>>,
+    pub rally_mask_sha256: String,
+    pub trajectory_sha256: String,
+    pub court_revision: String,
 }
 
-pub(crate) fn quick_rally_analysis(
-    evidence: &crate::inference_fusion::VerifiedBallSamples,
-) -> Result<QuickRallyAnalysis, String> {
-    let settings = volley_core::ball_interpolation::BallStabilizerSettings::default();
-    let mut trajectory = RallyMask::stabilize(&evidence.samples, evidence.frames, settings)?;
-    let detection = RallyMask::detect_continuous_with_touch_progress(
-        &mut trajectory,
-        PrimaryRallySettings::default(),
-        settings,
-        None,
-        (0, 0),
-        &AtomicBool::new(false),
-        |_| Ok(()),
-    )?;
-    Ok(QuickRallyAnalysis {
-        intervals: if detection.mask.fallback_reason.is_some() {
-            Vec::new()
-        } else {
-            detection.mask.merged
-        },
-        points: trajectory.points,
-    })
+#[derive(Clone, Copy)]
+enum JointTarget {
+    Full,
+    Rallies { block_mode: bool },
+}
+
+enum JointResult {
+    Full(Box<JointPair>),
+    Rallies(Box<QuickRallyAnalysis>),
 }
 
 use std::cell::RefCell;
@@ -370,8 +361,93 @@ pub(crate) fn run_joint_pair(
     stabilizer_settings: volley_core::ball_interpolation::BallStabilizerSettings,
     early_pose: Option<EarlyPoseOptions>,
     cancelled: &AtomicBool,
-    mut report: impl FnMut(f64, u64, u64, Option<JointProgressData<'_>>) -> Result<(), String>,
+    report: impl FnMut(f64, u64, u64, Option<JointProgressData<'_>>) -> Result<(), String>,
 ) -> Result<JointPair, String> {
+    match run_joint_analysis(
+        state,
+        project_id,
+        video,
+        original,
+        duration,
+        range,
+        person_stride,
+        pose_enabled,
+        person_detector,
+        gpu_memory_limit_mb,
+        cpu_threads,
+        rally_settings,
+        stabilizer_settings,
+        early_pose,
+        JointTarget::Full,
+        cancelled,
+        report,
+    )? {
+        JointResult::Full(pair) => Ok(*pair),
+        JointResult::Rallies(_) => Err("Unexpected rally-only result".into()),
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn run_joint_rallies(
+    state: &AppState,
+    project_id: &str,
+    video: &str,
+    original: &Path,
+    duration: f64,
+    person_stride: usize,
+    person_detector: volley_inference::person::DetectorVariant,
+    gpu_memory_limit_mb: u64,
+    cpu_threads: usize,
+    rally_settings: PrimaryRallySettings,
+    stabilizer_settings: volley_core::ball_interpolation::BallStabilizerSettings,
+    block_mode: bool,
+    cancelled: &AtomicBool,
+    report: impl FnMut(f64, u64, u64, Option<JointProgressData<'_>>) -> Result<(), String>,
+) -> Result<QuickRallyAnalysis, String> {
+    match run_joint_analysis(
+        state,
+        project_id,
+        video,
+        original,
+        duration,
+        None,
+        person_stride,
+        false,
+        person_detector,
+        gpu_memory_limit_mb,
+        cpu_threads,
+        rally_settings,
+        stabilizer_settings,
+        None,
+        JointTarget::Rallies { block_mode },
+        cancelled,
+        report,
+    )? {
+        JointResult::Rallies(result) => Ok(*result),
+        JointResult::Full(_) => Err("Unexpected full analysis result".into()),
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_joint_analysis(
+    state: &AppState,
+    project_id: &str,
+    video: &str,
+    original: &Path,
+    duration: f64,
+    range: Option<volley_media::raw_decoder::AnalysisRange>,
+    person_stride: usize,
+    pose_enabled: bool,
+    person_detector: volley_inference::person::DetectorVariant,
+    gpu_memory_limit_mb: u64,
+    cpu_threads: usize,
+    rally_settings: PrimaryRallySettings,
+    stabilizer_settings: volley_core::ball_interpolation::BallStabilizerSettings,
+    early_pose: Option<EarlyPoseOptions>,
+    target: JointTarget,
+    cancelled: &AtomicBool,
+    mut report: impl FnMut(f64, u64, u64, Option<JointProgressData<'_>>) -> Result<(), String>,
+) -> Result<JointResult, String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
@@ -379,7 +455,9 @@ pub(crate) fn run_joint_pair(
     if !state.writes_enabled || !(1..=30).contains(&person_stride) {
         return Err("Invalid shared GPU job or person sampling interval".into());
     }
-    let session_count = 2u64 + u64::from(pose_enabled || early_pose.is_some());
+    let rallies_only = matches!(target, JointTarget::Rallies { .. });
+    let quick_block_mode = matches!(target, JointTarget::Rallies { block_mode: true });
+    let session_count = 2u64 + u64::from(pose_enabled || early_pose.is_some() || quick_block_mode);
     if gpu_memory_limit_mb > 0 && gpu_memory_limit_mb < session_count {
         return Err("GPU memory limit too small for shared sessions".into());
     }
@@ -407,7 +485,8 @@ pub(crate) fn run_joint_pair(
     person_config.verify()?;
     let total_frames = (duration * 30.0).round().max(9.0) as u64;
     report(0.0, 0, total_frames, None)?;
-    let mut ball_engine = Engine::load(&state.repository_root, &ball_config)?;
+    let mut ball_engine = Engine::load(&state.repository_root, &ball_config)
+        .map_err(|error| format!("GPU VballNetV4c: {error}"))?;
     if cancelled.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
@@ -426,25 +505,11 @@ pub(crate) fn run_joint_pair(
         1,
     )?;
     pending.paths.push(ball.folder.clone());
-    let mut players = new_context(
-        state,
-        project_id,
-        video,
-        original,
-        &original_provenance,
-        duration,
-        range,
-        person_config,
-        person_detector,
-        person_stride,
-    )?;
-    pending.paths.push(players.folder.clone());
-    players.person_batch_size = PersonEngine::primary_batch_size(person_detector, session_memory);
-    players.person_tf32 =
-        person_detector != volley_inference::person::DetectorVariant::RfDetrMedium;
-
+    let person_batch_size = PersonEngine::primary_batch_size(person_detector, session_memory);
+    let person_tf32 = person_detector != volley_inference::person::DetectorVariant::RfDetrMedium;
+    let players;
+    let mut person_writer;
     let mut ball_writer = EvidenceWriter::create(&ball.folder)?;
-    let mut person_writer = EvidenceWriter::create(&players.folder)?;
     let estimated = (duration * 30.0).max(9.0);
     let (zero_copy_codec, zero_copy_unavailable) = match zero_copy_codec(original, cancelled) {
         Ok(source) => (Some(source), None),
@@ -454,6 +519,15 @@ pub(crate) fn run_joint_pair(
     let zero_copy = zero_copy_codec.is_some();
     let court = crate::video_edits::court_snapshot(state, project_id, video)
         .map_err(|e| format!("{e:?}"))?;
+    if rallies_only
+        && court
+            .as_ref()
+            .and_then(|c| c.transform.as_ref())
+            .and_then(volley_core::rally_reconstruction::serve_flight::ServeFlightDetector::new)
+            .is_none()
+    {
+        return Err("Quick Reel requires verified court and net geometry".into());
+    }
     let preference = backend_preference()?;
     let build_sha = option_env!("VOLLEY_BUILD_GIT_SHA")
         .filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -464,7 +538,7 @@ pub(crate) fn run_joint_pair(
         .zip(build_sha);
     let (preference, backend_tag) = if zero_copy {
         (preference, "nvdec_zero_copy")
-    } else if checkpoint_target.is_some() {
+    } else if checkpoint_target.is_some() || quick_block_mode {
         let selection =
             volley_media::raw_decoder::select_decode_backend(original, preference, cancelled)?;
         match selection.backend {
@@ -485,7 +559,7 @@ pub(crate) fn run_joint_pair(
             "source":original_provenance,"stamp":[before.0,before.1],
             "range":range,"duration":duration,"backend":backend_tag,
             "person_stride":person_stride,"person_detector":person_detector,
-            "person_batch_size":players.person_batch_size,"person_tf32":players.person_tf32,
+            "person_batch_size":person_batch_size,"person_tf32":person_tf32,
             "ball_model_sha256":checkpoint::model_digest(&state.repository_root, ball_model)?,
             "ball_sidecar_sha256":checkpoint::model_digest(&state.repository_root, "VballNetV4c_seq9_grayscale_20260908_213829.json")?,
             "person_model_sha256":checkpoint::model_digest(&state.repository_root, detector_model)?,
@@ -527,7 +601,7 @@ pub(crate) fn run_joint_pair(
                 None,
                 zero_copy::ScanPass::BallOnly,
                 &ball,
-                &players,
+                None,
                 person_stride,
                 duration,
                 cancelled,
@@ -621,6 +695,17 @@ pub(crate) fn run_joint_pair(
         )?;
         let trajectory_sha =
             crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
+        let impacts = match impacts {
+            Some(impacts) => impacts,
+            None => crate::cpu_touches::trajectory_breaks(&trajectory, dimensions, cancelled)?,
+        };
+        let touch_detector_sha = crate::cpu_touches::publish_primary_touch_breaks(
+            &ball.folder,
+            &impacts,
+            &trajectory_sha,
+            dimensions,
+            trajectory.points.len() as u64,
+        )?;
         let ground_summary = crate::cpu_touches::ground_stage::publish(
             &ball.folder,
             &contacts,
@@ -634,7 +719,7 @@ pub(crate) fn run_joint_pair(
                 "Не найдены надёжные розыгрыши ({reason}); поиск игроков и поз не запускался. Проверьте траекторию мяча и настройки розыгрышей"
             ));
         }
-        if early_pose.is_some() && !pose_enabled {
+        if (early_pose.is_some() && !pose_enabled) || quick_block_mode {
             mask.restrict_to_confirmed();
         }
         ball_writer.ball_samples = None;
@@ -644,6 +729,9 @@ pub(crate) fn run_joint_pair(
         mask_value["selected_frames"] = json!(selected_frames);
         mask_value["ground_boundary_version"] = json!("ground_ends_rally_v10");
         mask_value["ground_detector"] = ground_summary;
+        mask_value["touch_detector_sha256"] = json!(touch_detector_sha);
+        mask_value["trajectory_detector_version"] =
+            json!(volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION);
         mask_value["ball_stabilizer"]["trajectory_sha256"] = json!(trajectory_sha);
         mask_value["ball_stabilizer"]["confidence_frames"] = json!(trajectory.confidence_frames);
         mask_value["ball_stabilizer"]["observed_frames"] = json!(trajectory.observed_frames);
@@ -669,11 +757,55 @@ pub(crate) fn run_joint_pair(
                 ball_scan.decode.decoded_frames,
             )),
         )?;
+        if rallies_only {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            if mask_value["gameplay_contact_filter_applied"] != true {
+                return Err("Quick Reel requires canonical gameplay contact filtering".into());
+            }
+            let backend = match ball_scan.backend {
+                DecodeBackend::Nvdec if zero_copy => "nvdec_zero_copy",
+                DecodeBackend::Nvdec => "nvdec",
+                DecodeBackend::Software => "software",
+            };
+            finalize_model_output(&ball, before, ball_writer, &ball_scan.decode, Some(backend))?;
+            completed(&ball, &ball_scan.decode)?;
+            let mask_bytes = fs::read(ball.folder.join("rally_mask.json"))
+                .map_err(|error| format!("Read canonical rally mask: {error}"))?;
+            let court_revision = court
+                .as_ref()
+                .ok_or("Missing Quick Reel court")?
+                .revision
+                .clone();
+            pending.committed = true;
+            return Ok(JointResult::Rallies(Box::new(QuickRallyAnalysis {
+                ball_job_id: ball.id,
+                intervals: mask.rally_intervals,
+                points: trajectory.points,
+                rally_mask_sha256: format!("{:x}", Sha256::digest(mask_bytes)),
+                trajectory_sha256: trajectory_sha,
+                court_revision,
+            })));
+        }
+        let mut player_context = new_context(
+            state,
+            project_id,
+            video,
+            original,
+            &original_provenance,
+            duration,
+            range,
+            person_config,
+            person_detector,
+            person_stride,
+        )?;
+        pending.paths.push(player_context.folder.clone());
+        player_context.person_batch_size = person_batch_size;
+        player_context.person_tf32 = person_tf32;
+        players = player_context;
+        person_writer = EvidenceWriter::create(&players.folder)?;
         report(0.39999975, 0, 0, None)?;
-        let impacts = match impacts {
-            Some(impacts) => impacts,
-            None => crate::cpu_touches::trajectory_breaks(&trajectory, dimensions, cancelled)?,
-        };
         let touch_count = crate::cpu_touches::confirmed_rally_touch_count(
             &mask_value,
             impacts.iter().map(|impact| impact.frame),
@@ -731,7 +863,7 @@ pub(crate) fn run_joint_pair(
                 checkpoint::directory(
                     directory,
                     &json!({
-                        "schema":"volley-phase1-rally-scope/1",
+                        "schema":"volley-phase1-rally-scope/2",
                         "trajectory_sha256":trajectory_sha,
                         "selected":mask.selected,
                         "rallies":mask.rally_intervals,
@@ -814,7 +946,7 @@ pub(crate) fn run_joint_pair(
                 Some(&mut person_writer),
                 zero_copy::ScanPass::PlayersOnly(&mask),
                 &ball,
-                &players,
+                Some(&players),
                 person_stride,
                 duration,
                 cancelled,
@@ -962,7 +1094,7 @@ pub(crate) fn run_joint_pair(
     }
     report(1.0, player_target, player_target, None)?;
     pending.committed = true;
-    Ok(JointPair {
+    Ok(JointResult::Full(Box::new(JointPair {
         ball_job_id: ball.id,
         player_job_id: players.id,
         backend: summary.backend,
@@ -980,7 +1112,7 @@ pub(crate) fn run_joint_pair(
             .and_then(|path| path.file_name())
             .and_then(|name| name.to_str())
             .map(str::to_owned),
-    })
+    })))
 }
 
 #[cfg(test)]

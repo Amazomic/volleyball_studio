@@ -125,26 +125,6 @@
         const meta=document.createElement("div");meta.className="studio-video-entry-meta";
         meta.textContent=date(item.created_at)+" · "+duration(item.duration_sec);
         details.append(title,meta);
-        const sources=Array.isArray(item.source_run_ids)?item.source_run_ids.filter(id=>
-          /^[a-f0-9]{32}$/.test(id)):[];
-        const apply=document.createElement("button");
-        apply.className="studio-video-apply";apply.type="button";
-        apply.textContent="Применить анализ";
-        apply.title=sources.length?"Открыть сохранённую версию постобработки":
-          "У этого видео отсутствует сохранённая ссылка на CPU-анализ";
-        apply.disabled=!sources.length;
-        apply.addEventListener("click",async()=>{
-          apply.disabled=true;ui.status.textContent="Восстанавливаем анализ…";
-          try{
-            if(typeof window.VolleyballStudioApplyMontageAnalysis!=="function")
-              throw Error("Выбор анализа ещё не загружен");
-            await window.VolleyballStudioApplyMontageAnalysis({
-              project_id:project,source_run_ids:sources
-            });
-            hide();
-          }catch(error){ui.status.textContent=error.message;apply.disabled=false;}
-        });
-        if(item.kind!=="quick_reel")details.append(apply);
         const actions=document.createElement("div");actions.className="studio-video-entry-actions";
         actions.append(button("play","Открыть видео",()=>{
           openPlayer(item.url,(item.project_name||project)+" · "+(item.label||"Видео"),true);
@@ -156,8 +136,6 @@
         download.append(icon("download"));actions.append(download);
         actions.append(button("trash","Удалить видео",async()=>{
           const quick=item.kind==="quick_reel";
-          if(!window.confirm(quick?"Удалить быстрый рилс?":"Удалить готовое видео «"+(item.label||item.name)+"» из проекта «"+
-             (item.project_name||project)+"»?"))return;
           ui.status.textContent="Удаляем видео…";
           try{
             const result=await request("/api/montage/native/delete",{

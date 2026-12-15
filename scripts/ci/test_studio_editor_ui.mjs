@@ -134,7 +134,7 @@ for(const [x,y] of [[30,160],[330,160],[770,350],[170,430]]){
 await el("studio-analysis-edit-save").fire("click");
 assert.equal(posts,1);
 assert.equal(saved.court.length,4);
-assert.ok(training>0,"Court save also records the training example");
+assert.equal(training,0,"Court save must never record a training example");
 assert.ok(saved.court[0][0]<0,"left off-frame point must remain negative");
 assert.ok(saved.court[0][0]>=-0.5);
 assert.equal(saved.trim_start_sec,150);
@@ -155,7 +155,7 @@ assert.match(el("studio-analysis-range-label").textContent,/05:00\.00$/);
 await el("studio-analysis-edit-save").fire("click");
 assert.equal(posts,2);
 assert.equal(saved.court.length,4);
-assert.ok(training>0,"Court save also records the training example");
+assert.equal(training,0,"Court save must never record a training example");
 
 console.log("PASS: video timeline, cursor trim markers, adjustable marking zoom, off-frame normalized points and source-specific persistence");
 

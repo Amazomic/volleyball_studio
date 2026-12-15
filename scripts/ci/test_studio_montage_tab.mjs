@@ -53,8 +53,10 @@ assert.ok(!montage.includes('id="studio-montage-presets"'));
 assert.ok(montage.indexOf('id="studio-montage-profile"')<montage.indexOf('class="montage-builder-grid"'));
 assert.equal((montage.match(/id="studio-montage-profile"/g)||[]).length,1);
 assert.ok(montage.includes('id="studio-montage-statistics"'));
-assert.match(readFileSync(join(root,"rust/volley-app/static/studio.js"),"utf8"),
-  /include_recognition_data:document\.getElementById\("studio-montage-recognition"\)/);
+const builder=readFileSync(join(root,"rust/volley-app/static/studio_montage_builder.js"),"utf8");
+assert.match(builder,/recognition:\$\("studio-montage-recognition"\)/);
+assert.match(builder,/include_recognition_data:ui\.recognition\.checked/);
+assert.ok(!html.includes('id="studio-render"'));
 for(const profile of ["favorites","player","attacks","report"]){
   assert.ok(montage.includes('<option value="'+profile+'">'),"Mode accessible: "+profile);
 }

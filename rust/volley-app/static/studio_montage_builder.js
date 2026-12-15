@@ -7,6 +7,7 @@
     settingsLabel:$("studio-montage-settings-label"),settingsHint:$("studio-montage-settings-hint"),
     player:$("studio-montage-player"),action:$("studio-montage-action"),
     run:$("studio-run"),statistics:$("studio-montage-statistics"),
+    reportDate:$("studio-montage-report-date"),reportDateField:$("studio-montage-report-date-field"),
     statisticsField:$("studio-montage-statistics-field"),
     sdvgClip:$("studio-montage-sdvg-clip"),sdvgDate:$("studio-montage-sdvg-date"),
     sdvgAction:$("studio-montage-sdvg-action"),sdvgActionField:$("studio-montage-sdvg-action-field"),
@@ -26,8 +27,8 @@
     audioLength:$("studio-montage-audio-length"),camera:$("studio-montage-camera"),
     cameraField:$("studio-montage-camera-field"),zoom:$("studio-montage-zoom"),
     zoomField:$("studio-montage-zoom-field"),previewList:$("studio-montage-preview-list"),
-    refresh:$("studio-montage-refresh"),preview:$("studio-montage-preview"),
-    start:$("studio-montage-start"),legacyStart:$("studio-render"),job:$("studio-job"),
+    preview:$("studio-montage-preview"),
+    start:$("studio-montage-start"),job:$("studio-job"),
     cancel:$("studio-cancel"),download:$("studio-download"),help:$("studio-montage-help"),
     assembly:$("studio-montage-assembly"),library:$("studio-montage-library"),
     sequence:$("studio-montage-sequence"),video:$("studio-montage-video"),
@@ -47,7 +48,7 @@
   };
   if(!ui.profile)return;
   const st={project:"",token:0,busy:false,runs:new Map(),available:new Map(),fingerprint:"",key:"",
-    jobId:"",timer:null,audioSeconds:null,audioURL:"",sdvgUpload:null,sdvgAudio:null,
+    jobId:"",jobProject:"",starting:false,cancelling:false,audioSeconds:null,audioURL:"",sdvgUpload:null,sdvgAudio:null,
     sourceKey:"",favoriteItems:[],order:[],previewIndex:-1,playEpoch:0,
     mediaVideo:"",advancing:false,finished:false,creativeClips:[],creativeVideos:[],creativeProject:"",creativeRows:[],creativeLoadEpoch:0,creativeDrag:null,
     creativePlayEpoch:0,creativePlayback:null,creativeMedia:"",creativeMediaPending:null};
@@ -75,6 +76,7 @@
     project:st.project,profile:ui.profile.value,mode:mode(),player:ui.player.value,action:ui.action.value,
     context:ui.context.value,duration:lengthSec(),runs:selectedRuns(),layout:ui.layout.value,
     camera:ui.camera.value,zoom:ui.zoom.value,encoder:ui.encoder.value,
+    game_date:mode()==="report"&&ui.statistics.checked?ui.reportDate.value:null,
     include_statistics:mode()==="report"&&ui.statistics.checked,
     include_report:mode()==="sdvg"&&ui.sdvgReport.checked,
     include_recognition_data:ui.recognition.checked,
@@ -127,6 +129,9 @@
     ui.musicLabel.textContent=sdvg?"Отдельная музыка (по умолчанию звук клипа)":"Аудиодорожка (необязательно)";
     if(!creative)cancelCreativePlayback();
     syncCreative();
+    const withStats=mode()==="report"&&ui.statistics.checked;
+    ui.reportDateField.classList.toggle("hidden",!withStats);
+    ui.reportDate.required=withStats;
     ui.statisticsField.classList.toggle("hidden",mode()!=="report");
     ui.favorites.classList.toggle("hidden",!favorite);
     ui.assembly.classList.toggle("hidden",!favorite);
@@ -134,12 +139,12 @@
     ui.restart.disabled=st.busy||!favorite||!st.order.length;
     ui.cameraField.classList.toggle("hidden",creative||sdvg||ui.layout.value==="original");
     ui.zoomField.classList.toggle("hidden",creative||sdvg||ui.layout.value==="original"||ui.camera.value!=="on");
-    ui.start.disabled=st.busy;ui.preview.disabled=st.busy;ui.refresh.disabled=st.busy;
+    ui.start.disabled=st.busy||st.starting||!!st.jobId||st.cancelling;ui.preview.disabled=st.busy;
     ui.help.textContent=sdvg?"Длительность задаёт музыка. Используются сохранённые версии анализа всех видео проекта.":creative?"Монтаж сохраняет порядок добавленных фрагментов.":favorite?
       "Избранные розыгрыши собираются из оригинального видео.":
       person?"В рилс входят только фрагменты вокруг проверенных касаний выбранного игрока.":
       "Лучшие и длинные розыгрыши."+
-        (ui.statistics.checked?" В конце — подтверждённая статистика по игрокам.":"");
+        (ui.statistics.checked?" Вверху видео появятся итоги игры и показатели игроков. На каждый показатель — 3 секунды.":"");
   };
   const chooseProfile=profile=>{
     if(!profiles[profile])return;
@@ -581,6 +586,8 @@
   window.addEventListener("volley:montage-favorites",acceptFavorites);
   renderAssembly();
   const load=async()=>{
+    const changedProject=st.project!==ui.project.value;
+    if(changedProject)ui.reportDate.value="";
     const token=++st.token;st.project=ui.project.value;st.runs.clear();
     st.available.clear();
     if(st.creativeProject!==st.project){
@@ -607,6 +614,10 @@
       const project=(Array.isArray(projects.projects)?projects.projects:[])
         .find(item=>item.id===st.project);
       if(!project)throw Error("Проект не найден");
+      if(!ui.reportDate.value){
+        const date=String(project.name||"").match(/^(\d{2})\.(\d{2})\.(\d{4}|\d{2})$/);
+        if(date)ui.reportDate.value=date[3].padStart(4,"20")+"-"+date[2]+"-"+date[1];
+      }
       const roster=Array.isArray(project.player_ids)?new Set(project.player_ids):null;
       const players=(Array.isArray(registry.players)?registry.players:[])
         .filter(row=>typeof row.id==="string"&&typeof row.name==="string"&&
@@ -634,7 +645,7 @@
         const caption=document.createElement("span");caption.textContent=video;
         row.append(caption);ui.sourceList.append(row);
       }
-      show("Найдено CPU-версий: "+selectedRuns().length+
+      show(mode()==="report"?"":"Найдено CPU-версий: "+selectedRuns().length+
         "; игроков: "+players.length+". Можно создавать варианты монтажа.");
     }catch(e){if(token===st.token)show(e.message,true);}
     finally{if(token===st.token){st.busy=false;sync();if(mode()==="creative")void loadCreativeCatalog();}}
@@ -658,7 +669,13 @@
       encoder:ui.encoder.value,audio_volume:Number(ui.volume.value),
       include_recognition_data:ui.recognition.checked
     };
-    if(mode()==="report")value.include_statistics=ui.statistics.checked;
+    if(mode()==="report"){
+      value.include_statistics=ui.statistics.checked;
+      if(ui.statistics.checked){
+        if(!ui.reportDate.value)throw Error("Укажите дату отчётной игры");
+        value.game_date=ui.reportDate.value;
+      }
+    }
     if(mode()==="player")Object.assign(value,{
       player_id:ui.player.value,action_kind:ui.action.value,
       clip_context_sec:Number(ui.context.value),selection_mode:"auto",max_clips:80
@@ -673,6 +690,10 @@
     const person=mode()==="player";
     const clips=Number(person?result.selected_clips:result.selected_rallies);
     if(!Number.isInteger(clips)||clips<0)throw Error("Подборка недостоверна");
+    if(mode()==="report"){
+      if(!clips)show("Нет подходящих розыгрышей.",true);
+      return clips>0;
+    }
     const head=document.createElement("strong");
     head.textContent=person?"Коротких фрагментов: "+clips:"Розыгрышей: "+clips;
     ui.previewList.append(head);
@@ -701,15 +722,6 @@
         result.selected_manually_reviewed_actions+
         "). В рилс входят только короткие фрагменты.";
       ui.previewList.append(row);
-    }else{
-      const intro=document.createElement("p");
-      intro.textContent="Игра: около "+Number(result.selected_content_sec||0).toFixed(1)+
-        " сек."+(ui.statistics.checked?" + финальная статистика 5 сек.":"");
-      ui.previewList.append(intro);
-      if(ui.statistics.checked&&Array.isArray(result.statistics))for(const line of result.statistics.slice(0,15)){
-        const node=document.createElement("div");node.className="montage-builder-item";
-        node.textContent=String(line);ui.previewList.append(node);
-      }
     }
     return clips>0;
   };
@@ -767,47 +779,75 @@
     }
     return result.audio_file;
   };
-  const stopPoll=()=>{if(st.timer!==null)clearInterval(st.timer);st.timer=null;};
-  const poll=async()=>{
-    if(!st.jobId)return;
-    try{
-      const status=await api("/api/montage/native/status");
-      if(status.id!==st.jobId){
-        stopPoll();ui.cancel.classList.add("hidden");
-        ui.job.textContent=status.state==="idle"?
-          "Монтаж не найден на сервере. Запустите его повторно.":"Запущен другой монтаж.";return;
-      }
-      ui.job.textContent=(status.stage||status.state||"Монтаж")+" · "+
-        Math.round(Number(status.overall_percent)||0)+"%";
-      if(status.state==="complete"){
-        stopPoll();ui.cancel.classList.add("hidden");
-        if(typeof status.media_url==="string"&&
-          status.media_url.startsWith("/api/montage/native/media?")){
+  const finishJob=()=>{
+    st.jobId="";st.jobProject="";ui.cancel.classList.add("hidden");sync();
+  };
+  const displayJob=status=>{
+    const id=st.jobId,project=st.jobProject;
+    if(!id)return;
+    if(status.id!==id){
+      finishJob();
+      ui.job.textContent=status.state==="idle"?
+        "Монтаж не найден на сервере. Запустите его повторно.":"Запущен другой монтаж.";return;
+    }
+    ui.job.textContent=(status.stage||status.state||"Монтаж")+" · "+
+      Math.round(Number(status.overall_percent)||0)+"%";
+    if(["complete","completed","done"].includes(status.state)){
+      finishJob();
+      if(typeof status.media_url==="string"&&status.media_url.startsWith("/api/montage/native/media?")){
+        if(st.project===project){
           ui.download.href=status.media_url;ui.download.classList.remove("hidden");
-          window.dispatchEvent(new CustomEvent("volley:montage-complete",{detail:status}));
-        }else{
-          ui.job.textContent="Монтаж завершён, но сервер не вернул готовое видео.";
-        }
-        if(typeof status.archive_url==="string"&&
-          status.archive_url.startsWith("/api/montage/native/media?")&&
-          status.archive_url.endsWith("&archive=1")){
-          ui.archiveDownload.href=status.archive_url;
-          ui.archiveDownload.classList.remove("hidden");
-        }
-      }else if(status.state==="cancelled"||status.state==="failed"){
-        stopPoll();ui.cancel.classList.add("hidden");
-        ui.job.textContent=status.error||"Монтаж отменён";
+        }else ui.job.textContent="Монтаж другого проекта завершён";
+        window.dispatchEvent(new CustomEvent("volley:montage-complete",{detail:status}));
+      }else ui.job.textContent="Монтаж завершён, но сервер не вернул готовое видео.";
+      if(st.project===project&&typeof status.archive_url==="string"&&
+        status.archive_url.startsWith("/api/montage/native/media?")&&status.archive_url.endsWith("&archive=1")){
+        ui.archiveDownload.href=status.archive_url;ui.archiveDownload.classList.remove("hidden");
       }
-    }catch(e){ui.job.textContent="Монтаж: "+e.message;}
+    }else if(["cancelled","failed","error","interrupted"].includes(status.state)){
+      finishJob();ui.job.textContent=status.error||"Монтаж отменён";
+    }
+  };
+  window.addEventListener("volley:montage-status",event=>displayJob(event.detail));
+  const refreshJob=async()=>{
+    try{await window.VolleyballTasks.refreshMontage();}
+    catch(error){if(st.jobId)ui.job.textContent="Монтаж: "+error.message;}
+  };
+  const trackJob=async(result,project)=>{
+    const id=result.job_id||result.id;
+    if(!/^montage_[a-f0-9]{32}$/.test(id||""))throw Error("Монтаж не подтверждён");
+    st.jobId=id;st.jobProject=project;ui.cancel.classList.remove("hidden");
+    ui.download.classList.add("hidden");ui.archiveDownload.classList.add("hidden");
+    window.VolleyballTasks.set("montage",{label:"Монтаж",stage:"В очереди",progress:0});
+    sync();await refreshJob();
   };
   const start=async()=>{
-    if(st.busy)return;
+    if(st.busy||st.starting||st.jobId||st.cancelling)return;
+    st.starting=true;sync();
+    try{await startSelected();}finally{st.starting=false;sync();}
+  };
+  const startSelected=async()=>{
     if(mode()==="favorites"){
-      if(ui.legacyStart.disabled){
+      const selection=window.VolleyballFavoriteMontageSelection?.();
+      if(!selection){
         ui.job.textContent="Монтаж не запущен. Добавьте избранные розыгрыши в монтажную ленту.";
         show(ui.job.textContent,true);return;
       }
-      ui.legacyStart.click();return;
+      const token=st.token;
+      st.busy=true;sync();ui.job.textContent="Загрузка музыки...";
+      try{
+        const layout=ui.layout.value==="vertical"&&ui.camera.value==="on"?"vertical_follow":ui.layout.value;
+        const settings={layout,camera_zoom:Number(ui.zoom.value)||1.25,encoder:ui.encoder.value,
+          audio_volume:Number(ui.volume.value),include_recognition_data:ui.recognition.checked===true};
+        const audio_file=await uploadAudio();
+        if(token!==st.token||mode()!=="favorites"||
+          JSON.stringify(selection)!==JSON.stringify(window.VolleyballFavoriteMontageSelection?.()))return;
+        await trackJob(await post("/api/montage/native/start-from-rally-candidates",{
+          ...selection,...settings,audio_file,target_duration_sec:lengthSec()
+        }),selection.project_id);
+      }catch(e){ui.job.textContent=e.message;show(e.message,true);}
+      finally{st.busy=false;sync();}
+      return;
     }
     if(mode()==="creative"){
       if(!await preview())return;
@@ -822,9 +862,7 @@
         const result=await post("/api/montage/native/start",{project_id:project,clips,audio_file,...settings,
           target_duration_sec:audio_file&&fit?Math.min(600,Math.max(1,st.audioSeconds||creativeFrames()/30)):null});
         if(!/^montage_[a-f0-9]{32}$/.test(result.job_id||"")||result.status!=="queued")throw Error("Монтаж не подтверждён");
-        st.jobId=result.job_id;ui.cancel.classList.remove("hidden");
-        window.VolleyballTasks?.set("montage",{label:"Монтаж",stage:"В очереди",progress:0});
-        window.VolleyballTasks?.refresh();stopPoll();st.timer=setInterval(poll,1300);await poll();
+        await trackJob(result,project);
       }catch(e){ui.job.textContent=e.message;show(e.message,true);}
       finally{if(token===st.token){st.busy=false;sync();}}
       return;
@@ -836,30 +874,31 @@
       }}catch(e){ui.job.textContent=e.message;show(e.message,true);return;}
     }
     if(!st.fingerprint||st.key!==snapshot())return;
+    const project=st.project,token=st.token,profile=ui.profile.value;
     st.busy=true;sync();ui.download.classList.add("hidden");
     ui.archiveDownload.classList.add("hidden");
     ui.job.textContent="Загрузка музыки...";
     try{
       const before=lengthSec();
       const audioFile=mode()==="sdvg"?st.sdvgAudio?.id||null:await uploadAudio();
+      if(token!==st.token||project!==st.project||profile!==ui.profile.value)return;
       if(lengthSec()!==before){
         // FFprobe is authoritative when browser audio metadata was imprecise.
         const refreshed=await post(endpoint(),payload("preview"));
+        if(token!==st.token||project!==st.project||profile!==ui.profile.value)return;
         if(!/^[a-f0-9]{64}$/.test(refreshed.source_fingerprint||"")||
           refreshed.project_id!==st.project)throw Error("Сервер не подтвердил обновлённую подборку");
         if(!drawPlan(refreshed))throw Error("Для длины музыки не удалось подобрать эпизоды");
         st.fingerprint=refreshed.source_fingerprint;
         st.key=snapshot();
       }
+      if(token!==st.token||project!==st.project||profile!==ui.profile.value||st.key!==snapshot())return;
       const req=payload("start");
       req.audio_file=audioFile;
       const result=await post(endpoint(),req);
       if(!/^montage_[a-f0-9]{32}$/.test(result.job_id||"")||result.status!=="queued")
         throw Error("Монтаж не подтверждён");
-      st.jobId=result.job_id;ui.cancel.classList.remove("hidden");
-      window.VolleyballTasks?.set("montage",{label:"Монтаж",stage:"В очереди",progress:0});
-      window.VolleyballTasks?.refresh();
-      stopPoll();st.timer=setInterval(poll,1300);await poll();
+      await trackJob(result,project);
     }catch(e){ui.job.textContent=e.message;}
     finally{st.busy=false;sync();}
   };
@@ -917,7 +956,7 @@
   });
   ui.profile.addEventListener("change",()=>chooseProfile(ui.profile.value));
   for(const input of [ui.player,ui.action,ui.context,ui.duration,ui.layout,ui.encoder,
-    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction,ui.sdvgReport])input.addEventListener("change",()=>{invalidate();sync();});
+    ui.volume,ui.camera,ui.zoom,ui.statistics,ui.reportDate,ui.recognition,ui.sdvgClip,ui.sdvgDate,ui.sdvgOffset,ui.sdvgAction,ui.sdvgReport])input.addEventListener("change",()=>{invalidate();sync();});
   ui.music.addEventListener("change",audioChanged);
   ui.audioFit.addEventListener("change",()=>{
     if(ui.audioFit.checked&&st.audioSeconds){
@@ -925,14 +964,22 @@
       invalidate();
     }
   });
-  ui.refresh.addEventListener("click",load);
-  ui.preview.addEventListener("click",()=>preview().catch(e=>show(e.message,true)));
+  ui.preview.addEventListener("click",async()=>{
+    try{
+      if(await preview()&&mode()==="report")show("Подборка проверена.");
+    }catch(e){show(e.message,true);}
+  });
   ui.start.addEventListener("click",start);
   ui.cancel.addEventListener("click",async()=>{
-    if(!st.jobId)return;
-    try{await post("/api/montage/native/cancel",{job_id:st.jobId});
-      ui.job.textContent="Отмена отправлена...";await poll();
-    }catch(e){ui.job.textContent=e.message;}
+    const id=st.jobId;
+    if(!id||st.cancelling)return;
+    st.cancelling=true;ui.cancel.disabled=true;sync();
+    try{await post("/api/montage/native/cancel",{job_id:id});
+      if(id!==st.jobId)return;
+      ui.job.textContent="Отмена отправлена...";
+      await refreshJob();
+    }catch(e){if(id===st.jobId)ui.job.textContent=e.message;}
+    finally{st.cancelling=false;ui.cancel.disabled=false;sync();}
   });
   ui.project.addEventListener("change",load);
   window.addEventListener("volley:postprocessing-change",event=>{

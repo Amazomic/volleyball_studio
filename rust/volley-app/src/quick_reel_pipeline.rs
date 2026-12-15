@@ -107,13 +107,6 @@ fn stage_status(
     )
     .map_err(reason)
 }
-fn require_id(response: &Value, key: &str) -> Result<String, String> {
-    response[key]
-        .as_str()
-        .filter(|v| is_id(v))
-        .map(str::to_owned)
-        .ok_or_else(|| format!("Missing Quick Reel source-scoped {key}"))
-}
 #[derive(Debug, Clone)]
 pub(super) struct RankedRally {
     pub(super) video: String,
@@ -147,90 +140,84 @@ pub(super) fn best_quick_rallies(
     selected
 }
 
-async fn quick_gpu_model(
+async fn quick_analysis(
     work: &RunWorkspace,
     run: &PreparedRun,
-    videos: &mut [Value],
+    videos: &[Value],
     index: usize,
     cancelled: &watch::Receiver<bool>,
     percentage: f64,
-) -> Result<String, String> {
-    let alias = &work.aliases[index];
-    let request: inference_full::StartRequest = serde_json::from_value(json!({
-        "project_id":work.project_id,"video":alias,
-        "model":volley_inference::ModelKind::Ball,"stride":9,"device":"cuda",
-        "gpu_device_id":0,"gpu_memory_limit_mb":0,"cpu_threads":0
-    }))
-    .map_err(|e| format!("Quick Reel GPU parameters: {e}"))?;
+) -> Result<(inference_full::QuickRallyAnalysis, String, Value), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     if *cancelled.borrow() {
         return Err("cancelled".into());
     }
-    let Json(start) =
-        inference_full::start_integrated(State(work.app.clone()), HeaderMap::new(), Json(request))
-            .await
-            .map_err(reason)?;
-    let job_id = require_id(&start, "job_id")?;
-    crate::gpu_poll::wait(
-        &work.app,
-        &work.project_id,
-        &job_id,
-        || *cancelled.borrow(),
-        |status| {
-            let model_label = "VballNetV4c";
-            videos[index]["state"] = json!("gpu");
-            videos[index]["model"] = json!(model_label);
-            videos[index]["gpu_percent"] = status["progress_percent"].clone();
-            let local = status["progress_percent"].as_f64().unwrap_or(0.0);
-            stage_status(
-                run,
-                videos,
-                &format!("GPU {model_label}: {}", index + 1),
-                2,
-                (percentage + local * 0.55 / work.aliases.len() as f64).min(84.0),
-            )
-        },
-    )
-    .await
-}
-
-pub(super) fn camera_track_for_clip(
-    points: &[Option<[f64; 2]>],
-    start: u64,
-    end: u64,
-) -> Result<Vec<volley_media::montage::CameraPoint>, String> {
-    use volley_media::montage::{CameraPoint, ANALYSIS_FPS};
-    let slice = points
-        .get(start as usize..=end as usize)
-        .filter(|_| start <= end)
-        .ok_or("Quick Reel camera interval outside stabilized trajectory")?;
-    let track = slice
-        .iter()
-        .enumerate()
-        .filter_map(|(frame, point)| {
-            let [x, y] = (*point)?;
-            if !x.is_finite()
-                || !y.is_finite()
-                || !(0.0..=1.0).contains(&x)
-                || !(0.0..=1.0).contains(&y)
-            {
-                return None;
+    let app = work.app.clone();
+    let project = work.project_id.clone();
+    let video = work.aliases[index].clone();
+    let source = run.plans[index].source.clone();
+    let duration = run.plans[index].duration_sec;
+    let run = run.clone();
+    let mut videos = videos.to_vec();
+    let count = work.aliases.len() as f64;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let mut cancellation = cancelled.clone();
+    let mut task = tokio::task::spawn_blocking(move || {
+        let analysis = crate::studio_pipeline::run_quick_primary_rallies(
+            &app,
+            &project,
+            &video,
+            &source,
+            duration,
+            &worker_cancel,
+            |fraction, _, _, data| {
+                let (stage, stage_index, local) = match data {
+                    Some(inference_full::JointProgressData::BallFinished) => {
+                        ("Ball Stabilizer", 3, 0.80)
+                    }
+                    Some(inference_full::JointProgressData::RallyMask(_, _)) => {
+                        ("Rally Detector", 3, 1.0)
+                    }
+                    _ if fraction >= 0.3999995 => ("Rally Detector", 3, 0.90),
+                    _ if fraction >= 0.399999 => ("Ball Stabilizer", 3, 0.80),
+                    _ => ("VballNetV4c", 2, 0.8 * (fraction / 0.4).clamp(0.0, 1.0)),
+                };
+                videos[index]["state"] = json!(stage);
+                videos[index]["progress"] = json!(local * 100.0);
+                stage_status(
+                    &run,
+                    &videos,
+                    &format!("{stage}: {}/{}", index + 1, count as usize),
+                    stage_index,
+                    percentage + local * 65.0 / count,
+                )
+            },
+        )?;
+        let evidence = crate::inference_fusion::verified_ball_samples(
+            &app,
+            &project,
+            &video,
+            &analysis.ball_job_id,
+            || worker_cancel.load(Ordering::Acquire),
+        )?;
+        if evidence.frames != analysis.points.len() as u64 || evidence.samples.is_empty() {
+            return Err(
+                "Quick Reel canonical ball evidence does not match the rally trajectory".into(),
+            );
+        }
+        Ok((analysis, evidence.sha256, evidence.original_source))
+    });
+    let outcome = tokio::select! {
+        result = &mut task => result,
+        changed = cancellation.changed() => {
+            if changed.is_ok() && *cancellation.borrow() {
+                cancel.store(true, Ordering::Release);
             }
-            Some(CameraPoint {
-                time_sec: frame as f64 / ANALYSIS_FPS,
-                x,
-                y,
-            })
-        })
-        .collect::<Vec<_>>();
-    if track.is_empty() {
-        return Err("Quick Reel: no stabilized ball points in selected clip".into());
-    }
-    if track.len() <= 100 {
-        return Ok(track);
-    }
-    Ok((0..100)
-        .map(|i| track[i * (track.len() - 1) / 99].clone())
-        .collect())
+            task.await
+        }
+    };
+    outcome.map_err(|error| format!("Quick Reel primary analysis: {error}"))?
 }
 
 async fn quick_montage(
@@ -238,7 +225,6 @@ async fn quick_montage(
     run: &PreparedRun,
     videos: &[Value],
     clips: Vec<SelectedClip>,
-    camera_tracks: Option<Vec<Vec<volley_media::montage::CameraPoint>>>,
     cancelled: &watch::Receiver<bool>,
 ) -> Result<Value, String> {
     if *cancelled.borrow() {
@@ -260,7 +246,7 @@ async fn quick_montage(
             Ok::<_, String>(videos[index]["ball_rally_evidence"]["original_source"].clone())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let layout = run.layout.montage_layout();
+    let layout = QUICK_REEL_LAYOUT;
     let Json(start) = montage::start_native_montage(
         State(work.app.clone()),
         HeaderMap::new(),
@@ -276,7 +262,7 @@ async fn quick_montage(
             include_recognition_data: false,
             target_duration_sec: Some(run.audio_duration),
             camera_zoom: 1.0,
-            camera_tracks,
+            camera_tracks: None,
             verified_highlights: None,
             report_outro: None,
         }),
@@ -345,8 +331,8 @@ async fn quick_montage(
     if receipt["schema"] != "volley-rust-montage/1"
         || receipt["render_source"] != "original_recording"
         || receipt["layout"] != json!(layout)
-        || (layout == VideoLayout::VerticalFollow
-            && receipt["camera_tracking_sha_verified"] != true)
+        || receipt["entire_frame_visible_without_cropping"] != true
+        || receipt["camera_tracking_sha_verified"] != false
         || receipt["source_clips_native_resolution_verified"] != true
         || receipt["mp4_quality"]["has_audio"] != true
         || receipt["project_id"].as_str() != Some(work.project_id.as_str())
@@ -418,7 +404,6 @@ pub(super) async fn run_native_pipeline(
             .map_err(reason)?;
     let count = workspace.aliases.len();
     let mut candidates = Vec::<RankedRally>::new();
-    let mut trajectories = Vec::with_capacity(count);
     let _gpu_permit = original
         .inference_limit
         .acquire()
@@ -429,50 +414,50 @@ pub(super) async fn run_native_pipeline(
             return Err("cancelled".into());
         }
         verify_source(&run.sources[index]).map_err(reason)?;
-        let gpu_pct = 15.0 + 70.0 * index as f64 / count as f64;
-        let ball =
-            quick_gpu_model(&workspace, run, &mut videos, index, &cancelled, gpu_pct).await?;
-        videos[index]["fresh_gpu_jobs"] = json!({"ball":ball});
+        let start_pct = 15.0 + 70.0 * index as f64 / count as f64;
         stage_status(
             run,
             &videos,
-            "Ball Stabilizer / Rally Detector",
-            3,
-            gpu_pct + 55.0 / count as f64,
+            &format!("Разметка поля и сетки: {}/{}", index + 1, count),
+            1,
+            start_pct,
         )?;
-        let state = workspace.app.clone();
-        let project = workspace.project_id.clone();
-        let video = alias.clone();
-        let job = ball.clone();
-        let cancellation = cancelled.clone();
-        let (analysis, evidence_sha, original_source) = tokio::task::spawn_blocking(move || {
-            let evidence = crate::inference_fusion::verified_ball_samples(
-                &state,
-                &project,
-                &video,
-                &job,
-                || *cancellation.borrow(),
-            )?;
-            let analysis = inference_full::quick_rally_analysis(&evidence)?;
-            Ok::<_, String>((analysis, evidence.sha256, evidence.original_source))
-        })
-        .await
-        .map_err(|e| format!("Quick Reel rally detection task: {e}"))??;
+        let calibration = crate::court_detection::automatic_calibration(
+            workspace.app.clone(),
+            &workspace.project_id,
+            alias,
+            run.plans[index].duration_sec,
+            || *cancelled.borrow(),
+        )
+        .await?;
+        videos[index]["court_calibration"] = calibration;
+        let (analysis, evidence_sha, original_source) = quick_analysis(
+            &workspace,
+            run,
+            &videos,
+            index,
+            &cancelled,
+            start_pct + 5.0 / count as f64,
+        )
+        .await?;
         if *cancelled.borrow() {
             return Err("cancelled".into());
         }
+        if videos[index]["court_calibration"]["court_revision"] != analysis.court_revision {
+            return Err("Quick Reel court changed before Rally Detector completed".into());
+        }
+        let ball = analysis.ball_job_id;
         let intervals = analysis.intervals;
-        trajectories.push(if run.layout == QuickReelLayout::VerticalFollow {
-            analysis.points
-        } else {
-            Vec::new()
-        });
-        videos[index]["state"] = json!("cpu_complete");
+        videos[index]["fresh_gpu_jobs"] = json!({"ball":ball});
+        videos[index]["state"] = json!("Rally Detector");
         videos[index]["progress"] = json!(100.0);
         videos[index]["ball_rally_evidence"] = json!({
             "ball_job_id":ball,"ball_sha256":evidence_sha,
             "original_source":original_source,"rally_count":intervals.len(),
-            "policy":"primary_rally_mask_without_court"
+            "policy":"canonical_primary_rally_mask",
+            "court_revision":analysis.court_revision,
+            "rally_mask_sha256":analysis.rally_mask_sha256,
+            "trajectory_sha256":analysis.trajectory_sha256
         });
         candidates.extend(intervals.into_iter().map(|(start, end)| RankedRally {
             video: alias.clone(),
@@ -495,7 +480,6 @@ pub(super) async fn run_native_pipeline(
         return Err("Quick Reel: no reliable ball-motion rallies; no MP4 published".into());
     }
     let mut ordered = Vec::new();
-    let mut camera_tracks = (run.layout == QuickReelLayout::VerticalFollow).then(Vec::new);
     let mut selected_frames = 0u64;
     for row in &actually_selected {
         let index = workspace
@@ -508,13 +492,6 @@ pub(super) async fn run_native_pipeline(
             return Err("Quick Reel rally source mismatch".into());
         }
         selected_frames += row.end - row.start + 1;
-        if let Some(tracks) = camera_tracks.as_mut() {
-            tracks.push(camera_track_for_clip(
-                &trajectories[index],
-                row.start,
-                row.end,
-            )?);
-        }
         ordered.push(SelectedClip {
             video: row.video.clone(),
             start_frame: row.start,
@@ -523,20 +500,19 @@ pub(super) async fn run_native_pipeline(
         });
     }
     stage_status(run, &videos, "Montage", 4, 85.0)?;
-    let mut outcome =
-        quick_montage(&workspace, run, &videos, ordered, camera_tracks, &cancelled).await?;
+    let mut outcome = quick_montage(&workspace, run, &videos, ordered, &cancelled).await?;
     if *cancelled.borrow() {
         let _ = fs::remove_file(run.root.join("quick_reel.mp4"));
         return Err("cancelled".into());
     }
     let receipt = json!({
-        "schema":"volley-native-quick-reel/4","id":run.id,"layout":run.layout,
+        "schema":"volley-native-quick-reel/5","id":run.id,"layout":QUICK_REEL_LAYOUT,
         "source_type":"fresh_native_gpu_cpu",
         "reused_artifacts":["video_preparation_only"],
         "project_created":false,
         "source_selection":run.sources,
         "cpu_sources":videos,
-        "highlight_policy":"longest_primary_ball_rallies",
+        "highlight_policy":"longest_canonical_primary_rallies",
         "target_duration_sec":run.audio_duration,
         "selected_duration_sec":selected_frames as f64 / 30.0,
         "selected_rallies":actually_selected.iter().map(|r|json!({

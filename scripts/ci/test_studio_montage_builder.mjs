@@ -40,6 +40,7 @@ get("studio-encoder").value="cpu";get("studio-volume").value="40";
 montage("zoom").value="1.25";
 const run="a".repeat(32),otherRun="b".repeat(32),job="montage_"+"1".repeat(32),audio="track_"+"d".repeat(32)+".wav";
 get("studio-run").value=run;
+let currentJob=job,nextJob=job;
 let requests=[],jobState="running",clips=2,invalidFingerprint=false,wrongProject=false,failPreview=false;
 let expectedRun=run,creativeSourcesExpanded=false;
 const reply=(data,ok=true)=>({ok,status:ok?200:409,json:async()=>data});
@@ -47,7 +48,7 @@ const fetch=async(url,options={})=>{
   const body=typeof options.body==="string"?JSON.parse(options.body):null;
   requests.push({url,body});
   if(url==="/api/projects")return reply({projects:[{
-    id:"1234abcdef01",videos:creativeSourcesExpanded?["match.mp4","second.mp4"]:["match.mp4"],player_ids:["athlete1"]
+    id:"1234abcdef01",name:"13.12.26",videos:creativeSourcesExpanded?["match.mp4","second.mp4"]:["match.mp4"],player_ids:["athlete1"]
   }]});
   if(url==="/api/players/library/native")return reply({players:[
     {id:"athlete1",name:"Athlete 1"},{id:"other",name:"Other athlete"}
@@ -64,7 +65,9 @@ const fetch=async(url,options={})=>{
     rallies:[{candidate_id:"a",start_frame:60,end_frame:149},{candidate_id:"b",start_frame:240,end_frame:329}],
     touch_annotations:[{frame_index:90,touch_attributed:true,kind:"attack",player_id:"athlete1",player_name:"Athlete 1"},{frame_index:270,touch_attributed:true,kind:"block",player_id:"other",player_name:"Other athlete"}]});
   if(url.startsWith("/api/cpu/native/rallies/marks?"))return reply({candidate_ids:["a"]});
-  if(url==="/api/montage/native/start")return reply({job_id:job,status:"queued"});
+  if(url==="/api/montage/native/start"||url==="/api/montage/native/start-from-rally-candidates"){
+    currentJob=nextJob;jobState="running";return reply({job_id:currentJob,status:"queued"});
+  }
   if(url==="/api/montage/native/audio")return reply({audio_file:audio,duration_sec:31});
   if(url==="/api/montage/native/sdvg/clip")return reply({clip_file:"clip_"+"9".repeat(32)+".mp4"});
   if(url==="/api/montage/native/sdvg"){
@@ -77,7 +80,7 @@ const fetch=async(url,options={})=>{
       assert.equal(body.expected_source_fingerprint,"8".repeat(64));
       assert.equal(body.action_kind,"block");
       jobState="running";
-      return reply({job_id:job,status:"queued"});
+      currentJob=nextJob;return reply({job_id:currentJob,status:"queued"});
     }
     assert.equal(body.expected_source_fingerprint,null);
     const attacks=body.action_kind==="attack";
@@ -94,7 +97,7 @@ const fetch=async(url,options={})=>{
     if(body.operation==="start") {
       assert.equal(body.expected_source_fingerprint,"f".repeat(64));
       jobState="running";
-      return reply({job_id:job,status:"queued"});
+      currentJob=nextJob;return reply({job_id:currentJob,status:"queued"});
     }
     assert.equal(body.expected_source_fingerprint,undefined);
     if(failPreview)return reply({message:"Unverified contacts"},false);
@@ -103,27 +106,31 @@ const fetch=async(url,options={})=>{
       selected_clips:clips,selected_rallies:clips,selected_verified_player_contacts:3,
       selected_manually_reviewed_actions:1,statistics:["Athlete 1: 3"],selected_content_sec:25});
   }
-  if(url==="/api/montage/native/status")return reply({id:job,state:jobState,
-    project_id:"1234abcdef01",overall_percent:45,media_url:"/api/montage/native/media?project_id=1234abcdef01&job_id="+job,
-    archive_url:jobState==="complete"?"/api/montage/native/media?job_id="+job+"&archive=1":null});
+  if(url==="/api/montage/native/status")return reply({id:currentJob,state:jobState,
+    project_id:"1234abcdef01",overall_percent:45,media_url:"/api/montage/native/media?project_id=1234abcdef01&job_id="+currentJob,
+    archive_url:jobState==="complete"?"/api/montage/native/media?job_id="+currentJob+"&archive=1":null});
   if(url==="/api/montage/native/cancel") {
-    assert.equal(body.job_id,job);jobState="cancelled";return reply({cancel_requested:true});
+    assert.equal(body.job_id,currentJob);jobState="cancelled";return reply({cancel_requested:true});
   }
   throw Error("Unexpected request "+url);
 };
 const windowListeners=new Map();
 const events=[];
-let pollTimer=null;
 const window={addEventListener:(event,fn)=>windowListeners.set(event,fn),
   dispatchEvent:event=>{events.push(event);windowListeners.get(event.type)?.(event);},
-  VolleyballStudioActivity:{fetch}};
+  VolleyballStudioActivity:{fetch},
+  VolleyballTasks:{set(){},async refreshMontage(){
+    const status=await (await fetch("/api/montage/native/status")).json();
+    window.dispatchEvent(new context.CustomEvent("volley:montage-status",{detail:status}));
+  }}};
+const pollTimer=()=>window.VolleyballTasks.refreshMontage();
 const {instance:{exports:wasm}}=await WebAssembly.instantiate(readFileSync(new URL("../../rust/volley-app/static/volley_web.wasm",import.meta.url)),{});
 window.VolleyballUi={ready:Promise.resolve(),isReady:()=>true,engine:wasm};
 const savedDrafts=new Map();
 const context={sessionStorage:{getItem:key=>savedDrafts.get(key)||null,setItem:(key,value)=>savedDrafts.set(key,value)},TextEncoder,TextDecoder,document:{getElementById:get,createElement:tag=>new Element(tag)},
   window,Event:class {constructor(type){this.type=type;}},
   CustomEvent:class {constructor(type,opts={}){this.type=type;this.detail=opts.detail;}},
-  URLSearchParams,setInterval:fn=>{pollTimer=fn;return 1;},clearInterval(){} ,
+  URLSearchParams,
   URL:{createObjectURL:()=>"blob:test",revokeObjectURL(){}},
   FormData:class {append(){}}};
 vm.runInNewContext(text("rust/volley-app/static/studio_overview.js"),context);
@@ -196,10 +203,25 @@ assert.equal(starts().at(-1).url,"/api/montage/native/game-report");
 assert.equal(starts().at(-1).body.player_id,undefined);
 assert.equal(starts().at(-1).body.include_statistics,false);
 assert.equal(starts().at(-1).body.target_duration_sec,30);
-assert.ok(!montage("preview-list").children.some(row=>row.textContent.includes("финальная статистика")));
+assert.equal(montage("preview-list").children.length,0);
+assert.equal(montage("report-date-field").classList.contains("hidden"),true);
+assert.equal(starts().at(-1).body.game_date,undefined);
+jobState="complete";await pollTimer();
 montage("statistics").checked=true;await montage("statistics").fire("change");
+assert.equal(montage("report-date-field").classList.contains("hidden"),false);
+assert.equal(montage("report-date").value,"2026-12-13");
+montage("report-date").value="";
+const beforeDate=starts().length;
+await montage("start").fire("click");
+assert.equal(starts().length,beforeDate);
+montage("report-date").value="2026-12-12";
+await montage("report-date").fire("change");
 await montage("start").fire("click");
 assert.equal(starts().at(-1).body.include_statistics,true);
+assert.equal(montage("preview-list").children.length,0);
+assert.equal(montage("preview-list").textContent,"");
+assert.equal(nodes.has("studio-montage-refresh"),false);
+assert.equal(starts().at(-1).body.game_date,"2026-12-12");
 jobState="cancelled";await get("studio-cancel").fire("click");
 montage("recognition").checked=true;
 await montage("recognition").fire("change");
@@ -217,7 +239,8 @@ await choose("favorites");
 assert.equal(montage("favorites").classList.contains("hidden"),false);
 assert.equal(montage("sources").classList.contains("hidden"),true);
 await montage("start").fire("click");
-assert.equal(get("studio-render").clicks,1);
+assert.equal(nodes.has("studio-render"),false);
+assert.match(get("studio-job").textContent,/Добавьте избранные/);
 const a="a".repeat(24),b="b".repeat(24);
 assert.ok(html.includes('id="studio-montage-assembly"'));
 assert.equal(montage("play").disabled,true,"empty montage cannot preview");
@@ -254,6 +277,16 @@ assert.deepEqual([...window.VolleyballMontageDraft.ids("1234abcdef01",run)],[b],
   "Removing a clip must affect export");
 assert.match(text("rust/volley-app/static/studio.js"),
   /const ids=window\.VolleyballMontageDraft\?\.ids\(s\.project,s\.run\)\|\|\[\]/);
+window.VolleyballFavoriteMontageSelection=()=>({project_id:"1234abcdef01",rally_run_id:run,candidate_ids:window.VolleyballMontageDraft.ids("1234abcdef01",run)});
+nextJob="montage_"+"3".repeat(32);
+await montage("start").fire("click");
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/start-from-rally-candidates").at(-1).body.rally_run_id,run);
+assert.deepEqual(requests.filter(r=>r.url==="/api/montage/native/start-from-rally-candidates").at(-1).body.candidate_ids,[b]);
+jobState="complete";await pollTimer();
+assert.equal(get("studio-cancel").classList.contains("hidden"),true);
+const beforeIdleCancel=requests.filter(r=>r.url==="/api/montage/native/cancel").length;
+await get("studio-cancel").fire("click");
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/cancel").length,beforeIdleCancel);
 get("studio-run").value=otherRun;
 window.dispatchEvent(new context.CustomEvent("volley:montage-favorites",{detail:{
   project_id:"1234abcdef01",rally_run_id:otherRun,ready:true,video:"match.mp4",
@@ -311,9 +344,15 @@ creativeVideo.currentTime=5;await montage("creative-out").fire("click");
 await montage("creative-add").fire("click");
 assert.equal(montage("creative-list").children.length,1);
 montage("recognition").checked=false;get("studio-music").files=[];
+nextJob="montage_"+"4".repeat(32);
 await montage("start").fire("click");
 const creativeRequest=requests.filter(r=>r.url==="/api/montage/native/start").at(-1);
 assert.deepEqual(creativeRequest.body.clips,[{video:"match.mp4",start_frame:60,end_frame:149}]);
+const beforeCreativeCancel=requests.filter(r=>r.url==="/api/montage/native/cancel").length;
+await get("studio-cancel").fire("click");
+await get("studio-cancel").fire("click");
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/cancel").length,beforeCreativeCancel+1);
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/cancel").at(-1).body.job_id,nextJob);
 creativeSourcesExpanded=true;
 window.VolleyballMontageSources=()=>({project_id:"1234abcdef01",sources:[{video:"match.mp4",run},{video:"second.mp4",run:otherRun}]});
 await get("studio-project").fire("change");
@@ -330,6 +369,15 @@ assert.deepEqual(requests.filter(r=>r.url==="/api/montage/native/start").at(-1).
   {video:"match.mp4",start_frame:60,end_frame:149},
   {video:"second.mp4",start_frame:30,end_frame:89,analysis_offset_sec:4}
 ],"Cross-video playback and export must preserve clip order and offsets");
+jobState="complete";await pollTimer();
+await choose("favorites");
+window.VolleyballFavoriteMontageSelection=()=>({project_id:"1234abcdef01",rally_run_id:otherRun,candidate_ids:[a]});
+nextJob="montage_"+"5".repeat(32);
+await montage("start").fire("click");
+const beforeFavoriteCancel=requests.filter(r=>r.url==="/api/montage/native/cancel").length;
+await get("studio-cancel").fire("click");await get("studio-cancel").fire("click");
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/cancel").length,beforeFavoriteCancel+1);
+assert.equal(requests.filter(r=>r.url==="/api/montage/native/cancel").at(-1).body.job_id,nextJob);
 await choose("report");assert.equal(montage("creative").classList.contains("hidden"),true);
 get("studio-run").value=run;
 await get("studio-project").fire("change");

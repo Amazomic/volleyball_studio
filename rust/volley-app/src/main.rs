@@ -11,6 +11,7 @@ mod court_touch;
 mod cpu_rallies;
 mod cpu_retrack;
 mod cpu_touches;
+#[cfg(test)]
 mod gpu_poll;
 mod history;
 mod inference_clip;
@@ -249,6 +250,15 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
         .route("/api/analysis-runs", get(analysis_runs::get_runs))
         .route("/api/players/library", get(catalog::get_library))
         .route("/api/players/library/native", post(player_catalog::edit))
+        .route(
+            "/api/players/library/export",
+            get(player_catalog::export_library),
+        )
+        .route(
+            "/api/players/library/import",
+            post(player_catalog::import_library)
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
         .route(
             "/api/players/native/tracks/reset-project",
             post(native_player_tracks::reset_project),

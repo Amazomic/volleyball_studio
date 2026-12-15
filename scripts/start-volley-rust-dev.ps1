@@ -25,7 +25,6 @@ foreach($path in @($DataRoot,$OrtLibrary,$OpenvinoLibrary)){
 $repo=(Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $runtime=Join-Path $repo ".studio-runtime"
 $ownerPath=Join-Path $runtime "windows-owner.json"
-$release=Join-Path $repo "rust\target\release\volley-app.exe"
 $data=if($DataRoot){$DataRoot}elseif($env:VOLLEY_STUDIO_DATA_ROOT){$env:VOLLEY_STUDIO_DATA_ROOT}else{Join-Path $env:LOCALAPPDATA "VolleyballStudio\data"}
 $bindUrl="http://$Bind"
 $localOrt=Join-Path $runtime "ort\onnxruntime.dll"
@@ -59,7 +58,9 @@ function Get-Candidate {
 }
 function Read-Status {
     try {return Invoke-RestMethod -Uri "$bindUrl/internal/rewrite-status" -TimeoutSec 3}
-    catch [System.Net.WebException] {return $null}
+    catch {
+        if($_.Exception -isnot [System.Net.WebException] -and
+           $_.Exception.GetType().FullName -notin @("System.Net.Http.HttpRequestException", "Microsoft.PowerShell.Commands.HttpResponseException")){throw}return $null}
 }
 function Read-Owner {
     if(-not (Test-Path -LiteralPath $ownerPath)){return $null}
@@ -157,11 +158,22 @@ function Build-Windows {
     Install-RfDetrMediumBatch "8-fp16"
     Push-Location (Join-Path $repo "rust")
     try {
+        $metadata = & cargo metadata --format-version 1 --no-deps --offline --locked
+        if($LASTEXITCODE -ne 0){throw "Cargo metadata failed"}
+        $targetDir=($metadata | ConvertFrom-Json).target_directory
+        if(-not $targetDir){throw "Cargo target directory is missing"}
         & cargo build -p volley-web --target wasm32-unknown-unknown --release --offline --locked
         if($LASTEXITCODE -ne 0){throw "Windows-hosted WASM build failed"}
-        Copy-Item "target\wasm32-unknown-unknown\release\volley_web.wasm" "volley-app\static\volley_web.wasm" -Force
-        & cargo build --release --offline --locked -p volley-app
+        Copy-Item (Join-Path $targetDir "wasm32-unknown-unknown\release\volley_web.wasm") "volley-app\static\volley_web.wasm" -Force
+        $release=$null
+        & cargo build --release --offline --locked -p volley-app --message-format=json-render-diagnostics | ForEach-Object {
+            $artifact=$_ | ConvertFrom-Json
+            if($artifact.reason -eq "compiler-artifact" -and $artifact.target.name -eq "volley-app" -and $artifact.executable){
+                $release=[string]$artifact.executable
+            }
+        }
         if($LASTEXITCODE -ne 0){throw "Native Windows Rust release build failed"}
+        if(-not $release -or [IO.Path]::GetExtension($release) -ne ".exe"){throw "Cargo did not report a native Windows Studio executable"}
     }finally{Pop-Location}
     if(-not (Test-Path -LiteralPath $release)){throw "Windows executable missing: $release"}
     $target=Get-Candidate

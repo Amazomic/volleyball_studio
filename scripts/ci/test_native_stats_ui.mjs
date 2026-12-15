@@ -9,10 +9,15 @@ import assert from "node:assert/strict";
 const root=join(fileURLToPath(new URL("../..",import.meta.url)));
 const source=readFileSync(join(root,"rust/volley-app/static/studio_stats.js"),"utf8");
 const markup=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8");
+assert.doesNotMatch(markup,/id="studio-activity-legend"/);
 assert.match(markup,/id="studio-stats-recalculate"[^>]*>Пересчитать статистику<\/button>/);
 assert.doesNotMatch(markup,/studio-stats-unassigned|Без привязки|без привязанного Track ID/);
 assert.match(markup,/Самый длинный розыгрыш/);
+assert.match(markup,/<strong id="studio-stats-rallies">[^<]*<\/strong><small>3 и более касаний<\/small>/);
 assert.match(markup,/Среднее время розыгрыша/);
+assert.match(markup,/Общее время розыгрышей/);
+assert.match(markup,/Макс\. касаний в розыгрыше/);
+assert.match(markup,/Среднее число касаний в розыгрыше/);
 assert.doesNotMatch(markup,/id="studio-stats-(serves|attacks|blocks)"/);
 class Element {
   constructor(tag="div"){
@@ -34,7 +39,7 @@ class Element {
 }
 const ids=["studio-project","studio-stats-recalculate","studio-stats-status",
   "studio-stats-summary","studio-stats-total","studio-stats-rallies",
-  "studio-stats-max-duration","studio-stats-mean-duration","studio-stats-players","studio-stats-player-detail","studio-activity-legend"];
+  "studio-stats-total-duration","studio-stats-max-duration","studio-stats-mean-duration","studio-stats-max-touches","studio-stats-mean-touches","studio-stats-players","studio-stats-player-detail"];
 const nodes=new Map(ids.map(id=>[id,new Element()]));
 nodes.get("studio-project").value="1234abcdef01";
 const sha=c=>c.repeat(64);
@@ -48,20 +53,20 @@ const snapshot=(refreshed=false)=>({
     video,rally_run_id:run,source_replay_id:"b".repeat(32),
     source_replay_sha256:sha("c"),source_touch_id:"d".repeat(32),
     source_touch_sha256:sha("e"),source_rally_sha256:sha("1"),
-    identity_revision:"absent",total_touch_candidates:8,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,
+    identity_revision:"absent",distance_court_revision:sha("9"),total_touch_candidates:8,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,
     unassigned_touch_candidates:refreshed?0:2
   }],
   total_touch_candidates:8,assigned_touch_candidates:refreshed?8:6,
-  rally_candidates:2,max_rally_duration_sec:12.5,mean_rally_duration_sec:8.25,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,mean_player_touches:refreshed?4:3,
+  rally_candidates:2,max_rally_touches:5,mean_rally_touches:4,max_rally_duration_sec:12.5,mean_rally_duration_sec:8.25,total_rally_duration_sec:16.5,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,mean_player_touches:refreshed?4:3,
   estimated_hits:refreshed?2:1,
   unassigned_touch_candidates:refreshed?0:2,
   players:[{
-    player_id:"p1",name:"Player One",touches:6,activity:1,unclassified_touches:0,initial_serve_candidates:1,
+    player_id:"p1",name:"Player One",touches:6,activity:1,distance_m:846.4,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,winning_touches:1,
     identity_source:"manually_reviewed_native_track_ids",
     estimated_actions:{attack:1,block:1,dig:1,serve:1,overhead_pass:2}
   },{
     player_id:"p2",name:"Player Two",touches:refreshed?2:0,
-    activity:refreshed?0.8:0,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,
+    activity:refreshed?0.8:0,distance_m:refreshed?123.2:null,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,winning_touches:0,
     identity_source:"photo_auto_or_reviewed_native_track_ids",
     estimated_actions:refreshed?{block:1}:{}
   }],
@@ -134,10 +139,14 @@ const $=id=>nodes.get("studio-stats-"+id);
 await flush();
 assert.equal(loaded,1,"first report visit calculates and saves");
 assert.equal($("recalculate").disabled,false);
+assert.equal($("status").textContent,"","complete report has no explanatory status");
 assert.equal($("total").textContent,"6","only named players appear in summary");
 assert.equal($("rallies").textContent,"2");
 assert.equal($("max-duration").textContent,"12.5 с");
 assert.equal($("mean-duration").textContent,"8.3 с");
+assert.equal($("total-duration").textContent,"0:17");
+assert.equal($("max-touches").textContent,"5");
+assert.equal($("mean-touches").textContent,"4.0");
 assert.equal($("players").children.length,2);
 const first=$("players").children[0], second=$("players").children[1];
 const find=(node,klass)=>node.className.split(/\s+/).includes(klass)?node:
@@ -146,6 +155,13 @@ const content=node=>[node.textContent,...node.children.map(content)].join(" ");
 assert.match(content(first),/Player One/);
 assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(second),/Player Two/);
+assert.equal(find(find(first,"report-player-metrics"),"report-player-wins"),undefined);
+assert.equal(find(first,"report-player-metrics").children.length,6,"only contact metrics belong in the actions grid");
+assert.equal(find(first,"report-player-footer").children[0],find(first,"report-player-wins"),"wins belong in the result block");
+assert.match(content(find(first,"report-player-wins")),/Побед команды в розыгрышах\s+2\s+из них\s+1\s+от касания игрока/);
+assert.match(content(find(second,"report-player-wins")),/Побед команды в розыгрышах\s+0\s+из них\s+0\s+от касания игрока/);
+assert.equal(find(first,"report-action-winning"),undefined);
+assert.equal(find(second,"report-action-winning"),undefined);
 assert.match(find(first,"report-player-avatar").children[0].src,/player_id=p1&reference_id=a{24}/);
 assert.equal(find(second,"report-player-avatar").textContent,"P");
 const avatar=find(first,"report-player-avatar");
@@ -166,20 +182,18 @@ assert.match($("status").textContent,/обновлена/);
 assert.ok(find(first,"report-action-attack"),"each player card shows attack statistics without a click");
 assert.match(content(find(first,"report-action-attack")),/Атаки\s+1/);
 assert.match(content(find(first,"report-action-block")),/Блоки\s+1/);
-assert.match(content(find(first,"report-action-serve")),/≈ Подачи\s+1/);
-assert.match(content(find(first,"report-action-dig")),/Приёмы\s+1/);
-assert.match(content(find(first,"report-action-overhead_pass")),/Передачи\s+2/);
+assert.match(content(find(first,"report-action-serve")),/^\s*Подачи\s+1/);
+assert.match(content(find(first,"report-action-dig")),/Приёмов снизу\s+1/);
+assert.match(content(find(first,"report-action-overhead_pass")),/Верхних передач\s+2/);
+assert.deepEqual(find(first,"report-player-touch-count").children.map(n=>n.textContent),["6","Всего касаний"]);
+assert.deepEqual(find(first,"report-action-unknown").children.map(n=>n.textContent),["Не определён","0"]);
 assert.match(content(find(second,"report-player-touch-count")),/0/);
-assert.match(content(find(second,"report-action-serve")),/≈ Подачи\s+0/);
-const firstActivity=find(first,"report-player-activity");
-assert.ok(firstActivity,"player card displays an activity indicator");
-assert.equal(firstActivity.style["--report-activity"],"1");
-for(const tier of ["very-low","low","medium","high","very-high"]){
-  const icon=find(firstActivity,"report-activity-"+tier);
-  assert.ok(icon,"activity displays a distinct figure for "+tier);
-  assert.equal(icon.tagName,"svg");
-}
-assert.match(content(firstActivity),/1×/);
+assert.match(content(find(second,"report-action-serve")),/^\s*Подачи\s+0/);
+assert.equal(find(first,"report-player-header").children[1],find(first,"report-player-avatar"));
+for(const card of [first,second]){assert.equal(find(card,"report-player-activity"),undefined);assert.equal(find(card,"report-player-footer").children.length,2);}
+assert.deepEqual(find(first,"report-player-distance").children.map(n=>n.textContent),["Дистанция","846 м"]);
+assert.deepEqual(find(second,"report-player-distance").children.map(n=>n.textContent),["Дистанция","—"]);
+assert.equal(find(first,"report-player-footer").children[1],find(first,"report-player-distance"));
 
 // Manual Track ID assignment does not silently change saved report figures.
 reassigned=true;onePhoto=true;
@@ -196,12 +210,18 @@ assert.equal(recalculations,1);
 assert.equal($("total").textContent,"8");
 assert.equal($("max-duration").textContent,"12.5 с");
 assert.equal($("mean-duration").textContent,"8.3 с");
+assert.equal($("total-duration").textContent,"0:17");
+assert.equal($("max-touches").textContent,"5");
+assert.equal($("mean-touches").textContent,"4.0");
 assert.doesNotMatch(content($("players")),/Без типа/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
-assert.match(content(find($("players").children[1],"report-action-serve")),/≈ Подачи\s+1/);
+assert.deepEqual(find($("players").children[1],"report-action-unknown").children.map(n=>n.textContent),["Не определён","1"]);
+assert.match(content(find($("players").children[1],"report-action-serve")),/^\s*Подачи\s+1/);
+assert.match(content(find($("players").children[1],"report-player-wins")),/Побед команды в розыгрышах\s+1\s+из них\s+0\s+от касания игрока/);
 assert.match($("status").textContent,/пересчитана/);
 assert.equal($("recalculate").disabled,false);
+
 
 // Reload reuses saved results, and tampered totals fail closed.
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
@@ -212,6 +232,7 @@ classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.match(content(find($("players").children[0],"report-action-attack")),/Атаки\s+—/);
+assert.match(content(find($("players").children[0],"report-player-wins")),/Побед команды в розыгрышах\s+2\s+из них\s+1\s+от касания игрока/);
 assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
 invalidCounts=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});

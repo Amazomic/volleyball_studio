@@ -111,7 +111,7 @@ pub(super) fn run(
     person_writer: Option<&mut EvidenceWriter>,
     pass: ScanPass<'_>,
     ball: &JobContext,
-    players: &JobContext,
+    players: Option<&JobContext>,
     person_stride: usize,
     duration: f64,
     cancelled: &AtomicBool,
@@ -219,7 +219,7 @@ fn run_inner(
     mut person_writer: Option<&mut EvidenceWriter>,
     pass: ScanPass<'_>,
     ball: &JobContext,
-    players: &JobContext,
+    players: Option<&JobContext>,
     person_stride: usize,
     duration: f64,
     cancelled: &AtomicBool,
@@ -399,6 +399,7 @@ fn run_inner(
                     persist(&ball.folder, &snapshot(&ball.status))?;
                 }
                 if person_writer.is_some() {
+                    let players = players.ok_or("Missing RF-DETR job context")?;
                     update_progress(&players.status, windows, next_index, estimated);
                     persist(&players.folder, &snapshot(&players.status))?;
                 }
