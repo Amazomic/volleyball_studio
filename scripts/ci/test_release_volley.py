@@ -25,6 +25,66 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("release.log", launcher)
         self.assertIn("release.exit", launcher)
 
+    def test_release_progress_tracks_actual_stages_and_retry_reset(self):
+        lines = []
+        p = release.ReleaseProgress("v1.03", ["prepare", "upload", "publish"], emit=lines.append)
+        p.begin("prepare")
+        p.update(1, 2, "checked source")
+        self.assertIn("0/3", lines[-2])
+        self.assertIn("50.0%", lines[-1])
+        p.complete()
+        p.begin("upload")
+        p.update(90, 100, "estimated transfer", estimated=True)
+        self.assertIn("1/3", lines[-2])
+        self.assertIn("90.0%", lines[-1])
+        p.update(20, 100, "retry; verified bytes")
+        self.assertIn("20.0%", lines[-1])
+        self.assertNotIn("2/3 completed", lines[-2])
+        p.fail("network")
+        self.assertEqual(p.completed, ["prepare"])
+        self.assertIn("FAILED", lines[-1])
+
+    def test_live_subprocess_output_is_also_logged(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        console = io.StringIO()
+        log = io.StringIO()
+        observed = []
+        with redirect_stdout(release.ReleaseLog(console, log)), redirect_stderr(release.ReleaseLog(console, log)):
+            release.run(sys.executable, "-u", "-c",
+                        "import sys; print('build output'); print('test output', file=sys.stderr)",
+                        on_line=observed.append)
+        self.assertIn("build output", console.getvalue())
+        self.assertIn("test output", console.getvalue())
+        self.assertEqual(console.getvalue(), log.getvalue())
+        self.assertIn("build output", observed)
+        self.assertIn("test output", observed)
+
+    def test_release_progress_resumes_only_explicit_verified_prefix(self):
+        lines = []
+        p = release.ReleaseProgress("v1.03", ["prepare", "upload", "publish"], emit=lines.append)
+        with self.assertRaises(ValueError):
+            p.begin("upload")
+        p.restore_before("upload")
+        p.begin("upload")
+        self.assertEqual(p.completed, ["prepare"])
+        p.update(7, 9, "confirmed")
+        self.assertIn("77.8%", lines[-1])
+        p.complete()
+        p.begin("publish")
+        p.complete()
+        self.assertEqual(p.completed, ["prepare", "upload", "publish"])
+        self.assertIn("100.0%", lines[-2])
+
+    def test_visible_release_runner_keeps_live_stdout_and_exit_file(self):
+        launcher = (ROOT / "scripts/release-volley.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("LogFile", launcher)
+        self.assertIn("Volleyball Studio ", launcher)
+        self.assertNotIn("-RedirectStandardOutput", launcher)
+        self.assertNotIn("-WindowStyle Hidden", launcher)
+        self.assertIn("release.exit", launcher)
+
     def test_upload_progress_is_byte_weighted_and_distinguishes_transfer_from_verification(self):
         sample = release.parse_upload_meter(" 50 1024M 0 0 50 512M 0 600k 0:29:00 0:14:30 0:14:30 615k")
         self.assertEqual(sample["percent"], 50)
@@ -90,6 +150,21 @@ class ReleaseTests(unittest.TestCase):
                         dict(d, id=43), dict(d, upload_url="https://example.com")):
             with self.assertRaises(ValueError):
                 release.check_draft(invalid, tag, notes, 42)
+
+    def test_upload_diagnostics_report_final_transfer_and_retry_only_transient_errors(self):
+        info = release.parse_upload_result("100|987654321|20.250.119.66|172.18.0.1|1848.5")
+        self.assertEqual(info, {"http": 100, "sent_bytes": 987654321,
+                                "remote_ip": "20.250.119.66", "local_ip": "172.18.0.1",
+                                "elapsed_seconds": 1848.5})
+        self.assertEqual(release.parse_upload_result(""), {"http": 0, "sent_bytes": 0,
+                         "remote_ip": "", "local_ip": "", "elapsed_seconds": 0.0})
+        self.assertTrue(release.retryable_upload_error(55, 100))
+        self.assertTrue(release.retryable_upload_error(56, 0))
+        self.assertTrue(release.retryable_upload_error(0, 503))
+        self.assertFalse(release.retryable_upload_error(60, 0))
+        self.assertFalse(release.retryable_upload_error(0, 401))
+        self.assertFalse(release.retryable_upload_error(26, 0))
+        self.assertFalse(release.retryable_upload_error(0, 422))
 
     def test_partial_draft_preserves_verified_assets_and_rejects_mismatches(self):
         expected = {"a": (3, "a"*64), "b": (9, "b"*64), "c": (2, "c"*64)}

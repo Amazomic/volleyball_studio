@@ -5,11 +5,26 @@
 # GPU/media-dependent stage84 scripts and WSL lifecycle shells are separate
 # and must be reported explicitly when skipped (see docs/TESTING.md).
 param(
-    [switch]$SkipRustTests
+    [switch]$SkipRustTests,
+    [switch]$ReportProgress
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $failures = @()
+
+$gpuGates = @(
+    "test_rust_parity_84.mjs",
+    "test_rust_benchmark_84.mjs",
+    "benchmark_rust_parity_84.mjs",
+    "audit_python_baseline_84.mjs",
+    "test_rust_real_media_84.mjs"
+)
+$gates = Get-ChildItem (Join-Path $root "scripts/ci") -Filter "*.mjs" |
+    Where-Object { $gpuGates -notcontains $_.Name } |
+    Sort-Object Name
+$gateTotal = $gates.Count + 4
+if (-not $SkipRustTests) { $gateTotal++ }
+$gateCompleted = 0
 
 function Invoke-Gate {
     param([string]$Name, [scriptblock]$Body)
@@ -18,6 +33,10 @@ function Invoke-Gate {
     if ($LASTEXITCODE -ne 0) {
         $script:failures += $Name
         Write-Host "FAIL: $Name (exit $LASTEXITCODE)"
+    }
+    $script:gateCompleted++
+    if ($ReportProgress) {
+        Write-Host "RELEASE_GATE_PROGRESS $script:gateCompleted/$gateTotal Gates processed: $Name"
     }
 }
 
@@ -53,16 +72,6 @@ try {
 
 # Stage84 parity/benchmark/real-media gates need GPU, ffmpeg media and the
 # frozen Python baseline; they are intentionally not part of this gate.
-$gpuGates = @(
-    "test_rust_parity_84.mjs",
-    "test_rust_benchmark_84.mjs",
-    "benchmark_rust_parity_84.mjs",
-    "audit_python_baseline_84.mjs",
-    "test_rust_real_media_84.mjs"
-)
-$gates = Get-ChildItem (Join-Path $root "scripts/ci") -Filter "*.mjs" |
-    Where-Object { $gpuGates -notcontains $_.Name } |
-    Sort-Object Name
 foreach ($gate in $gates) {
     $gateArgs = @()
     if ($gate.Name -eq "check_rust_ownership.mjs") {

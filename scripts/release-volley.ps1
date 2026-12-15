@@ -9,7 +9,8 @@ param(
     [switch]$Rehearse,
     [switch]$Plan,
     [switch]$Detached,
-    [switch]$Resume
+    [switch]$Resume,
+    [string]$LogFile
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
@@ -38,6 +39,7 @@ if($Resume){
     if($Plan -or $Rehearse){throw 'Resume cannot be combined with Plan or Rehearse'}
     $arguments+='--resume'
 }
+if($LogFile){$arguments+=@('--log-file',[IO.Path]::GetFullPath($LogFile))}
 if($Detached){
     $WorkDirectory=[IO.Path]::GetFullPath($WorkDirectory)
     if($Resume){
@@ -66,29 +68,20 @@ if($Detached){
     if($Plan){$call+=' -Plan'}
     if($Rehearse){$call+=' -Rehearse'}
     if($Resume){$call+=' -Resume'}
-    $err=Join-Path $runDirectory 'release.err'
-    $worker=@(
+    $call+=' -LogFile '+(& $quote $log)
+    $command=@(
         '$ErrorActionPreference=''Stop'''
         '$env:PYTHONUTF8=''1'''
         '$env:PYTHONUNBUFFERED=''1'''
+        ('$Host.UI.RawUI.WindowTitle='+(& $quote ("Volleyball Studio "+$tag+" - Release")))
         'try {'
         $call
+        ("[IO.File]::WriteAllText("+(& $quote $result)+",'0')")
+        'Write-Host "Release completed successfully."'
         'exit 0'
         '} catch {'
-        'Write-Error ($_ | Out-String) -ErrorAction Continue'
-        'exit 1'
-        '}'
-    ) -join [Environment]::NewLine
-    $workerEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($worker))
-    $command=@(
-        '$ErrorActionPreference=''Stop'''
-        'try {'
-        ('$process=Start-Process -FilePath powershell.exe -ArgumentList '+(& $quote ("-NoProfile -ExecutionPolicy Bypass -EncodedCommand "+$workerEncoded))+' -RedirectStandardOutput '+(& $quote $log)+' -RedirectStandardError '+(& $quote $err)+' -WorkingDirectory '+(& $quote $root)+' -Wait -PassThru')
-        ("[IO.File]::WriteAllText("+(& $quote $result)+',[string]$process.ExitCode)')
-        'exit $process.ExitCode'
-        '} catch {'
-        'Write-Host ($_ | Out-String)'
         ("[IO.File]::WriteAllText("+(& $quote $result)+",'1')")
+        'Write-Host ($_ | Out-String)'
         'exit 1'
         '}'
     ) -join [Environment]::NewLine
@@ -101,7 +94,6 @@ if($Detached){
     Start-ScheduledTask -TaskName $taskName
     Write-Output "RELEASE_TASK=$taskName"
     Write-Output "LOG=$log"
-    Write-Output "ERROR_LOG=$err"
     Write-Output "RESULT=$result"
     return
 }
