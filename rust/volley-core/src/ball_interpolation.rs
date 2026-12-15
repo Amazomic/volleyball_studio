@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v30";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v31";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -1715,6 +1715,173 @@ fn repair_noisy_rebound_observations(
     repaired
 }
 
+fn repair_lateral_sticky_receptions(
+    raw: &[Option<[f64; 2]>],
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) -> Vec<usize> {
+    let mut repaired = Vec::new();
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let velocity = |a: [f64; 2], b: [f64; 2], dt: f64| [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt];
+    let project = |p: [f64; 2], v: [f64; 2], t: f64| [p[0] + v[0] * t, p[1] + v[1] * t];
+    for right in 12..points.len().saturating_sub(4) {
+        let (Some(sticky), Some(end), Some(last)) =
+            (raw[right - 1], points[right], points[right + 4])
+        else {
+            continue;
+        };
+        let jump = end[0] - sticky[0];
+        let outgoing = velocity(end, last, 4.0);
+        if jump.abs() < 0.025
+            || jump.abs() > 0.085
+            || outgoing[1] > -0.003
+            || outgoing[0].abs() > 0.004
+            || outgoing[0].hypot(outgoing[1]) > max_step
+            || (right..=right + 4)
+                .any(|i| synthetic[i] || points[i].is_none() || points[i] != raw[i])
+            || scores[right..=right + 4]
+                .iter()
+                .filter(|&&s| s >= 0.35)
+                .count()
+                < 3
+            || (right..=right + 4).any(|i| {
+                distance(
+                    points[i].unwrap(),
+                    project(end, outgoing, (i - right) as f64),
+                ) > 0.013
+            })
+        {
+            continue;
+        }
+        let mut best: Option<(f64, usize, Vec<[f64; 2]>)> = None;
+        let first = right.saturating_sub(settings.max_gap_frames + 1).max(7);
+        for left in first..right - 5 {
+            let Some(begin) = points[left] else { continue };
+            if synthetic[left] || points[left] != raw[left] || distance(begin, sticky) > 0.024 {
+                continue;
+            }
+            let island = &raw[left + 1..right];
+            let count = island.iter().flatten().count();
+            if count < 5
+                || count * 4 < island.len() * 3
+                || island
+                    .iter()
+                    .flatten()
+                    .any(|p| (p[0] - sticky[0]).abs() > 0.009)
+                || scores[left + 1..right].iter().any(|&s| s >= 0.6)
+                || scores[left + 1..right]
+                    .iter()
+                    .filter(|&&s| s < 0.35)
+                    .count()
+                    * 2
+                    < count
+                || island
+                    .windows(2)
+                    .filter(|pair| {
+                        pair[0]
+                            .zip(pair[1])
+                            .is_some_and(|(a, b)| distance(a, b) <= 0.004)
+                    })
+                    .count()
+                    < 2
+            {
+                continue;
+            }
+            let Some(prior) = (left - 6..=left - 3)
+                .rev()
+                .find(|&i| !synthetic[i] && points[i].is_some() && points[i] == raw[i])
+            else {
+                continue;
+            };
+            let incoming = velocity(points[prior].unwrap(), begin, (left - prior) as f64);
+            let support = (left - 7..=left)
+                .filter(|&i| {
+                    !synthetic[i]
+                        && points[i].zip(raw[i]).is_some_and(|(p, r)| {
+                            p == r
+                                && (p[0] - project(begin, incoming, i as f64 - left as f64)[0])
+                                    .abs()
+                                    <= 0.012
+                        })
+                })
+                .count();
+            if support < 4
+                || incoming[0] * jump <= 0.0
+                || incoming[0].abs() < 0.0025
+                || incoming[1] < 0.001
+                || incoming[0].hypot(incoming[1]) > max_step
+            {
+                continue;
+            }
+            for impact in left + 3..=right - 2 {
+                let elapsed = (impact - left) as f64;
+                let remaining = (right - impact) as f64;
+                let a = project(begin, incoming, elapsed);
+                let b = project(end, outgoing, -remaining);
+                let error = distance(a, b);
+                if error > 0.022 {
+                    continue;
+                }
+                let joint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                let v_in = velocity(begin, joint, elapsed);
+                let v_out = velocity(joint, end, remaining);
+                if !valid_point(joint)
+                    || joint[1] - begin[1] < 0.010
+                    || joint[1] - end[1] < 0.010
+                    || v_in[0] * jump <= 0.0
+                    || v_in[1] <= 0.0
+                    || v_out[1] >= -0.003
+                    || v_in[0].hypot(v_in[1]) > max_step
+                    || v_out[0].hypot(v_out[1]) > max_step
+                    || distance(v_out, outgoing) > 0.008
+                    || distance(v_in, incoming) > 0.006
+                {
+                    continue;
+                }
+                let estimates = (left + 1..right)
+                    .map(|i| {
+                        if i <= impact {
+                            project(begin, v_in, (i - left) as f64)
+                        } else {
+                            project(joint, v_out, (i - impact) as f64)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if estimates.iter().any(|&p| !valid_point(p))
+                    || island
+                        .iter()
+                        .zip(&estimates)
+                        .filter(|(p, q)| p.is_some_and(|p| distance(p, **q) > 0.015))
+                        .count()
+                        < 3
+                {
+                    continue;
+                }
+                let cost = error + 2.0 * distance(v_in, incoming) + 2.0 * distance(v_out, outgoing);
+                if best.as_ref().is_none_or(|(old, _, _)| cost < *old) {
+                    best = Some((cost, left, estimates));
+                }
+            }
+        }
+        if let Some((_, left, estimates)) = best {
+            for (offset, estimate) in estimates.into_iter().enumerate() {
+                let i = left + 1 + offset;
+                if points[i].is_none_or(|p| distance(p, estimate) > 0.002) {
+                    points[i] = Some(estimate);
+                    synthetic[i] = true;
+                    if raw[i].is_some() {
+                        repaired.push(i);
+                    }
+                }
+            }
+        }
+    }
+    repaired
+}
+
 fn projected_flight_fit(
     points: &[Option<[f64; 2]>],
     synthetic: &[bool],
@@ -2236,6 +2403,13 @@ pub fn stabilize_ball_motion(
             && (interpolated[*frame] || points[*frame] != raw_points[*frame])
     });
     rejected_frames.extend(repair_noisy_rebound_observations(
+        &mut points,
+        &scores,
+        &mut interpolated,
+        settings,
+    ));
+    rejected_frames.extend(repair_lateral_sticky_receptions(
+        &raw_points,
         &mut points,
         &scores,
         &mut interpolated,
@@ -3179,6 +3353,81 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lateral_sticky_observations_do_not_hide_a_reception() {
+        let samples = (0..42)
+            .map(|frame| {
+                let t = frame as f64;
+                let point = if frame <= 14 {
+                    [0.58 - 0.005 * t, 0.37 + 0.00055 * (t - 10.0).powi(2)]
+                } else if frame <= 24 {
+                    [
+                        0.506 + if frame < 18 { 0.004 } else { 0.0 },
+                        0.365 - 0.003 * (frame % 3) as f64,
+                    ]
+                } else {
+                    [
+                        0.466 + 0.0003 * (t - 25.0),
+                        0.375 - 0.007 * (t - 25.0) + 0.00012 * (t - 25.0).powi(2),
+                    ]
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence: if (15..=22).contains(&frame) {
+                        0.23
+                    } else {
+                        0.45
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        let result =
+            stabilize_ball_motion(&samples, 42, BallStabilizerSettings::default()).unwrap();
+        let observations = result
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(frame, point)| {
+                let [x, y] = (*point)?;
+                Some(crate::motion::BallObservation {
+                    frame: frame as i64,
+                    x: x * 2160.0,
+                    y: y * 3840.0,
+                })
+            })
+            .collect::<Vec<_>>();
+        let contacts = crate::motion::trajectory_direction_breaks(
+            &observations,
+            crate::motion::DirectionBreakConfig::default(),
+        );
+        assert!(
+            contacts.iter().any(|c| (20..=24).contains(&c.frame)),
+            "{contacts:?} {:?}",
+            &result.points[14..30]
+        );
+        assert!(
+            result.points[22].unwrap()[1] > 0.38,
+            "{:?}",
+            &result.points[14..30]
+        );
+        assert!(result.interpolated[22] && result.rejected_frames.contains(&22));
+        assert_eq!(result.points[26], Some(samples[26].point));
+        let unrelated = samples
+            .iter()
+            .map(|sample| {
+                let mut s = *sample;
+                if s.frame >= 25 {
+                    s.point[0] -= 0.25;
+                }
+                s
+            })
+            .collect::<Vec<_>>();
+        let no_join =
+            stabilize_ball_motion(&unrelated, 42, BallStabilizerSettings::default()).unwrap();
+        assert!(!no_join.interpolated[22] || no_join.points[22].unwrap()[1] < 0.38);
+    }
 
     #[test]
     fn continuous_staircase_observations_recover_a_smooth_flight_without_losing_coverage() {
