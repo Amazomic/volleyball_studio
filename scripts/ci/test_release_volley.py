@@ -14,6 +14,17 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 class ReleaseTests(unittest.TestCase):
+    def test_detached_release_has_unlimited_scheduler_and_explicit_exit(self):
+        launcher = (ROOT / "scripts/release-volley.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("[switch]$Detached", launcher)
+        self.assertIn("New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)", launcher)
+        self.assertIn("Register-ScheduledTask", launcher)
+        self.assertIn("Start-ScheduledTask", launcher)
+        self.assertIn("exit 0", launcher)
+        self.assertIn("exit 1", launcher)
+        self.assertIn("release.log", launcher)
+        self.assertIn("release.exit", launcher)
+
     def test_version_and_assets(self):
         self.assertEqual(release.version_tag("1.03"), "v1.03")
         for bad in ("v1.03-beta", "1.3.0", "../1.03", "1.03/other"):
