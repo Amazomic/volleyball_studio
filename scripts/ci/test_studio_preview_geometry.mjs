@@ -406,7 +406,7 @@ try{
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);
     for(const n of result){
-      assert.ok(Math.abs(n.h-result[0].h)<=1,width+" different stage height "+JSON.stringify(n));
+      assert.ok(Math.abs(n.h-(group.includes(n.id)?88:112))<=1,width+" incorrect stage height "+JSON.stringify(n));
       assert.ok(n.inside,width+" clipped title "+n.id);
     }
     for(const phase of ["gpu","cpu"]){
@@ -420,7 +420,7 @@ try{
       }
     }
   }
-  console.log("Analysis stage geometry: equal widths within each row, full rows, equal heights and second-phase Spatial Reconstruction across five viewports: PASS");
+  console.log("Analysis stage geometry: equal widths within each row, full rows, compact rally stages and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
   await evaluate(`document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
   for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){

@@ -394,10 +394,11 @@ assert.equal(inputLink.classList["is-input-active"],true);
 vm.runInContext('paintGraphEdges(inputGraph,{status:"running",stage_id:"boxes"},["boxes"],null);',edgeContext);
 assert.equal(inputLink.classList["is-active"],false,"The input edge must stop animating when VBallNet leaves the stage");
 const rallyCards=["serve_detector","net_detector","sand_detector","rallies"].map(card);
+const stabilizerCard=card("ball_stabilizer");
 const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches"),trackingCard=card("tracking"),publishCard=card("publish");
 const graph={
   querySelector:()=>true,
-  querySelectorAll:selector=>selector===".analysis-flow-node"?[...rallyCards,videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard]:[]
+  querySelectorAll:selector=>selector===".analysis-flow-node"?[...rallyCards,stabilizerCard,videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard]:[]
 };
 const stageContext=vm.createContext({graph,window:edgeContext.window,document:{},$:context.$});
 vm.runInContext(definitions+extract("const pipelineEdges=","const graphSettings=")+
@@ -481,6 +482,16 @@ assert.equal(format("sand_detector",null,{},0,true,false),"—");
 assert.equal(format("sand_detector",null,{rally_event_counts:{sand_detector:null}},0,true,false),"Нет калибровки");
 assert.equal(format("rallies",null,{gpu_rally_count:2},0,true,false),"2 розыгрыша");
 assert.equal(format("ball_stabilizer",null,{gpu_ball_stabilizer:{rejected_frames:4,interpolated_frames:6}},0,true,false),"−4 / +6 точек");
+const stabilized={observed_frames:33407,continuity:{interpolated_frames:2184,internal_gap_count:0}};
+const restored="Восстановлено "+(2184).toLocaleString("ru-RU")+" точки · разрывов: 0";
+render({status:"complete",gpu_ball_stabilizer:stabilized});
+assert.equal(stabilizerCard.nextElementSibling.textContent,restored);
+render({...cachedRun,gpu_rally_mask:{ball_stabilizer:stabilized},ball_stabilizer:{algorithm:"ball_stabilizer_v30"}});
+assert.equal(stabilizerCard.nextElementSibling.textContent,restored);
+assert.equal(format("ball_stabilizer",null,{gpu_ball_stabilizer:{continuity:{interpolated_frames:0,internal_gap_count:2}}},0,true,false),"Восстановлено 0 точек · разрывов: 2");
+assert.equal(format("ball_stabilizer",null,{gpu_ball_stabilizer:{continuity:{interpolated_frames:1}}},0,true,false),"Восстановлена 1 точка");
+assert.equal(format("ball_stabilizer",null,{gpu_ball_stabilizer:{observed_frames:21}},0,true,false),"21 кадр с мячом");
+assert.equal(format("ball_stabilizer",null,{gpu_ball_stabilizer:{}},0,true,false),"—");
 assert.equal(format("identity",null,{automatic_identity_count:8},0,true,false),"8 ID привязано");
 render({status:"running",stage_id:"boxes",stage:"CPU · Связывание рамок игроков",
   stages:[{id:"ball",finished_ms:1000},{id:"boxes",started_ms:2000}],

@@ -652,12 +652,23 @@
     }
     let result="";
     if(id==="ball_stabilizer"&&(entry||done)&&(run?.ball_stabilizer||run?.gpu_rally_mask?.ball_stabilizer||run?.gpu_ball_stabilizer)){
-      const stats=run.ball_stabilizer||run.gpu_rally_mask?.ball_stabilizer||run.gpu_ball_stabilizer;
-      if(!Number.isSafeInteger(stats.rejected_frames)||!Number.isSafeInteger(stats.interpolated_frames))return "—";
-      result="−"+stats.rejected_frames+" / +"+stats.interpolated_frames+" точек";
-      const continuity=stats.continuity??run?.gpu_rally_mask?.ball_stabilizer?.continuity;
+      const primary=run.gpu_rally_mask?.ball_stabilizer??run.gpu_ball_stabilizer;
+      const stats=run.ball_stabilizer??primary;
+      const continuity=primary?.continuity??stats.continuity;
+      const valid=value=>Number.isSafeInteger(value)&&value>=0;
+      const restored=continuity?.interpolated_frames;
+      const observed=primary?.observed_frames??stats.observed_frames;
+      const noun=(count,one,few,many)=>({one,few})[new Intl.PluralRules("ru").select(count)]??many;
+      if(valid(restored)){
+        const unit=noun(restored,"точка","точки","точек");
+        result=(unit==="точка"?"Восстановлена ":"Восстановлено ")+restored.toLocaleString("ru-RU")+" "+unit;
+      }else if(valid(stats.rejected_frames)&&valid(stats.interpolated_frames)){
+        result="−"+stats.rejected_frames+" / +"+stats.interpolated_frames+" точек";
+      }else if(valid(observed)){
+        result=observed.toLocaleString("ru-RU")+" "+noun(observed,"кадр","кадра","кадров")+" с мячом";
+      }
       const gaps=continuity?.internal_gap_count;
-      if(Number.isSafeInteger(gaps)&&gaps>=0)result+=" · разрывов: "+gaps;
+      if(valid(gaps))result+=(result?" · разрывов: ":"Разрывов: ")+gaps;
     }else if(id==="rallies"&&(entry||done)&&Number.isSafeInteger(run?.gpu_rally_count??run?.gpu_rally_mask?.merged?.length)){
       const count=run.gpu_rally_count??run.gpu_rally_mask.merged.length;
       const noun=count%10===1&&count%100!==11?"розыгрыш":
@@ -1177,6 +1188,7 @@
       const blockState=primaryReplay||currentPass?null:rallyStageState(id,entry,run);
       const spatialUnavailable=id==="spatial_reconstruction"&&!!run&&(run.mode==="gpu"||run.spatial_reconstruction?.state!=="complete"||run.spatial_reconstruction?.model_policy!=="independent_observations_v1"||run.spatial_reconstruction?.coordinates_state!=="ready");
       const done=!primaryReplay&&!running&&!spatialUnavailable&&(blockState!==null?blockState==="complete":!!entry&&(entry.finished_ms!=null||complete)||
+        (id==="ball_stabilizer"&&complete&&!!savedGpu.ball_stabilizer&&!cached)||
         (id==="boxes"&&!!run?.primary_tracking?.replay_id&&!cached)||
         (id==="pose"&&hasPose)||
         (id==="touch_detector"&&!!savedGpu.touch_detector&&!cached));

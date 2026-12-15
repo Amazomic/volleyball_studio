@@ -2124,6 +2124,8 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 @keyframes analysis-stage-status-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.analysis-flow-node[data-status="running"] .analysis-flow-node-status{animation:none}}
 .analysis-flow-node-heading-row{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;width:100%;max-width:100%}
+.analysis-flow-rally .analysis-flow-node{height:88px;padding-block:17px}
+.analysis-flow-rally .analysis-flow-node-heading-row{gap:3px}
 .analysis-flow-node-icon{width:16px;height:16px;flex:0 0 16px;color:var(--flow-muted)}
 .analysis-flow-node[data-stage-id="ball"] .analysis-flow-node-icon{width:32px}
 .analysis-flow-node[data-stage-id="touch_detector"] .analysis-flow-node-icon{width:32px}
