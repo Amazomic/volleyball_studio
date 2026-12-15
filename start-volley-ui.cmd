@@ -2,6 +2,7 @@
 setlocal
 set "ROOT=%~dp0"
 rem Studio uses localhost port 8875 and never replaces other services.
+if "%~1"=="" goto open
 if /I "%~1"=="/daemon" goto daemon
 if /I "%~1"=="/restart" goto restart
 if /I "%~1"=="/build" goto build
@@ -11,6 +12,11 @@ if /I "%~1"=="/doctor" goto doctor
 if /I "%~1"=="/check" goto check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\start-volley-rust-dev.ps1" %*
 exit /b %ERRORLEVEL%
+:open
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\open-volley-studio.ps1"
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" pause
+exit /b %RESULT%
 :daemon
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\start-volley-rust-dev.ps1" -Action Detach
 exit /b %ERRORLEVEL%
