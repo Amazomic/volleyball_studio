@@ -21,7 +21,7 @@
 - [Метаданные розыгрышей](RALLY_METADATA.md)
 - [Связь проекта и версий анализа](RUST_HEADER_CHAIN.md)
 - [Разметка касаний и дообучение](TOUCH_ANNOTATION_DATASET.md)
-- [Дополнительная модель TCN](VOLLEY3D_TCN_INTEGRATION.md)
+- [Экспериментальная TCN (не используется)](VOLLEY3D_TCN_INTEGRATION.md)
 - [Оценка качества](quality/README.md)
 
 ## Разработчику и агентам
