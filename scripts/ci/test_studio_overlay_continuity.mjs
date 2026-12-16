@@ -447,6 +447,37 @@ const labelResponse=(name,run="r",sha=labelSha)=>({
   names:{"1":name}
 });
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+{
+  const cache=new Map([["p:cpu:r:v:0",{}]]);
+  const pending=new Map();
+  const view={raw:false,flags:{},spatialMode:{value:"3d"},cache,controllers:new Map(),fetching:new Set(),failed:new Map()};
+  const api={overlay:view,s:{project:"p",video:"v",run:"r"},timeline:{data:null},AbortController,
+    fps:()=>30,url:(_,args)=>args.start_frame,request:n=>new Promise(resolve=>pending.set(n,resolve)),
+    drawOverlay(){},overlayMessage(){}};
+  runInNewContext(js.slice(start,js.indexOf("  const cpuTouchStyle=",start))+
+    "\nthis.load=n=>requestOverlayWindow('p','r','v',n);this.at=n=>cachedOverlayForFrame('p','r','v',n);",api);
+  const respond=async(n,version,revision="court")=>{
+    pending.get(n)({schema:"volley-native-preview-overlay/1",project_id:"p",rally_run_id:"r",video:"v",
+      fps:30,width:1080,height:1920,start_frame:n,end_frame:n+180,replay_sha256:"a".repeat(64),
+      ball_policy:"vballnet_only_short_gap_interpolation_v1",
+      spatial_reconstruction:{version,calibration_revision:revision,state:"complete"},
+      frames:Array.from({length:180},(_,i)=>({frame:n+i,ball:null,ball_origin:null,ball_interpolated:false}))});
+    await flush();
+  };
+  api.load(5700);await respond(5700,"old");
+  assert.equal(api.at(5849).start_frame,5700);
+  api.load(5610);api.load(5790);await respond(5790,"new");
+  assert.equal(api.at(5849).start_frame,5790);
+  assert.equal(api.at(5760),null,"Never fall back to a different flight model");
+  await respond(5610,"old");
+  assert.equal(api.at(5700),null,"Late old request cannot revive an obsolete trajectory");
+  api.load(5700);await respond(5700,"new");
+  assert.equal(api.at(5760).start_frame,5700);
+  assert.equal(api.at(5900).start_frame,5790);
+  api.load(5880);await respond(5880,"new","recalibrated");
+  assert.equal(api.at(5849),null);
+  assert.ok(cache.has("p:cpu:r:v:0"));
+}
 labelsApi.requestOverlayLabels("p","r","v",labelSha);
 labelsApi.requestOverlayLabels("p","r","v",labelSha);
 assert.equal(labelResponses.length,1,"Name lookup must be deduplicated");

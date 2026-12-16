@@ -605,7 +605,7 @@
       ...(overlay.flags.pose?{pose:true}:{}),...(overlay.flags.teams?{team_sides:true}:{}),...(spatialView()?{spatial:true}:{})
     });
     request(path,controller?{signal:controller.signal}:{}).then(value=>{
-      if(controller?.signal.aborted)return;
+      if(controller?.signal.aborted||(overlay.controllers&&overlay.controllers.get(key)!==controller))return;
       const selected=timeline.data?.project_id===project&&
         timeline.data?.rally_run_id===run&&timeline.data?.video===video?
         timeline.data:null;
@@ -647,6 +647,27 @@
         overlay.rawFrames.set(sourceKey,value.total_frames);
         overlay.rawDetectors.set(rawDetectorKey(project,run,video),value.person_detector);
         updateRawDetectorLabel();
+      }
+      if(!isRaw&&key.endsWith(":spatial")){
+        const stage=value.spatial_reconstruction;
+        let changed=false;
+        for(const [cachedKey,cached] of overlay.cache){
+          if(!cachedKey.endsWith(":spatial")||cached.project_id!==project||
+             cached.rally_run_id!==run||cached.video!==video)continue;
+          const previous=cached.spatial_reconstruction;
+          if(previous?.version===stage?.version&&previous?.calibration_revision===stage?.calibration_revision&&
+             previous?.state===stage?.state&&cached.replay_sha256===value.replay_sha256)continue;
+          overlay.cache.delete(cachedKey);
+          changed=true;
+        }
+        if(changed){
+          for(const [pending,other] of overlay.controllers){
+            if(pending===key||!pending.endsWith(":spatial"))continue;
+            other?.abort();
+            overlay.controllers.delete(pending);
+            overlay.fetching.delete(pending);
+          }
+        }
       }
       overlay.cache.set(key,value);
       while(overlay.cache.size>16)overlay.cache.delete(overlay.cache.keys().next().value);
