@@ -94,15 +94,7 @@ async fn start_batch(
             "Запуск анализа возможен только в рабочем хранилище",
         ));
     }
-    if request.post.touches.algorithm == TouchAlgorithm::TrajectoryTcn {
-        volley_inference::trajectory_tcn::checkpoint_sha256(
-            &state
-                .repository_root
-                .join("models")
-                .join(volley_inference::trajectory_tcn::MODEL_FILENAME),
-        )
-        .map_err(storage::bad_request)?;
-    }
+
     storage::project_id(&request.project_id)?;
     storage::video_name(&request.video)?;
     if request.mode.allows_gpu_execution()

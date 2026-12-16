@@ -1057,7 +1057,6 @@ fn cancelled_touch_scan_does_not_open_source_or_publish_files() {
     let missing = std::env::temp_dir().join(format!("no-touch-source-{}", Uuid::new_v4()));
     let output = missing.with_extension("jsonl");
     let result = detect_stream_with_pose(
-        None,
         &missing,
         &output,
         "no-sha",
@@ -1637,7 +1636,6 @@ fn saved_pose_refines_motion_touch_without_rerunning_gpu() {
     let source = root.join("tracked.jsonl");
     fs::write(&source, source_bytes).unwrap();
     let (_, count, _) = detect_stream_with_pose(
-        None,
         &source,
         &root.join("pose-contacts.jsonl"),
         &source_sha,
@@ -1666,7 +1664,6 @@ fn saved_pose_refines_motion_touch_without_rerunning_gpu() {
     for algorithm in [TouchAlgorithm::Legacy, TouchAlgorithm::PoseMotion] {
         let output = root.join(format!("rally-cut-{algorithm:?}.jsonl"));
         detect_stream_with_pose(
-            None,
             &source,
             &output,
             &source_sha,
@@ -1760,7 +1757,6 @@ fn scoped_touch_replay_only_processes_primary_rally_frames() {
     fs::write(&source, bytes).unwrap();
     let mut progress = Vec::new();
     let (_, emitted, _) = detect_stream_with_pose(
-        None,
         &source,
         &root.join("inside.jsonl"),
         &sha,
@@ -1797,7 +1793,6 @@ fn scoped_touch_replay_only_processes_primary_rally_frames() {
     }
     let mut outside_progress = Vec::new();
     let (_, outside, _) = detect_stream_with_pose(
-        None,
         &source,
         &root.join("outside.jsonl"),
         &sha,
@@ -1826,7 +1821,6 @@ fn scoped_touch_replay_only_processes_primary_rally_frames() {
     assert_eq!(outside, 0);
     let mut empty_progress = Vec::new();
     let (_, empty, _) = detect_stream_with_pose(
-        None,
         &source,
         &root.join("empty.jsonl"),
         &sha,

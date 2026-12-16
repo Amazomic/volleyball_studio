@@ -40,7 +40,6 @@ use volley_core::{
         TouchBall, TouchFrame, TouchPlayer, TouchSettings,
     },
 };
-use volley_inference::trajectory_tcn::{TrajectoryTcn, MODEL_FILENAME};
 
 mod ball_replay;
 pub(crate) mod ground_stage;
@@ -333,7 +332,6 @@ mod local_tuning_diagnostic {
         let fusion = manifest["pose_source_fusion_id"].as_str().unwrap();
         let output = root.join(format!("touches-{}.jsonl", Uuid::new_v4()));
         detect_stream_with_pose(
-            None,
             &source,
             &output,
             manifest["source_replay_sha256"].as_str().unwrap(),

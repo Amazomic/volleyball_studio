@@ -35,8 +35,6 @@ assert.match(css,/#studio-analysis-view \.analysis-setting-help:is\(:hover,:focu
 assert.match(css,/html:lang\(en\) #studio-analysis-view/);
 const uiSource=readFileSync(new URL("../../rust/volley-app/static/studio_ui.js",import.meta.url),"utf8");
 assert.match(uiSource,/label\.setAttribute\("aria-description",description\)/);
-assert.ok(!view.includes('id="studio-post-tcn-experimental"'),
-  "Removed ineffective pose switch must not be offered");
 
 // Run actual profile constructors, and prove that changing EVERY displayed
 // analysis profile control modifies the outgoing native Rust request profile.

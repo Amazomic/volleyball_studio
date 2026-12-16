@@ -374,7 +374,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         let changed = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
         assert!(changed.full.is_none());
         assert!(changed.gpu.is_some());
-        assert!(!cpu_lineage_valid(&project_dir, &request, &saved, None));
+        assert!(!cpu_lineage_valid(&project_dir, &request, &saved));
     }
     request.post.interpolate_players = true;
     request.post.interpolate_pose = true;
@@ -388,14 +388,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         changed.gpu.is_none(),
         "changing the primary trajectory invalidates dependent player detections"
     );
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     request.post.ball_stabilizer = Default::default();
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     let mut legacy = saved.clone();
     legacy["gpu_model_stack"] = json!("vballnet_rtmdet_rtmpose_tiled_coco17_v3");
     assert!(!compatible_version(&legacy, &request, &identity));
     assert!(gpu_lineage_valid(&project_dir, &request, &identity, &saved));
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     for version in [
         "ball_stabilizer_v1",
         "ball_stabilizer_v2",
@@ -406,7 +406,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         let mut old_version = saved.clone();
         old_version["ball_stabilizer"]["version"] = json!(version);
         assert!(
-            !cpu_lineage_valid(&project_dir, &request, &old_version, None),
+            !cpu_lineage_valid(&project_dir, &request, &old_version),
             "Previous Ball Stabilizer algorithm must invalidate CPU reuse"
         );
     }
@@ -420,11 +420,11 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     previous_trajectory["algorithm_version"] = json!("ball_stabilizer_v1");
     storage::write_json_atomic(&trajectory_manifest, &previous_trajectory).unwrap();
     assert!(
-        !cpu_lineage_valid(&project_dir, &request, &saved, None),
+        !cpu_lineage_valid(&project_dir, &request, &saved),
         "An old saved trajectory must invalidate CPU reuse"
     );
     storage::write_json_atomic(&trajectory_manifest, &current_trajectory).unwrap();
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     let touch_manifest = project_dir
         .join("native_cpu_touch_runs")
         .join(&touch)
@@ -451,7 +451,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         incompatible[field] = old_value;
         storage::write_json_atomic(&touch_manifest, &incompatible).unwrap();
         assert!(
-            !cpu_lineage_valid(&project_dir, &request, &saved, None),
+            !cpu_lineage_valid(&project_dir, &request, &saved),
             "Old CPU evidence must not be reused after pose policy changes: {field}"
         );
         let reusable = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
@@ -459,7 +459,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         assert!(reusable.gpu.is_some());
     }
     storage::write_json_atomic(&touch_manifest, &original_touch).unwrap();
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     request.post.touches.algorithm = TouchAlgorithm::PoseMotion;
     let obsolete_pose = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
     assert!(
@@ -525,7 +525,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     ));
     tampered = saved.clone();
     tampered["cpu_runs"]["tracking"] = json!("8".repeat(32));
-    assert!(!cpu_lineage_valid(&project_dir, &request, &tampered, None));
+    assert!(!cpu_lineage_valid(&project_dir, &request, &tampered));
     // Diagnostics persist the exact native arguments and process argv.
     let logfile = directory.join("status.json");
     log_native(

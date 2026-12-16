@@ -5,7 +5,6 @@ mod ball_continuity;
 mod geometry;
 mod player_gap;
 mod pose_motion;
-mod trajectory_tcn;
 pub use attribution::{attribution_boxes_overlap, resolve_touch_player};
 pub use ball_continuity::{
     exclude_ball_teleports, flag_ball_teleports, flag_local_ball_artifacts,
@@ -21,7 +20,6 @@ pub use pose_motion::{
     refine_observed_overhead_motion, refine_observed_pose_motion, refine_occluded_touch, PoseFrame,
     PosePlayer,
 };
-pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 
 /// Maximum time between a real observed VBallNet anchor and a predicted
 /// impact inside the bounded (at most ten-frame) missing-ball island.
@@ -98,7 +96,7 @@ pub enum TouchAlgorithm {
     #[default]
     Legacy,
     PoseMotion,
-    TrajectoryTcn,
+    #[serde(alias = "trajectory_tcn")]
     BallTrajectory,
 }
 impl Default for TouchSettings {
@@ -1296,6 +1294,17 @@ mod tests {
         assert_eq!(settings.min_interval_sec, 0.10);
         assert!(!settings.require_pose);
         assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn removed_tcn_algorithm_deserializes_to_ball_trajectory() {
+        let settings: TouchSettings =
+            serde_json::from_str(r#"{"algorithm":"trajectory_tcn"}"#).unwrap();
+        assert_eq!(settings.algorithm, TouchAlgorithm::BallTrajectory);
+        assert_eq!(
+            serde_json::to_string(&settings.algorithm).unwrap(),
+            r#""ball_trajectory""#
+        );
     }
 
     #[test]

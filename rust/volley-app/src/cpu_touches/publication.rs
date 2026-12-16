@@ -88,17 +88,7 @@ fn process_with_ball_scope_and_rally_settings_report(
     }
     let settings = published_touch_settings(req.settings).map_err(storage::bad_request)?;
     let rally_settings = rally_settings.validate().map_err(storage::bad_request)?;
-    // Fail before creating run artifacts if no trained checkpoint exists.
-    // Model bytes never replace or mutate saved VBallNet inference evidence.
-    let mut tcn = if settings.algorithm == TouchAlgorithm::TrajectoryTcn {
-        Some(
-            TrajectoryTcn::load(&state.repository_root.join("models").join(MODEL_FILENAME))
-                .map_err(storage::bad_request)?,
-        )
-    } else {
-        None
-    };
-    let tcn_sha = tcn.as_ref().map(|network| network.sha256().to_owned());
+
     let _guard = project_guard::write_guard(state, &req.project_id)?;
     let project = projects::existing_project(state, &req.project_id)?;
     if !project["videos"]
@@ -332,7 +322,6 @@ fn process_with_ball_scope_and_rally_settings_report(
             }
         }
         let (digest, events, raw) = detect_stream_with_pose(
-            tcn.as_mut(),
             &source,
             &part,
             &sha,
@@ -401,10 +390,8 @@ fn process_with_ball_scope_and_rally_settings_report(
             "method":match settings.algorithm {
                 TouchAlgorithm::PoseMotion => "vballnet_trajectory_body_contact_v12",
                 TouchAlgorithm::Legacy => "vballnet_gravity_player_geometry_pose_contact_v11",
-                TouchAlgorithm::TrajectoryTcn => "vballnet_volley3d_tcn_v1",
                 TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v10",
             },
-            "tcn_model_sha256":tcn_sha,
             "trajectory_detector_version":ground.map(|stage| stage.trajectory_detector_version.as_str()).unwrap_or(volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION),
             "pose_classification_requested":pose_requested,
             "human_training_example_count":training_examples.len(),

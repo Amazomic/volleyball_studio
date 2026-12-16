@@ -214,12 +214,7 @@ pub(super) fn gpu_lineage_valid(
     }
     true
 }
-pub(super) fn cpu_lineage_valid(
-    project: &Path,
-    request: &StartRequest,
-    saved: &Value,
-    tcn_sha: Option<&str>,
-) -> bool {
+pub(super) fn cpu_lineage_valid(project: &Path, request: &StartRequest, saved: &Value) -> bool {
     let (Some(fusion), Some(replay), Some(touch), Some(rally)) = (
         saved["analysis_id"].as_str().filter(|id| valid_id(id)),
         saved["cpu_runs"]["tracking"]
@@ -346,9 +341,6 @@ pub(super) fn cpu_lineage_valid(
         && (match request.post.touches.algorithm {
             TouchAlgorithm::PoseMotion => touches["method"] == "vballnet_trajectory_body_contact_v12",
             TouchAlgorithm::Legacy => touches["method"] == "vballnet_gravity_player_geometry_pose_contact_v11",
-            TouchAlgorithm::TrajectoryTcn => tcn_sha.is_some()
-                && touches["method"] == "vballnet_volley3d_tcn_v1"
-                && touches["tcn_model_sha256"] == serde_json::json!(tcn_sha),
             TouchAlgorithm::BallTrajectory => touches["method"] == "vballnet_touch_detector_v10",
         })
         && rallies["schema"] == "volley-native-cpu-rally-proposals/1"
@@ -496,19 +488,6 @@ pub(super) fn find_reusable(
     rally_blocks: bool,
 ) -> ExistingVersions {
     let mut matches = ExistingVersions::default();
-    // A newly trained or replaced TCN must never reuse a cached CPU Touch run
-    // produced by different weights, even if all sliders are identical.
-    let tcn_sha = if request.post.touches.algorithm == TouchAlgorithm::TrajectoryTcn {
-        volley_inference::trajectory_tcn::checkpoint_sha256(
-            &state
-                .repository_root
-                .join("models")
-                .join(volley_inference::trajectory_tcn::MODEL_FILENAME),
-        )
-        .ok()
-    } else {
-        None
-    };
     let Ok(root) = folder(state, &request.project_id, false) else {
         return matches;
     };
@@ -605,7 +584,7 @@ pub(super) fn find_reusable(
             )
             .is_ok_and(|(_, post)| json!(post) == json!(request.post))
             && saved["court_revision"] == json!(court_revision)
-            && cpu_lineage_valid(&project, request, &saved, tcn_sha.as_deref())
+            && cpu_lineage_valid(&project, request, &saved)
         {
             matches.gpu = Some(saved.clone());
             matches.full = Some(saved);

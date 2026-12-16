@@ -15,7 +15,6 @@ pub(crate) fn detect_stream(
     settings: TouchSettings,
 ) -> Result<(String, u64, u64), String> {
     detect_stream_with_pose(
-        None,
         source,
         output,
         expected_sha,
@@ -47,7 +46,6 @@ pub(super) type TouchProgress<'a> = dyn FnMut(u64, u64, u64) -> Result<(), Strin
 
 #[expect(clippy::too_many_arguments)]
 pub(super) fn detect_stream_with_pose(
-    _tcn: Option<&mut TrajectoryTcn>,
     source: &Path,
     output: &Path,
     expected_sha: &str,
