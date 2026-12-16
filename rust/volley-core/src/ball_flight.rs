@@ -993,6 +993,16 @@ fn fitted_flight(
     knots: &[usize],
     slowdowns: &[f64],
 ) -> Option<FlightChain> {
+    fit_flight_observations(court, image, knots, slowdowns, &[])
+}
+
+fn fit_flight_observations(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    knots: &[usize],
+    slowdowns: &[f64],
+    widths: &[Option<f64>],
+) -> Option<FlightChain> {
     let projection = court.spatial_projection()?;
     let mut vertices: Vec<[f64; 3]> = Vec::new();
     for _ in 0..5 {
@@ -1024,10 +1034,7 @@ fn fitted_flight(
                         weight = (0.007 / error.max(0.007)) / depth.clamp(0.35, 2.5).powi(2);
                     }
                 }
-                for (axis, &value) in pixel.iter().enumerate() {
-                    let q = std::array::from_fn::<_, 4, _>(|k| {
-                        projection[axis][k] - value * projection[2][k]
-                    });
+                let mut constraint = |q: [f64; 4], weight: f64| {
                     let coefficients = std::array::from_fn::<_, 6, _>(|k| {
                         let fraction = if k % 3 == 2 {
                             u
@@ -1044,6 +1051,18 @@ fn fitted_flight(
                         }
                         row.rhs += weight * a * rhs;
                     }
+                };
+                for (axis, &value) in pixel.iter().enumerate() {
+                    constraint(
+                        std::array::from_fn(|k| projection[axis][k] - value * projection[2][k]),
+                        weight,
+                    );
+                }
+                if let Some(&Some(width)) = widths.get(span[0] + step) {
+                    let depth = width_scale(&projection, pixel[0]) / width;
+                    let mut q = projection[2];
+                    q[3] -= depth;
+                    constraint(q, weight * (0.02 / depth.clamp(0.35, 2.5)).powi(2));
                 }
             }
         }
@@ -1441,16 +1460,24 @@ fn projected_width(court: &CourtTransform, point: [f64; 3]) -> Option<f64> {
     let p = court.spatial_projection()?;
     let x = court.project_world(point)?[0];
     let depth = p[2][3] + (0..3).map(|i| p[2][i] * point[i]).sum::<f64>();
-    let norm = (0..3)
-        .map(|i| (p[0][i] - x * p[2][i]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    const BALL_DIAMETER_M: f64 = 0.21;
-    let width = BALL_DIAMETER_M * norm / depth;
+    let width = width_scale(&p, x) / depth;
     (width.is_finite() && width > 0.).then_some(width)
 }
 
+fn width_scale(p: &[[f64; 4]; 3], x: f64) -> f64 {
+    const BALL_DIAMETER_M: f64 = 0.21;
+    BALL_DIAMETER_M
+        * (0..3)
+            .map(|i| (p[0][i] - x * p[2][i]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+}
+
 fn median_width(values: &[Option<f64>]) -> Option<f64> {
+    consistent_width(values, 5)
+}
+
+fn consistent_width(values: &[Option<f64>], minimum: usize) -> Option<f64> {
     let mut buffer = [0.; 7];
     let mut len = 0;
     for &value in values
@@ -1461,7 +1488,7 @@ fn median_width(values: &[Option<f64>]) -> Option<f64> {
         *buffer.get_mut(len)? = value;
         len += 1;
     }
-    if len < 5 {
+    if len < minimum {
         return None;
     }
     let samples = &mut buffer[..len];
@@ -1471,8 +1498,91 @@ fn median_width(values: &[Option<f64>]) -> Option<f64> {
         .iter()
         .filter(|&&w| (w / mid - 1.).abs() < 0.25)
         .count()
-        >= 5)
+        >= minimum)
         .then_some(mid)
+}
+
+fn flight_widths(
+    image: &[Option<[f64; 2]>],
+    widths: &[Option<f64>],
+    knots: &[usize],
+) -> Vec<Option<f64>> {
+    let reliable: Vec<_> = image
+        .iter()
+        .zip(widths)
+        .map(|(pixel, width)| pixel.and(*width).filter(|w| *w > 0. && *w < 1.))
+        .collect();
+    let mut result = vec![None; image.len()];
+    for span in knots.windows(2) {
+        for i in span[0]..=span[1] {
+            if reliable[i].is_none() {
+                continue;
+            }
+            let mut left = i;
+            let mut right = i;
+            while left > span[0] && i - left < 3 && reliable[left - 1].is_some() {
+                left -= 1;
+            }
+            while right < span[1] && right - i < 3 && reliable[right + 1].is_some() {
+                right += 1;
+            }
+            let local = &reliable[left..=right];
+            if let Some(mid) = consistent_width(local, 3.max(local.len().saturating_sub(2))) {
+                result[i] = Some(mid);
+            }
+        }
+    }
+    result
+}
+
+fn refine_flight_sizes(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    widths: &[Option<f64>],
+    knots: &[usize],
+    chain: &mut FlightChain,
+) {
+    let mut smoothed = flight_widths(image, widths, knots);
+    for (i, span) in knots.windows(2).enumerate() {
+        let arc = chain.arc(i, knots);
+        for (step, sample) in smoothed[span[0]..=span[1]].iter_mut().enumerate() {
+            if let Some(width) = *sample {
+                if !projected_width(court, arc.at(step as i64))
+                    .is_some_and(|expected| (0.5..=2.).contains(&(width / expected)))
+                {
+                    *sample = None;
+                }
+            }
+        }
+    }
+    if !smoothed.iter().any(Option::is_some) {
+        return;
+    }
+    let Some(mut sized) = fit_flight_observations(court, image, knots, &chain.slowdowns, &smoothed)
+    else {
+        return;
+    };
+    for (p, base) in sized.points.iter_mut().zip(&chain.points) {
+        let distance = spatial_distance(*p, *base);
+        if distance > 0.6 {
+            *p = std::array::from_fn(|i| base[i] + (p[i] - base[i]) * 0.6 / distance);
+        }
+    }
+    for (i, span) in knots.windows(2).enumerate() {
+        let local = &image[span[0]..=span[1]];
+        let before = chain.arc(i, knots);
+        let after = sized.arc(i, knots);
+        if valid_preview_arc(court, local, before) && !valid_preview_arc(court, local, after) {
+            sized.points[i..=i + 1].copy_from_slice(&chain.points[i..=i + 1]);
+        }
+    }
+    if knots.windows(2).enumerate().all(|(i, span)| {
+        let local = &image[span[0]..=span[1]];
+        valid_preview_arc(court, local, sized.arc(i, knots))
+            || !valid_preview_arc(court, local, chain.arc(i, knots))
+    }) {
+        *chain = sized;
+    }
 }
 
 fn refine_net_turns(
@@ -1660,6 +1770,15 @@ pub fn spatial_preview_with_sizes(
         let Some((knots, mut points)) = fitted_chain(court, &image[start..=last]) else {
             continue;
         };
+        if widths.len() == image.len() {
+            refine_flight_sizes(
+                court,
+                &image[start..=last],
+                &widths[start..=last],
+                &knots,
+                &mut points,
+            );
+        }
         let initial_points = points.points.clone();
         if widths.len() == image.len() {
             refine_net_turns(
@@ -2067,6 +2186,78 @@ mod spatial_tests {
         .with_net(Some([[0., -4.5, 2.4], [0., 4.5, 2.4]].map(project)))
         .unwrap();
         (court, project)
+    }
+
+    #[test]
+    fn spatial_width_filter_is_local_and_rejects_spikes() {
+        let mut widths = vec![Some(0.012); 21];
+        widths[5] = Some(0.12);
+        widths[10] = None;
+        widths[11..].fill(Some(0.018));
+        let image = vec![Some([0.3, 0.5]); 21];
+        let filtered = flight_widths(&image, &widths, &[0, 10, 20]);
+        assert_eq!(filtered[5], Some(0.012));
+        assert_eq!(filtered[10], None);
+        assert_eq!(filtered[11], Some(0.018));
+        widths.fill(None);
+        widths[5] = Some(0.012);
+        assert!(flight_widths(&image, &widths, &[0, 10, 20])
+            .iter()
+            .all(Option::is_none));
+    }
+
+    #[test]
+    fn spatial_sizes_refine_middle_arc_with_no_net_or_opening_correction() {
+        let (court, project) = baseline_camera();
+        let knots = [0, 24, 48, 72];
+        let true_chain = FlightChain {
+            points: vec![[2., -2., 1.4], [4., -1., 2.], [5., 1., 1.9], [3., 2., 1.5]],
+            slowdowns: vec![0.; 3],
+        };
+        let mut image = Vec::new();
+        let mut widths = Vec::new();
+        for j in 0..=72 {
+            let i = (j / 24).min(2);
+            let p = true_chain.arc(i, &knots).at((j - knots[i]) as i64);
+            let pixel = project(p);
+            let u = (j - knots[i]) as f64 / 24.;
+            image.push(Some([pixel[0], pixel[1] + 0.001 * u * (1. - u) * 4.]));
+            widths.push(if (25..48).contains(&j) {
+                projected_width(&court, p)
+            } else {
+                None
+            });
+        }
+        let mut fit = fitted_flight(&court, &image, &knots, &[0.; 3]).unwrap();
+        let error = |chain: &FlightChain| {
+            spatial_distance(
+                chain.arc(1, &knots).at(12),
+                true_chain.arc(1, &knots).at(12),
+            )
+        };
+        let before = error(&fit);
+        let original = fit.points.clone();
+        refine_flight_sizes(
+            &court,
+            &image,
+            &vec![Some(0.9); image.len()],
+            &knots,
+            &mut fit,
+        );
+        assert_eq!(fit.points, original);
+        refine_flight_sizes(&court, &image, &widths, &knots, &mut fit);
+        println!(
+            "Middle arc position error: {before:.4} m -> {:.4} m",
+            error(&fit)
+        );
+        assert!(error(&fit) < before, "{} vs {before}", error(&fit));
+        for (i, pair) in knots.windows(2).enumerate() {
+            assert!(valid_preview_arc(
+                &court,
+                &image[pair[0]..=pair[1]],
+                fit.arc(i, &knots)
+            ));
+        }
     }
 
     #[test]

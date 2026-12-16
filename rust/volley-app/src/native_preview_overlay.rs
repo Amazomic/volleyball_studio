@@ -1606,7 +1606,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v24_ball_size";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v25_smoothed_ball_size";
 
 fn spatial_cache_path(
     replay_dir: &Path,
