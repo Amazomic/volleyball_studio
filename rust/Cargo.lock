@@ -1132,6 +1132,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "volley-model-tools"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "volley-web"
 version = "0.1.0"
 dependencies = [
