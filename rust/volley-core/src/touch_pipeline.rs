@@ -96,7 +96,6 @@ pub enum TouchAlgorithm {
     #[default]
     Legacy,
     PoseMotion,
-    #[serde(alias = "trajectory_tcn")]
     BallTrajectory,
 }
 impl Default for TouchSettings {
@@ -1294,17 +1293,6 @@ mod tests {
         assert_eq!(settings.min_interval_sec, 0.10);
         assert!(!settings.require_pose);
         assert!(settings.validate().is_ok());
-    }
-
-    #[test]
-    fn removed_tcn_algorithm_deserializes_to_ball_trajectory() {
-        let settings: TouchSettings =
-            serde_json::from_str(r#"{"algorithm":"trajectory_tcn"}"#).unwrap();
-        assert_eq!(settings.algorithm, TouchAlgorithm::BallTrajectory);
-        assert_eq!(
-            serde_json::to_string(&settings.algorithm).unwrap(),
-            r#""ball_trajectory""#
-        );
     }
 
     #[test]

@@ -1453,7 +1453,7 @@ fn new_post_requests_have_one_touch_algorithm_without_rewriting_saved_legacy() {
     assert_eq!(active.post.touches.threshold, 0.62);
     assert!(!active.post.touches.require_pose);
 
-    for algorithm in ["legacy", "pose_motion", "trajectory_tcn"] {
+    for algorithm in ["legacy", "pose_motion"] {
         let request: StartRequest = serde_json::from_value(json!({
             "project_id":"abc123def456","video":"match.mp4",
             "post":{"touches":{"algorithm":algorithm,"require_pose":true}}
