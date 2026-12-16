@@ -15,10 +15,12 @@ assert.doesNotMatch(html,/id="studio-overlay-torso"/);
 assert.doesNotMatch(js,/overlay\.flags\.torso|current\.torso_points|studio-overlay-torso/);
 const savedOverlayContext={
   $:()=>({setAttribute(){},classList:{toggle(){}}}),
-  localStorage:{getItem:()=>JSON.stringify({torso:true,players:false,pose:true})}
+  localStorage:{getItem:()=>JSON.stringify({rallies:false,torso:true,players:false,pose:true})}
 };
 runInNewContext(part("  const overlay = {","  const overlayMessage=")+
   "\nthis.flags=overlay.flags;",savedOverlayContext);
+assert.doesNotMatch(html,/studio-overlay-rallies/);
+assert.equal(savedOverlayContext.flags.rallies,undefined,"Ignore previously hidden rally bands");
 assert.equal(savedOverlayContext.flags.torso,undefined,"Legacy saved torso toggle must be ignored");
 assert.equal(savedOverlayContext.flags.players,false,"Existing box preference is preserved");
 assert.equal(savedOverlayContext.flags.pose,true,"Existing pose preference is preserved");
@@ -27,12 +29,12 @@ const actionMarkup=html.match(/<fieldset id="studio-overlay-actions"[\s\S]*?<\/f
 assert.equal((actionMarkup.match(/data-overlay-action=/g)||[]).length,6);
 assert.match(css,/\.video-overlay-actions\{[^}]*justify-content:flex-start;[^}]*align-self:flex-start/);
 
-const buttons=Object.fromEntries(["rallies","touches","trajectory","players","pose","court","teams"]
+const buttons=Object.fromEntries(["touches","trajectory","players","pose","court","teams"]
   .map(key=>[key,{setAttribute(){}}]));
 let filterHidden=false;
 const overlay={
   ...buttons,raw:false,
-  flags:{rallies:true,touches:true,trajectory:true,players:true,pose:true,court:true,teams:false},
+  flags:{touches:true,trajectory:true,players:true,pose:true,court:true,teams:false},
   actionControls:{classList:{toggle(_name,hidden){filterHidden=hidden;}}}
 };
 const toggleCtx={overlay};
@@ -93,7 +95,10 @@ paints.length=0;timelineCtx.draw();
 assert.deepEqual(paints,["#192e49","#cfaf6959","#eac77dc7"],"Favorite rally styling is preserved");
 overlay.flags.rallies=false;
 paints.length=0;timelineCtx.draw();
-assert.deepEqual(paints,["#192e49"],"Rally visibility toggle is preserved");
+assert.deepEqual(paints,["#192e49","#cfaf6959","#eac77dc7"],"A legacy visibility flag cannot hide rally bands");
+overlay.raw=true;
+paints.length=0;timelineCtx.draw();
+assert.deepEqual(paints,["#192e49"],"Raw mode keeps its GPU-only timeline");
 
 assert.match(js,/overlay\.actionFlags\[input\.dataset\.overlayAction\]=input\.checked;\s*drawOverlay\(\);drawTimeline\(\);refreshRallyCardTouchTicks\(\);/);
 assert.ok(js.includes('validTimeline&&(typeof training==="undefined"||!training.active)&&'),

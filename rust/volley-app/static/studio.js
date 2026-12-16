@@ -395,7 +395,7 @@
   const overlay = {
     canvas:$("studio-video-overlay"),status:$("studio-overlay-status"),
     spatialMode:$("studio-overlay-spatial"),
-    rallies:$("studio-overlay-rallies"),touches:$("studio-overlay-touches"),
+    touches:$("studio-overlay-touches"),
     trajectory:$("studio-overlay-trajectory"),players:$("studio-overlay-players"),
     pose:$("studio-overlay-pose"),court:$("studio-overlay-court"),teams:$("studio-overlay-teams"),
     mode:$("studio-overlay-processed"),rawMode:$("studio-overlay-raw"),
@@ -410,7 +410,7 @@
     actionFlags:{unknown_touch:true,attack:true,block:true,serve:true,overhead_pass:true,dig:true},
     source:null,cache:new Map(),rawFrames:new Map(),rawDetectors:new Map(),rawOffsets:new Map(),presentedTime:null,
     fetching:new Set(),controllers:new Map(),failed:new Map(),loop:0,
-    flags:{rallies:true,touches:true,trajectory:true,players:true,pose:true,court:true,teams:false}
+    flags:{touches:true,trajectory:true,players:true,pose:true,court:true,teams:false}
   };
   try {
     const current=localStorage.getItem("volley:preview-overlays:v2");
@@ -422,7 +422,7 @@
   }catch{}
   const playerTeamColor=(side,enabled)=>!enabled||side==="near"?"#71acff":side==="far"?"#ff626e":"#b8c2ce";
   const updateOverlayToggles=()=>{
-    for(const key of ["rallies","touches","trajectory","players","pose","court","teams"]){
+    for(const key of ["touches","trajectory","players","pose","court","teams"]){
       const button=overlay[key];
       button.setAttribute("aria-pressed",String(overlay.flags[key]));
     }
@@ -1455,7 +1455,7 @@
       drawOverlay();
     });
   }
-  for(const key of ["rallies","touches","trajectory","players","pose","court","teams"]){
+  for(const key of ["touches","trajectory","players","pose","court","teams"]){
     overlay[key].addEventListener("click",()=>{
       overlay.flags[key]=!overlay.flags[key];
       if(key==="teams"&&overlay.flags.teams)overlay.flags.players=true;
@@ -1667,7 +1667,6 @@
       titles.querySelector("span").textContent=reference.active?
         "Проверенные розыгрыши и касания":"";
     }
-    $("studio-overlay-rallies").disabled=reference.active;
     hideAnnotationContext();
     drawTimeline();
     cards();
@@ -2444,7 +2443,7 @@
     if(annotation.hideExtra.checked){
       if(!annotation.priorFlags)annotation.priorFlags={...overlay.flags};
       overlay.flags.players=byPose;overlay.flags.pose=byPose;
-      overlay.flags.court=false;overlay.flags.rallies=false;
+      overlay.flags.court=false;
       overlay.flags.touches=false;overlay.flags.trajectory=true;
     }else if(annotation.priorFlags){
       Object.assign(overlay.flags,annotation.priorFlags);
@@ -2976,7 +2975,6 @@
       reference.analysis.setAttribute("aria-pressed","true");
       reference.toggle.setAttribute("aria-pressed","false");
       $("studio-preview-view").classList.remove("reference-workspace");
-      $("studio-overlay-rallies").disabled=false;
       if(restoreFilter&&restoreFilter!==ui.filter.value){
         ui.filter.value=restoreFilter;
         void loadPage().catch(failed);
@@ -3338,7 +3336,7 @@
     ctx.fillStyle="#192e49";ctx.fillRect(0,y,width,bandHeight);
     const data=timeline.data,duration=timelineDuration();
     if(!overlay.raw&&data&&duration){
-      if((training.active?timelineRallyLayers.touches.checked:overlay.flags.rallies)){
+      if(!training.active||timelineRallyLayers.touches.checked){
         for(const rally of (training.active?trainingRallyGroups().touches:
           data.rallies)){
           const start=(Number(s.analysisOffset)||0)+Number(rally.start_frame??rally.start)/fps(),
