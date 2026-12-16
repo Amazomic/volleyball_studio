@@ -332,8 +332,7 @@
       const row=selected?runs.find(item=>item.rally_run_id===selected):
         [...runs].sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0))[0];
       if(!row){
-        note(selected?"В этой постобработке нет Track ID.":
-          "В проекте пока нет сохранённой CPU-версии для просмотра игроков.",true);
+        note("");
         return;
       }
       state.video=row.video;state.replay=row.source_replay_id;
