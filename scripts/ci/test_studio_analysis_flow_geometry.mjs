@@ -26,6 +26,9 @@ for(const selector of [".analysis-flow-node-title",".analysis-flow-node-stats"])
 assert.match(css,/@container \(max-width:330px\)\{\.analysis-flow-phase\[data-phase\] \.analysis-flow-cards\{grid-template-columns:minmax\(0,1fr\)/);
 assert.doesNotMatch(css,/\.analysis-flow-diagram\{[^}]*min-width:950px/);
 assert.match(flow,/phases\.get\(row\)\.append\(cell\)/);
+assert.match(flow,/const phaseStarts=new Map\(\["gpu","cpu"\]\.map\(phase=>\[phase,\$\("analysis-flow-"\+phase\+"-start"\)\]\)\);\s*clear\(target\)/,"Preserve the original phase controls when building the graph");
+assert.match(flow,/header\.append\(title,phaseStarts\.get\(phase\)\)/,"Each phase header owns its original start control");
+assert.match(rule(".analysis-flow-phase-header button"),/margin-left:auto/,"Phase controls align right even on narrow layouts");
 assert.match(rule('.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards'),/direction:rtl/);
 assert.match(rule('.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cell'),/direction:ltr/);
 

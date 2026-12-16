@@ -1050,6 +1050,7 @@
   };
   let graphId=0;
   const createPipelineGraph=(target,run)=>{
+    const phaseStarts=new Map(["gpu","cpu"].map(phase=>[phase,$("analysis-flow-"+phase+"-start")]));
     clear(target);
     const grid=make("div","analysis-flow-grid");
     const phases=new Map();
@@ -1063,7 +1064,7 @@
       graphText(title,label);
       const cards=make("div","analysis-flow-cards");
       const header=make("div","analysis-flow-phase-header");
-      header.append(title);
+      header.append(title,phaseStarts.get(phase));
       panel.append(header,cards);
       phases.set(row,cards);
       grid.append(panel);
