@@ -313,6 +313,7 @@ RTMPose · шаг кадров (1–9)	RTMPose · frame stride (1–9)
 Длительность этапов для этого запуска недоступна.	Stage durations are unavailable for this run.
 Выберите проект.	Select a project.
 Показать ещё	Show more
+Реконструкция	Reconstruction
 Сырые	Raw
 Вероятность контакта	Contact probability
 Уверенность суставов	Joint confidence

@@ -394,7 +394,7 @@
   // Canvas uses saved CPU frame evidence; toggles are local viewing preferences.
   const overlay = {
     canvas:$("studio-video-overlay"),status:$("studio-overlay-status"),
-    spatialMode:$("studio-spatial-view"),
+    spatialMode:$("studio-overlay-spatial"),
     rallies:$("studio-overlay-rallies"),touches:$("studio-overlay-touches"),
     trajectory:$("studio-overlay-trajectory"),players:$("studio-overlay-players"),
     pose:$("studio-overlay-pose"),court:$("studio-overlay-court"),teams:$("studio-overlay-teams"),
@@ -546,7 +546,7 @@
     input.disabled=!fusion;
     $("studio-raw-player-interpolated-option")?.classList.toggle("hidden",!["rfdetr-medium","rfdetr-large"].includes(variant));
   };
-  const spatialView=()=>!overlay.raw&&(overlay.spatialMode?.value||"camera")!=="camera";
+  const spatialView=()=>!overlay.raw&&overlay.spatialMode?.ariaSelected==="true";
   const overlayWindowStart=frame=>Math.max(0,Math.floor(frame/90)*90-60);
   const overlayWindowKey=(project,run,video,start)=>
     [project,overlay.raw?(overlay.stabilizerView?"gpu-stabilizer":"gpu"):"cpu",run,video,start,...(!overlay.raw&&overlay.flags.pose?["pose"]:[]),...(!overlay.raw&&overlay.flags.teams?["teams"]:[]),...(spatialView()?["spatial"]:[])].join(":");
@@ -972,18 +972,17 @@
         ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
         return;
       }
-      const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
+      const L=stage.court_length_m,W=stage.court_width_m;
       if(!Number.isFinite(L)||!Number.isFinite(W)||L<=0||W<=0)return;
-      const top=mode==="top",side=mode==="side";
       const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
       const bounds=valid(stage.trajectory_space_bounds_m,3)?stage.trajectory_space_bounds_m:[20,10,10];
       const X=Math.max(L/2+2,bounds[0]),Y=Math.max(W/2+2,bounds[1]),H=Math.max(8,bounds[2]);
       const {yaw,pitch}=overlay.orbit??{yaw:.5,pitch:.42};
       const c=Math.cos(yaw),sine=Math.sin(yaw),tilt=Math.sin(pitch),up=Math.cos(pitch);
-      const transform=([x,y,z])=>top?[y,-x]:side?[x,-z]:[x*c+y*sine,(y*c-x*sine)*tilt-z*up];
+      const transform=([x,y,z])=>[x*c+y*sine,(y*c-x*sine)*tilt-z*up];
       const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
       const extent=[[-X,-Y,0],[X,-Y,0],[X,Y,0],[-X,Y,0]];
-      const projected=(top?extent:[...extent,...extent.map(([x,y])=>[x,y,H])]).map(transform);
+      const projected=[...extent,...extent.map(([x,y])=>[x,y,H])].map(transform);
       const loX=Math.min(...projected.map(p=>p[0]))-0.8,hiX=Math.max(...projected.map(p=>p[0]))+0.8;
       const loY=Math.min(...projected.map(p=>p[1]))-0.7,hiY=Math.max(...projected.map(p=>p[1]))+0.7;
       const header=Math.min(65,ch*.23),footer=Math.min(42,ch*.18);
@@ -1003,24 +1002,15 @@
         return [x,y];
       };
       ctx.lineJoin="round";ctx.lineCap="round";
-      if(side){
-        for(let z=0;z<=H;z+=2){
-          path([[-X,0,z],[X,0,z]],"#263c54");
-          const [x,y]=point([-X,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x+16,y-8);
-        }
-        if(overlay.flags.court)path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
-      }else{
-        for(let x=Math.ceil(-X/2)*2;x<=X;x+=2)path([[x,-Y,0],[x,Y,0]],"#263c54");
-        for(let y=Math.ceil(-Y/2)*2;y<=Y;y+=2)path([[-X,y,0],[X,y,0]],"#263c54");
-        if(overlay.flags.court){
-          path(corners,"#e3c18d",2,true,"rgba(184,143,84,.18)");
-          path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
-        }
+      for(let x=Math.ceil(-X/2)*2;x<=X;x+=2)path([[x,-Y,0],[x,Y,0]],"#263c54");
+      for(let y=Math.ceil(-Y/2)*2;y<=Y;y+=2)path([[-X,y,0],[X,y,0]],"#263c54");
+      if(overlay.flags.court){
+        path(corners,"#e3c18d",2,true,"rgba(184,143,84,.18)");
+        path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
       }
-      if(overlay.flags.court&&!top&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
+      if(overlay.flags.court&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
         const h=stage.net_height_m;
-        if(side)path([[0,0,0],[0,0,h]],"#53c5df",3);
-        else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
+        path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
       }
       const rows=record.frames.filter(row=>row.frame>=frame-44&&row.frame<=frame);
       const row=record.frames.find(row=>row.frame===frame),current=row?.spatial;
@@ -1048,36 +1038,32 @@
           if(!valid(player.floor_xy_m,2))continue;
           const p=[...player.floor_xy_m,0],ink=player.touch_highlight===true?"#c084fc":playerTeamColor(player.team_side,true);
           let label;
-          if(top){
-            label=dot(p,ink,5,"#101b29");
+          const j=player.body_joints_xyz_m;
+          const hasPose=overlay.flags.pose!==false&&Array.isArray(j)&&j.length===17;
+          const joint=i=>hasPose&&valid(j[i],3)?j[i]:null;
+          const head=joint(0);
+          const shoulders=joint(5)&&joint(6)?midpoint(j[5],j[6]):joint(5)||joint(6);
+          const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
+          const width=Math.max(1.7,scale*.085);
+          if(head&&shoulders&&hips){
+            path([hips,shoulders],ink,Math.max(3,scale*.22));
+            path([shoulders,head],ink,width);
+            for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
+            dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+            label=point(head);
+            ctx.globalAlpha=1;
           }else{
-            const j=player.body_joints_xyz_m;
-            const hasPose=overlay.flags.pose!==false&&Array.isArray(j)&&j.length===17;
-            const joint=i=>hasPose&&valid(j[i],3)?j[i]:null;
-            const head=joint(0);
-            const shoulders=joint(5)&&joint(6)?midpoint(j[5],j[6]):joint(5)||joint(6);
-            const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
-            const width=Math.max(1.7,scale*.085);
-            if(head&&shoulders&&hips){
-              path([hips,shoulders],ink,Math.max(3,scale*.22));
-              path([shoulders,head],ink,width);
-              for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
-              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
-              label=point(head);
-              ctx.globalAlpha=1;
-            }else{
-              const h=Number.isFinite(player.body_height_m)?player.body_height_m:1.8;
-              const at=(l,z)=>side?[p[0]+l,p[1],z*h]:[p[0],p[1]+l,z*h];
-              const neck=at(0,.82),hip=at(0,.51),head=at(0,.94);
-              path([hip,neck],ink,Math.max(3,scale*.22));
-              path([at(-.19,.78),at(-.25,.48)],ink,width);
-              path([at(.19,.78),at(.25,.48)],ink,width);
-              path([at(-.09,.51),at(-.15,0)],ink,width);
-              path([at(.09,.51),at(.15,0)],ink,width);
-              path([at(-.19,.78),at(.19,.78)],ink,width);
-              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
-              label=point(head);
-            }
+            const h=Number.isFinite(player.body_height_m)?player.body_height_m:1.8;
+            const at=(l,z)=>[p[0],p[1]+l,z*h];
+            const neck=at(0,.82),hip=at(0,.51),head=at(0,.94);
+            path([hip,neck],ink,Math.max(3,scale*.22));
+            path([at(-.19,.78),at(-.25,.48)],ink,width);
+            path([at(.19,.78),at(.25,.48)],ink,width);
+            path([at(-.09,.51),at(-.15,0)],ink,width);
+            path([at(.09,.51),at(.15,0)],ink,width);
+            path([at(-.19,.78),at(.19,.78)],ink,width);
+            dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+            label=point(head);
           }
           const conflict=row.players?.some(p=>p.id===player.id&&p.identity_conflict===true);
           const name=(!conflict&&names?.get(String(player.id)))||String(player.id);
@@ -1087,21 +1073,19 @@
 
       if(overlay.flags.trajectory&&valid(current?.ball_xyz_m,3)){
         const p=current.ball_xyz_m;
-        if(!top){
-          ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
-        }
+        ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
         const [x,y]=dot(p,"#f1bd51",5,"#fff0c1");
         ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
       }
       ctx.fillStyle="#dce8f5";
-      const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · Вращение мышью · Сброс правой кнопкой";
+      const title="3D · Вращение мышью · Сброс правой кнопкой";
       ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
       const marked=overlay.flags.trajectory&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"));
       const estimated=marked&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"&&c.estimated_frame));
-      const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
+      const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?"Оценочная траектория · поза / условный силуэт":"Мяч: недостаточно данных для оценки высоты";
       ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
-      if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
+      if(stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
     }finally{ctx.restore();}
   };
 
@@ -1439,7 +1423,6 @@
     }
     drawOverlay();
   };
-  overlay.spatialMode?.addEventListener("change",()=>{drawOverlay();});
   window.addEventListener("volley:court-calibration-updated",event=>{
     if(s.project===event.detail?.project_id&&s.video===event.detail?.video){
       courtPreview.data=null;courtPreview.failed=false;
@@ -1704,7 +1687,7 @@
       return;
     }
     ui.video.pause();
-    if(overlay.spatialMode)overlay.spatialMode.value="camera";
+    overlay.spatialMode.ariaSelected="false";
     reference.active=true;
     updateReferenceModeUi();
     updateTrainingRallyLayers();
@@ -2978,8 +2961,13 @@
     });
   }
   if(overlay.mode){
-    const selectMode=raw=>{
-      if(overlay.raw===raw&&!overlay.stabilizerView&&!training.active)return;
+    const selectMode=(raw,spatial=false)=>{
+      const sameSource=overlay.raw===raw&&!overlay.stabilizerView&&!training.active;
+      if(sameSource&&overlay.spatialMode.ariaSelected===String(spatial))return;
+      overlay.spatialMode.ariaSelected=String(spatial);
+      overlay.mode.setAttribute("aria-selected",String(!raw&&!spatial));
+      overlay.rawMode.setAttribute("aria-selected",String(raw));
+      if(sameSource){drawOverlay();return;}
       const restoreFilter=training.active?training.previousRallyFilter:null;
       training.active=false;training.track=null;training.frame=null;
       training.previousRallyFilter=null;
@@ -3005,8 +2993,6 @@
       overlay.raw=raw;
       overlay.stabilizerView=false;
       updateRawDetectorLabel();
-      overlay.mode.setAttribute("aria-selected",String(!raw));
-      overlay.rawMode.setAttribute("aria-selected",String(raw));
       overlay.stabilizerMode.setAttribute("aria-pressed","false");
       overlay.debugTrajectoryLegend.classList.add("hidden");
       overlay.rawControls.classList.toggle("hidden",!raw);
@@ -3029,7 +3015,8 @@
       drawOverlay();
     };
     overlay.mode.addEventListener("click",()=>selectMode(false));
-    overlay.rawMode.addEventListener("click",()=>{if(overlay.spatialMode)overlay.spatialMode.value="camera";selectMode(true);});
+    overlay.rawMode.addEventListener("click",()=>selectMode(true));
+    overlay.spatialMode.addEventListener("click",()=>selectMode(false,true));
     const selectDebugComparison=comparison=>{
       if(!training.active)return;
       if(comparison&&!rawFusion()){
@@ -3076,7 +3063,7 @@
     overlay.debugAfter.addEventListener("click",()=>selectTrajectoryVariant("after"));
     const selectTrainingMode=()=>{
       if(training.active)return;
-      if(overlay.spatialMode)overlay.spatialMode.value="camera";
+      overlay.spatialMode.ariaSelected="false";
       ui.video.pause();
       overlay.raw=false;overlay.stabilizerView=false;training.active=true;training.track=null;training.frame=null;
       reference.active=false;reference.epoch++;reference.entries=[];
@@ -5643,7 +5630,7 @@
     playback.fullscreen.textContent=document.fullscreenElement?"⛶ Свернуть":"⛶ На весь экран";
   };
   const bindSpatialOrbit=(video,draw)=>{
-    const enabled=()=>!overlay.raw&&overlay.spatialMode?.value==="3d";
+    const enabled=()=>!overlay.raw&&overlay.spatialMode?.ariaSelected==="true";
     let drag=null,moved=false;
     video.addEventListener("pointerdown",e=>{
       if(e.button!==0)return;

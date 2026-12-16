@@ -32,6 +32,8 @@ assert.match(css,/#studio-preview-view:not\(\.training-workspace\) #studio-debug
 assert.match(js,/\["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24","ball_stabilizer_v25","ball_stabilizer_v26","ball_stabilizer_v27","ball_stabilizer_v28","ball_stabilizer_v29","ball_stabilizer_v30","ball_stabilizer_v31"\]\.includes\(stats\?\.version\)/,
   "Debug comparison must read historical V3/V4/V5 results alongside V6/V7/V8/V9/V10");
 assert.match(html,/id="studio-overlay-processed"[^>]*role="tab"/);
+assert.match(html,/id="studio-overlay-processed"[^>]*>Обработанные<\/button>\s*<button[^>]*id="studio-overlay-raw"[^>]*>Сырые<\/button>\s*<button[^>]*id="studio-overlay-spatial"[^>]*role="tab"[^>]*>Реконструкция<\/button>/);
+assert.doesNotMatch(html,/studio-spatial-view/);
 assert.match(html,/id="studio-overlay-raw"[^>]*role="tab"/);
 assert.match(html,/id="studio-raw-people-visible"/);
 const start=js.indexOf("  const selectedFusion=video=>");
@@ -233,7 +235,7 @@ const rawControls={classList:{
 }};
 const tab=()=>({attributes:{},closest:()=>controls,addEventListener(name,fn){this[name]=fn;},setAttribute(name,value){this.attributes[name]=value;}});
 const trainingMode={active:false,panel:{classList:{add(){}}}};
-const initOverlay={mode:tab(),rawMode:tab(),stabilizerMode:tab(),
+const initOverlay={mode:tab(),rawMode:tab(),spatialMode:tab(),stabilizerMode:tab(),
   debugTrajectorySwitch:controls,debugTrajectoryLegend:controls,debugBefore:tab(),debugAfter:tab(),
   rawControls,actionControls:controls,canvas:{closest:()=>controls},
   rawBall:input,rawVballVisible:input,rawPeopleVisible:input,
@@ -262,6 +264,18 @@ assert.equal(initOverlay.rawMode.attributes["aria-selected"],"true");
 initOverlay.mode.click();
 assert.equal(initOverlay.raw,false);
 assert.equal(initOverlay.mode.attributes["aria-selected"],"true");
+for(const from of [initOverlay.mode,initOverlay.rawMode]){
+  from.click();
+  initOverlay.spatialMode.click();
+  assert.equal(initOverlay.raw,false);
+  assert.equal(initOverlay.spatialMode.ariaSelected,"true");
+  assert.equal(initOverlay.mode.attributes["aria-selected"],"false");
+  assert.equal(initOverlay.rawMode.attributes["aria-selected"],"false");
+  from.click();
+  assert.equal(initOverlay.spatialMode.ariaSelected,"false");
+  assert.equal(from.attributes["aria-selected"],"true");
+}
+initOverlay.mode.click();
 initOverlay.stabilizerMode.click();
 assert.notEqual(initOverlay.stabilizerView,true,
   "The normal preview must not enter Ball Stabilizer comparison");
@@ -450,7 +464,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 {
   const cache=new Map([["p:cpu:r:v:0",{}]]);
   const pending=new Map();
-  const view={raw:false,flags:{},spatialMode:{value:"3d"},cache,controllers:new Map(),fetching:new Set(),failed:new Map()};
+  const view={raw:false,flags:{},spatialMode:{ariaSelected:"true"},cache,controllers:new Map(),fetching:new Set(),failed:new Map()};
   const api={overlay:view,s:{project:"p",video:"v",run:"r"},timeline:{data:null},AbortController,
     fps:()=>30,url:(_,args)=>args.start_frame,request:n=>new Promise(resolve=>pending.set(n,resolve)),
     drawOverlay(){},overlayMessage(){}};
