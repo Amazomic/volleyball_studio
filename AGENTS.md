@@ -2,7 +2,7 @@
 
 Keep shared rules here and details in linked documents. Follow the requested scope.
 
-**Обязательный для всех агентов контракт:** [docs/AGENT_DELIVERY_POLICY.md](docs/AGENT_DELIVERY_POLICY.md). Каждая задача делается в новой локальной ветке и отдельном worktree, затем проверяется, сливается интегратором в `develop`, пушится **только** в `origin/develop` и применяется к работающей Studio с проверкой точного SHA сборки. `master` не изменять, не сливать и не пушить без прямого указания пользователя — включая релизы. Ответ **«Выполнил»** возможен только после проверенной пересборки и развёртывания со ссылкой на Studio. Все параллельные агенты работают только в своих task-ветках.
+**Mandatory contract for all agents:** [docs/AGENT_DELIVERY_POLICY.md](docs/AGENT_DELIVERY_POLICY.md). Every task must be performed on a new local branch in a separate worktree, verified, merged into `develop` by the integrator, pushed **only** to `origin/develop`, and deployed to the running Studio with verification of the exact build SHA. Do not modify, merge or push `master` without explicit user instruction, including for releases. A reply of **"Выполнил"** is permitted only after a verified rebuild and deployment, with a link to Studio. All parallel agents work only on their own task branches.
 
 **Mandatory release tracking:** [docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). Every release must compare the exact candidate with the previous published version, record key user-visible changes in docs/releases/<tag>.md, verify platform artifacts and publish matching GitHub notes. The policy also applies to pre-releases, hotfixes and asset replacements; it does not authorize release publication or master changes.
 
@@ -10,9 +10,9 @@ Keep shared rules here and details in linked documents. Follow the requested sco
 
 ## Windows-native execution (mandatory)
 
-- На HOME-PC сборка, тесты, инференс GPU и запуск Volleyball Studio выполняются **нативно в Windows 11**: PowerShell/CMD, Windows Rust target `x86_64-pc-windows-msvc`, Windows FFmpeg, ONNX Runtime/CUDA DLL и пути Windows. Не использовать WSL/Ubuntu, `wsl.exe` или Linux ELF для этих операций без нового прямого разрешения пользователя.
-- Docker Desktop может пользоваться WSL2 как внутренним механизмом Docker, но **не** как средой запуска самой Studio. WSL разрешён для диагностики и обслуживания ранее созданного Linux-диска, если это не прерывает рабочую Studio и пользовательские задания.
-- Штатный `start-volley-ui.cmd` вызывает Windows-native `scripts/start-volley-rust-dev.ps1`: собирает Windows `.exe`, запускает и останавливает только верифицированный PID с защищённым HTTP-завершением; финальное развёртывание выполняет `scripts/deploy-volley-queue.ps1`. Временные Linux/WSL-зависимости и старый `scripts/volley-rust.sh` не использовать как fallback. Если порт `8875` по-прежнему обслуживается прежней WSL Studio, не останавливать её, пока данные, CUDA/ORT и запуск новой Studio не проверены; сообщать о блокировке, не заявляя завершённый Windows-deploy.
+- On HOME-PC, compilation, tests, GPU inference and execution of Volleyball Studio must run **natively on Windows 11**: PowerShell/CMD, Windows Rust target `x86_64-pc-windows-msvc`, Windows FFmpeg, ONNX Runtime/CUDA DLLs and Windows paths. Do not use WSL/Ubuntu, `wsl.exe` or Linux ELF binaries for these operations without new explicit permission from the user.
+- Docker Desktop may use WSL2 as its internal mechanism, but **not** as the execution environment for Studio itself. WSL is permitted for diagnostics and maintenance of the previously created Linux disk, provided this does not interrupt the running Studio or user jobs.
+- The standard `start-volley-ui.cmd` invokes the Windows-native `scripts/start-volley-rust-dev.ps1`: it builds a Windows `.exe` and starts and stops only the verified PID, using a protected HTTP shutdown; final deployment is performed by `scripts/deploy-volley-queue.ps1`. Do not use temporary Linux/WSL dependencies or the old `scripts/volley-rust.sh` as a fallback. If port `8875` is still served by the previous WSL Studio, do not stop it until the data, CUDA/ORT and startup of the new Studio have been verified; report the blocker without claiming a completed Windows deployment.
 
 ## Start with the task
 
@@ -56,8 +56,8 @@ Load only applicable references and sections:
 
 ## Mandatory analysis algorithm invariants
 
-- [Положение о неизменяемых инвариантах алгоритмов анализа](docs/ANALYSIS_ALGORITHM_POLICY.md) обязательно для всех агентов. Не менять согласованную игровую семантику, область обработки и критерии фильтрации при несвязанных исправлениях. Изменять инварианты только по прямому согласованию с владельцем проекта; сохранять и выполнять регрессионные проверки.
-- TD-001: после определения границ розыгрышей Touch Detector должен учитывать только события внутри этих границ. Предварительные изломы, используемые для определения самих границ, не должны попадать в итоговый счётчик касаний.
+- The [Policy on immutable analysis algorithm invariants](docs/ANALYSIS_ALGORITHM_POLICY.md) is mandatory for all agents. Do not change the agreed game semantics, processing scope or filtering criteria when making unrelated fixes. Change invariants only with the explicit agreement of the project owner; preserve and run regression checks.
+- TD-001: after rally boundaries have been determined, Touch Detector must consider only events within those boundaries. Preliminary trajectory breaks used to determine the boundaries themselves must not enter the final touch count.
 
 ## Verify the changed behavior
 
@@ -78,3 +78,11 @@ Load only applicable references and sections:
 - Verify asset mode in `studio_web.rs`: debug with `VOLLEY_DEV_UI_ROOT` and matching `static/ui-contract.txt` reads disk resources; release/embedded assets and Rust/WASM require rebuilding. Bump the contract for dependent API/WASM ABI changes.
 - On HOME-PC use Windows-native processes. Launch and verify only through the delivery contract; do not manually stop unidentified or busy processes.
 - After successful merge, push and deployment, **always remove your own completed local task branch and its clean worktree; the integrator must also remove its temporary branch/worktree**, verifying deletion before reporting completion. Begin a completed task response with «Выполнил» and link to the **verified live Studio built from exactly the final origin/develop commit**. If restart/build/HTTP validation is blocked, say «Не завершено» with blocker and SHA; do not pretend it is deployed. Report checks, limits and application status briefly. For continuation, keep goal, base/current SHA, paths, decisions, checks and next action in the existing task record; do not copy the conversation.
+
+## Bilingual documentation (mandatory)
+
+- Maintain the complete Russian and English documentation trees in [docs/ru/](docs/ru/) and [docs/en/](docs/en/). Every human-readable document must have a corresponding document with the same relative path in the other language; update both versions in the same task and commit.
+- Preserve technical meaning, requirements, identifiers, commands, literal values, examples, source references and history when translating. Do not mix Russian and English prose within either language edition; established component names, API identifiers, commands and literal UI/data strings are not translated.
+- Keep existing canonical paths required by tooling, skill discovery, the generated roadmap and the protected analysis algorithm policy. Where these paths remain in use, synchronize their content with both language editions; generated artifacts must still be generated by their existing owner. The root AGENTS.md is the primary English agent contract. Keep its full text synchronized with docs/en/AGENTS.md and the equivalent Russian translation in docs/ru/AGENTS.md; relative link destinations may differ.
+- Translation, reorganization and synchronization do not authorize any change to the protected analysis algorithm policy or its invariants. Obtain the owner's explicit separate approval before changing that file or the normative meaning of any translated provision. If a translation disagrees with the approved original, the approved original prevails.
+- Before committing documentation, check matching file sets, relative links, preserved code examples and semantic equivalence. Do not publish a machine translation as an approved contract until it has been reviewed.
