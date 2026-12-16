@@ -1091,8 +1091,14 @@ mod tests {
     #[test]
     fn delete_project_preserves_other_data() {
         let root = std::env::temp_dir().join(format!("volley-delete-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join("123456abcdef")).unwrap();
-        std::fs::create_dir_all(root.join("other")).unwrap();
+        for folder in [
+            "native_gpu_fusions",
+            "native_cpu_rallies",
+            "native_cpu_ball_stabilizer",
+        ] {
+            std::fs::create_dir_all(root.join("123456abcdef").join(folder)).unwrap();
+            std::fs::create_dir_all(root.join("other").join(folder)).unwrap();
+        }
         crate::storage::write_json_atomic(
             &root.join("projects.json"),
             &serde_json::json!({"schema":1,"projects":[{"id":"123456abcdef"},{"id":"other"}]}),
@@ -1105,7 +1111,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(data["projects"].as_array().unwrap().len(), 1);
-        std::fs::remove_dir_all(staged).unwrap();
+        std::fs::remove_dir_all(&staged).unwrap();
+        assert!(!staged.exists());
+        assert!(root.join("other/native_cpu_rallies").is_dir());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

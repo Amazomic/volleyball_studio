@@ -420,6 +420,9 @@ fn deleted_launch(names: &Value, id: &str, saved: &Value) -> bool {
         || saved["queue_id"]
             .as_str()
             .is_some_and(|queue| names[format!("hidden_launch:{queue}")] == true)
+        || saved["source_launch_id"]
+            .as_str()
+            .is_some_and(|parent| names[format!("hidden_launch:{parent}")] == true)
 }
 
 fn latest_deleted_video_start(

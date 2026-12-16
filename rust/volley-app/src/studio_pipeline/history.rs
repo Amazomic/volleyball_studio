@@ -494,7 +494,8 @@ pub(crate) fn project_launches(project_root: &Path, project: &str) -> Result<Vec
             "id":id,"created_at":created_at,"members":members,
             "source_launch_id":head["source_launch_id"],
             "display_name":names[format!("launch:{id}")],
-            "hidden":names[format!("hidden_launch:{id}")] == true,
+            "hidden":names[format!("hidden_launch:{id}")] == true
+                || head["source_launch_id"].as_str().is_some_and(|parent| names[format!("hidden_launch:{parent}")] == true),
             "post_hidden":names[format!("hidden_post:{id}")] == true
         }));
     }

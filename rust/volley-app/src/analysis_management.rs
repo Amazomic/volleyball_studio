@@ -142,6 +142,27 @@ mod tests {
         let mut rally_record = storage::read_json(&rally_path).unwrap().unwrap();
         rally_record["source_touch_id"] = json!(touch);
         storage::write_json_atomic(&rally_path, &rally_record).unwrap();
+        let legacy_replay = "dddddddddddddddddddddddddddddddd";
+        let legacy_rally = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let legacy_stabilizer = "ffffffffffffffffffffffffffffffff";
+        record(
+            &root,
+            "native_cpu_replays",
+            legacy_replay,
+            json!({"source_fusion_id":fusion}),
+        );
+        record(
+            &root,
+            "native_cpu_rallies",
+            legacy_rally,
+            json!({"source_replay_id":legacy_replay}),
+        );
+        record(
+            &root,
+            "native_cpu_ball_stabilizer",
+            legacy_stabilizer,
+            json!({"source_replay_id":legacy_replay}),
+        );
         let checkpoint_root = root.join("native_studio_pipelines/phase1_checkpoints");
         let checkpoint = "a".repeat(64);
         let shared_checkpoint = "b".repeat(64);
@@ -181,6 +202,9 @@ mod tests {
             ("native_cpu_touch_runs", touch),
             ("native_cpu_ball_stabilizer", trajectory),
             ("native_gpu_pose_runs", pose),
+            ("native_cpu_replays", legacy_replay),
+            ("native_cpu_rallies", legacy_rally),
+            ("native_cpu_ball_stabilizer", legacy_stabilizer),
         ] {
             assert!(!root.join(folder).join(id).exists(), "{folder}/{id}");
         }
@@ -196,6 +220,73 @@ mod tests {
         assert!(launches
             .iter()
             .any(|row| row["id"] == other_launch && row["hidden"] != true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_first_phase_keeps_unclaimed_children_until_last_owner_is_deleted() {
+        let root = std::env::temp_dir().join(format!("volley-shared-first-{}", Uuid::new_v4()));
+        let first = "1".repeat(32);
+        let second = "2".repeat(32);
+        let fusion = "3".repeat(32);
+        let replay = "4".repeat(32);
+        let owned = "5".repeat(32);
+        let legacy = "6".repeat(32);
+        let child = "7".repeat(32);
+        let child_rally = "8".repeat(32);
+        record(&root, "native_gpu_fusions", &fusion, json!({}));
+        record(
+            &root,
+            "native_cpu_replays",
+            &replay,
+            json!({"source_fusion_id":fusion}),
+        );
+        for rally in [&owned, &legacy, &child_rally] {
+            record(
+                &root,
+                "native_cpu_rallies",
+                rally,
+                json!({"source_replay_id":replay}),
+            );
+        }
+        for (id, mode, parent, result) in [
+            (&first, "full", Value::Null, json!(owned)),
+            (&second, "full", Value::Null, Value::Null),
+            (&child, "post", json!(first), json!(child_rally)),
+        ] {
+            let path = root.join("native_studio_pipelines").join(id);
+            fs::create_dir_all(&path).unwrap();
+            storage::write_json_atomic(
+                &path.join("status.json"),
+                &json!({
+                    "schema":"volley-studio-pipeline/1","project_id":"123456abcdef",
+                    "id":id,"queue_id":id,"queue_runs":[id],"mode":mode,"source_launch_id":parent,
+                    "video":"match.mp4","analysis_id":fusion,"postprocessing_id":result
+                }),
+            )
+            .unwrap();
+        }
+        let request = |id: &str| EditRequest {
+            project_id: "123456abcdef".into(),
+            video: "".into(),
+            kind: "launch".into(),
+            id: id.into(),
+            action: "delete".into(),
+            name: None,
+        };
+        edit(&root, &request(&first)).unwrap();
+        assert!(!root.join("native_cpu_rallies").join(&owned).exists());
+        assert!(!root.join("native_cpu_rallies").join(&child_rally).exists());
+        assert!(root.join("native_cpu_rallies").join(&legacy).exists());
+        assert!(root.join("native_gpu_fusions").join(&fusion).exists());
+        let launches = crate::studio_pipeline::project_launches(&root, "123456abcdef").unwrap();
+        assert!(launches
+            .iter()
+            .any(|row| row["id"] == child && row["hidden"] == true));
+        edit(&root, &request(&second)).unwrap();
+        assert!(!root.join("native_gpu_fusions").join(&fusion).exists());
+        assert!(!root.join("native_cpu_replays").join(&replay).exists());
+        assert!(!root.join("native_cpu_rallies").join(&legacy).exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -379,6 +470,13 @@ mod tests {
             rally,
             json!({"source_replay_id":replay,"source_touch_id":touch}),
         );
+        let trajectory = "66666666666666666666666666666666";
+        record(
+            &root,
+            "native_cpu_ball_stabilizer",
+            trajectory,
+            json!({"source_replay_id":replay}),
+        );
         let mut request = EditRequest {
             project_id: "123456abcdef".into(),
             video: "match.mp4".into(),
@@ -399,6 +497,10 @@ mod tests {
         assert!(!root.join("native_cpu_replays").join(replay).exists());
         assert!(!root.join("native_cpu_touch_runs").join(touch).exists());
         assert!(!root.join("native_cpu_rallies").join(rally).exists());
+        assert!(!root
+            .join("native_cpu_ball_stabilizer")
+            .join(trajectory)
+            .exists());
         assert!(root.join("native_gpu_fusions").join(other).exists());
         fs::remove_dir_all(root).unwrap();
     }
@@ -722,27 +824,175 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_detached_analysis_keeps_live_sources_and_removes_owned_caches() {
+        let root =
+            std::env::temp_dir().join(format!("volley-detached-analysis-{}", Uuid::new_v4()));
+        let fusion = "1".repeat(32);
+        let replay = "2".repeat(32);
+        let missing = "3".repeat(32);
+        let orphan = "4".repeat(32);
+        let live = "5".repeat(32);
+        let rally = "6".repeat(32);
+        record(&root, "native_gpu_fusions", &fusion, json!({}));
+        record(
+            &root,
+            "native_cpu_replays",
+            &replay,
+            json!({"source_fusion_id":fusion}),
+        );
+        record(
+            &root,
+            "native_cpu_ball_stabilizer",
+            &orphan,
+            json!({"source_replay_id":missing}),
+        );
+        record(
+            &root,
+            "native_cpu_ball_stabilizer",
+            &live,
+            json!({"source_replay_id":replay}),
+        );
+        record(
+            &root,
+            "native_cpu_rallies",
+            &rally,
+            json!({"source_replay_id":missing}),
+        );
+        for id in [&replay, &missing] {
+            for (_, folder, suffix) in ANALYSIS_SIDECARS
+                .iter()
+                .filter(|(stage, _, _)| *stage == "tracking")
+            {
+                let base = root.join(folder);
+                fs::create_dir_all(&base).unwrap();
+                let path = base.join(format!("{id}{suffix}"));
+                if suffix.is_empty() {
+                    fs::create_dir_all(path).unwrap();
+                } else {
+                    fs::write(path, b"{}").unwrap();
+                }
+            }
+        }
+        cleanup_detached_analysis(&root, "123456abcdef").unwrap();
+        assert!(!root
+            .join("native_cpu_ball_stabilizer")
+            .join(&orphan)
+            .exists());
+        assert!(!root.join("native_cpu_rallies").join(&rally).exists());
+        assert!(root.join("native_cpu_ball_stabilizer").join(&live).exists());
+        assert!(root.join("native_cpu_replays").join(&replay).exists());
+        for (_, folder, suffix) in ANALYSIS_SIDECARS
+            .iter()
+            .filter(|(stage, _, _)| *stage == "tracking")
+        {
+            assert!(root.join(folder).join(format!("{replay}{suffix}")).exists());
+            assert!(!root
+                .join(folder)
+                .join(format!("{missing}{suffix}"))
+                .exists());
+        }
+        cleanup_detached_analysis(&root, "123456abcdef").unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn secondary_deletion_keeps_primary_tracking_and_removes_owned_touch_data() {
+        let root = std::env::temp_dir().join(format!("volley-secondary-owners-{}", Uuid::new_v4()));
+        let fusion = "1".repeat(32);
+        let replay = "2".repeat(32);
+        let touch = "3".repeat(32);
+        let rally = "4".repeat(32);
+        let trajectory = "5".repeat(32);
+        let pipeline = "6".repeat(32);
+        record(&root, "native_gpu_fusions", &fusion, json!({}));
+        record(
+            &root,
+            "native_cpu_replays",
+            &replay,
+            json!({"source_fusion_id":fusion}),
+        );
+        record(
+            &root,
+            "native_cpu_ball_stabilizer",
+            &trajectory,
+            json!({"source_replay_id":replay}),
+        );
+        record(
+            &root,
+            "native_cpu_touch_runs",
+            &touch,
+            json!({"source_replay_id":replay,"ball_stabilizer":{"artifact_id":trajectory}}),
+        );
+        record(
+            &root,
+            "native_cpu_rallies",
+            &rally,
+            json!({"source_replay_id":replay,"source_touch_id":touch}),
+        );
+        let folder = root.join("native_studio_pipelines").join(&pipeline);
+        fs::create_dir_all(&folder).unwrap();
+        storage::write_json_atomic(&folder.join("status.json"), &json!({
+            "schema":"volley-studio-pipeline/1","id":pipeline,"mode":"full",
+            "project_id":"123456abcdef","video":"match.mp4",
+            "analysis_id":fusion,"primary_tracking":{"replay_id":replay},
+            "postprocessing_id":rally,"cpu_runs":{"tracking":replay,"touches":touch,"rallies":rally}
+        })).unwrap();
+        let request = EditRequest {
+            project_id: "123456abcdef".into(),
+            video: "match.mp4".into(),
+            kind: "rallies".into(),
+            id: rally.clone(),
+            action: "delete".into(),
+            name: None,
+        };
+        edit(&root, &request).unwrap();
+        assert!(root.join("native_gpu_fusions").join(&fusion).exists());
+        assert!(root.join("native_cpu_replays").join(&replay).exists());
+        assert!(!root.join("native_cpu_rallies").join(&rally).exists());
+        assert!(!root.join("native_cpu_touch_runs").join(&touch).exists());
+        assert!(!root
+            .join("native_cpu_ball_stabilizer")
+            .join(&trajectory)
+            .exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn primary_deletion_follows_only_its_linked_postprocessing() {
+        let f1 = "1".repeat(32);
+        let f2 = "2".repeat(32);
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let c = "c".repeat(32);
+        let d = "d".repeat(32);
+        let e = "e".repeat(32);
+        let f = "f".repeat(32);
         let entries = vec![
-            ("tracking", "a", json!({"source_fusion_id":"f1"})),
-            ("tracking", "b", json!({"source_fusion_id":"f2"})),
-            ("touches", "c", json!({"source_replay_id":"a"})),
-            ("touches", "d", json!({"source_replay_id":"b"})),
+            ("tracking".into(), a.clone(), json!({"source_fusion_id":f1})),
+            ("tracking".into(), b.clone(), json!({"source_fusion_id":f2})),
+            ("touches".into(), c.clone(), json!({"source_replay_id":a})),
+            ("touches".into(), d.clone(), json!({"source_replay_id":b})),
             (
-                "rallies",
-                "e",
-                json!({"source_replay_id":"a","source_touch_id":"c"}),
+                "rallies".into(),
+                e.clone(),
+                json!({"source_replay_id":a,"source_touch_id":c}),
             ),
             (
-                "rallies",
-                "f",
-                json!({"source_replay_id":"b","source_touch_id":"d"}),
+                "rallies".into(),
+                f.clone(),
+                json!({"source_replay_id":b,"source_touch_id":d}),
             ),
         ];
-        let result = descendants("f1", &entries);
+        let mut selected = HashSet::from([("fusion", f1.as_str())]);
+        extend_descendants(&entries, &mut selected, &HashSet::new()).unwrap();
         assert_eq!(
-            result,
-            vec![("tracking", "a"), ("touches", "c"), ("rallies", "e")]
+            selected,
+            HashSet::from([
+                ("fusion", f1.as_str()),
+                ("tracking", a.as_str()),
+                ("touches", c.as_str()),
+                ("rallies", e.as_str())
+            ])
         );
     }
 }
@@ -877,19 +1127,13 @@ pub(crate) fn recover(root: &Path) -> Result<(), ApiError> {
             .as_str()
             .ok_or_else(|| storage::conflict("Повреждён журнал удаления"))?;
         let stage_folder = STAGES.iter().any(|(_, path)| *path == folder);
-        let sidecar_folder = [
-            "native_rally_marks",
-            "native_action_reviews",
-            "native_track_assignments",
-            "native_reid_reviews",
-        ]
-        .contains(&folder);
+        let sidecar = sidecar_owner(folder, name).is_some();
         let valid_name = if folder == "native_studio_pipelines/phase1_checkpoints" {
             checkpoint_id(name)
         } else if stage_folder {
             opaque_id(name)
         } else {
-            sidecar_folder && name.strip_suffix(".json").is_some_and(opaque_id)
+            sidecar
         };
         if !valid_name {
             return Err(storage::conflict("Повреждён журнал удаления"));
@@ -916,6 +1160,73 @@ pub(crate) fn recover(root: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn cleanup_detached_analysis(root: &Path, project: &str) -> Result<(), ApiError> {
+    let all = entries(root)?;
+    let mut selected = HashSet::new();
+    for (stage, id, row) in &all {
+        if row["project_id"] != project {
+            return Err(storage::conflict(
+                "Analysis artifact belongs to another project",
+            ));
+        }
+        for (parent, parent_id) in ownership_parents(stage, row) {
+            let folder = STAGES.iter().find(|(kind, _)| *kind == parent).unwrap().1;
+            let source = root.join(folder).join(parent_id);
+            match fs::symlink_metadata(&source) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    selected.insert((stage.as_str(), id.as_str()));
+                }
+                Err(error) => {
+                    return Err(storage::internal(format!("Read analysis source: {error}")))
+                }
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+                Ok(_) => return Err(storage::conflict("Unsafe analysis source")),
+            }
+        }
+    }
+    extend_descendants(&all, &mut selected, &HashSet::new())?;
+    let mut selected: Vec<_> = selected.into_iter().collect();
+    selected.sort_unstable();
+    let mut paths = artifact_paths(root, &selected)?;
+    let folders: HashSet<_> = ANALYSIS_SIDECARS
+        .iter()
+        .map(|(_, folder, _)| *folder)
+        .collect();
+    for folder in folders {
+        let path = root.join(folder);
+        if !path.exists() {
+            continue;
+        }
+        safe_folder(&path).map_err(storage::bad_request)?;
+        for entry in fs::read_dir(&path)
+            .map_err(|e| storage::internal(format!("Read detached sidecars: {e}")))?
+        {
+            let entry =
+                entry.map_err(|e| storage::internal(format!("Read detached sidecar: {e}")))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((stage, id)) = sidecar_owner(folder, &name) else {
+                continue;
+            };
+            let owner = STAGES.iter().find(|(kind, _)| *kind == stage).unwrap().1;
+            match fs::symlink_metadata(root.join(owner).join(id)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    append_sidecar(root, folder, name.clone(), name == id, &mut paths)?;
+                }
+                Err(error) => {
+                    return Err(storage::internal(format!("Read sidecar owner: {error}")))
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    if !paths.is_empty() {
+        stage_deletion(root, &paths, None, None)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn recover_projects(state: &AppState) -> Result<(), ApiError> {
     if !state.writes_enabled {
         return Ok(());
@@ -930,13 +1241,11 @@ pub(crate) fn recover_projects(state: &AppState) -> Result<(), ApiError> {
             continue;
         }
         safe_folder(&root).map_err(storage::bad_request)?;
-        if root.join("native_analysis_deletion").exists()
-            || root
-                .join("native_analysis_deletion_committed.json")
-                .exists()
-        {
-            let _lock = project_guard::write_guard(state, id)?;
-            recover(&root)?;
+        let _lock = project_guard::write_guard(state, id)?;
+        let _catalog = catalog_guard(state, id)?;
+        recover(&root)?;
+        if let Err(error) = cleanup_detached_analysis(&root, id) {
+            eprintln!("Detached analysis cleanup for {id}: {error:?}");
         }
     }
     Ok(())
@@ -1135,6 +1444,119 @@ fn artifact_parents<'a>(stage: &str, row: &'a Value) -> Vec<Artifact<'a>> {
         .collect()
 }
 
+fn ownership_parents<'a>(stage: &str, row: &'a Value) -> Vec<Artifact<'a>> {
+    artifact_parents(stage, row)
+        .into_iter()
+        .filter(|(parent, _)| match stage {
+            "tracking" | "pose" => *parent == "fusion",
+            "touches" | "stabilizer" => *parent == "tracking",
+            "rallies" => matches!(*parent, "tracking" | "touches"),
+            _ => false,
+        })
+        .collect()
+}
+
+fn extend_descendants<'a>(
+    all: &'a [(String, String, Value)],
+    selected: &mut HashSet<Artifact<'a>>,
+    protected: &HashSet<Artifact<'a>>,
+) -> Result<(), ApiError> {
+    loop {
+        let count = selected.len();
+        for (stage, id, row) in all {
+            let key = (stage.as_str(), id.as_str());
+            if selected.contains(&key) || protected.contains(&key) {
+                continue;
+            }
+            for parent in ownership_parents(stage, row) {
+                if !selected.contains(&parent) || protected.contains(&parent) {
+                    continue;
+                }
+                if let Some((_, _, owner)) = all
+                    .iter()
+                    .find(|(kind, id, _)| (kind.as_str(), id.as_str()) == parent)
+                {
+                    if owner["project_id"] != row["project_id"] || owner["video"] != row["video"] {
+                        return Err(storage::conflict(
+                            "Analysis artifact belongs to another video or project",
+                        ));
+                    }
+                }
+                selected.insert(key);
+                break;
+            }
+        }
+        if selected.len() == count {
+            return Ok(());
+        }
+    }
+}
+
+fn collect_row_artifacts<'a>(
+    all: &'a [(String, String, Value)],
+    row: &Value,
+    primary_only: bool,
+    selected: &mut HashSet<Artifact<'a>>,
+) -> Result<(), ApiError> {
+    let mut pending = if primary_only {
+        primary_artifact_refs(row)
+    } else {
+        artifact_refs(row)
+    };
+    let mut visited = HashSet::new();
+    while let Some(reference) = pending.pop() {
+        if !visited.insert(reference) {
+            continue;
+        }
+        if let Some((stage, id, manifest)) = all
+            .iter()
+            .find(|(kind, id, _)| (kind.as_str(), id.as_str()) == reference)
+        {
+            if manifest["project_id"] != row["project_id"] || manifest["video"] != row["video"] {
+                return Err(storage::conflict(
+                    "Analysis artifact belongs to another video or project",
+                ));
+            }
+            selected.insert((stage.as_str(), id.as_str()));
+            pending.extend(artifact_parents(stage, manifest));
+        }
+    }
+    Ok(())
+}
+
+fn primary_artifact_refs(row: &Value) -> Vec<Artifact<'_>> {
+    [
+        ("fusion", &row["analysis_id"]),
+        ("gpu", &row["gpu_jobs"]["ball"]),
+        ("gpu", &row["gpu_jobs"]["players"]),
+        ("gpu", &row["current_gpu_job_id"]),
+        ("pose", &row["gpu_jobs"]["pose"]),
+        ("tracking", &row["primary_tracking"]["replay_id"]),
+    ]
+    .into_iter()
+    .filter_map(|(kind, id)| id.as_str().filter(|id| opaque_id(id)).map(|id| (kind, id)))
+    .collect()
+}
+
+fn retain_unshared_artifacts<'a>(
+    all: &'a [(String, String, Value)],
+    selected: &mut HashSet<Artifact<'a>>,
+) {
+    loop {
+        let count = selected.len();
+        for (stage, id, row) in all {
+            if !selected.contains(&(stage.as_str(), id.as_str())) {
+                for parent in artifact_parents(stage, row) {
+                    selected.remove(&parent);
+                }
+            }
+        }
+        if selected.len() == count {
+            break;
+        }
+    }
+}
+
 fn delete_launch(
     root: &Path,
     req: &EditRequest,
@@ -1151,50 +1573,34 @@ fn delete_launch(
         if id == req.id || launch["source_launch_id"] == req.id || launch["hidden"] == true {
             rows.extend(members);
         } else {
-            other_rows.extend(members);
+            other_rows.extend(
+                members
+                    .into_iter()
+                    .map(|row| (row, launch["post_hidden"] == true)),
+            );
         }
     }
     let all = entries(root)?;
     let mut selected = HashSet::new();
     for row in &rows {
-        let mut pending = artifact_refs(row);
-        let mut visited = HashSet::new();
-        while let Some(reference) = pending.pop() {
-            if !visited.insert(reference) {
-                continue;
-            }
-            if let Some((stage, id, manifest)) = all
-                .iter()
-                .find(|(kind, id, _)| (kind.as_str(), id.as_str()) == reference)
-            {
-                if manifest["project_id"] != req.project_id || manifest["video"] != row["video"] {
-                    return Err(storage::conflict(
-                        "Analysis artifact belongs to another video or project",
-                    ));
-                }
-                selected.insert((stage.as_str(), id.as_str()));
-                pending.extend(artifact_parents(stage, manifest));
-            }
-        }
+        collect_row_artifacts(&all, row, false, &mut selected)?;
     }
-    for row in &other_rows {
-        for reference in artifact_refs(row) {
-            selected.remove(&reference);
+    let mut protected = HashSet::new();
+    for (row, post_hidden) in &other_rows {
+        if *post_hidden && row["mode"] == "post" {
+            continue;
         }
+        collect_row_artifacts(&all, row, *post_hidden, &mut protected)?;
     }
-    loop {
-        let count = selected.len();
-        for (stage, id, row) in &all {
-            if !selected.contains(&(stage.as_str(), id.as_str())) {
-                for parent in artifact_parents(stage, row) {
-                    selected.remove(&parent);
-                }
-            }
-        }
-        if selected.len() == count {
-            break;
-        }
-    }
+    selected.retain(|key| !protected.contains(key));
+    let mut exclusive_sources: HashSet<_> = selected
+        .iter()
+        .copied()
+        .filter(|(stage, _)| *stage == "fusion")
+        .collect();
+    extend_descendants(&all, &mut exclusive_sources, &protected)?;
+    selected.extend(exclusive_sources);
+    retain_unshared_artifacts(&all, &mut selected);
     let mut selected: Vec<_> = selected.into_iter().collect();
     selected.sort_unstable();
     let mut paths = artifact_paths(root, &selected)?;
@@ -1226,7 +1632,7 @@ fn delete_launch(
                 .is_some_and(|video| unfinished.contains(video))
                 || other_rows
                     .iter()
-                    .any(|row| row["phase1_checkpoint_key"] == id);
+                    .any(|(row, _)| row["phase1_checkpoint_key"] == id);
             if belongs && !shared {
                 paths.push(("native_studio_pipelines/phase1_checkpoints".into(), id));
             }
@@ -1234,6 +1640,119 @@ fn delete_launch(
     }
     let staged = stage_deletion(root, &paths, Some(&req.id), None)?;
     Ok(Some(staged))
+}
+
+fn post_deletion_artifacts<'a>(
+    root: &Path,
+    all: &'a [(String, String, Value)],
+    rallies: &[Artifact<'a>],
+) -> Result<Vec<Artifact<'a>>, ApiError> {
+    let pipeline = root.join("native_studio_pipelines");
+    let mut primary = HashSet::new();
+    let mut secondary = HashSet::new();
+    if pipeline.exists() {
+        safe_folder(&pipeline).map_err(storage::bad_request)?;
+        let mut count = 0;
+        for entry in fs::read_dir(&pipeline)
+            .map_err(|e| storage::internal(format!("Read pipeline owners: {e}")))?
+        {
+            let entry =
+                entry.map_err(|e| storage::internal(format!("Read pipeline owner: {e}")))?;
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !opaque_id(&id) {
+                continue;
+            }
+            count += 1;
+            if count > 1500 {
+                return Err(storage::conflict("Too many pipeline owners"));
+            }
+            safe_folder(&entry.path()).map_err(storage::bad_request)?;
+            let Some(row) = storage::read_json(&entry.path().join("status.json"))? else {
+                continue;
+            };
+            if row["schema"] != "volley-studio-pipeline/1" || row["id"] != id {
+                continue;
+            }
+            if row["mode"] == "post" {
+                if rallies
+                    .iter()
+                    .any(|(_, id)| row["postprocessing_id"] == *id)
+                {
+                    if let Some(replay) = row["cpu_runs"]["tracking"]
+                        .as_str()
+                        .filter(|id| opaque_id(id))
+                    {
+                        if all.iter().any(|(stage, key, manifest)| {
+                            stage == "tracking"
+                                && key == replay
+                                && manifest["project_id"] == row["project_id"]
+                                && manifest["video"] == row["video"]
+                                && manifest["source_fusion_id"] == row["analysis_id"]
+                        }) {
+                            secondary.insert(replay.to_owned());
+                        }
+                    }
+                }
+            } else if matches!(row["mode"].as_str(), Some("full" | "gpu")) {
+                if let Some(replay) = row["primary_tracking"]["replay_id"]
+                    .as_str()
+                    .filter(|id| opaque_id(id))
+                {
+                    primary.insert(replay.to_owned());
+                }
+            }
+        }
+    }
+
+    let mut selected: HashSet<_> = rallies.iter().copied().collect();
+    for (stage, id, row) in all {
+        if stage != "rallies" || !selected.contains(&("rallies", id.as_str())) {
+            continue;
+        }
+        for (parent, parent_id) in ownership_parents(stage, row) {
+            let Some((kind, key, manifest)) = all
+                .iter()
+                .find(|(kind, key, _)| (kind.as_str(), key.as_str()) == (parent, parent_id))
+            else {
+                continue;
+            };
+            if manifest["project_id"] != row["project_id"] || manifest["video"] != row["video"] {
+                return Err(storage::conflict(
+                    "Analysis artifact belongs to another video or project",
+                ));
+            }
+            if parent == "touches"
+                || (parent == "tracking"
+                    && !primary.contains(key)
+                    && (secondary.contains(key)
+                        || !manifest["source_fusion_id"].as_str().is_some_and(opaque_id)))
+            {
+                selected.insert((kind.as_str(), key.as_str()));
+            }
+        }
+    }
+    for (stage, id, row) in all {
+        if stage != "stabilizer" {
+            continue;
+        }
+        let owned_by_replay = ownership_parents(stage, row)
+            .into_iter()
+            .any(|parent| selected.contains(&parent));
+        let owned_by_touch = all.iter().any(|(kind, touch_id, touch)| {
+            kind == "touches"
+                && selected.contains(&("touches", touch_id.as_str()))
+                && touch["ball_stabilizer"]["artifact_id"] == *id
+                && touch["project_id"] == row["project_id"]
+                && touch["video"] == row["video"]
+        });
+        if owned_by_replay || owned_by_touch {
+            selected.insert((stage.as_str(), id.as_str()));
+        }
+    }
+    retain_unshared_artifacts(all, &mut selected);
+    let mut result: Vec<_> = selected.into_iter().collect();
+    result.sort_unstable();
+    Ok(result)
 }
 
 fn delete_post_batch(
@@ -1312,8 +1831,7 @@ fn delete_post_batch(
         }
         selected.push(("rallies", target.1.as_str()));
     }
-    selected.sort_unstable();
-    selected.dedup();
+    let selected = post_deletion_artifacts(root, &all, &selected)?;
     let paths = artifact_paths(root, &selected)?;
     let staged = stage_deletion(root, &paths, None, launch.map(|_| req.id.as_str()))?;
     Ok(Some(staged))
@@ -1484,45 +2002,13 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
             }
         }
     }
-    if req.kind == "fusion" {
-        selected.extend(descendants(&req.id, &refs));
-    }
-    if req.kind == "unlinked" {
-        selected.extend(
-            refs.iter()
-                .filter(|(stage, _, v)| {
-                    (*stage == "touches" || *stage == "rallies") && v["source_replay_id"] == req.id
-                })
-                .map(|(stage, id, _)| (*stage, *id)),
-        );
+    if matches!(req.kind.as_str(), "fusion" | "unlinked") {
+        let mut related: HashSet<_> = selected.into_iter().collect();
+        extend_descendants(&all, &mut related, &HashSet::new())?;
+        selected = related.into_iter().collect();
     }
     if req.kind == "rallies" {
-        if let Some(touch) = target.2["source_touch_id"].as_str() {
-            let shared = all.iter().any(|(stage, id, row)| {
-                stage == "rallies" && id != &req.id && row["source_touch_id"] == touch
-            });
-            if !shared
-                && refs
-                    .iter()
-                    .any(|(stage, id, _)| *stage == "touches" && *id == touch)
-            {
-                selected.push(("touches", touch));
-            }
-        }
-        if let Some(replay) = target.2["source_replay_id"].as_str() {
-            let shared = all.iter().any(|(stage, id, row)| {
-                ((stage == "rallies" && id != &req.id)
-                    || (stage == "touches" && !selected.contains(&("touches", id.as_str()))))
-                    && row["source_replay_id"] == replay
-            });
-            if !shared
-                && refs
-                    .iter()
-                    .any(|(stage, id, _)| *stage == "tracking" && *id == replay)
-            {
-                selected.push(("tracking", replay));
-            }
-        }
+        selected = post_deletion_artifacts(root, &all, &selected)?;
     }
     if req.kind == "fusion" {
         for id in [
@@ -1557,61 +2043,14 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
         if row["project_id"] == req.project_id && row["video"] == req.video {
             continue;
         }
-        let referenced = match stage.as_str() {
-            "fusion" => ["person_pose", "vballnet"].iter().any(|key| {
-                row["sources"][key]["job_id"]
-                    .as_str()
-                    .is_some_and(|id| selected.contains(&("gpu", id)))
-            }),
-            "tracking" => row["source_fusion_id"]
-                .as_str()
-                .is_some_and(|id| selected.contains(&("fusion", id))),
-            "touches" => row["source_replay_id"]
-                .as_str()
-                .is_some_and(|id| selected.contains(&("tracking", id))),
-            "rallies" => {
-                row["source_replay_id"]
-                    .as_str()
-                    .is_some_and(|id| selected.contains(&("tracking", id)))
-                    || row["source_touch_id"]
-                        .as_str()
-                        .is_some_and(|id| selected.contains(&("touches", id)))
-            }
-            _ => false,
-        };
+        let referenced = artifact_parents(stage, row)
+            .into_iter()
+            .any(|parent| selected.contains(&parent));
         if referenced {
             return Err(storage::conflict("Результат связан с другим видео"));
         }
     }
-    let mut paths = artifact_paths(root, &selected)?;
-    if req.kind == "fusion" {
-        let parent = root.join("native_gpu_pose_runs");
-        if parent.exists() {
-            safe_folder(&parent).map_err(storage::bad_request)?;
-            for entry in fs::read_dir(&parent)
-                .map_err(|e| storage::internal(format!("List pose runs: {e}")))?
-            {
-                let entry = entry.map_err(|e| storage::internal(format!("Read pose run: {e}")))?;
-                let id = entry.file_name().to_string_lossy().to_string();
-                if !opaque_id(&id) {
-                    continue;
-                }
-                safe_folder(&entry.path()).map_err(storage::bad_request)?;
-                let Some(row) = storage::read_json(&entry.path().join("manifest.json"))? else {
-                    continue;
-                };
-                if row["schema"] != "volley-native-gpu-pose/1" || row["pose_run_id"] != id {
-                    return Err(storage::conflict("Повреждены сведения о позах"));
-                }
-                if row["fusion_id"] == req.id
-                    && row["project_id"] == req.project_id
-                    && row["video"] == req.video
-                {
-                    paths.push(("native_gpu_pose_runs".into(), id));
-                }
-            }
-        }
-    }
+    let paths = artifact_paths(root, &selected)?;
     let staged = stage_deletion(root, &paths, None, None)?;
     for (stage, id) in &selected {
         names_map.remove(&format!("{stage}:{id}"));
@@ -1623,6 +2062,56 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
     Ok(Some(staged))
 }
 
+const ANALYSIS_SIDECARS: [(&str, &str, &str); 8] = [
+    ("rallies", "native_rally_marks", ".json"),
+    ("rallies", "native_action_reviews", ".json"),
+    ("tracking", "native_track_assignments", ".json"),
+    ("tracking", "native_reid_reviews", ".json"),
+    ("tracking", "native_reid_cache", ".independent.json"),
+    ("tracking", "native_reid_cache", ".json"),
+    ("tracking", "native_track_indices", ""),
+    ("tracking", "native_track_photos", ""),
+];
+
+fn sidecar_owner<'a>(folder: &str, name: &'a str) -> Option<Artifact<'a>> {
+    ANALYSIS_SIDECARS
+        .iter()
+        .find_map(|(stage, directory, suffix)| {
+            if folder != *directory {
+                return None;
+            }
+            let id = name.strip_suffix(suffix)?;
+            opaque_id(id).then_some((*stage, id))
+        })
+}
+
+fn append_sidecar(
+    root: &Path,
+    folder: &str,
+    name: String,
+    directory: bool,
+    paths: &mut Vec<(String, String)>,
+) -> Result<(), ApiError> {
+    let parent = root.join(folder);
+    if !parent.exists() {
+        return Ok(());
+    }
+    safe_folder(&parent).map_err(storage::bad_request)?;
+    let path = parent.join(&name);
+    match fs::symlink_metadata(&path) {
+        Ok(meta)
+            if !meta.file_type().is_symlink()
+                && ((directory && meta.is_dir()) || (!directory && meta.is_file())) =>
+        {
+            paths.push((folder.to_owned(), name));
+        }
+        Ok(_) => return Err(storage::conflict("Unsafe analysis sidecar")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(storage::internal(format!("Read analysis sidecar: {error}"))),
+    }
+    Ok(())
+}
+
 fn artifact_paths(
     root: &Path,
     selected: &[Artifact<'_>],
@@ -1632,23 +2121,17 @@ fn artifact_paths(
         let folder = STAGES.iter().find(|(s, _)| s == stage).unwrap().1;
         safe_folder(&root.join(folder).join(id)).map_err(storage::bad_request)?;
         paths.push((folder.to_owned(), (*id).to_owned()));
-        let sidecars: &[&str] = match *stage {
-            "rallies" => &["native_rally_marks", "native_action_reviews"],
-            "tracking" => &["native_track_assignments", "native_reid_reviews"],
-            _ => &[],
-        };
-        for sidecar in sidecars {
-            let parent = root.join(sidecar);
-            if !parent.exists() {
-                continue;
-            }
-            safe_folder(&parent).map_err(storage::bad_request)?;
-            let name = format!("{id}.json");
-            let path = parent.join(&name);
-            if fs::symlink_metadata(&path).is_ok() {
-                storage::read_json(&path)?;
-                paths.push(((*sidecar).to_owned(), name));
-            }
+        for (_, folder, suffix) in ANALYSIS_SIDECARS
+            .iter()
+            .filter(|(kind, _, _)| kind == stage)
+        {
+            append_sidecar(
+                root,
+                folder,
+                format!("{id}{suffix}"),
+                suffix.is_empty(),
+                &mut paths,
+            )?;
         }
     }
     Ok(paths)
@@ -1766,42 +2249,4 @@ pub async fn rename(
 
 pub async fn capabilities() -> Json<Value> {
     Json(json!({"analysis_edit":true}))
-}
-
-fn descendants<'a>(
-    fusion: &str,
-    entries: &'a [(&'a str, &'a str, Value)],
-) -> Vec<(&'a str, &'a str)> {
-    let replay: HashSet<&str> = entries
-        .iter()
-        .filter(|(stage, _, record)| *stage == "tracking" && record["source_fusion_id"] == fusion)
-        .map(|(_, id, _)| *id)
-        .collect();
-    let touches: HashSet<&str> = entries
-        .iter()
-        .filter(|(stage, _, record)| {
-            *stage == "touches"
-                && record["source_replay_id"]
-                    .as_str()
-                    .is_some_and(|id| replay.contains(id))
-        })
-        .map(|(_, id, _)| *id)
-        .collect();
-    entries
-        .iter()
-        .filter(|(stage, id, record)| match *stage {
-            "tracking" => replay.contains(id),
-            "touches" => touches.contains(id),
-            "rallies" => {
-                record["source_replay_id"]
-                    .as_str()
-                    .is_some_and(|id| replay.contains(id))
-                    || record["source_touch_id"]
-                        .as_str()
-                        .is_some_and(|id| touches.contains(id))
-            }
-            _ => false,
-        })
-        .map(|(stage, id, _)| (*stage, *id))
-        .collect()
 }
