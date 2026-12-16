@@ -957,7 +957,9 @@
       const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
       const bounds=valid(stage.trajectory_space_bounds_m,3)?stage.trajectory_space_bounds_m:[20,10,10];
       const X=Math.max(L/2+2,bounds[0]),Y=Math.max(W/2+2,bounds[1]),H=Math.max(8,bounds[2]);
-      const transform=([x,y,z])=>top?[y,-x]:side?[x,-z]:[x+0.55*y,0.40*y-z];
+      const {yaw,pitch}=overlay.orbit??{yaw:.5,pitch:.42};
+      const c=Math.cos(yaw),sine=Math.sin(yaw),tilt=Math.sin(pitch),up=Math.cos(pitch);
+      const transform=([x,y,z])=>top?[y,-x]:side?[x,-z]:[x*c+y*sine,(y*c-x*sine)*tilt-z*up];
       const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
       const extent=[[-X,-Y,0],[X,-Y,0],[X,Y,0],[-X,Y,0]];
       const projected=(top?extent:[...extent,...extent.map(([x,y])=>[x,y,H])]).map(transform);
@@ -1071,7 +1073,7 @@
         ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
       }
       ctx.fillStyle="#dce8f5";
-      const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
+      const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · Вращение мышью · Сброс правой кнопкой";
       ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
       const marked=overlay.flags.trajectory&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"));
@@ -5619,6 +5621,35 @@
     playback.fullscreen.disabled=!s.videoKey;
     playback.fullscreen.textContent=document.fullscreenElement?"⛶ Свернуть":"⛶ На весь экран";
   };
+  const bindSpatialOrbit=(video,draw)=>{
+    const enabled=()=>!overlay.raw&&overlay.spatialMode?.value==="3d";
+    let drag=null,moved=false;
+    video.addEventListener("pointerdown",e=>{
+      if(e.button!==0)return;
+      moved=false;
+      if(!enabled()||e.pointerType==="touch")return;
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,...(overlay.orbit??{yaw:.5,pitch:.42})};
+      if(video.isConnected)video.setPointerCapture(e.pointerId);
+    });
+    video.addEventListener("pointermove",e=>{
+      if(!drag||drag.id!==e.pointerId||!enabled())return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(!moved&&Math.hypot(dx,dy)<4)return;
+      moved=true;
+      overlay.orbit={yaw:drag.yaw+dx*.009,pitch:Math.max(.04,Math.min(1.54,drag.pitch+dy*.008))};
+      draw();
+    });
+    const finish=e=>{if(drag?.id===e.pointerId)drag=null;};
+    for(const type of ["pointerup","pointercancel","lostpointercapture"])video.addEventListener(type,finish);
+    video.addEventListener("click",e=>{
+      if(moved&&enabled()){e.stopImmediatePropagation();moved=false;}
+    },true);
+    video.addEventListener("contextmenu",e=>{
+      if(!enabled())return;
+      e.preventDefault();overlay.orbit=null;draw();
+    });
+  };
+  bindSpatialOrbit(ui.video,drawOverlay);
   const toggleVideoPlayback=()=>{
     if(!s.videoKey||!previewIsVisible())return;
     stopArrowScrub();

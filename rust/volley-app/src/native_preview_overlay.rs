@@ -1473,7 +1473,7 @@ fn spatial_window(
     snapshot: &crate::video_edits::SpatialSnapshot,
     intervals: &[(u64, u64)],
 ) -> Value {
-    use volley_core::ball_flight::{complete_spatial_preview, spatial_link_supported};
+    use volley_core::ball_flight::{spatial_link_supported, spatial_preview_with_baseline};
     let court = &snapshot.transform;
     let mut estimates = vec![None; frames.len()];
     let mut contacts = vec![None; frames.len()];
@@ -1509,7 +1509,26 @@ fn spatial_window(
             })
             .collect();
         let mut group_estimates = vec![None; group.len()];
-        for index in complete_spatial_preview(court, &image, &mut group_estimates) {
+        let mut players = spatial_player_tracks(group, court);
+        stabilize_spatial_players(&mut players);
+        let feet: Vec<_> = players
+            .iter()
+            .map(|row| {
+                let mut candidates = row
+                    .iter()
+                    .filter(|p| p["interpolated"] == false)
+                    .filter_map(|p| {
+                        serde_json::from_value::<[f64; 2]>(p["floor_xy_m"].clone()).ok()
+                    })
+                    .filter(|[x, y]| {
+                        x.abs() >= volley_core::court_geometry::COURT_LENGTH_M / 2.
+                            && y.abs() <= volley_core::court_geometry::COURT_WIDTH_M / 2.
+                    });
+                let first = candidates.next()?;
+                candidates.next().is_none().then_some(first)
+            })
+            .collect();
+        for index in spatial_preview_with_baseline(court, &image, &mut group_estimates, &feet) {
             let projected =
                 group_estimates[index].and_then(|sample| court.project_world(sample.position));
             contacts[start + index] = Some(
@@ -1525,8 +1544,6 @@ fn spatial_window(
             group_estimates[..first.saturating_sub(12)].fill(None);
             group_estimates[(last + 13).min(image.len())..].fill(None);
         }
-        let mut players = spatial_player_tracks(group, court);
-        stabilize_spatial_players(&mut players);
         estimates[start..cursor].copy_from_slice(&group_estimates);
         for (target, players) in reconstructed_players[start..cursor].iter_mut().zip(players) {
             *target = players;
@@ -1594,7 +1611,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v22_vballnet_replay";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v23_baseline_departure";
 
 fn spatial_cache_path(
     replay_dir: &Path,

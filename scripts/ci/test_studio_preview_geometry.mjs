@@ -156,6 +156,25 @@ try{
   assert.deepEqual(seekPixels.after,[0,255,0,255],"Replace overlay on next presented frame");
   assert.deepEqual(seekPixels.reverse,seekPixels.after,"Keep overlay on backward seek");
   for(const key of ["changedRun","changedProjection","changedVideo"])assert.deepEqual(seekPixels[key],[0,0,0,0],"Clear stale overlay: "+key);
+  const orbitSource=source.slice(source.indexOf("  const bindSpatialOrbit="),source.indexOf("  bindSpatialOrbit(ui.video"));
+  await evaluate(`(()=>{const video=document.createElement("video"),overlay={spatialMode:{value:"3d"},raw:false};
+    let clicks=0,draws=0;
+    ${orbitSource}
+    bindSpatialOrbit(video,()=>draws++);
+    video.addEventListener("click",()=>clicks++);
+    window.orbitGesture=(mode,x,y)=>{
+      overlay.spatialMode.value=mode;
+      const send=(type,a,b)=>video.dispatchEvent(new PointerEvent(type,{pointerId:7,clientX:a,clientY:b,button:0}));
+      send("pointerdown",0,0);send("pointermove",x,y);send("pointerup",x,y);video.click();
+      return {clicks,draws,orbit:overlay.orbit};
+    };
+  })()`);
+  const dragged=await evaluate('orbitGesture("3d",100,500)');
+  assert.equal(dragged.clicks,0);
+  assert.equal(dragged.draws,1);
+  assert.ok(dragged.orbit.pitch>0&&dragged.orbit.pitch<Math.PI/2);
+  assert.equal((await evaluate('orbitGesture("3d",1,1)')).clicks,1);
+  for(const mode of ["top","side","camera"])assert.deepEqual((await evaluate('orbitGesture("'+mode+'",80,40)')).orbit,dragged.orbit);
   const camera=await evaluate('fixtureProjectionSeek("camera",true)');
   assert.equal(camera.opacity,"1");
   assert.deepEqual(camera.painted,[]);
@@ -180,7 +199,7 @@ try{
   console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
   await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
   await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
-    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
+    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null,orbit=null)=>{overlay.orbit=orbit;overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
       let links=0,dashed=0,labels=[],position=null,markers=0;
       const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx),arc=ctx.arc.bind(ctx);
@@ -196,6 +215,9 @@ try{
     };})()`);
   for(const mode of ["top","side","3d"]){
     const shown=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false)");
+    const rotated=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,null,"+JSON.stringify(dragged.orbit)+")");
+    if(mode==="3d")assert.notDeepEqual(rotated.position,shown.position);
+    else assert.deepEqual(rotated.position,shown.position);
     const candidate=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,'ball_3d_flight')");
     assert.equal(candidate.markers,1);
     assert.ok(candidate.labels.some(label=>label.includes("возможное касание")));

@@ -1440,10 +1440,90 @@ fn smooth_flight_join(
     true
 }
 
+fn baseline_departure(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    feet: &[Option<[f64; 2]>],
+    lo: usize,
+    original: PreviewArc,
+) -> Option<(usize, PreviewArc)> {
+    if original.n < 20
+        || original.a[0] * original.b[0] >= 0.
+        || original.a[0].abs() >= crate::court_geometry::COURT_LENGTH_M / 2. - 1.
+    {
+        return None;
+    }
+    let end = lo + original.n as usize;
+    let mut best = None;
+    let mut cost = f64::INFINITY;
+    for start in lo.saturating_sub(2)..=lo {
+        let (Some([x, y]), Some(pixel)) = (feet[start], image[start]) else {
+            continue;
+        };
+        if x.abs() < crate::court_geometry::COURT_LENGTH_M / 2. || x * original.a[0] <= 0. {
+            continue;
+        }
+        let support = (start.saturating_sub(10)..start)
+            .filter(|&j| {
+                let (Some([u, v]), Some(p)) = (feet[j], image[j]) else {
+                    return false;
+                };
+                (x - u).hypot(y - v) < 1.
+                    && court
+                        .project_world([u, v, 1.8])
+                        .is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 0.055)
+            })
+            .count();
+        if support < 3 {
+            continue;
+        }
+        let local = &image[start..=end];
+        let n = end - start;
+        for dy in -18..=18 {
+            for height in 20..=70 {
+                let a = [x, y + dy as f64 * 0.05, height as f64 * 0.05];
+                let Some(q) = court.project_world(a) else {
+                    continue;
+                };
+                if (q[0] - pixel[0]).hypot(q[1] - pixel[1]) > 0.018 {
+                    continue;
+                }
+                let arc = PreviewArc {
+                    a,
+                    n: n as i64,
+                    ..original
+                };
+                if !valid_preview_arc(court, local, arc) {
+                    continue;
+                }
+                let chain = FlightChain {
+                    points: vec![a, arc.b],
+                    slowdowns: vec![arc.slowdown],
+                };
+                let score = flight_loss(court, local, &[0, n], &chain) / n as f64;
+                if score < cost {
+                    best = Some((start, arc));
+                    cost = score;
+                }
+            }
+        }
+    }
+    best
+}
+
 pub fn complete_spatial_preview(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
     estimates: &mut [Option<SpatialBallSample>],
+) -> Vec<usize> {
+    spatial_preview_with_baseline(court, image, estimates, &[])
+}
+
+pub fn spatial_preview_with_baseline(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    estimates: &mut [Option<SpatialBallSample>],
+    feet: &[Option<[f64; 2]>],
 ) -> Vec<usize> {
     if image.len() != estimates.len() || court.spatial_projection().is_none() {
         return vec![];
@@ -1461,6 +1541,7 @@ pub fn complete_spatial_preview(
     let initial = estimates.to_vec();
     estimates.fill(None);
     let mut contacts = Vec::new();
+    let mut opening = feet.len() == image.len();
     for group in indices.chunk_by(|a, b| b - a <= 15) {
         let start = group[0];
         let last = group[group.len() - 1];
@@ -1479,6 +1560,13 @@ pub fn complete_spatial_preview(
                 previous_valid = false;
                 continue;
             }
+            let departure = if opening && lo - indices[0] <= 45 {
+                baseline_departure(court, image, feet, lo, arc)
+            } else {
+                None
+            };
+            opening = false;
+            let (lo, arc) = departure.unwrap_or((lo, arc));
             if previous_valid {
                 contacts.push(lo);
             }
@@ -1491,9 +1579,10 @@ pub fn complete_spatial_preview(
                     }
                     original => SpatialBallSample {
                         position,
-                        interpolated: image[j]
-                            .zip(court.project_world(position))
-                            .is_none_or(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) > 0.012)
+                        interpolated: departure.is_some()
+                            || image[j]
+                                .zip(court.project_world(position))
+                                .is_none_or(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) > 0.012)
                             || original.is_some_and(|s| {
                                 s.interpolated || spatial_distance(s.position, position) > 0.25
                             }),
@@ -1835,8 +1924,7 @@ mod spatial_tests {
     use super::*;
     use crate::{court_geometry::CourtTransform, motion::BallObservation};
 
-    #[test]
-    fn spatial_preview_resolves_net_side_without_dropping_an_arc() {
+    fn baseline_camera() -> (CourtTransform, impl Fn([f64; 3]) -> [f64; 2] + Copy) {
         let project = |[x, y, z]: [f64; 3]| {
             let depth = 18. + 0.84_f64.sqrt() * x - 0.4 * z;
             [
@@ -1857,6 +1945,43 @@ mod spatial_tests {
         .with_camera_dimensions([1116, 1980])
         .with_net(Some([[0., -4.5, 2.4], [0., 4.5, 2.4]].map(project)))
         .unwrap();
+        (court, project)
+    }
+
+    #[test]
+    fn spatial_preview_refits_departure_only_with_supported_baseline_evidence() {
+        let (court, project) = baseline_camera();
+        for sign in [-1., 1.] {
+            let origin = [sign * 9.3, 1., 2.2];
+            let end = [-sign * 5., 0., 1.4];
+            let mut image = vec![Some(project(origin)); 6];
+            image.extend((0..=48).map(|i| Some(project(ballistic_between(origin, end, i, 48)))));
+            let wrong = PreviewArc {
+                a: [sign * 3., 1., 2.2],
+                b: end,
+                n: 48,
+                slowdown: 0.,
+            };
+            let mut feet = vec![None; image.len()];
+            let fit =
+                |feet: &[Option<[f64; 2]>]| baseline_departure(&court, &image, feet, 6, wrong);
+            assert!(fit(&feet).is_none());
+            feet.fill(Some([sign * 9.3, -3.]));
+            assert!(fit(&feet).is_none());
+            feet.fill(Some([sign * 9.3, 1.]));
+            let (start, arc) = fit(&feet).unwrap();
+            assert_eq!(start, 6);
+            assert!(spatial_distance(arc.a, origin) < 0.06);
+            assert_eq!(arc.b, end);
+            assert!(valid_preview_arc(&court, &image[start..], arc));
+            feet[..6].fill(None);
+            assert!(fit(&feet).is_none());
+        }
+    }
+
+    #[test]
+    fn spatial_preview_resolves_net_side_without_dropping_an_arc() {
+        let (court, project) = baseline_camera();
         let image: Vec<_> = (0..=45)
             .map(|i| {
                 Some(project(ballistic_between(
