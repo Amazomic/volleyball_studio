@@ -1055,6 +1055,16 @@ fn fitted_flight(
     })
 }
 
+fn point_at_net_side(court: &CourtTransform, original: [f64; 3], target: f64) -> Option<[f64; 3]> {
+    let pixel = court.project_world(original)?;
+    let a = spatial_image_at_height(court, pixel, 0.)?;
+    let b = spatial_image_at_height(court, pixel, 1.)?;
+    if (b[0] - a[0]).abs() < 0.1 {
+        return None;
+    }
+    spatial_image_at_height(court, pixel, (target - a[0]) / (b[0] - a[0]))
+}
+
 fn correct_net_depth(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
@@ -1071,22 +1081,9 @@ fn correct_net_depth(
             if original[0].abs() > 0.85 {
                 continue;
             }
-            let Some(pixel) = court.project_world(original) else {
-                continue;
-            };
-            let Some(a) = spatial_image_at_height(court, pixel, 0.) else {
-                continue;
-            };
-            let Some(b) = spatial_image_at_height(court, pixel, 1.) else {
-                continue;
-            };
-            if (b[0] - a[0]).abs() < 0.1 {
-                continue;
-            }
             let other = if j == i { i + 1 } else { i };
             let target = chain.points[other][0].signum() * 0.105;
-            let z = (target - a[0]) / (b[0] - a[0]);
-            let Some(q) = spatial_image_at_height(court, pixel, z) else {
+            let Some(q) = point_at_net_side(court, original, target) else {
                 continue;
             };
             if !spatial_inside(q) || spatial_distance(q, original) > 1.0 {
@@ -1440,70 +1437,182 @@ fn smooth_flight_join(
     true
 }
 
-fn baseline_departure(
+fn projected_width(court: &CourtTransform, point: [f64; 3]) -> Option<f64> {
+    let p = court.spatial_projection()?;
+    let x = court.project_world(point)?[0];
+    let depth = p[2][3] + (0..3).map(|i| p[2][i] * point[i]).sum::<f64>();
+    let norm = (0..3)
+        .map(|i| (p[0][i] - x * p[2][i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    const BALL_DIAMETER_M: f64 = 0.21;
+    let width = BALL_DIAMETER_M * norm / depth;
+    (width.is_finite() && width > 0.).then_some(width)
+}
+
+fn median_width(values: &[Option<f64>]) -> Option<f64> {
+    let mut buffer = [0.; 7];
+    let mut len = 0;
+    for &value in values
+        .iter()
+        .flatten()
+        .filter(|v| v.is_finite() && **v > 0.)
+    {
+        *buffer.get_mut(len)? = value;
+        len += 1;
+    }
+    if len < 5 {
+        return None;
+    }
+    let samples = &mut buffer[..len];
+    samples.sort_by(f64::total_cmp);
+    let mid = samples[samples.len() / 2];
+    (samples
+        .iter()
+        .filter(|&&w| (w / mid - 1.).abs() < 0.25)
+        .count()
+        >= 5)
+        .then_some(mid)
+}
+
+fn refine_net_turns(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
-    feet: &[Option<[f64; 2]>],
+    widths: &[Option<f64>],
+    knots: &[usize],
+    chain: &mut FlightChain,
+) {
+    for j in 1..knots.len() - 1 {
+        let p = chain.points[j];
+        let side = chain.points[j - 1][0].signum();
+        if p[0].abs() > 0.85 || p[0] * side >= 0. || chain.points[j + 1][0] * side <= 0. {
+            continue;
+        }
+        let k = knots[j];
+        let Some(w) = median_width(&widths[k.saturating_sub(3)..(k + 4).min(widths.len())]) else {
+            continue;
+        };
+        let Some(base) = projected_width(court, p) else {
+            continue;
+        };
+        if (w - base).abs() < 1. / 512. {
+            continue;
+        }
+        let Some(q) = point_at_net_side(court, p, side * 0.105) else {
+            continue;
+        };
+        if !spatial_inside(q)
+            || spatial_distance(q, p) > 1.
+            || !projected_width(court, q).is_some_and(|new| (new - w).abs() < (base - w).abs())
+        {
+            continue;
+        }
+        let original = [chain.arc(j - 1, knots), chain.arc(j, knots)];
+        chain.points[j] = q;
+        for (i, before) in [j - 1, j].into_iter().zip(original) {
+            let local = &image[knots[i]..=knots[i + 1]];
+            let after = chain.arc(i, knots);
+            let mut delta = 0.;
+            let mut count = 0;
+            for (step, obs) in local.iter().enumerate() {
+                let Some(obs) = obs else { continue };
+                let error = |arc: PreviewArc| {
+                    court
+                        .project_world(arc.at(step as i64))
+                        .map_or(f64::INFINITY, |q| {
+                            ((q[0] - obs[0]) * 512.).hypot((q[1] - obs[1]) * 288.)
+                        })
+                };
+                delta += error(after) - error(before);
+                count += 1;
+            }
+            if delta > count as f64
+                || !valid_preview_arc(court, local, before)
+                || !valid_preview_arc(court, local, after)
+            {
+                chain.points[j] = p;
+                break;
+            }
+        }
+    }
+}
+
+fn size_departure(
+    court: &CourtTransform,
+    image: &[Option<[f64; 2]>],
+    widths: &[Option<f64>],
     lo: usize,
     original: PreviewArc,
 ) -> Option<(usize, PreviewArc)> {
-    if original.n < 20
-        || original.a[0] * original.b[0] >= 0.
-        || original.a[0].abs() >= crate::court_geometry::COURT_LENGTH_M / 2. - 1.
-    {
+    if original.n < 20 {
         return None;
     }
     let end = lo + original.n as usize;
+    let start_window = lo.saturating_sub(3);
+    let first = median_width(&widths[start_window..start_window + 7])?;
+    let tail: Vec<_> = (end - 9..=end)
+        .rev()
+        .filter(|&i| widths[i].is_some())
+        .take(7)
+        .collect();
+    let last = median_width(&tail.iter().map(|&i| widths[i]).collect::<Vec<_>>())?;
+    let ratio = last / first;
+    if ratio.ln().abs() < 0.5 {
+        return None;
+    }
+    let residual = |arc: PreviewArc| -> Option<f64> {
+        let start = end - arc.n as usize;
+        let relative = |i: usize| {
+            let p = arc.at(i.saturating_sub(start) as i64);
+            Some(widths[i]? / projected_width(court, p)?)
+        };
+        let head = std::array::from_fn::<_, 7, _>(|i| relative(start_window + i));
+        let tail = std::array::from_fn::<_, 7, _>(|i| relative(*tail.get(i)?));
+        Some((median_width(&head)? / median_width(&tail)?).ln().abs())
+    };
+    if residual(original)? < 0.2 {
+        return None;
+    }
     let mut best = None;
     let mut cost = f64::INFINITY;
     for start in lo.saturating_sub(2)..=lo {
-        let (Some([x, y]), Some(pixel)) = (feet[start], image[start]) else {
-            continue;
-        };
-        if x.abs() < crate::court_geometry::COURT_LENGTH_M / 2. || x * original.a[0] <= 0. {
-            continue;
-        }
-        let support = (start.saturating_sub(10)..start)
-            .filter(|&j| {
-                let (Some([u, v]), Some(p)) = (feet[j], image[j]) else {
-                    return false;
-                };
-                (x - u).hypot(y - v) < 1.
-                    && court
-                        .project_world([u, v, 1.8])
-                        .is_some_and(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 0.055)
-            })
-            .count();
-        if support < 3 {
-            continue;
-        }
+        let Some(pixel) = image[start] else { continue };
         let local = &image[start..=end];
         let n = end - start;
-        for dy in -18..=18 {
-            for height in 20..=70 {
-                let a = [x, y + dy as f64 * 0.05, height as f64 * 0.05];
-                let Some(q) = court.project_world(a) else {
-                    continue;
-                };
-                if (q[0] - pixel[0]).hypot(q[1] - pixel[1]) > 0.018 {
+        for dx in -4..=4 {
+            for dy in -4..=4 {
+                if dx * dx + dy * dy > 20 {
                     continue;
                 }
-                let arc = PreviewArc {
-                    a,
-                    n: n as i64,
-                    ..original
-                };
-                if !valid_preview_arc(court, local, arc) {
-                    continue;
-                }
-                let chain = FlightChain {
-                    points: vec![a, arc.b],
-                    slowdowns: vec![arc.slowdown],
-                };
-                let score = flight_loss(court, local, &[0, n], &chain) / n as f64;
-                if score < cost {
-                    best = Some((start, arc));
-                    cost = score;
+                let pixel = [pixel[0] + dx as f64 * 0.004, pixel[1] + dy as f64 * 0.004];
+                for h in 5..=45 {
+                    let Some(a) = spatial_image_at_height(court, pixel, h as f64 * 0.1) else {
+                        continue;
+                    };
+                    if !spatial_inside(a) || a[0] * original.a[0] < 0. {
+                        continue;
+                    }
+                    let arc = PreviewArc {
+                        a,
+                        n: n as i64,
+                        ..original
+                    };
+                    let Some(mismatch) = residual(arc) else {
+                        continue;
+                    };
+                    if mismatch > 0.12 || !valid_preview_arc(court, local, arc) {
+                        continue;
+                    }
+                    let chain = FlightChain {
+                        points: vec![a, arc.b],
+                        slowdowns: vec![arc.slowdown],
+                    };
+                    let score = flight_loss(court, local, &[0, n], &chain) / n as f64
+                        + 0.01 * mismatch.powi(2);
+                    if score < cost {
+                        best = Some((start, arc));
+                        cost = score;
+                    }
                 }
             }
         }
@@ -1516,14 +1625,14 @@ pub fn complete_spatial_preview(
     image: &[Option<[f64; 2]>],
     estimates: &mut [Option<SpatialBallSample>],
 ) -> Vec<usize> {
-    spatial_preview_with_baseline(court, image, estimates, &[])
+    spatial_preview_with_sizes(court, image, estimates, &[])
 }
 
-pub fn spatial_preview_with_baseline(
+pub fn spatial_preview_with_sizes(
     court: &CourtTransform,
     image: &[Option<[f64; 2]>],
     estimates: &mut [Option<SpatialBallSample>],
-    feet: &[Option<[f64; 2]>],
+    widths: &[Option<f64>],
 ) -> Vec<usize> {
     if image.len() != estimates.len() || court.spatial_projection().is_none() {
         return vec![];
@@ -1541,16 +1650,26 @@ pub fn spatial_preview_with_baseline(
     let initial = estimates.to_vec();
     estimates.fill(None);
     let mut contacts = Vec::new();
-    let mut opening = feet.len() == image.len();
+    let mut opening = widths.len() == image.len();
     for group in indices.chunk_by(|a, b| b - a <= 15) {
         let start = group[0];
         let last = group[group.len() - 1];
         if group.len() < 8 || last - start < 14 {
             continue;
         }
-        let Some((knots, points)) = fitted_chain(court, &image[start..=last]) else {
+        let Some((knots, mut points)) = fitted_chain(court, &image[start..=last]) else {
             continue;
         };
+        let initial_points = points.points.clone();
+        if widths.len() == image.len() {
+            refine_net_turns(
+                court,
+                &image[start..=last],
+                &widths[start..=last],
+                &knots,
+                &mut points,
+            );
+        }
         let mut previous_valid = false;
         for (i, span) in knots.windows(2).enumerate() {
             let lo = start + span[0];
@@ -1561,7 +1680,7 @@ pub fn spatial_preview_with_baseline(
                 continue;
             }
             let departure = if opening && lo - indices[0] <= 45 {
-                baseline_departure(court, image, feet, lo, arc)
+                size_departure(court, image, widths, lo, arc)
             } else {
                 None
             };
@@ -1580,6 +1699,8 @@ pub fn spatial_preview_with_baseline(
                     original => SpatialBallSample {
                         position,
                         interpolated: departure.is_some()
+                            || initial_points[i] != arc.a
+                            || initial_points[i + 1] != arc.b
                             || image[j]
                                 .zip(court.project_world(position))
                                 .is_none_or(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) > 0.012)
@@ -1949,34 +2070,51 @@ mod spatial_tests {
     }
 
     #[test]
-    fn spatial_preview_refits_departure_only_with_supported_baseline_evidence() {
+    fn spatial_size_evidence_supports_depth_without_players() {
         let (court, project) = baseline_camera();
-        for sign in [-1., 1.] {
-            let origin = [sign * 9.3, 1., 2.2];
-            let end = [-sign * 5., 0., 1.4];
-            let mut image = vec![Some(project(origin)); 6];
-            image.extend((0..=48).map(|i| Some(project(ballistic_between(origin, end, i, 48)))));
-            let wrong = PreviewArc {
-                a: [sign * 3., 1., 2.2],
-                b: end,
-                n: 48,
-                slowdown: 0.,
-            };
-            let mut feet = vec![None; image.len()];
-            let fit =
-                |feet: &[Option<[f64; 2]>]| baseline_departure(&court, &image, feet, 6, wrong);
-            assert!(fit(&feet).is_none());
-            feet.fill(Some([sign * 9.3, -3.]));
-            assert!(fit(&feet).is_none());
-            feet.fill(Some([sign * 9.3, 1.]));
-            let (start, arc) = fit(&feet).unwrap();
-            assert_eq!(start, 6);
-            assert!(spatial_distance(arc.a, origin) < 0.06);
-            assert_eq!(arc.b, end);
-            assert!(valid_preview_arc(&court, &image[start..], arc));
-            feet[..6].fill(None);
-            assert!(fit(&feet).is_none());
-        }
+        let a = [9.4, 1., 2.2];
+        let b = [-5., 0., 1.4];
+        let wrong = PreviewArc {
+            a: [3., 1., 2.2],
+            b,
+            n: 48,
+            slowdown: 0.,
+        };
+        let points: Vec<_> = (0..=48).map(|i| ballistic_between(a, b, i, 48)).collect();
+        let image: Vec<_> = points.iter().map(|&p| Some(project(p))).collect();
+        let mut widths: Vec<_> = points.iter().map(|&p| projected_width(&court, p)).collect();
+        widths[2] = Some(0.5);
+        let (_, fit) = size_departure(&court, &image, &widths, 0, wrong).unwrap();
+        assert!(spatial_distance(fit.a, a) < 0.2, "{:?}", fit.a);
+        assert_eq!(fit.b, b);
+        widths.fill(None);
+        assert!(size_departure(&court, &image, &widths, 0, wrong).is_none());
+    }
+
+    #[test]
+    fn spatial_size_corrects_only_unsupported_shallow_net_excursions() {
+        let (court, project) = baseline_camera();
+        let knots = [0, 42, 87];
+        let mut chain = FlightChain {
+            points: vec![[2., 1., 1.8], [-0.32, 0.6, 1.8], [1., 3., 2.]],
+            slowdowns: vec![0., 0.],
+        };
+        let image: Vec<_> = (0..=87)
+            .map(|j| {
+                let i = usize::from(j > 42);
+                Some(project(chain.arc(i, &knots).at((j - knots[i]) as i64)))
+            })
+            .collect();
+        let w = projected_width(&court, chain.points[1]).unwrap();
+        let mut widths = vec![Some(w); 88];
+        refine_net_turns(&court, &image, &widths, &knots, &mut chain);
+        assert_eq!(chain.points[1][0], -0.32);
+        widths.fill(Some(w * 0.8));
+        refine_net_turns(&court, &image, &widths, &knots, &mut chain);
+        assert!(chain.points[1][0] > 0.);
+        chain.points[1][0] = -1.5;
+        refine_net_turns(&court, &image, &widths, &knots, &mut chain);
+        assert_eq!(chain.points[1][0], -1.5);
     }
 
     #[test]
