@@ -311,6 +311,7 @@ fn process_with_ball_scope_and_rally_settings_report(
             StabilizedReplay {
                 motion,
                 source_sha256: sha.clone(),
+                algorithm_version: stabilized.algorithm_version.clone(),
                 settings: stabilized.settings,
                 artifact_id: stabilized.artifact_id.clone(),
                 trajectory_sha256: file_sha,
@@ -404,7 +405,7 @@ fn process_with_ball_scope_and_rally_settings_report(
                 TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v10",
             },
             "tcn_model_sha256":tcn_sha,
-            "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
+            "trajectory_detector_version":ground.map(|stage| stage.trajectory_detector_version.as_str()).unwrap_or(volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION),
             "pose_classification_requested":pose_requested,
             "human_training_example_count":training_examples.len(),
             "human_training_touch_sha256":training_sha,
@@ -443,7 +444,9 @@ fn process_with_ball_scope_and_rally_settings_report(
         record["initial_serve_attribution_version"] = json!(INITIAL_SERVE_ATTRIBUTION_VERSION);
         record["touch_side_attribution_version"] =
             json!(court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION);
-        record["ground_detector_version"] = json!(volley_core::motion::GROUND_DETECTOR_VERSION);
+        record["ground_detector_version"] = ground
+            .map(|stage| stage.summary["version"].clone())
+            .unwrap_or_else(|| json!(volley_core::motion::GROUND_DETECTOR_VERSION));
         record["terminal_net_return_version"] =
             json!(volley_core::motion::TERMINAL_NET_RETURN_VERSION);
         record["ground_contact_count"] = json!(ground_contacts.as_array().map_or(0, Vec::len));

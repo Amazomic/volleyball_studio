@@ -39,16 +39,34 @@ pub(super) fn shared_pose_source(pose: &Value) -> bool {
         Some("gpu_resident_nvdec_primary_v1" | "shared_primary_native_rgb_v2")
     )
 }
-pub(super) fn primary_mask_current(mask: &Value) -> bool {
+pub(super) fn primary_mask_readable(mask: &Value) -> bool {
     mask["schema"] == "volley-primary-rally-mask/1"
         && mask["fallback_reason"].is_null()
         && mask["rally_intervals"].is_array()
-        && mask["movement_filter_version"]
-            == crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION
+        && crate::cpu_retrack::ball_track::movement_filter_supported(
+            mask["movement_filter_version"].as_str(),
+        )
         && mask["min_rally_seconds"] == 5.0
         && mask["ball_stabilizer"]["algorithm"]
-            == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
         && valid_sha(&mask["ball_stabilizer"]["trajectory_sha256"])
+        && mask["ground_detector"]["version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+        && valid_sha(&mask["ground_detector"]["sha256"])
+        && mask["trajectory_detector_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+        && valid_sha(&mask["touch_detector_sha256"])
+}
+
+pub(super) fn primary_mask_current(mask: &Value) -> bool {
+    primary_mask_readable(mask)
+        && mask["movement_filter_version"]
+            == crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION
+        && mask["ball_stabilizer"]["algorithm"]
+            == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
         && mask["serve_flight_version"]
             == volley_core::rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION
         && mask["ball_hold_version"]
@@ -59,10 +77,8 @@ pub(super) fn primary_mask_current(mask: &Value) -> bool {
             == crate::inference_full::GAMEPLAY_CONTACT_FILTER_VERSION
         && mask["ground_boundary_version"] == "ground_ends_rally_v10"
         && mask["ground_detector"]["version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && valid_sha(&mask["ground_detector"]["sha256"])
         && mask["trajectory_detector_version"]
             == volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
-        && valid_sha(&mask["touch_detector_sha256"])
 }
 
 pub(super) fn gpu_lineage_valid(
@@ -78,7 +94,11 @@ pub(super) fn gpu_lineage_valid(
         return false;
     };
     let mask = &saved["gpu_rally_mask"];
-    if !primary_mask_current(mask) {
+    if !(if request.mode == PipelineMode::Post {
+        primary_mask_readable(mask)
+    } else {
+        primary_mask_current(mask)
+    }) {
         return false;
     }
     if request.mode.allows_gpu_execution()
@@ -139,7 +159,8 @@ pub(super) fn gpu_lineage_valid(
             return false;
         }
     }
-    if request.gpu.pose_enabled
+    if request.mode.allows_gpu_execution()
+        && request.gpu.pose_enabled
         && saved["pose_pipeline_policy"] != cpu_retrack::POSE_REFINEMENT_POLICY
     {
         let Some(pose_id) = saved["gpu_jobs"]["pose"].as_str().filter(|id| valid_id(id)) else {

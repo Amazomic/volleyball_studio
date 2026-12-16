@@ -336,6 +336,7 @@ pub(super) async fn pipeline(
                 return Err("Для пересчёта нужны позы RTMPose, измеренные по стабильным рамкам. Выполните первую фазу анализа.".into());
             }
         }
+        status["gpu_rally_mask_sha256"] = json!(primary.sha256);
         status["analysis_id"] = source["analysis_id"].clone();
         status["analysis_range"] = source["analysis_range"].clone();
         status["gpu_jobs"] = source["gpu_jobs"].clone();

@@ -7,6 +7,7 @@ pub(crate) struct PrimaryTouchDetection {
     pub(crate) breaks: Vec<volley_core::motion::TrajectoryBreak>,
     pub(crate) contacts: Vec<volley_core::motion::GroundContact>,
     pub(crate) summary: Value,
+    pub(crate) trajectory_detector_version: String,
 }
 
 pub(crate) fn candidates(
@@ -287,9 +288,29 @@ pub(crate) fn publish(
     frames: u64,
     court: Option<&video_edits::CourtSnapshot>,
 ) -> Result<Value, String> {
+    publish_versioned(
+        folder,
+        contacts,
+        trajectory_sha,
+        dimensions,
+        frames,
+        court,
+        volley_core::motion::GROUND_DETECTOR_VERSION,
+    )
+}
+
+fn publish_versioned(
+    folder: &Path,
+    contacts: &[volley_core::motion::GroundContact],
+    trajectory_sha: &str,
+    dimensions: (u32, u32),
+    frames: u64,
+    court: Option<&video_edits::CourtSnapshot>,
+    version: &str,
+) -> Result<Value, String> {
     let mut summary = json!({
         "schema":"volley-ground-detector/1",
-        "version":volley_core::motion::GROUND_DETECTOR_VERSION,
+        "version":version,
         "source_trajectory_sha256":trajectory_sha,
         "court_revision":court.map(|c| c.revision.as_str()),
         "calibrated":court.is_some_and(|c| c.transform.is_some()),
@@ -383,9 +404,18 @@ pub(crate) fn prepare_touch_detection(
     });
     let primary = &mask["mask"]["ground_detector"];
     let revision = json!(court.as_ref().map(|c| c.revision.as_str()));
-    let reusable = mask["mask"]["ball_stabilizer"]["algorithm"]
-        == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
-        && primary["version"] == volley_core::motion::GROUND_DETECTOR_VERSION
+    let version = primary["version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or("Missing saved Ground Detector version")?;
+    let trajectory_detector_version = mask["mask"]["trajectory_detector_version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or("Missing saved Touch Detector version")?
+        .to_owned();
+    let reusable = primary["schema"] == "volley-ground-detector/1"
+        && primary["file"] == FILE
+        && mask["mask"]["ball_stabilizer"]["algorithm"] == stabilized.algorithm_version
         && primary["court_revision"] == revision
         && primary["source_trajectory_sha256"]
             == mask["mask"]["ball_stabilizer"]["trajectory_sha256"]
@@ -397,7 +427,7 @@ pub(crate) fn prepare_touch_detection(
         align_primary_intervals(&scope.intervals, scope.source_frames, stabilized.frames)?;
     if !reusable {
         return Err(
-            "Ground Detector or court calibration changed; run the first analysis phase again"
+            "Saved Ground Detector evidence does not match the trajectory or court calibration"
                 .into(),
         );
     }
@@ -445,13 +475,14 @@ pub(crate) fn prepare_touch_detection(
         .project_root
         .join("native_cpu_ball_stabilizer")
         .join(&stabilized.artifact_id);
-    let mut summary = publish(
+    let mut summary = publish_versioned(
         &folder,
         &contacts,
         &stabilized.trajectory_sha256,
         dimensions,
         stabilized.frames,
         court.as_ref(),
+        version,
     )?;
     summary["primary_reused"] = json!(true);
     summary["primary_breaks_reused"] = json!(true);
@@ -502,6 +533,7 @@ pub(crate) fn prepare_touch_detection(
         breaks,
         contacts,
         summary,
+        trajectory_detector_version,
     })
 }
 
@@ -1077,13 +1109,14 @@ mod tests {
                 landing: "out".into(),
             },
         ];
-        let summary = publish(
+        let summary = publish_versioned(
             &folder,
             &contacts,
             &"a".repeat(64),
             (1920, 1080),
             1737,
             None,
+            "court_ball_roll_v21",
         )
         .unwrap();
         let bytes = fs::read(folder.join(FILE)).unwrap();
@@ -1091,6 +1124,8 @@ mod tests {
         assert_eq!(summary["sha256"], format!("{:x}", Sha256::digest(&bytes)));
         assert_eq!(summary["source_trajectory_sha256"], "a".repeat(64));
         assert_eq!(summary["candidate_count"], 2);
+        assert_eq!(summary["version"], "court_ball_roll_v21");
+        assert_eq!(artifact["summary"]["version"], "court_ball_roll_v21");
         let restored: Vec<volley_core::motion::GroundContact> =
             serde_json::from_value(artifact["contacts"].clone()).unwrap();
         assert_eq!(restored, contacts);

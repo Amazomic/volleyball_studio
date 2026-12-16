@@ -119,8 +119,11 @@ pub(super) fn load_primary_rally_scope(
         .map_err(|_| "Для этого GPU-анализа нет первичных розыгрышей: повторите первичный анализ с включённым поиском по мячу")?;
     let bytes = fs::read(file).map_err(|e| format!("Чтение первичных розыгрышей: {e}"))?;
     let (scope, mask) = parse_primary_rally_scope(&bytes, ball_id, status)?;
-    if !primary_mask_current(&mask) {
-        return Err("First-phase algorithms changed; run the first analysis phase again".into());
+    if !primary_mask_readable(&mask) {
+        return Err(
+            "Saved first-phase evidence is incomplete or incompatible with the supported format"
+                .into(),
+        );
     }
     if status["gpu_rally_mask_sha256"]
         .as_str()

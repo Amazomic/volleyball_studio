@@ -399,7 +399,7 @@ fn touch_pose_schedule(
         "player_frame_scope_ball_job_id":source.scope.ball_job_id,
         "player_frame_scope_sha256":source.scope.mask_sha256
     });
-    let (motion, saved_settings) = crate::cpu_touches::load_primary_ball_trajectory(
+    let (motion, saved_settings, _) = crate::cpu_touches::load_primary_ball_trajectory(
         source.project_root,
         &reference,
         source.frames,

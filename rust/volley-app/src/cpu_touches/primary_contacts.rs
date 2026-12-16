@@ -146,11 +146,7 @@ pub(crate) fn read_primary_touch_breaks(
 ) -> Result<Vec<volley_core::motion::TrajectoryBreak>, String> {
     let (folder, evidence) = verified_primary_ball_mask(project, replay)?
         .ok_or("Missing first-phase Touch Detector source")?;
-    if evidence["mask"]["ball_stabilizer"]["algorithm"]
-        != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
-    {
-        return Err("Ball Stabilizer version changed; run the first analysis phase again".into());
-    }
+
     let checksum = &evidence["mask"]["touch_detector_sha256"];
     if !checksum
         .as_str()
@@ -170,8 +166,9 @@ pub(crate) fn read_primary_touch_breaks(
         return Err("Primary Touch Detector SHA mismatch".into());
     }
     let mut artifact: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if artifact["trajectory_detector_version"]
-        != volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
+    let version = &evidence["mask"]["trajectory_detector_version"];
+    if !version.as_str().is_some_and(|v| !v.is_empty())
+        || artifact["trajectory_detector_version"] != *version
         || artifact["source_trajectory_sha256"]
             != evidence["mask"]["ball_stabilizer"]["trajectory_sha256"]
     {

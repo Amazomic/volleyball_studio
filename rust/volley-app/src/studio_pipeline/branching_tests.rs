@@ -313,6 +313,61 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             .is_some()
     );
     assert!(selected_gpu(&state, &request, &identity, &analysis).is_ok());
+    let mut previous = saved.clone();
+    previous["gpu_rally_mask"]["serve_flight_version"] =
+        json!("calibrated_opening_serve_flight_v6");
+    previous["gpu_rally_mask"]["ball_stabilizer"]["algorithm"] = json!("ball_stabilizer_v30");
+    previous["gpu_rally_mask"]["trajectory_detector_version"] =
+        json!("piecewise_ballistic_motion_v25");
+    previous["gpu_rally_mask"]["ground_detector"]["version"] = json!("court_ball_roll_v21");
+    previous["gpu_rally_mask"]["source_frame_count"] = json!(600);
+    previous["gpu_rally_mask"]["selected_frames"] = json!(300);
+    previous["gpu_rally_mask"]["rally_intervals"] = json!([[12, 161], [320, 469]]);
+    let mask_path = project_dir
+        .join("native_gpu_runs")
+        .join(&gpu_ball)
+        .join("rally_mask.json");
+    let bytes = serde_json::to_vec(&json!({
+        "schema":"volley-primary-rally-mask-evidence/1",
+        "ball_job_id":gpu_ball, "original_source":null,"analysis_range":null,
+        "selected_frames":300,"mask":previous["gpu_rally_mask"]
+    }))
+    .unwrap();
+    fs::write(&mask_path, &bytes).unwrap();
+    previous["gpu_rally_mask_sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+    storage::write_json_atomic(&directory.join("status.json"), &previous).unwrap();
+    assert!(!gpu_lineage_valid(
+        &project_dir,
+        &request,
+        &identity,
+        &previous
+    ));
+    assert!(
+        find_reusable(&state, &request, &identity, &"2".repeat(32), false)
+            .gpu
+            .is_none()
+    );
+    let mut post = request.clone();
+    post.mode = PipelineMode::Post;
+    post.source_analysis_id = Some(analysis.clone());
+    let selected = selected_gpu(&state, &post, &identity, &analysis).unwrap();
+    assert_eq!(
+        selected["id"], run_id,
+        "post-only must resolve the actual saved phase, not the standalone fallback"
+    );
+    let (scope, mask) = load_primary_rally_scope(&state, &request.project_id, &selected).unwrap();
+    assert_eq!(scope.intervals, vec![(12, 161), (320, 469)]);
+    assert_eq!(mask, previous["gpu_rally_mask"]);
+    assert_eq!(
+        scope.sha256,
+        previous["gpu_rally_mask_sha256"].as_str().unwrap()
+    );
+    assert_eq!(fs::read(&mask_path).unwrap(), bytes);
+    let mut corrupted = selected.clone();
+    corrupted["gpu_rally_mask_sha256"] = json!("b".repeat(64));
+    assert!(load_primary_rally_scope(&state, &request.project_id, &corrupted).is_err());
+    fs::remove_file(mask_path).unwrap();
+    storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     for (players, pose) in [(false, true), (true, false), (false, false)] {
         request.post.interpolate_players = players;
         request.post.interpolate_pose = pose;

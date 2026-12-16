@@ -777,7 +777,9 @@ fn parse_ground_contacts(
         .ok_or("Invalid ground contacts")?;
     if rows.len() > 30_000
         || manifest["ground_contact_count"].as_u64() != Some(rows.len() as u64)
-        || manifest["ground_detector_version"] != volley_core::motion::GROUND_DETECTOR_VERSION
+        || !manifest["ground_detector_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
     {
         return Err("Invalid ground contact count or version".into());
     }
@@ -1764,7 +1766,7 @@ mod tests {
             "ground_contacts":[{"frame":29,"position":[0.5,0.6],"landing":"near_half"}]
         });
         let manifest = json!({"ground_contact_count":1,"net_contact_count":1,
-            "ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION});
+            "ground_detector_version":"court_ball_roll_v21"});
         let events = parse_ground_contacts(&data, &manifest, &[(10, 40)]).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].surface, "net");

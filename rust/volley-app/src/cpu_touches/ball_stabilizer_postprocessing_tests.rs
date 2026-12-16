@@ -84,7 +84,7 @@ fn primary_trajectory_reuse_checks_both_hashes_and_aligns_the_replay_tail() {
         "mask": {
             "source_frame_count": 3,
             "ball_stabilizer": {
-                "algorithm": volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+                "algorithm": "ball_stabilizer_v30",
                 "settings": volley_core::ball_interpolation::BallStabilizerSettings::default(),
                 "trajectory_sha256": checksum,
                 "confidence_frames": 2,
@@ -98,10 +98,41 @@ fn primary_trajectory_reuse_checks_both_hashes_and_aligns_the_replay_tail() {
         "player_frame_scope_ball_job_id": job,
         "player_frame_scope_sha256": format!("{:x}", Sha256::digest(&evidence)),
     });
-    let (reused, _) = load_primary_ball_trajectory(&project, &replay, 2).unwrap();
+    let (reused, _, version) = load_primary_ball_trajectory(&project, &replay, 2).unwrap();
+    assert_eq!(version, "ball_stabilizer_v30");
     assert_eq!(reused.points, motion.points[..2]);
     assert_eq!(reused.interpolated, [false, true]);
     assert_eq!(reused.observed_frames, 1);
+    let touch_path = folder.join("touch_detector.json");
+    let touch_artifact = serde_json::to_vec(&json!({
+        "trajectory_detector_version":"piecewise_ballistic_motion_v25",
+        "source_trajectory_sha256":checksum,
+        "width":1920,"height":1080,"frames":3,"breaks":[]
+    }))
+    .unwrap();
+    fs::write(&touch_path, &touch_artifact).unwrap();
+    let mut touch_mask: Value = serde_json::from_slice(&evidence).unwrap();
+    touch_mask["mask"]["trajectory_detector_version"] = json!("piecewise_ballistic_motion_v25");
+    touch_mask["mask"]["touch_detector_sha256"] =
+        json!(format!("{:x}", Sha256::digest(&touch_artifact)));
+    let mut touch_replay = replay.clone();
+    let touch_mask_bytes = serde_json::to_vec(&touch_mask).unwrap();
+    fs::write(folder.join("rally_mask.json"), &touch_mask_bytes).unwrap();
+    touch_replay["player_frame_scope_sha256"] =
+        json!(format!("{:x}", Sha256::digest(&touch_mask_bytes)));
+    assert!(
+        read_primary_touch_breaks(&project, &touch_replay, 1920, 1080, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fs::read(&touch_path).unwrap(), touch_artifact);
+    touch_mask["mask"]["trajectory_detector_version"] = json!("piecewise_ballistic_motion_v24");
+    let wrong_version = serde_json::to_vec(&touch_mask).unwrap();
+    fs::write(folder.join("rally_mask.json"), &wrong_version).unwrap();
+    touch_replay["player_frame_scope_sha256"] =
+        json!(format!("{:x}", Sha256::digest(&wrong_version)));
+    assert!(read_primary_touch_breaks(&project, &touch_replay, 1920, 1080, 2).is_err());
+    fs::write(folder.join("rally_mask.json"), &evidence).unwrap();
     fs::write(folder.join(BALL_TRAJECTORY_FILE), b"invalid").unwrap();
     assert!(load_primary_ball_trajectory(&project, &replay, 2).is_err());
     replay["player_frame_scope_sha256"] = json!("invalid");
@@ -113,7 +144,7 @@ fn primary_trajectory_reuse_checks_both_hashes_and_aligns_the_replay_tail() {
 }
 
 #[test]
-fn old_primary_ball_version_requires_primary_phase_instead_of_recomputation() {
+fn incomplete_old_primary_ball_evidence_is_rejected_without_recomputation() {
     let project = std::env::temp_dir().join(format!("volley-old-primary-ball-{}", Uuid::new_v4()));
     let job = Uuid::new_v4().simple().to_string();
     let folder = project.join("native_gpu_runs").join(&job);
@@ -190,7 +221,7 @@ fn primary_trajectory_accepts_large_verified_rally_mask() {
         "player_frame_scope_ball_job_id": job,
         "player_frame_scope_sha256": format!("{:x}", Sha256::digest(&evidence)),
     });
-    let (reused, _) = load_primary_ball_trajectory(&project, &replay, frames as u64).unwrap();
+    let (reused, _, _) = load_primary_ball_trajectory(&project, &replay, frames as u64).unwrap();
     assert_eq!(reused.points, motion.points);
     fs::remove_dir_all(project).unwrap();
 }
@@ -264,7 +295,7 @@ fn stabilized_cpu_replay_filters_false_ball_interpolates_gap_and_preserves_sha()
     fs::write(source_folder.join("rally_mask.json"), &evidence).unwrap();
     let replay = json!({"player_frame_scope_ball_job_id":"a".repeat(32),
         "player_frame_scope_sha256":format!("{:x}",Sha256::digest(&evidence))});
-    let (motion, _) = load_primary_ball_trajectory(&root, &replay, 63).unwrap();
+    let (motion, _, _) = load_primary_ball_trajectory(&root, &replay, 63).unwrap();
     for (loaded, saved) in motion.points.iter().zip(&original_motion.points) {
         match (loaded, saved) {
             (Some(a), Some(b)) => assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-12),
@@ -355,13 +386,14 @@ fn canonical_trajectory_is_immutable_sha_verified_and_source_bound() {
         &root,
         ("abc123def456", "match.mp4", &"d".repeat(32)),
         &replay_sha,
+        "ball_stabilizer_v30",
         settings,
         &motion,
         &cancel,
     )
     .unwrap();
     let summary = json!({
-         "schema":"volley-ball-stabilizer/1","version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+         "schema":"volley-ball-stabilizer/1","version":"ball_stabilizer_v30",
         "source_replay_id":"d".repeat(32),"source_replay_sha256":replay_sha,
         "artifact_id":id,"trajectory_file":BALL_TRAJECTORY_FILE,
         "trajectory_sha256":digest,"frames":32,"settings":settings,
