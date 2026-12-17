@@ -1506,6 +1506,74 @@ fn short_contact_deflections(
     found
 }
 
+fn ascending_glancing_deflections(
+    points: &[BallObservation],
+    config: DirectionBreakConfig,
+) -> Vec<TrajectoryBreak> {
+    let tolerance = config.max_fit_error_px;
+    let velocity = |a: BallObservation, b: BallObservation| {
+        let span = (b.frame - a.frame) as f64;
+        [(b.x - a.x) / span, (b.y - a.y) / span]
+    };
+    let mut found = Vec::new();
+    for index in 4..points.len().saturating_sub(6) {
+        let contact = points[index];
+        let left = &points[index - 4..=index];
+        let right = &points[index + 1..=index + 6];
+        if points[index - 4..=index + 6]
+            .windows(2)
+            .any(|p| p[1].frame - p[0].frame != 1)
+        {
+            continue;
+        }
+        let before = velocity(left[0], contact);
+        let after = velocity(right[0], right[5]);
+        let transition = velocity(contact, right[0]);
+        let speed_before = before[0].hypot(before[1]);
+        let speed_after = after[0].hypot(after[1]);
+        let residual = (after[0] - before[0]).hypot(after[1] - before[1]);
+        if before[1] > -6.0 * tolerance
+            || before[0].abs() < 3.0 * tolerance
+            || after[0] * before[0] <= 0.0
+            || after[0].abs() < 0.4 * before[0].abs()
+            || after[1].abs() > 0.35 * -before[1]
+            || speed_after > 0.85 * speed_before
+            || residual < 6.0 * tolerance
+            || transition[1] < 6.0 * tolerance
+            || (transition[0] - after[0]).abs() > 4.0 * tolerance
+            || left.windows(2).any(|p| p[1].y >= p[0].y - tolerance)
+            || right.iter().any(|p| {
+                let t = (p.frame - right[0].frame) as f64;
+                p.y < contact.y + 4.0 * tolerance
+                    || (p.x - right[0].x - after[0] * t).hypot(p.y - right[0].y - after[1] * t)
+                        > 3.0 * tolerance
+            })
+        {
+            continue;
+        }
+        let angle = ((before[0] * after[0] + before[1] * after[1]) / (speed_before * speed_after))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        found.push(TrajectoryBreak {
+            frame: contact.frame,
+            position: [contact.x, contact.y],
+            motion: MotionEvidence {
+                motion_frame: contact.frame,
+                speed_before,
+                speed_after,
+                angle,
+                residual,
+            },
+            fit_error: tolerance,
+            before_frames: left[..4].iter().map(|p| p.frame).collect(),
+            after_frames: right.iter().map(|p| p.frame).collect(),
+            contact_observed: true,
+        });
+    }
+    found
+}
+
 fn sustained_direction_reversal(
     points: &[BallObservation],
     at: usize,
@@ -1848,6 +1916,15 @@ pub fn trajectory_direction_breaks(
             found.push(rebound);
         }
     }
+    for impact in ascending_glancing_deflections(points, config) {
+        if !found
+            .iter()
+            .any(|e| e.frame.abs_diff(impact.frame) <= config.min_separation_frames as u64)
+        {
+            found.push(impact);
+        }
+    }
+
     for at in 6..points.len().saturating_sub(7) {
         if let Some(impact) = sustained_direction_reversal(points, at, config) {
             if !found

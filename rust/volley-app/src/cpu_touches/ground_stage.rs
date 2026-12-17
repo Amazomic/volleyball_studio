@@ -169,6 +169,47 @@ pub(crate) fn net_contact(
     width: u32,
     height: u32,
 ) -> Option<volley_core::motion::NetContact> {
+    classify_net_contact(
+        motion,
+        impact,
+        court,
+        width,
+        height,
+        volley_core::motion::classify_net_deflection,
+    )
+}
+
+pub(crate) fn net_tape_contact(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    impact: &volley_core::motion::TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+) -> Option<volley_core::motion::NetContact> {
+    classify_net_contact(
+        motion,
+        impact,
+        court,
+        width,
+        height,
+        volley_core::motion::classify_net_tape_deflection,
+    )
+}
+
+fn classify_net_contact(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    impact: &volley_core::motion::TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    classify: impl FnOnce(
+        &[volley_core::motion::BallObservation],
+        &volley_core::motion::TrajectoryBreak,
+        &CourtTransform,
+        u32,
+        u32,
+    ) -> Option<volley_core::motion::NetContact>,
+) -> Option<volley_core::motion::NetContact> {
     let frame = usize::try_from(impact.frame).ok()?;
     let observed = (frame.saturating_sub(10)
         ..=frame
@@ -183,7 +224,7 @@ pub(crate) fn net_contact(
             })
         })
         .collect::<Vec<_>>();
-    volley_core::motion::classify_net_deflection(&observed, impact, court, width, height)
+    classify(&observed, impact, court, width, height)
 }
 
 pub(crate) fn reconcile_terminal_net_returns(
@@ -540,6 +581,64 @@ pub(crate) fn prepare_touch_detection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tape_impact_is_classified_from_canonical_points_before_player_attribution() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let points = (0..=8)
+            .map(|i| {
+                Some([
+                    0.40 + 0.012 * i as f64,
+                    [
+                        0.300, 0.287, 0.273, 0.259, 0.249, 0.275, 0.274, 0.273, 0.271,
+                    ][i],
+                ])
+            })
+            .collect::<Vec<_>>();
+        let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 9,
+            observed_frames: 9,
+        };
+        let impact = volley_core::motion::TrajectoryBreak {
+            frame: 4,
+            position: [0.448 * 2160.0, 0.249 * 3840.0],
+            motion: volley_core::motion::MotionEvidence {
+                motion_frame: 4,
+                speed_before: 49.0,
+                speed_after: 25.0,
+                angle: 50.0,
+                residual: 40.0,
+            },
+            fit_error: 4.0,
+            before_frames: vec![0, 1, 2, 3],
+            after_frames: vec![5, 6, 7, 8],
+            contact_observed: true,
+        };
+        assert_eq!(
+            net_tape_contact(&motion, &impact, &court, 2160, 3840)
+                .unwrap()
+                .frame,
+            4
+        );
+        assert!(candidates(
+            &motion,
+            &[impact],
+            &[(0, 8)],
+            Some(&court),
+            2160,
+            3840,
+            &AtomicBool::new(false)
+        )
+        .unwrap()
+        .is_empty());
+    }
 
     #[test]
     fn terminal_net_return_merges_surfaces_without_overwriting_floor_or_touches() {

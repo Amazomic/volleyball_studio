@@ -313,6 +313,25 @@ pub(super) fn detect_stream_with_pose(
                 events.extend(recovered);
                 events.sort_by_key(|event| event.frame_index);
             }
+            if let (Some(stabilized), Some(court), Some(breaks)) =
+                (stabilized, court, primary_breaks)
+            {
+                let first = breaks.partition_point(|event| event.frame < start as i64);
+                let last = breaks.partition_point(|event| event.frame < end as i64);
+                for impact in &breaks[first..last] {
+                    if let Some(contact) = ground_stage::net_tape_contact(
+                        &stabilized.motion,
+                        impact,
+                        court,
+                        width,
+                        height,
+                    ) {
+                        events.retain(|event| event.frame_index != contact.frame);
+                        possible_ground.retain(|ground| ground.frame != contact.frame);
+                        net_contacts.push(contact);
+                    }
+                }
+            }
             let eligible_tracks = court
                 .zip(
                     initial_serves
