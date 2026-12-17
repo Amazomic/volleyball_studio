@@ -58,7 +58,7 @@ Load only applicable references and sections:
 ## Mandatory analysis algorithm invariants
 
 - The [Policy on immutable analysis algorithm invariants](../../docs/ANALYSIS_ALGORITHM_POLICY.md) is mandatory for all agents. Do not change the agreed game semantics, processing scope or filtering criteria when making unrelated fixes. Change invariants only with the explicit agreement of the project owner; preserve and run regression checks.
-- TD-001: after rally boundaries have been determined, Touch Detector must consider only events within those boundaries. Preliminary trajectory breaks used to determine the boundaries themselves must not enter the final touch count.
+- TD-001: Touch Detector runs inside Rally Detector before final rally boundaries are determined and is the sole source of ball contact detection across the entire canonical trajectory. Other detectors filter and classify detected contacts. After rally boundaries are determined, the gameplay contact list is formed for subsequent stages; floor and net contacts are counted separately from player contacts.
 
 ## Verify the changed behavior
 
