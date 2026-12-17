@@ -1180,7 +1180,7 @@ fn sustained_lateral_impulses(
         if before[1] < 4.0 * tolerance
             || before[0].abs() > 0.6 * before[1]
             || before[1] - after[1] < 3.0 * tolerance
-            || after[0].abs() < after[1].abs()
+            || after[0].abs() < (3.0 * tolerance).max(after[1].abs())
             || impulse.abs() < 6.0 * tolerance
             || (incoming - mid) * direction >= 0.0
             || (outgoing - mid) * direction <= 0.0
@@ -2128,6 +2128,21 @@ mod tests {
         noisy[17].x += 70.0;
         assert!(sustained_lateral_impulses(&noisy, config).is_empty());
     }
+    #[test]
+    fn stationary_departure_is_not_a_sustained_lateral_impulse() {
+        let points: Vec<_> = (0..35)
+            .map(|frame| {
+                let t = (frame as f64 - 17.0).min(0.0);
+                BallObservation {
+                    frame,
+                    x: 700.0 + 30.0 * t,
+                    y: 1200.0 + 60.0 * t,
+                }
+            })
+            .collect();
+        assert!(sustained_lateral_impulses(&points, DirectionBreakConfig::default()).is_empty());
+    }
+
     #[test]
     fn sustained_reversal_does_not_require_ballistic_fit() {
         let coords = [
