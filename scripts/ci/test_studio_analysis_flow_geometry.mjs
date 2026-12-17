@@ -110,7 +110,7 @@ const draw=vm.runInNewContext(
   definition("const graphRoutes=","const graphSvg=")+"drawGraphEdges;");
 const mockNodes=stages.map(([id,,,phase],index)=>{
   const child=id.endsWith("_detector");
-  const col=phase===2?16-index:child?index-1.5:index>6?index-4:index;
+  const col=phase===2?18-index:child?index-2.5:index>8?index-6:index;
   const left=20+col*120,top=phase===2?320:child?20:170;
   return {dataset:{stageId:id},getBoundingClientRect:()=>({left,right:left+100,top,bottom:top+76})};
 });
@@ -127,7 +127,7 @@ const mockTarget={dataset:{},clientWidth:1120,clientHeight:340,
 const phaseOf=id=>stages.find(stage=>stage[0]===id)[3];
 const handoffs=()=>mockEdges.filter(edge=>edge.d&&phaseOf(edge.dataset.edgeSource)!==phaseOf(edge.dataset.edgeTarget));
 draw(mockTarget);
-assert.equal(mockEdges.find(e=>e.dataset.edgeSource==="sand_detector"&&e.dataset.edgeTarget==="rallies").d,"M430 138 V170");
+assert.equal(mockEdges.find(e=>e.dataset.edgeSource==="ball_hold_detector"&&e.dataset.edgeTarget==="rallies").d,"M430 138 V170");
 assert.equal(handoffs().length,1);
 assert.equal(handoffs()[0].dataset.edgeSource,"pose");
 mockEdges.find(edge=>edge.dataset.edgeSource==="pose"&&edge.dataset.edgeTarget==="tracking").dataset.state="disabled";

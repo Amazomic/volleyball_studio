@@ -1,8 +1,8 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v23";
-pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v5";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v24";
+pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v6";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -1154,6 +1154,16 @@ pub fn terminal_loss_ground_contacts(
     height: u32,
     rally_end_frame: u64,
 ) -> Vec<GroundContact> {
+    terminal_loss_ground_contacts_at(observed, court, width, height, rally_end_frame, |_| true)
+}
+pub fn terminal_loss_ground_contacts_at(
+    observed: &[BallObservation],
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    rally_end_frame: u64,
+    detected: impl Fn(i64) -> bool,
+) -> Vec<GroundContact> {
     if width == 0
         || height == 0
         || observed
@@ -1179,23 +1189,26 @@ pub fn terminal_loss_ground_contacts(
             }
             let first = observed.partition_point(|p| p.frame < last.frame - 2);
             let stop = observed.partition_point(|p| p.frame <= last.frame);
-            let (impact, x, y, position) = observed[first..stop].iter().find_map(|p| {
-                let fits =
-                    consistent_contact_fits(observed, p.frame, true, &projection, dimensions)?;
-                if !fits
-                    .iter()
-                    .all(|f| (-0.25..=0.40).contains(&f[2]) && f[5] < -2.0)
-                {
-                    return None;
-                }
-                let [x, y, ..] = fits[1];
-                let position = court.floor_to_image([x, y])?;
-                let measured = [p.x / dimensions[0], p.y / dimensions[1]];
-                ((position[0] - measured[0]).hypot(position[1] - measured[1]) <= 0.05
-                    && x.abs() <= 12.0
-                    && y.abs() <= 7.5)
-                    .then_some((p.frame, x, y, position))
-            })?;
+            let (impact, x, y, position) = observed[first..stop]
+                .iter()
+                .filter(|p| detected(p.frame))
+                .find_map(|p| {
+                    let fits =
+                        consistent_contact_fits(observed, p.frame, true, &projection, dimensions)?;
+                    if !fits
+                        .iter()
+                        .all(|f| (-0.25..=0.40).contains(&f[2]) && f[5] < -2.0)
+                    {
+                        return None;
+                    }
+                    let [x, y, ..] = fits[1];
+                    let position = court.floor_to_image([x, y])?;
+                    let measured = [p.x / dimensions[0], p.y / dimensions[1]];
+                    ((position[0] - measured[0]).hypot(position[1] - measured[1]) <= 0.05
+                        && x.abs() <= 12.0
+                        && y.abs() <= 7.5)
+                        .then_some((p.frame, x, y, position))
+                })?;
             let distance = (x.abs() - crate::court_geometry::COURT_LENGTH_M / 2.0)
                 .max(y.abs() - crate::court_geometry::COURT_WIDTH_M / 2.0);
             let landing = if distance.abs() <= 0.25 {
@@ -1418,6 +1431,16 @@ pub fn rolling_ground_contacts(
     height: u32,
     rally_end_frame: u64,
 ) -> Vec<GroundContact> {
+    rolling_ground_contacts_at(points, court, width, height, rally_end_frame, |_| true)
+}
+pub fn rolling_ground_contacts_at(
+    points: &[BallObservation],
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    rally_end_frame: u64,
+    detected: impl Fn(i64) -> bool,
+) -> Vec<GroundContact> {
     if width == 0
         || height == 0
         || points.windows(2).any(|p| p[0].frame >= p[1].frame)
@@ -1429,6 +1452,9 @@ pub fn rolling_ground_contacts(
     }
     let mut contacts: Vec<GroundContact> = Vec::new();
     for split in 5..points.len().saturating_sub(4) {
+        if !detected(points[split - 1].frame) {
+            continue;
+        }
         let before = &points[split - 5..split];
         let left = before[4];
         let right = points[split];
@@ -1501,6 +1527,25 @@ pub fn terminal_ground_contacts_with_context(
     rally_end_frame: u64,
     observation_end_frame: u64,
 ) -> Vec<GroundContact> {
+    terminal_ground_contacts_with_context_at(
+        points,
+        court,
+        width,
+        height,
+        rally_end_frame,
+        observation_end_frame,
+        |_| true,
+    )
+}
+pub fn terminal_ground_contacts_with_context_at(
+    points: &[BallObservation],
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    rally_end_frame: u64,
+    observation_end_frame: u64,
+    detected: impl Fn(i64) -> bool,
+) -> Vec<GroundContact> {
     if width == 0
         || height == 0
         || points.windows(2).any(|p| p[0].frame >= p[1].frame)
@@ -1512,6 +1557,9 @@ pub fn terminal_ground_contacts_with_context(
     }
     let mut contacts: Vec<GroundContact> = Vec::new();
     for split in 5..points.len() {
+        if !detected(points[split - 1].frame) {
+            continue;
+        }
         if let Some(contact) = calibrated_boundary_rebound(
             points,
             points[split - 1].frame,

@@ -604,6 +604,8 @@ fn cached_stage_results(source: &Value, full: bool) -> Value {
                 | "serve_detector"
                 | "net_detector"
                 | "sand_detector"
+                | "under_net_detector"
+                | "ball_hold_detector"
                 | "touch_detector"
                 | "players"
                 | "boxes"

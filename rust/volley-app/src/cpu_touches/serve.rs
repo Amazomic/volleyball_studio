@@ -6,15 +6,13 @@ pub(crate) struct InitialServeProposal {
     pub(super) trajectory_start_frame: Option<u64>,
     #[serde(skip)]
     pub(super) first_crossing_frame: Option<u64>,
-    #[serde(skip)]
-    pub(super) opening_reception: Option<volley_core::motion::TrajectoryBreak>,
     pub(super) provisional_track_id: Option<u64>,
     pub(super) kind: &'static str,
     pub(super) identity_verified: bool,
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v16";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v17";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -285,48 +283,6 @@ fn serve_attribution_origin(
 /// following the observed incoming flight. Evaluate the same motion detector
 /// in reference-resolution coordinates so quantized 4K samples do not fail
 /// its pixel tolerance. Keep the original frame and coordinates on output.
-pub(super) fn opening_reception_break(
-    frames: &[TouchFrame],
-    dimensions: (u32, u32),
-    crossing: u64,
-    return_launch: u64,
-    min_score: f64,
-) -> Option<volley_core::motion::TrajectoryBreak> {
-    use volley_core::motion::{trajectory_direction_breaks, BallObservation, DirectionBreakConfig};
-    let (width, height) = dimensions;
-    let scale = (1080.0 / f64::from(height)).min(1.0);
-    let points = frames
-        .iter()
-        .filter(|row| row.frame_index <= return_launch.saturating_add(12))
-        .filter_map(|row| {
-            let ball = row
-                .selected_ball
-                .as_ref()
-                .filter(|b| b.passes_ball_score(min_score))?;
-            let [a, b, c, d] = ball.bbox_xyxy_norm;
-            Some(BallObservation {
-                frame: row.frame_index as i64,
-                x: (a + c) * 0.5 * f64::from(width) * scale,
-                y: (b + d) * 0.5 * f64::from(height) * scale,
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut impact = trajectory_direction_breaks(&points, DirectionBreakConfig::default())
-        .into_iter()
-        .filter(|event| {
-            event.contact_observed
-                && (crossing..=return_launch.saturating_add(INITIAL_SERVE_CONTACT_FRAMES - 1))
-                    .contains(&(event.frame as u64))
-        })
-        .min_by_key(|event| (event.frame as u64).abs_diff(return_launch))?;
-    impact.position = impact.position.map(|p| p / scale);
-    impact.motion.speed_before /= scale;
-    impact.motion.speed_after /= scale;
-    impact.motion.residual /= scale;
-    impact.fit_error /= scale;
-    Some(impact)
-}
-
 pub(super) fn serve_track_on_origin_side(
     frames: &[TouchFrame],
     id: u64,
@@ -595,26 +551,10 @@ pub(crate) fn initial_serve_proposal(
             candidate = Some(id);
         }
     }
-    let opening_reception = attribution
-        .zip(origin)
-        .and_then(|((_, side, crossing), (return_launch, return_side, _))| {
-            let crossing = crossing?;
-            (side != return_side && crossing < return_launch).then_some((crossing, return_launch))
-        })
-        .and_then(|(crossing, return_launch)| {
-            opening_reception_break(
-                opening,
-                dimensions,
-                crossing,
-                return_launch,
-                settings.min_ball_score,
-            )
-        });
     InitialServeProposal {
         rally_start_frame: rally_start,
         trajectory_start_frame: launch.or_else(|| candidate.map(|_| rally_start)),
         first_crossing_frame: attribution.and_then(|(_, _, crossing)| crossing),
-        opening_reception,
         provisional_track_id: candidate,
         kind: "serve",
         identity_verified: false,

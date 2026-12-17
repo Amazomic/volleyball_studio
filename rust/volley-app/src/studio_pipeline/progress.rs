@@ -34,6 +34,10 @@ pub(super) fn pipeline_stage_id(name: &str) -> &'static str {
         "serve_detector"
     } else if name == "Net Detector" {
         "net_detector"
+    } else if name == "Under Net Detector" {
+        "under_net_detector"
+    } else if name == "Ball Hold Detector" {
+        "ball_hold_detector"
     } else if name == "Sand Detector" {
         "sand_detector"
     } else if name == "Touch Detector" {

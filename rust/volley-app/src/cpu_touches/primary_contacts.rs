@@ -102,8 +102,43 @@ pub(crate) fn trajectory_breaks_report(
                 })
             })
             .collect::<Vec<_>>();
+        let config = DirectionBreakConfig::default();
+        let mut detected = trajectory_direction_breaks(&points, config);
+        if height > 1080 {
+            let scale = 1080. / f64::from(height);
+            let scaled = points
+                .iter()
+                .map(|p| BallObservation {
+                    frame: p.frame,
+                    x: p.x * scale,
+                    y: p.y * scale,
+                })
+                .collect::<Vec<_>>();
+            let mut frames = detected
+                .iter()
+                .map(|b| b.frame)
+                .collect::<std::collections::BTreeSet<_>>();
+            for mut impact in trajectory_direction_breaks(&scaled, config) {
+                let f = impact.frame;
+                let gap = config.min_separation_frames;
+                if !impact.contact_observed
+                    || impact.motion.angle < 150.
+                    || frames.range(f - gap..=f + gap).next().is_some()
+                {
+                    continue;
+                }
+                impact.position = impact.position.map(|p| p / scale);
+                impact.motion.speed_before /= scale;
+                impact.motion.speed_after /= scale;
+                impact.motion.residual /= scale;
+                impact.fit_error /= scale;
+                frames.insert(f);
+                detected.push(impact);
+            }
+            detected.sort_unstable_by_key(|b| b.frame);
+        }
         breaks.extend(
-            trajectory_direction_breaks(&points, DirectionBreakConfig::default())
+            detected
                 .into_iter()
                 .filter(|impact| (start as i64..end as i64).contains(&impact.frame)),
         );

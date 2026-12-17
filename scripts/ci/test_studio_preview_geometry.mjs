@@ -408,10 +408,10 @@ try{
     const buttons=await evaluate(`(()=>["gpu","cpu","full"].map(phase=>{const b=document.getElementById("analysis-flow-"+phase+"-start"),r=b.getBoundingClientRect(),h=b.parentElement.getBoundingClientRect();return {phase,owner:b.closest(".analysis-flow-phase")?.dataset.phase??"toolbar",visible:r.width>0&&r.height>0,aligned:Math.abs(r.right-h.right)<1,unique:document.querySelectorAll("#"+b.id).length===1}}))()`);
     assert.deepEqual(buttons,["gpu","cpu","full"].map(phase=>({phase,owner:phase==="full"?"toolbar":phase,visible:true,aligned:true,unique:true})),width+" phase start button placement");
     const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
-    assert.equal(result.length,17);
+    assert.equal(result.length,19);
     const group=await evaluate(`(()=>{const group=document.querySelector("#analysis-flow-diagram .analysis-flow-rally"),r=group.getBoundingClientRect();return [...group.querySelectorAll(".analysis-flow-node")].map(n=>{const b=n.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom?n.dataset.stageId:null})})()`);
-    assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector"]);
-    assert.deepEqual(result.slice(3,9).map(n=>n.id),[...group,"rallies","players"]);
+    assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector","under_net_detector","ball_hold_detector"]);
+    assert.deepEqual(result.slice(3,11).map(n=>n.id),[...group,"rallies","players"]);
     const primary=result.filter(n=>n.phase==="gpu");
     const rally=primary.find(n=>n.id==="rallies");
     const children=primary.filter(n=>group.includes(n.id));
@@ -421,7 +421,7 @@ try{
       assert.equal(new Set(primary.map(n=>n.y)).size,2,"Two primary rows at "+width);
       assert.equal(primary.filter(n=>n.y===rally.y).length,7);
     }
-    assert.ok(await evaluate(`[...document.querySelectorAll(".analysis-flow-rally .analysis-flow-node-stats")].filter(n=>n.getBoundingClientRect().height>0).length===4`));
+    assert.ok(await evaluate(`[...document.querySelectorAll(".analysis-flow-rally .analysis-flow-node-stats")].filter(n=>n.getBoundingClientRect().height>0).length===6`));
     assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);

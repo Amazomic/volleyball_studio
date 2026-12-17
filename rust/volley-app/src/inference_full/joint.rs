@@ -670,7 +670,7 @@ fn run_joint_analysis(
                 .ok_or("Invalid Ground Detector dimensions")
         };
         let dimensions = (dimension("width")?, dimension("height")?);
-        let mut trajectory = RallyMask::stabilize(
+        let trajectory = RallyMask::stabilize(
             ball_writer.ball_samples.as_deref().unwrap_or(&[]),
             ball_scan.decode.decoded_frames,
             stabilizer_settings,
@@ -680,7 +680,7 @@ fn run_joint_analysis(
             contacts,
             impacts,
         } = RallyMask::detect_continuous(
-            &mut trajectory,
+            &trajectory,
             rally_settings,
             stabilizer_settings,
             court.as_ref().and_then(|c| c.transform.as_ref()),

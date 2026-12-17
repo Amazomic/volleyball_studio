@@ -21,6 +21,8 @@ fn stage_id(entry: &Value) -> &str {
         | "serve_detector"
         | "net_detector"
         | "sand_detector"
+        | "under_net_detector"
+        | "ball_hold_detector"
         | "touch_detector"
         | "players"
         | "boxes"
@@ -55,6 +57,10 @@ fn stage_id(entry: &Value) -> &str {
         "serve_detector"
     } else if name == "Net Detector" {
         "net_detector"
+    } else if name == "Under Net Detector" {
+        "under_net_detector"
+    } else if name == "Ball Hold Detector" {
+        "ball_hold_detector"
     } else if name == "Sand Detector" {
         "sand_detector"
     } else if name == "Touch Detector" {

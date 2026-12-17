@@ -400,6 +400,14 @@ fn pipeline_stage_ids_are_stable() {
     assert_eq!(pipeline_stage_id("Serve Detector"), "serve_detector");
     assert_eq!(pipeline_stage_id("Net Detector"), "net_detector");
     assert_eq!(pipeline_stage_id("Sand Detector"), "sand_detector");
+    assert_eq!(
+        pipeline_stage_id("Under Net Detector"),
+        "under_net_detector"
+    );
+    assert_eq!(
+        pipeline_stage_id("Ball Hold Detector"),
+        "ball_hold_detector"
+    );
     assert_eq!(pipeline_stage_id("Touch Detector"), "touch_detector");
     assert_eq!(pipeline_stage_id("Touch Attribution"), "touches");
     assert_eq!(pipeline_stage_id("Pose Geometry"), "touches");
@@ -567,7 +575,9 @@ async fn real_touch_guided_pose_full_analysis() {
     assert!(position("serve_detector") < position("touch_detector"));
     assert!(position("touch_detector") < position("net_detector"));
     assert!(position("net_detector") < position("sand_detector"));
-    assert!(position("sand_detector") < position("rallies"));
+    assert!(position("sand_detector") < position("under_net_detector"));
+    assert!(position("under_net_detector") < position("ball_hold_detector"));
+    assert!(position("ball_hold_detector") < position("rallies"));
     assert!(position("rallies") < position("players"));
     assert!(position("players") < position("touches"));
     let progress = &result["rally_stage_progress"];
@@ -703,6 +713,8 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
                         | "touch_detector"
                         | "net_detector"
                         | "sand_detector"
+                        | "under_net_detector"
+                        | "ball_hold_detector"
                         | "rallies"
                         | "players"
                 )
@@ -715,6 +727,8 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
                 "touch_detector",
                 "net_detector",
                 "sand_detector",
+                "under_net_detector",
+                "ball_hold_detector",
                 "rallies",
                 "players"
             ]

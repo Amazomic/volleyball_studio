@@ -288,31 +288,6 @@ pub(super) fn detect_stream_with_pose(
                 }),
                 &mut possible_ground,
             )?;
-            if let Some(impact) = initial_serves
-                .last()
-                .filter(|serve| serve.rally_start_frame == window.0)
-                .and_then(|serve| serve.opening_reception.as_ref())
-                .filter(|impact| {
-                    (start..end).contains(&(impact.frame as u64))
-                        && !events
-                            .iter()
-                            .any(|event| event.frame_index.abs_diff(impact.frame as u64) <= 6)
-                })
-            {
-                let recovered = detect_ball_trajectory_touches(
-                    evidence_frames,
-                    width,
-                    height,
-                    start,
-                    end,
-                    settings,
-                    court.map(|court| (court, window.1)),
-                    Some(std::slice::from_ref(impact)),
-                    &mut possible_ground,
-                )?;
-                events.extend(recovered);
-                events.sort_by_key(|event| event.frame_index);
-            }
             if let (Some(stabilized), Some(court), Some(breaks)) =
                 (stabilized, court, primary_breaks)
             {
@@ -942,6 +917,11 @@ pub(super) fn detect_stream_with_pose(
                 court,
                 intervals,
                 &emitted_touch_frames,
+                |frame| {
+                    primary_breaks.is_some_and(|b| {
+                        b.binary_search_by_key(&(frame as i64), |v| v.frame).is_ok()
+                    })
+                },
                 &mut ground_contacts,
                 &mut net_contacts,
             )?;

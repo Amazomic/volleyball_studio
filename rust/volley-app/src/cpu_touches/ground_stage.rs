@@ -22,6 +22,9 @@ pub(crate) fn candidates(
     let Some(court) = court else {
         return Ok(Vec::new());
     };
+    if impacts.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut result = Vec::new();
     for impact in impacts {
         if cancel.load(Ordering::Acquire) {
@@ -52,6 +55,13 @@ pub(crate) fn candidates(
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
+        let from = impacts.partition_point(|b| b.frame < start as i64);
+        let to = impacts.partition_point(|b| b.frame <= end as i64);
+        if from >= to {
+            continue;
+        }
+        let impacts = &impacts[from..to];
+        let detected = |frame: i64| impacts.binary_search_by_key(&frame, |b| b.frame).is_ok();
         let first = (start as usize).saturating_sub(12).min(motion.points.len());
         let last = (end as usize).saturating_add(31).min(motion.points.len());
         let points = motion.points[first..last]
@@ -67,13 +77,14 @@ pub(crate) fn candidates(
                 })
             })
             .collect::<Vec<_>>();
-        let terminal = volley_core::motion::terminal_ground_contacts_with_context(
+        let terminal = volley_core::motion::terminal_ground_contacts_with_context_at(
             &points,
             court,
             width,
             height,
             end,
             last.saturating_sub(1) as u64,
+            detected,
         )
         .into_iter()
         .filter(|contact| {
@@ -94,16 +105,30 @@ pub(crate) fn candidates(
                 && (frame + 1..=frame + 3).any(available);
             (direct || bracketed) && (frame + 1..=frame + 14).filter(|&i| available(i)).count() >= 2
         });
-        for contact in
-            volley_core::motion::rolling_ground_contacts(&points, court, width, height, end)
-                .into_iter()
-                .chain(terminal)
-                .chain(volley_core::motion::terminal_loss_ground_contacts(
-                    &points, court, width, height, end,
-                ))
-        {
+        for mut contact in volley_core::motion::rolling_ground_contacts_at(
+            &points, court, width, height, end, detected,
+        )
+        .into_iter()
+        .chain(terminal)
+        .chain(volley_core::motion::terminal_loss_ground_contacts_at(
+            &points, court, width, height, end, detected,
+        )) {
             if !(start..=end).contains(&contact.frame) {
                 continue;
+            }
+            if let Err(index) = impacts.binary_search_by_key(&(contact.frame as i64), |b| b.frame) {
+                let Some(impact) = index
+                    .checked_sub(1)
+                    .and_then(|i| impacts.get(i))
+                    .filter(|b| {
+                        b.frame >= start as i64
+                            && b.frame + 1 == contact.frame as i64
+                            && motion.points[contact.frame as usize].is_none()
+                    })
+                else {
+                    continue;
+                };
+                contact.frame = impact.frame as u64;
             }
             if result.len() >= LIMIT {
                 return Err("Ground candidate limit exceeded".into());
@@ -232,6 +257,7 @@ pub(crate) fn reconcile_terminal_net_returns(
     court: &CourtTransform,
     intervals: &[(u64, u64)],
     touches: &[u64],
+    detected: impl Fn(u64) -> bool,
     ground: &mut Vec<volley_core::motion::GroundContact>,
     net: &mut Vec<volley_core::motion::NetContact>,
 ) -> Result<(), String> {
@@ -314,8 +340,8 @@ pub(crate) fn reconcile_terminal_net_returns(
     if ground.len() + net.len() + additional_ground.len() + additional_net.len() > LIMIT {
         return Err("Surface contact count exceeds limit".into());
     }
-    ground.extend(additional_ground);
-    net.extend(additional_net);
+    ground.extend(additional_ground.into_iter().filter(|c| detected(c.frame)));
+    net.extend(additional_net.into_iter().filter(|c| detected(c.frame)));
     ground.sort_unstable_by_key(|contact| contact.frame);
     net.sort_unstable_by_key(|contact| contact.frame);
     Ok(())
@@ -532,7 +558,11 @@ pub(crate) fn prepare_touch_detection(
         let Some(&(start, end)) = intervals.get(index) else {
             return false;
         };
-        if contact.frame < start {
+        if contact.frame < start
+            || breaks
+                .binary_search_by_key(&(contact.frame as i64), |b| b.frame)
+                .is_err()
+        {
             return false;
         }
         end.saturating_sub(contact.frame) <= 45
@@ -689,6 +719,19 @@ mod tests {
             &court,
             &[(0, 29), (30, 59)],
             &[0, 30],
+            |_| false,
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert_eq!(ground, vec![original.clone()]);
+        assert!(net.is_empty());
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 29), (30, 59)],
+            &[0, 30],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -701,6 +744,7 @@ mod tests {
             &court,
             &[(0, 29), (30, 59)],
             &[0, 30],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -714,6 +758,7 @@ mod tests {
             &court,
             &[(0, 29), (30, 59)],
             &[0, 12, 30, 45],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -748,8 +793,16 @@ mod tests {
         };
         let mut ground = vec![floor.clone()];
         let mut net = Vec::new();
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 44)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert_eq!(ground, vec![floor.clone()]);
         assert_eq!(net.len(), 1);
         assert!((14..=16).contains(&net[0].frame));
@@ -757,8 +810,16 @@ mod tests {
         let mut crossing = motion.clone();
         crossing.points[18] = Some([0.634, 0.26]);
         let mut net = Vec::new();
-        reconcile_terminal_net_returns(&crossing, &court, &[(0, 44)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &crossing,
+            &court,
+            &[(0, 44)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(net.is_empty());
 
         let mut net = Vec::new();
@@ -767,6 +828,7 @@ mod tests {
             &court,
             &[(0, 44)],
             &[0, 25],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -774,8 +836,16 @@ mod tests {
         assert!(net.is_empty());
 
         let mut ground = Vec::new();
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 44)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(ground.is_empty());
         assert!(net.is_empty());
     }
@@ -806,8 +876,16 @@ mod tests {
         };
         let mut ground = Vec::new();
         let mut net = Vec::new();
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 35)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(ground.is_empty());
         assert_eq!(net.len(), 1);
         assert!((16..=17).contains(&net[0].frame));
@@ -817,14 +895,23 @@ mod tests {
             &court,
             &[(0, 35)],
             &[0, 20],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
         .unwrap();
         assert!(net.is_empty());
         motion.points[16] = Some([0.528, 0.23]);
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 35)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(net.is_empty());
     }
 
@@ -856,7 +943,8 @@ mod tests {
         let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
             candidates(
                 motion,
-                &[],
+                &super::super::trajectory_breaks(motion, (3840, 2160), &AtomicBool::new(false))
+                    .unwrap(),
                 &[(0, 19)],
                 Some(&court),
                 3840,
@@ -1037,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn rolling_ball_ends_rally_even_without_a_touch_break() {
+    fn rolling_ball_requires_a_touch_break() {
         let court = CourtTransform::new([[0.06, 1.02], [0.34, 0.294], [0.60, 0.288], [0.89, 1.03]])
             .unwrap();
         let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
@@ -1063,8 +1151,21 @@ mod tests {
             motion.points[frame] = Some([x, y]);
         }
         let cancel = AtomicBool::new(false);
-        let contacts =
-            candidates(&motion, &[], &[(0, 239)], Some(&court), 3840, 2160, &cancel).unwrap();
+        assert!(
+            candidates(&motion, &[], &[(0, 239)], Some(&court), 3840, 2160, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        let contacts = candidates(
+            &motion,
+            &super::super::trajectory_breaks(&motion, (3840, 2160), &cancel).unwrap(),
+            &[(0, 239)],
+            Some(&court),
+            3840,
+            2160,
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(contacts.len(), 1);
         assert!((44..=46).contains(&contacts[0].frame));
         assert!(contacts[0].position[1] > 0.29);
@@ -1115,7 +1216,16 @@ mod tests {
         motion.interpolated[13..=16].fill(true);
         let cancel = AtomicBool::new(false);
         let run = |m: &volley_core::ball_interpolation::StabilizedBallMotion| {
-            candidates(m, &[], &[(0, 35)], Some(&court), 3840, 2160, &cancel).unwrap()
+            candidates(
+                m,
+                &super::super::trajectory_breaks(m, (3840, 2160), &cancel).unwrap(),
+                &[(0, 35)],
+                Some(&court),
+                3840,
+                2160,
+                &cancel,
+            )
+            .unwrap()
         };
         let hits = run(&motion);
         assert_eq!(hits.len(), 1);
@@ -1146,7 +1256,16 @@ mod tests {
         motion.points[170] = Some([0.4, 0.3]);
         let cancel = AtomicBool::new(false);
         let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
-            candidates(motion, &[], &[(0, 239)], Some(&court), 1000, 1000, &cancel).unwrap()
+            candidates(
+                motion,
+                &super::super::trajectory_breaks(motion, (1000, 1000), &cancel).unwrap(),
+                &[(0, 239)],
+                Some(&court),
+                1000,
+                1000,
+                &cancel,
+            )
+            .unwrap()
         };
         let contacts = run(&motion);
         assert_eq!(contacts.len(), 1);
@@ -1183,7 +1302,16 @@ mod tests {
         motion.interpolated[9..13].fill(true);
         let cancel = AtomicBool::new(false);
         let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
-            candidates(motion, &[], &[(0, 99)], Some(&court), 1000, 1000, &cancel).unwrap()
+            candidates(
+                motion,
+                &super::super::trajectory_breaks(motion, (1000, 1000), &cancel).unwrap(),
+                &[(0, 99)],
+                Some(&court),
+                1000,
+                1000,
+                &cancel,
+            )
+            .unwrap()
         };
         let contacts = run(&motion);
         assert_eq!(contacts.len(), 1);

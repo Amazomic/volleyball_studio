@@ -1764,7 +1764,7 @@ pub fn trajectory_direction_breaks(
     config: DirectionBreakConfig,
 ) -> Vec<TrajectoryBreak> {
     if !config.valid()
-        || points.len() < 9
+        || points.len() < 7
         || points.windows(2).any(|pair| pair[1].frame <= pair[0].frame)
         || points.iter().any(|point| {
             point.frame < 0
@@ -1979,6 +1979,73 @@ pub fn trajectory_direction_breaks(
         {
             found.push(brake);
         }
+    }
+    for window in points.windows(7) {
+        let c = window[4];
+        if window[..5]
+            .windows(2)
+            .any(|p| p[1].frame - p[0].frame != 1 || p[1].y < p[0].y)
+            || window[6].frame - c.frame > 14
+            || window[6].frame - window[5].frame > 3
+            || c.y - window[0].y < 4.0 * config.max_fit_error_px
+            || c.y - window[3].y > 0.45 * (c.y - window[0].y)
+            || window[5..]
+                .iter()
+                .any(|p| p.y - c.y > 0.06 * (c.y - window[0].y))
+        {
+            continue;
+        }
+        let dt = (window[6].frame - c.frame) as f64;
+        let (vx, vy) = ((c.x - window[0].x) / 4., (c.y - window[0].y) / 4.);
+        let (ax, ay) = ((window[6].x - c.x) / dt, (window[6].y - c.y) / dt);
+        let speed_before = vx.hypot(vy);
+        let speed_after = ax.hypot(ay);
+        let reversal = window[5].y < c.y
+            && window[6].y < window[5].y
+            && ay <= -0.8 * vy
+            && dt == 2.
+            && (c.y - window[3].y).abs() <= config.max_fit_error_px;
+        if (!reversal && speed_after > 0.45 * speed_before)
+            || found
+                .iter()
+                .any(|e| e.frame.abs_diff(c.frame) <= config.min_separation_frames as u64)
+        {
+            continue;
+        }
+        let angle = if speed_after > 1e-6 {
+            ((vx * ax + vy * ay) / (speed_before * speed_after))
+                .clamp(-1., 1.)
+                .acos()
+                .to_degrees()
+        } else {
+            0.
+        };
+        let fit_error = window[..4]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let t = (4 - i) as f64;
+                (p.x - c.x + t * vx).hypot(p.y - c.y + t * vy)
+            })
+            .fold(0., f64::max);
+        if fit_error > config.max_fit_error_px * 3. {
+            continue;
+        }
+        found.push(TrajectoryBreak {
+            frame: c.frame,
+            position: [c.x, c.y],
+            motion: MotionEvidence {
+                motion_frame: c.frame,
+                speed_before,
+                speed_after,
+                angle,
+                residual: (vx - ax).hypot(vy - ay),
+            },
+            fit_error,
+            before_frames: window[..4].iter().map(|p| p.frame).collect(),
+            after_frames: window[5..].iter().map(|p| p.frame).collect(),
+            contact_observed: true,
+        });
     }
     for brake in descending_speed_brakes(points, config) {
         if let Some(existing) = found

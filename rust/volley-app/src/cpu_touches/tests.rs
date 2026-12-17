@@ -444,7 +444,6 @@ fn opening_serve_classifies_observed_strike_not_opponent_reception() {
         rally_start_frame: 100,
         trajectory_start_frame: Some(145),
         first_crossing_frame: Some(170),
-        opening_reception: None,
         provisional_track_id: Some(6),
         kind: "serve",
         identity_verified: false,
@@ -837,25 +836,19 @@ fn quantized_opening_reception_survives_4k_pixel_tolerance() {
         (237., 97.),
         (240., 92.),
     ];
-    let frames = coords
-        .iter()
-        .enumerate()
-        .map(|(i, &(x, y))| TouchFrame {
-            frame_index: i as u64,
-            players: vec![],
-            selected_ball: Some(TouchBall {
-                source_model: "vballnet".into(),
-                score: 0.9,
-                bbox_xyxy_norm: [
-                    x / 512.0 - 0.003,
-                    y / 288.0 - 0.003,
-                    x / 512.0 + 0.003,
-                    y / 288.0 + 0.003,
-                ],
-            }),
-        })
-        .collect::<Vec<_>>();
-    let impact = opening_reception_break(&frames, (2160, 3840), 6, 9, 0.35).unwrap();
+    let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+        points: coords
+            .iter()
+            .map(|&(x, y)| Some([x / 512., y / 288.]))
+            .collect(),
+        interpolated: vec![false; coords.len()],
+        rejected_frames: vec![],
+        flight_refined_frames: vec![],
+        confidence_frames: coords.len(),
+        observed_frames: coords.len(),
+    };
+    let impacts = trajectory_breaks(&motion, (2160, 3840), &AtomicBool::new(false)).unwrap();
+    let impact = impacts.iter().find(|i| i.frame == 7).unwrap();
     assert_eq!(impact.frame, 7);
     assert!(impact.motion.angle > 150.0);
     assert!((impact.position[1] - 152.0 / 288.0 * 3840.0).abs() < 0.01);
