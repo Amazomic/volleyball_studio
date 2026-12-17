@@ -875,7 +875,7 @@ pub fn refine_observed_pose_motion(
     classify_joint_window(&window, evidence, geometry, false)
 }
 
-fn raised_forearm_platform(
+fn forearm_receive_platform(
     window: &JointWindow,
     evidence: &PoseEvidence,
     geometry: &action_prediction::ActionPrediction,
@@ -951,6 +951,27 @@ fn raised_forearm_platform(
     if near > 0.22 {
         return None;
     }
+    let stable_platform =
+        |row: &[[f64; 3]; 17]| platform(row).filter(|arms| arms.iter().copied().all(straight));
+    let supported_after = window[CONTACT_POSE_RADIUS + 1..]
+        .iter()
+        .take(2)
+        .all(|row| stable_platform(row).is_some());
+    let mut supported_before = 0;
+    let mut lower_preparation = at.into_iter().all(|y| y >= -0.07);
+    let mut previous = at;
+    for row in window[..CONTACT_POSE_RADIUS].iter().rev() {
+        let Some(p) = stable_platform(row) else { break };
+        let positions = p.map(|arm| arm.0);
+        if (0..2).any(|i| positions[i] + 0.025 < previous[i]) {
+            break;
+        }
+        supported_before += 1;
+        lower_preparation |= positions.into_iter().all(|y| y >= -0.07);
+        previous = positions;
+    }
+    let held_or_raised_platform = supported_before >= 2 && supported_after && lower_preparation;
+
     let mut before = at;
     let mut after = at;
     let mut prior_count = 0;
@@ -978,17 +999,17 @@ fn raised_forearm_platform(
         after = p.map(|arm| arm.0);
         next_count += 1;
     }
-    if prior_count < 2
-        || next_count < 2
-        || !prior_extended
-        || !preparation_extended
-        || !(0..2).all(|i| {
+    let perspective_shortened_rise = prior_count >= 2
+        && next_count >= 2
+        && prior_extended
+        && preparation_extended
+        && (0..2).all(|i| {
             before[i] >= -0.07
                 && before[i] - at[i] >= 0.06
                 && before[i] - after[i] >= 0.12
                 && after[i] <= at[i] + 0.025
-        })
-    {
+        });
+    if !held_or_raised_platform && !perspective_shortened_rise {
         return None;
     }
     Some(ActionPrediction {
@@ -1024,7 +1045,7 @@ fn classify_joint_window(
             && trajectory_supports(window, &impact, geometry.kind))
         .then(|| geometry.clone());
     }
-    if let Some(prediction) = raised_forearm_platform(window, &impact, geometry).and_then(accept) {
+    if let Some(prediction) = forearm_receive_platform(window, &impact, geometry) {
         return (!overhead_only).then_some(prediction);
     }
     let offsets = [4, 2, 1, 6, 8, 3, 5, 7];
@@ -2276,6 +2297,65 @@ mod tests {
     use crate::touch_pipeline::{TouchBall, TouchPlayer};
 
     #[test]
+    fn held_or_slightly_raised_lower_platform_is_a_dig() {
+        use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
+        for (start, step) in [(-0.30_f64, 0.0), (-0.30, 0.005), (0.0, 0.0), (-0.04, 0.04)] {
+            let window: JointWindow = std::array::from_fn(|i| {
+                let angle = start + i as f64 * step;
+                let mut row = [[0.0; 3]; 17];
+                row[0] = [0.50, 0.42, 0.9];
+                for (s, el, w, x) in [(5, 7, 9, 0.485), (6, 8, 10, 0.515)] {
+                    row[s] = [x, 0.48, 0.9];
+                    row[el] = [x + 0.07 * angle.cos(), 0.48 - 0.07 * angle.sin(), 0.9];
+                    row[w] = [x + 0.14 * angle.cos(), 0.48 - 0.14 * angle.sin(), 0.9];
+                }
+                row
+            });
+            let impact = window[CONTACT_POSE_RADIUS];
+            let evidence = PoseEvidence {
+                keypoints: impact,
+                ball_x_norm: impact[9][0] + 0.015,
+                ball_y_norm: impact[9][1],
+                video_width: 1000.0,
+                video_height: 1000.0,
+                player_bbox_norm: [0.4, 0.35, 0.7, 0.75],
+            };
+            let geometry = ActionPrediction {
+                kind: ActionKind::Dig,
+                method: PredictionMethod::ContactGeometryV1,
+                evidence_score: 0.9,
+                depth_ratio: 0.3,
+                posture_ratio: 0.4,
+            };
+            assert_eq!(
+                classify_joint_window(&window, &evidence, &geometry, false).map(|p| p.kind),
+                Some(ActionKind::Dig),
+                "step {step}"
+            );
+            assert!(classify_joint_window(&window, &evidence, &geometry, true).is_none());
+            let distant = PoseEvidence {
+                ball_x_norm: 0.1,
+                ..evidence
+            };
+            assert!(forearm_receive_platform(&window, &distant, &geometry).is_none());
+            let mut bent = window;
+            for row in &mut bent {
+                row[7][0] -= 0.12;
+            }
+            assert!(forearm_receive_platform(&bent, &evidence, &geometry).is_none());
+            let mut separated = window;
+            for row in &mut separated {
+                row[10][0] += 0.08;
+            }
+            assert!(forearm_receive_platform(&separated, &evidence, &geometry).is_none());
+            let mut missing = window;
+            for row in &mut missing[CONTACT_POSE_RADIUS + 1..] {
+                row[8][2] = 0.0;
+            }
+            assert!(forearm_receive_platform(&missing, &evidence, &geometry).is_none());
+        }
+    }
+    #[test]
     fn raised_straight_joined_forearms_are_a_dig_not_an_overhead_set() {
         use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
         let window: JointWindow = std::array::from_fn(|i| {
@@ -2316,20 +2396,20 @@ mod tests {
                 row[el][1] = (row[s][1] + row[w][1]) * 0.5;
             }
         }
-        assert!(raised_forearm_platform(&bent, &evidence, &geometry).is_none());
+        assert!(forearm_receive_platform(&bent, &evidence, &geometry).is_none());
         let mut separated = window;
         for row in &mut separated {
             row[10][0] += 0.08;
         }
-        assert!(raised_forearm_platform(&separated, &evidence, &geometry).is_none());
+        assert!(forearm_receive_platform(&separated, &evidence, &geometry).is_none());
         let mut missing = window;
         for row in &mut missing[CONTACT_POSE_RADIUS + 1..] {
             row[8][2] = 0.0;
         }
-        assert!(raised_forearm_platform(&missing, &evidence, &geometry).is_none());
+        assert!(forearm_receive_platform(&missing, &evidence, &geometry).is_none());
         let mut falling = window;
         falling.reverse();
-        assert!(raised_forearm_platform(&falling, &evidence, &geometry).is_none());
+        assert!(forearm_receive_platform(&falling, &evidence, &geometry).is_none());
     }
     #[test]
     fn td003_joint_gaps_are_interpolated_independently_inside_contact_window() {
