@@ -29,7 +29,7 @@
 
 ## Реализованный эксперимент
 
-`scripts/benchmark_native_resolution.py`: напрямую из оригинальных 1920×1080 сравнивает RF-DETR Medium и RTMDet-Nano, 7 перекрывающихся views, RTMPose-M crop непосредственно из оригинала, возвращает MP4 и JSON с FPS. Результаты: `results/native_source_detector_20261115/`.
+`rust/volley-inference/examples/benchmark_models.rs` (режим `native-resolution`): напрямую из оригинальных 1920×1080 сравнивает RF-DETR Medium и RTMDet-Nano, 7 перекрывающихся views, RTMPose-M crop непосредственно из оригинала, возвращает MP4 и JSON с FPS. Исторические результаты до переноса: `results/native_source_detector_20261115/`.
 
 ## Приёмочные проверки до включения в production
 
