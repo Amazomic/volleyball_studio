@@ -1,13 +1,9 @@
-# Demonstration media
+# Demo media
 
-Captured on 2026-11-27 from the running Windows-native Volleyball Studio at `http://127.0.0.1:8875/studio`, build `c789d8190730d31fb795daffc0b1c29c095eabf9`.
+[English](../en/images/README.md) · [Русский](../ru/images/README.md)
 
-- `studio-preview.png`: live Preview tab at 00:12.8 in a completed analysis, all seven overlay toggles enabled; video ready, canvas had non-transparent overlay pixels.
-- `studio-analysis.png`: live Analysis tab for the same project, displaying the actual two-phase pipeline and saved stage results.
-- `studio-demo.mp4`: 120 browser captures of the actual playing video and overlay at 8 fps, source time 00:06.0–00:20.9, encoded with FFmpeg; 15.000 seconds, 960 × 604, no audio. This is a recording of the player area, not new inference or a rendered mockup.
+The analysis and player reel screenshots in both languages show Windows Studio build `f1707f0a6476783c59e6525846cc67c9248b84e9` with no project selected. The browser captured each view at 1480 × 940. Some controls still display Russian text in English mode.
 
-- `studio-demo.gif`: a 15-second looping GIF derived from the same MP4 for inline GitHub README playback; 540 × 340, 90 frames at 6 fps, 3,646,841 bytes. The MP4 remains available via a raw-file link.
+The [12-second GIF](studio-demo.gif) opens with a cropped excerpt from the previously published [15-second MP4](studio-demo.mp4). At 7 seconds it switches to the current analysis pipeline, then to player reel settings. The GIF contains 72 frames at 640 × 406.
 
-Screenshots are unmodified browser captures. No original match video, project database or personal photo library was copied into the repository. The captures document the interface and are not a benchmark of detection accuracy.
-
-The optional RF-DETR CUDA parity tests use an explicit external media path (`VOLLEY_AB_SOURCE`); demonstration media is not a test fixture.
+The match footage shows an earlier analysis recorded on 2026-11-27 in build `c789d8190730d31fb795daffc0b1c29c095eabf9`. It illustrates overlays and provides no accuracy measurement. RF-DETR parity tests require a separate input through `VOLLEY_AB_SOURCE`.
