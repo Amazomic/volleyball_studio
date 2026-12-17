@@ -3,7 +3,7 @@
 //! No serving or blocking verdict without verified rally/court context.
 use crate::action_prediction::{ActionKind, ActionPrediction, PredictionMethod};
 
-pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_joint_trajectory_17_v20_or_unknown_touch";
+pub const ACTION_PREDICTION_POLICY_VERSION: &str = "pose_joint_trajectory_17_v21_or_unknown_touch";
 
 #[derive(Clone, Copy, Debug)]
 pub struct PoseEvidence {
