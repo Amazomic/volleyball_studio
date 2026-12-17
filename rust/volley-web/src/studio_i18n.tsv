@@ -53,9 +53,9 @@
 Найти обработки	Find CPU runs
 Пересчитать и сохранить	Recompute and save
 Выберите проект и найдите CPU-обработки.	Choose a project and find CPU runs.
-Касаний	Touches
+Касаний	Touch count
 Привязано	Assigned
-Без игрока	Unassigned
+Без игрока	No player
 Версии источников и диагностика	Source versions and diagnostics
 04 / НАТИВНЫЙ CPU ТРЕКИНГ	04 / NATIVE CPU TRACKING
 Ручная привязка Track ID	Manual Track ID assignment
@@ -64,7 +64,7 @@ ID предварительные. Привязка к игроку выполн
 Выберите проект, видео и версию CPU-трекинга.	Choose a project, video and CPU tracking run.
 Исключено	Excluded
 Привязать	Assign
-Снять привязку	Unassign
+Снять привязку	Remove assignment
 Исключить ID	Exclude ID
 Восстановить ID	Restore ID
 Нет выбранной версии Track ID.	No Track ID version selected.
@@ -128,9 +128,9 @@ MP4, MOV, MKV, AVI, WEBM, M4V, MTS · до 30 файлов · до 32 ГиБ к�
 Выберите видео или перетащите сюда	Choose videos or drag them here
 Выбрать видео для проекта	Choose videos for the project
 Игроки для нового проекта	Players for the new project
-Имя нового игрока	New player name
+Имя нового игрока	New player's name
 
-Выполняется	Processing
+Выполняется	Running
 Выберите видео из списка или загрузите свои. Файлы сохраняются отдельно, оригиналы не изменяются.	Choose a video from the list or upload your own. Files are stored separately; originals are unchanged.
 Обрезка видео и разметка площадки	Video trimming and court annotation
 Отрезок: —	Trim range: —
@@ -274,7 +274,7 @@ CPU-параметры создают отдельную постобработ�
 Всего касаний	Total touches
 Не определён	Unclassified
 Мяч: голубой — VballNet, оранжевый — RF-DETR + RTMPose. Жёлтая рамка — вероятность касания.	Ball: cyan is VballNet, orange is RF-DETR + RTMPose. A yellow box marks touch probability.
-Виды касаний — оценка CPU	Touch types — CPU estimates
+Виды касаний — оценка CPU	Touch categories — CPU estimates
 Типы касаний — оценка CPU	Touch types — CPU estimates
 Касание	Unclassified touch
 Атака	Attack
@@ -293,7 +293,7 @@ CPU-параметры создают отдельную постобработ�
 Показывать точки суставов и скелеты RTMPose	Show RTMPose joint points and skeletons
 RTMPose-M · анализ поз игроков	RTMPose-M · player pose analysis
 Включён	Enabled
-Выключен	Disabled
+Выключен	Off
 RTMPose · шаг кадров (1–9)	RTMPose · frame stride (1–9)
 Классификация по позе	Pose classification
 Учитывать кисти, локти и плечи RTMPose	Use RTMPose wrists, elbows and shoulders
@@ -347,7 +347,7 @@ RTMPose-M · плавные точки (между измерениями — и
 Сохранить пример	Save example
 Обновить базу	Refresh examples
 Обучающие примеры	Training examples
-Создание видео	Create video
+Создание видео	Video creation
 ОДИН КОНСТРУКТОР — РАЗНЫЕ ВАРИАНТЫ	ONE EDITOR — MULTIPLE OPTIONS
 Выберите профиль и настройте ролик	Choose a profile and customize your video
 Отмеченные в предпросмотре розыгрыши.	Rallies marked in preview.
@@ -370,7 +370,7 @@ RTMPose-M · плавные точки (между измерениями — и
 Приёмы	Receptions
 Приёмов снизу	Digs
 Верхние передачи	Overhead passes
-Верхних передач	Overhead passes
+Верхних передач	Overhead pass count
 Победные касания	Winning touches
 из них	of which
 от касания игрока	from the player's touch
@@ -394,11 +394,11 @@ RTMPose-M · плавные точки (между измерениями — и
 Отмечено розыгрышей ·	Selected rallies ·
 Добавьте розыгрыши в избранное во вкладке предпросмотра.	Add rallies to favorites in the preview tab.
 Источники и версии CPU-анализа	Sources and CPU analysis versions
-Аудиодорожка (необязательно)	Soundtrack (optional)
+Аудиодорожка (необязательно)	Audio track (optional)
 Подогнать длительность под музыку	Match duration to soundtrack
 После выбора трека длительность установится автоматически.	Selecting a track sets the duration automatically.
-Громкость трека	Soundtrack volume
-Проверить подборку	Preview selection
+Громкость трека	Track volume
+Проверить подборку	Review selection
 Создать видео	Create video
 Внутренний запуск избранного	Internal favorites render
 Для персонального рилса используются только короткие фрагменты вокруг проверенных касаний.	Player reels use short clips around verified contacts.
@@ -487,7 +487,7 @@ VBallNet + RTMPose: контакты и изломы ±0,1 с	VBallNet + RTMPose
 · просмотр и коррекция	· browse and correct
 Память CUDA, МБ · 0 = без лимита	CUDA memory, MB · 0 = unlimited
 Потоки CPU · 0 = авто	CPU threads · 0 = auto
-Сохранение разметки видео	Save video annotations
+Сохранение разметки видео	Saving video annotations
 Разметка видео	Video annotations
 Изменения сохраняются сразу. Подтвердите разметку для проверки точности.	Edits are saved immediately. Confirm annotations for accuracy evaluation.
 Выберите CPU-анализ для сохранения.	Select a CPU analysis to save annotations.
@@ -560,7 +560,7 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Розыгрыши по траектории мяча	Ball-trajectory rallies
 Розыгрыши по мячу	Ball-based rallies
 Отображение розыгрышей в списке и на временной шкале	Rally filters for list and timeline
-По мячу	From ball trajectory
+По мячу	Ball-based
 По касаниям	From touches
 Отображение розыгрышей на временной шкале	Rally layers on the timeline
 Тестирование алгоритмов в плеере	Test algorithms in the player
@@ -615,7 +615,7 @@ ZIP с видео, траекторией мяча, Track ID и точками �
 Граф стадий анализа	Analysis stage graph
 Закрыть настройки	Close settings
 Подготовка видео	Video preparation
-Поиск мяча	Ball detection
+Поиск мяча	Ball search
 Поиск игроков	Player detection
 Позы игроков	Player poses
 Данные GPU	GPU evidence
@@ -764,7 +764,7 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Любой	Any
 Вручную	Manual
 Смотреть подборку	Preview selection
-Смотреть	Preview
+Смотреть	Watch
 Перетащите фрагменты сюда	Drag clips here
 Предпросмотр фрагмента	Clip preview
 Фрагмент завершён	Clip finished
@@ -793,10 +793,404 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Касания без типа	Unclassified contacts
 Касания снизу	Low contacts
 Включать отчёт	Include report
-Коэф. касаний относительно среднего	Touch ratio relative to the mean
+Коэф. касаний относительно среднего	Touch ratio vs. mean
 Дистанция	Distance
 Оценка пройденного пути во время розыгрышей по геометрии площадки	Estimated distance during rallies based on court geometry
 Частичная дистанция: не все видео имеют калибровку площадки	Partial distance: not all videos have court calibration
 Дата отчётной игры	Game report date
 Укажите дату отчётной игры	Enter the game report date
 Побед команды в розыгрышах	Team rally wins
+% (на обучающем видео)	% (in the training video)
+%. Можно продолжать работу.	%. You can continue working.
+3D · Вращение мышью · Сброс правой кнопкой	3D · Drag to rotate · Right-click to reset
+: недопустимое значение	: invalid value
+CPU-версия изменена, проверьте подборку.	CPU version changed; review the selection.
+CPU-данные загружены. Розыгрыши предварительные; проверьте их в видеоплеере.	CPU data loaded. Rallies are preliminary; review them in the video player.
+HEVC: кадровое воспроизведение без звука. Скорость обновления кадров зависит от декодирования; обрезка и разметка доступны.	HEVC: frame-by-frame playback without audio. Frame update speed depends on decoding; trimming and annotation are available.
+ID розыгрыша скопирован	Rally ID copied
+RTMPose и RF-DETR использовали общий GPU-проход.	RTMPose and RF-DETR used a shared GPU pass.
+Spatial Reconstruction · загрузка данных…	Spatial Reconstruction · loading data…
+Track ID · Среднее сходство ID:	Track ID · Average ID similarity:
+| НЕ СОХРАНЕНО	| NOT SAVED
+| По мячу	| Ball-based
+·  Мяч:	· Ball:
+· GPU/CPU версия	· GPU/CPU version
+· Часть источников недоступна.	· Some sources are unavailable.
+· все точки доступны на шкале	· all points are available on the timeline
+· загрузка…	· loading…
+· игроков:	· players:
+· кадр	· frame
+· касания:	· touches:
+· нажмите на строку для перехода к эпизоду	· click a row to jump to the episode
+· фото	· photos
+· фото:	· photos:
+» создан и выбран.	" created and selected.
+» уже существует — открыт существующий.	" already exists — the existing project was opened.
+Автоклассификация (предварительная):	Automatic classification (preliminary):
+Автопривязано ID:	IDs auto-assigned:
+Анализ не завершён:	Analysis did not complete:
+Анализ удалён из каталога; исходные данные сохранены.	Analysis removed from the catalog; source data was preserved.
+Аудиодорожка не добавлена.	No audio track was added.
+Аудиодорожка:	Audio track:
+Ближняя половина	Near half
+В очереди	Queued
+В подборке	In the selection
+В процессе	In progress
+В этом проекте пока нет проверенных эталонов	There are no verified reference images in this project yet
+Версия второй фазы удалена. Первая фаза сохранена.	The second-phase version was deleted. The first phase was preserved.
+Вид Track ID	Track ID view
+Вид сбоку · X / Z	Side view · X / Z
+Вид сверху · Y / X	Top view · Y / X
+Видео не воспроизводится, не удалось получить данные для покадрового просмотра.	The video cannot be played; frame-by-frame preview data could not be retrieved.
+Видео не декодируется (код	Video decoding failed (code
+Видео:	Video:
+Видео: 30 кадров в секунду (30 FPS). Каждый	Video: 30 frames per second (30 FPS). Each
+Видео: 30 кадров в секунду (30 FPS). Укажите шаг от 1 до 30.	Video: 30 frames per second (30 FPS). Set the stride from 1 to 30.
+Возможное касание · время оценено по двум дугам	Possible touch · time estimated from two trajectory arcs
+Воспроизведение недоступно:	Playback unavailable:
+Восстановлен несохранённый черновик. Подтвердите изменения для применения.	Unsaved draft restored. Confirm the changes to apply them.
+Восстановлены сохранённые настройки видео.	Saved video settings restored.
+Выберите CPU-версию в верхней панели.	Select a CPU version in the top panel.
+Выберите видео проекта.	Select a project video.
+Выберите отрезок и при необходимости разметьте 4 угла площадки.	Select a segment and, if needed, mark all four court corners.
+Выберите первичный GPU-анализ.	Select a primary GPU analysis.
+Выберите постобработку в шапке.	Select post-processing in the header.
+Выберите проект для просмотра цепочки обработок.	Select a project to view the processing pipeline.
+Выберите результат	Select a result
+Выбранная версия не найдена в списке. Обновите данные.	The selected version was not found in the list. Refresh the data.
+Выбрать Track ID	Select Track ID
+Выбрать касание и перейти к нему	Select a touch and jump to it
+Выполняется повторный анализ…	Re-analysis in progress…
+Выполняется, процент неизвестен	Running; percentage unknown
+Готовых видео пока нет.	No completed videos yet.
+Группы загружаются из выбранной CPU-версии.	Groups are being loaded from the selected CPU version.
+Дальняя половина	Far half
+Для обработанного режима выберите CPU-постобработку.	Select CPU post-processing for processed mode.
+Для просмотра сырых данных выберите объединённый GPU-анализ (fusion).	Select a merged GPU analysis (fusion) to view raw data.
+Для сравнения нужен сохранённый GPU-анализ.	A saved GPU analysis is required for comparison.
+Для этого видео пока нет результатов анализа.	There are no analysis results for this video yet.
+Добавить в избранное	Add to favorites
+Добавить всех (	Add all (
+Добавить игроков в проект	Add players to the project
+Добавлено в избранное.	Added to favorites.
+Добавьте не менее одной секунды видео.	Add at least one second of video.
+Добавьте розыгрыши в монтажную ленту.	Add rallies to the montage timeline.
+Дообучение: только кандидаты по мячу; типы не рассчитаны.	Fine-tuning: ball-based candidates only; touch types have not been calculated.
+Есть несохранённые изменения	There are unsaved changes
+Журнал загружается…	Loading log…
+Журнал:	Log:
+Завершено	Completed
+Завершить разметку	Finish annotation
+Завершён	Finished
+Загружаем готовые видео…	Loading completed videos…
+Загрузка временных меток…	Loading timestamps…
+Загрузка истории…	Loading history…
+Загрузка музыки...	Loading music...
+Загрузка настроек видео…	Loading video settings…
+Загрузка обучающих примеров…	Loading training examples…
+Загрузка проверенной разметки…	Loading verified annotations…
+Загрузка розыгрыша	Loading rally
+Загрузка розыгрыша…	Loading rally…
+Загрузка фотографий…	Loading photos…
+Закрыть фотографию	Close photo
+Записей нет.	No entries.
+Запустить 1 фазу: детекция, рамки и позы	Run Phase 1: detection, bounding boxes, and poses
+Зоны разметки площадки	Court annotation zones
+Игрок из библиотеки	Library player
+Игроки библиотеки и текущего проекта	Library and current project players
+Игроки проекта ·	Project players ·
+Избранное можно сохранять только в рабочем хранилище.	Favorites can only be saved in the working storage.
+Избранное недоступно:	Favorites unavailable:
+Изменить	Edit
+Имена игроков недоступны:	Player names unavailable:
+Интерп.	Interp.
+Интерфейс студии недоступен:	Studio interface unavailable:
+Исключить из активной библиотеки; исторические фото и привязки сохранятся	Exclude from the active library; historical photos and assignments will be retained
+Исправленный тип касания	Corrected touch type
+Кадры мяча	Ball frames
+Калибровка готова	Calibration ready
+Кандидат касания ·	Touch candidate ·
+Кандидат касания из отдельного расчёта VBallNet · не подтверждён игроком · кадр	Touch candidate from a separate VBallNet calculation · not confirmed by a player · frame
+Карточек:	Cards:
+Касание пола ·	Floor contact ·
+Конец должен быть позже начала и не выходить за длительность видео.	The end must be after the start and within the video duration.
+Координаты недоступны	Coordinates unavailable
+Коротких фрагментов:	Short clips:
+Максимальный разрыв в Track ID, секунды	Maximum gap in Track ID, seconds
+Минимальное сходство для автопривязки, %	Minimum similarity for automatic assignment, %
+Монтаж другого проекта завершён	Montage for another project completed
+Монтаж завершён, но сервер не вернул готовое видео.	Montage completed, but the server did not return a finished video.
+Монтаж не запущен. Добавьте избранные розыгрыши в монтажную ленту.	Montage did not start. Add favorite rallies to the montage timeline.
+Монтаж не запущен: нет подходящих фрагментов.	Montage did not start: no suitable clips.
+Монтаж отменён	Montage cancelled
+Монтаж поддерживает до 80 фрагментов и 600 секунд.	Montage supports up to 80 clips and 600 seconds.
+Монтаж:	Montage:
+Монтажная лента пуста. Добавьте эпизоды из избранного ниже.	The montage timeline is empty. Add episodes from favorites below.
+Мяч: недостаточно данных для оценки высоты	Ball: insufficient data to estimate height
+На видео:	In video:
+Нажмите «Рассчитать розыгрыши» для расчёта по сохранённому треку мяча	Click "Calculate rallies" to calculate from the saved ball track
+Нажмите «Смотреть подборку» для просмотра всех фрагментов.	Click "View selection" to preview all clips.
+Нажмите, чтобы воспроизвести розыгрыш с выбранного момента	Click to play the rally from the selected point
+Название сохранено.	Name saved.
+Назначить игрока для	Assign a player to
+Найдена разметка на выбранном кадре.	Court markings were detected in the selected frame.
+Найдено CPU-версий:	CPU versions found:
+Найдено:	Found:
+Наложение не соответствует выбранной CPU-версии.	Overlay does not match the selected CPU version.
+Настройки видео ещё не загружены.	Video settings have not been loaded yet.
+Начало траектории розыгрыша.	Start of the rally trajectory.
+Начальный кадр просмотра мяча	Initial frame for ball review
+Не выполнялось	Not run
+Не удалось воспроизвести:	Playback failed:
+Не удалось декодировать выбранный кадр. Попробуйте другую секунду.	Could not decode the selected frame. Try another second.
+Не удалось догрузить розыгрыши:	Failed to load more rallies:
+Не удалось загрузить видео:	Failed to load video:
+Не удалось загрузить группы:	Failed to load groups:
+Не удалось загрузить журнал:	Failed to load log:
+Не удалось загрузить историю:	Failed to load history:
+Не удалось загрузить примеры:	Failed to load examples:
+Не удалось загрузить фото:	Failed to load photos:
+Не удалось открыть исходное видео.	Could not open the source video.
+Не удалось очистить историю:	Failed to clear history:
+Не удалось прочитать длительность музыки.	Could not read the music duration.
+Не удалось скопировать ID:	Failed to copy ID:
+Не удалось уверенно распознать разметку. Отметьте углы вручную.	Could not reliably detect the court markings. Mark the corners manually.
+Не удалось удалить фото:	Failed to delete photo:
+Непрерывная траектория будет рассчитана из сохранённого трека мяча без повторного GPU-инференса.	The continuous trajectory will be calculated from the saved ball track without rerunning GPU inference.
+Непривязанные Track ID ·	Unassigned Track IDs ·
+Нет данных об этапе	No stage data
+Нет калибровки	No calibration
+Нет подходящих розыгрышей.	No suitable rallies.
+Нет размеченного избранного для выбранной CPU-версии. Отметьте розыгрыши в предпросмотре.	No annotated favorites exist for the selected CPU version. Mark rallies in Preview.
+Нет размеченных розыгрышей	No annotated rallies
+Нет розыгрышей	No rallies
+Ничего не найдено.	Nothing found.
+Новое имя игрока	New player name
+Новое название проекта	New project name
+Обе траектории · голубая: VBallNet, золотая: Ball Stabilizer	Both trajectories · cyan: VBallNet, gold: Ball Stabilizer
+Обрезка и разметка площадки сохранены.	Video trim and court annotation saved.
+Объединённый CPU-розыгрыш	Merged CPU rally
+Ожидание кадра видео…	Waiting for video frame…
+Ожидание первых событий сервера…	Waiting for the first server events…
+Останавливается	Stopping
+Отвязать	Unassign
+Отвязать Track ID	Unassign Track ID
+Отвязать видео от нового проекта	Detach the video from the new project
+Отдельные Track ID ·	Individual Track IDs ·
+Откройте розыгрыш для просмотра.	Open a rally to view it.
+Открыта выбранная CPU-версия розыгрышей.	The selected CPU rally version is open.
+Открыть кадр в предпросмотре	Open frame in Preview
+Отмена отправлена...	Cancellation request sent...
+Отменён	Cancelled
+Отметьте все 4 угла площадки или сбросьте разметку.	Mark all four court corners or reset the annotation.
+Отрезок:	Segment:
+Отчёт · слайдов:	Report · slides:
+Оценочная траектория · поза / условный силуэт	Estimated trajectory · pose / proxy silhouette
+Оценочная траектория · проекция стоп	Estimated trajectory · foot projection
+Ошибка автопривязки:	Automatic assignment error:
+Ошибка выбора видео:	Video selection error:
+Ошибка загрузки:	Loading error:
+Ошибка калибровки	Calibration error
+Ошибка обновления признаков:	Feature update error:
+Ошибка предпросмотра:	Preview error:
+Ошибка сравнения:	Comparison error:
+Ошибка чтения библиотеки:	Library read error:
+Пауза	Pause
+Первичная загрузка списка GPU- и CPU-версий…	Loading the initial list of GPU and CPU versions…
+Перегиб вне розыгрыша ·	Trajectory bend outside a rally ·
+Перегибы вне розыгрышей · возможные, но не подтверждённые касания:	Trajectory bends outside rallies · possible but unconfirmed touches:
+Перезаписать кадр и игрока	Overwrite frame and player
+Перейти к кандидату касания (не подтверждён)	Go to touch candidate (unconfirmed)
+Перейти к размеченному касанию ·	Go to annotated touch ·
+Переход к моменту розыгрыша	Jump to rally moment
+Перспектива недостаточна для надёжной оценки высоты	Perspective is insufficient for a reliable height estimate
+Подающий	Serving player
+Подборка проверена.	Selection verified.
+Подготовка совместимой копии для просмотра:	Preparing a compatible copy for preview:
+Подходящих событий:	Matching events:
+Поиск линий площадки и сетки на выбранном кадре…	Searching for court and net lines in the selected frame…
+Поиск проверенных видео…	Searching verified videos…
+Пока нет примеров касаний.	No touch examples yet.
+Показаны первые 160 из	Showing the first 160 of
+Показать ещё (	Show more (
+Показать ещё ·	Show more ·
+Показать привязанные Track ID игрока	Show the player's assigned Track IDs
+Полноэкранный режим недоступен:	Fullscreen mode unavailable:
+Полный анализ	Full analysis
+Получаем версии CPU и состав игроков...	Loading CPU versions and player roster...
+Порог ReID cosine в процентах	ReID cosine threshold in percent
+Предполагаемый контакт с поверхностью по траектории мяча. Не решение судьи.	Probable surface contact inferred from the ball trajectory. Not a referee's decision.
+Прерван	Interrupted
+Привязанные ID	Assigned IDs
+Признаки подтверждённых ID	Features of confirmed IDs
+Применяем сохранённые оценки сходства от	Applying saved similarity scores from
+Проверено ✓	Verified ✓
+Проверить перегиб мяча вне розыгрыша (не подтверждённое касание)	Review a ball trajectory bend outside a rally (unconfirmed touch)
+Проверьте геометрию и нажмите «Готово».	Check the geometry and click "Done".
+Проверяем SHA, касания и привязки...	Checking SHA, touches, and assignments...
+Продолжительность видео	Video duration
+Проект «	Project "
+Проект и его связанные данные удалены из каталога.	The project and its related data were removed from the catalog.
+Проект создан, но не удалось выбрать его автоматически:	Project created, but it could not be selected automatically:
+Проект создан. Открываем…	Project created. Opening…
+Просмотр подборки завершён. Можно изменить порядок или запустить монтаж.	Selection preview finished. You can change the order or start the montage.
+Просмотр розыгрыша	Rally preview
+Просмотр: розыгрыш	Preview: rally
+Просмотреть	View
+Разделы игрока	Player sections
+Размеры видео и наложения несовместимы.	Video and overlay dimensions are incompatible.
+Разметка загружена. Видео читается по частям.	Annotation loaded. The video is read in segments.
+Разметка недоступна:	Annotation unavailable:
+Разметка сетки не согласуется с камерой	Net annotation does not match the camera
+Размечено видео	Videos annotated
+Рассчитываем розыгрыши по сохранённой траектории мяча…	Calculating rallies from the saved ball trajectory…
+Результат выбранной CPU-постобработки. Автоматическая оценка.	Result of the selected CPU post-processing. Automatic estimate.
+Результат и связанные данные удалены из каталога.	The result and its related data were removed from the catalog.
+Результат моделирования ещё не рассчитан	The simulation result has not been calculated yet
+Розыгрыш ·	Rally ·
+Розыгрыш по мячу	Ball-based rally
+Розыгрыш:	Rally:
+Розыгрышей пока нет.	No rallies yet.
+Розыгрыши по траектории ещё не рассчитаны.	Trajectory-based rallies have not been calculated yet.
+Ручная проверка ReID	Manual ReID review
+Сбросить метки к автоматическим	Reset annotations to automatic
+Сгруппированные Track ID	Grouped Track IDs
+Сетка	Net
+Сетка не распознана, отметьте её вручную.	The net was not detected; mark it manually.
+Сетка распознана.	The net was detected.
+Скопировать полный ID:	Copy full ID:
+Следующее фото Track ID	Next Track ID photo
+Сначала выберите видео и готовую CPU-версию с Track ID.	First select a video and a completed CPU version with Track IDs.
+Создаём проект…	Creating project…
+Создаём…	Creating…
+Сопоставить подтверждённые Track ID с фотографиями игроков и сохранить новые непохожие эталоны	Match verified Track IDs with player photos and save new distinct reference images
+Сопоставлено ID:	IDs matched:
+Сохраните корректную разметку площадки	Save a valid court annotation
+Сохранить тип	Save type
+Сохранённые фото	Saved photos
+Сохранённые фотографии	Saved photographs
+Сохранённый фотоэталон	Saved reference photo
+Сохранённых фотографий пока нет.	No saved photos yet.
+Сравнение выполняется отдельно по кнопке «Рассчитать розыгрыши».	Comparison is run separately using the "Calculate rallies" button.
+Сравнение ещё не загружено.	Comparison has not been loaded yet.
+Сравнено ID:	IDs compared:
+Стадия	Stage
+Стадия:	Stage:
+Сырые GPU-данные · без CPU-разметки	Raw GPU data · without CPU annotations
+Тип не выбран	No type selected
+Тип ручного касания	Manual touch type
+У выбранного GPU-источника нет сохранённого объединённого fusion.	The selected GPU source has no saved merged fusion.
+У эталона больше нет связанной CPU-версии	The reference no longer has a linked CPU version
+Убрать из избранного	Remove from favorites
+Увеличенная фотография Track ID	Enlarged Track ID photo
+Удалено из избранного.	Removed from favorites.
+Удалить из проекта (фото останутся в библиотеке)	Remove from project (photos will remain in the library)
+Удалить обучающий пример	Delete training example
+Удалить размеченный розыгрыш	Delete annotated rally
+Удалить розыгрыш	Delete rally
+Удалить:	Delete:
+Удаляем видео…	Deleting video…
+Удар мяча о песок ·	Ball impact on sand ·
+Управление общей библиотекой игроков	Manage shared player library
+Устаревший способ отключён	Legacy method disabled
+Устойчивое число одновременно наблюдаемых Track ID в границах розыгрыша	Stable number of simultaneously observed Track IDs within the rally
+Фиолетовая точка · возможное касание по полёту мяча	Purple marker · possible touch inferred from ball flight
+Фрагмент	Clip
+Фрагментов:	Clips:
+Часть границ достроена по видимым линиям — проверьте каждую точку.	Some boundaries were reconstructed from visible lines — verify every point.
+Часть розыгрышей проекта недоступна. Обновите данные проекта.	Some project rallies are unavailable. Refresh the project data.
+Шкала недоступна:	Timeline unavailable:
+Шкала розыгрыша. Ожидание касаний CPU	Rally timeline. Waiting for CPU touches
+Эталонное касание	Reference touch
+Эталонный розыгрыш	Reference rally
+записей	entries
+из	of
+из ReID-группы	from the ReID group
+из проекта	from project
+окон	windows
+от игрока	by the player
+перегибов вне розыгрышей	trajectory bends outside rallies
+розыгрышей ·	rallies ·
+розыгрышей. Предпросмотр из оригинального видео.	rallies. Preview from the original video.
+с ·	s ·
+с · ≈ Подача	s · ≈ Serve
+с на видео	s on video
+сек.	sec.
+тип не выбран	type not selected
+тип не определён	type undetermined
+… Создание задачи	… Creating task
+≈ Касание сетки	≈ Net touch
+≈ Подача · начало траектории розыгрыша · кадр	≈ Serve · start of rally trajectory · frame
+○ Сетка: не размечена	○ Net: not annotated
+● Сетка	● Net
+⛶ Свернуть	⛶ Collapse
+✓ Выберите точку	✓ Select a point
+❚❚ Пауза	❚❚ Pause
+м	m
+кандидатов · песок	candidates · sand
+неизвестно	unknown
+Нет видео	No video
+Выбирает исходный ролик проекта. Первичный анализ создаёт новые GPU-данные именно для этого видео.	Selects the project's source video. Primary analysis creates new GPU data specifically for this video.
+Выбирает модель для рамок игроков в новом анализе. Medium работает быстрее, Large использует большее разрешение.	Selects the player bounding-box model for a new analysis. Medium is faster; Large uses a higher resolution.
+Шаг VBallNet фиксирован: 9 кадров. Это обязательный режим общего GPU-конвейера с фильтрацией розыгрышей.	VBallNet stride is fixed at 9 frames. This is required by the shared GPU pipeline with rally filtering.
+Каждый N-й кадр исходного видео поступает в RF-DETR: при 30 FPS N=1 означает 30 анализов/с, N=10 — 3 анализа/с. Влияет на детализацию и длительность GPU-анализа.	Every Nth source-video frame is sent to RF-DETR: at 30 FPS, N=1 means 30 inferences/s and N=10 means 3 inferences/s. Affects detail and GPU analysis duration.
+Шаг расчёта RTMPose для игроков рядом с предполагаемым касанием мяча. 1 — каждый кадр.	RTMPose stride for players near a probable ball touch. 1 means every frame.
+Шаг расчёта RTMPose для остальных игроков и вне окна касания.	RTMPose stride for other players and outside the touch window.
+Минимальная длительность непрерывной подвижной траектории мяча для первичного GPU-анализа.	Minimum duration of a continuous moving ball trajectory for primary GPU analysis.
+Максимальная пауза для объединения. Удержание мяча и отсутствие достоверной детекции от 3 секунд разделяют розыгрыши даже при меньшем промежутке.	Maximum gap for merging. Ball holding and the absence of a reliable detection for 3 seconds split rallies even when the gap is shorter.
+Если мяч остаётся в небольшой области указанное время, удержание завершает розыгрыш и запрещает объединение через эту паузу.	If the ball stays within a small area for the specified time, the hold ends the rally and prevents merging across the pause.
+Добавляет указанное время перед обнаруженным началом розыгрыша, не выходя за границы видео и соседнего розыгрыша.	Adds the specified time before the detected rally start without crossing the video or adjacent-rally boundaries.
+Добавляет указанное время после обнаруженного конца розыгрыша, не выходя за границы видео и соседнего розыгрыша.	Adds the specified time after the detected rally end without crossing the video or adjacent-rally boundaries.
+Запускает RTMPose для настоящих суставов игрока. Если выключить, обработка касаний PoseMotion не сможет использовать эту GPU-версию без сохранённых поз.	Runs RTMPose for actual player joints. If disabled, PoseMotion touch processing cannot use this GPU version without saved poses.
+0 — без дополнительного ограничения памяти CUDA. Значение в МБ ограничивает арену памяти CUDA ONNX Runtime, но не всю VRAM процесса. Слишком низкий лимит может прервать анализ.	0 means no additional CUDA memory limit. A value in MB limits the ONNX Runtime CUDA memory arena, not the process's total VRAM. A limit that is too low may interrupt analysis.
+Потоки CPU для ONNX Runtime. 0 — автоматический выбор доступных ядер без дополнительного ограничения; 1–128 — ручной лимит для каждой сессии нейросети. Не ограничивает все процессы студии.	CPU threads for ONNX Runtime. 0 automatically selects available cores without an extra limit; 1–128 sets a manual limit per model session. This does not limit all Studio processes.
+Кадр исходного видео для разметки	Source-video frame for annotation
+Заполняет краткие пропуски рамок внутри того же Track ID в CPU-данных. Влияет на последовательность положений игроков и геометрию касаний, но не изменяет исходные детекции.	Fills short bounding-box gaps within the same Track ID in CPU data. Affects player-position sequences and touch geometry, but does not change original detections.
+Создаёт плавные промежуточные точки поз между измерениями RTMPose. Влияет на предпросмотр и использование промежуточной позы в CPU-оценке, но не запускает новую нейросеть.	Creates smooth intermediate pose points between RTMPose measurements. Affects Preview and the use of interpolated poses in CPU evaluation, but does not run another neural network.
+Минимальная уверенность RF-DETR для создания нового ID в Rally Roster. Слабые детекции могут продолжать существующий ID в заданном окне, но не создают новый.	Minimum RF-DETR confidence for creating a new ID in Rally Roster. Weak detections may continue an existing ID within the configured window, but cannot create a new one.
+Авто выбирает GPU для больших пакетов и CPU для малых. Ручной выбор применяется к новым вычислениям признаков; сохранённые признаки переиспользуются.	Auto selects GPU for large batches and CPU for small ones. Manual selection applies to new feature extraction; saved features are reused.
+Лимит оперативной памяти для фотографий из общего декодера. 0 отключает буфер; при заполнении кадры извлекаются отдельно. Применяется при новом полном анализе.	RAM limit for photos from the shared decoder. 0 disables buffering; when full, frames are extracted individually. Applies to a new full analysis.
+Минимальное сходство пяти наблюдений Track ID с фотографиями игрока для автопривязки после постобработки. Конфликтующие ID останутся непривязанными, а ручные назначения сохраняются.	Minimum similarity of five Track ID observations to a player's photos for automatic assignment after post-processing. Conflicting IDs remain unassigned, and manual assignments are preserved.
+Единый максимальный интервал между наблюдениями для восстановления Track ID и интерполяции рамок игрока. При 30 FPS 120 кадров — 4 секунды. Минимум 120 кадров.	Shared maximum gap between observations for Track ID recovery and player-box interpolation. At 30 FPS, 120 frames equal 4 seconds. Minimum: 120 frames.
+Сколько кадров Rally Roster может возвращать потерянный ID по слабым обнаружениям RF-DETR (10–28%). 30 кадров — 1 секунда при 30 FPS. 0 отключает восстановление по слабой детекции, не затрагивая обычное сопоставление.	How many frames Rally Roster may recover a lost ID from weak RF-DETR detections (10–28%). 30 frames equal 1 second at 30 FPS. 0 disables weak-detection recovery without affecting normal matching.
+Минимальное IoU между слабой рамкой и прогнозом потерянного ID. 0,30 — стандартная осторожная настройка; большее значение снижает риск перепутать двух игроков, но может оставить разрывы.	Minimum IoU between a weak box and a lost-ID prediction. 0.30 is the cautious default; a higher value reduces player swaps but may leave track gaps.
+Минимум измеренных кадров для подтверждения Track ID в CPU-результате. Повышение фильтрует кратковременные ложные треки, но может убрать коротко видимых игроков.	Minimum number of observed frames required to confirm a Track ID in CPU output. Increasing it filters short false tracks but may remove players visible only briefly.
+Допустимая длина пробела между реальными позициями мяча, который восстанавливается перед поиском касаний; длинные пропуски остаются пустыми.	Maximum gap between real ball positions that may be interpolated before touch detection; longer gaps remain empty.
+Ограничивает допустимый скачок мяча между соседними кадрами для удаления одиночных ложных точек и коротких ложных серий.	Limits the allowed ball displacement between adjacent frames to remove isolated false points and short false sequences.
+Минимальная вероятность физического контакта, необходимая для сохранения кандидата касания. Больший порог убирает слабые контакты, но может пропустить реальные.	Minimum physical-contact probability required to keep a touch candidate. A higher threshold removes weak contacts but may miss real ones.
+Минимальная уверенность конкретного сустава RTMPose, используемого для подтверждения контакта. Больше значение уменьшает ложные касания за счёт риска пропусков.	Minimum confidence of the RTMPose joint used to confirm contact. A higher value reduces false touches at the risk of missed ones.
+Максимальное расстояние мяча до подходящей точки тела в долях роста игрока. Уменьшение требует более близкого контакта.	Maximum ball-to-body-point distance as a fraction of player height. Lower values require closer contact.
+Минимальное изменение направления траектории мяча, градусы, чтобы предполагать контакт в коротком пропуске VBallNet. Больший угол — строже.	Minimum change in ball-trajectory direction, in degrees, to infer contact across a short VBallNet gap. A larger angle is stricter.
+Сколько соседних кадров с изломами траектории объединять в один контакт. Больший интервал устраняет дубли, но способен объединить два разных касания.	How many adjacent frames with trajectory bends to merge into one contact. A larger window removes duplicates but may merge two distinct touches.
+Предельная геометрическая дальность контакта относительно роста игрока. Больше значение допускает мяч дальше от тела и повышает риск ложных событий.	Maximum geometric contact distance relative to player height. A higher value allows the ball farther from the body and increases false-event risk.
+Минимальная длительность кандидата розыгрыша в кадрах (30 кадров = 1 секунда). Короткие отрезки не войдут в результат.	Minimum rally-candidate duration in frames (30 frames = 1 second). Shorter segments are excluded from the result.
+Доля кадров розыгрыша с допустимым наблюдением мяча. Повышение отбрасывает отрезки, где траектория часто теряется.	Fraction of rally frames with a valid ball observation. Increasing it rejects segments where the trajectory is frequently lost.
+Максимально допустимое IoU-перекрытие двух обнаружений RF-DETR до удаления дублирующей рамки. Меньший порог сильнее подавляет дубликаты.	Maximum allowed IoU overlap between two RF-DETR detections before a duplicate box is removed. A lower threshold suppresses more duplicates.
+Строгость геометрического сопоставления детекции с прогнозом Rally Roster. Увеличение значения повышает минимальную оценку сопоставления и может создавать разрывы ID.	Strictness of geometric matching between a detection and the Rally Roster prediction. Increasing it raises the minimum match score and may create ID gaps.
+Если оценки двух возможных совпадений близки, Rally Roster отклоняет неоднозначную привязку при отсутствии независимых наблюдений. Значение 0 отключает этот порог.	When two candidate match scores are close, Rally Roster rejects the ambiguous assignment unless independent observations support it. 0 disables this threshold.
+Число реальных наблюдений мяча для оценки скорости до и после контакта в PoseMotion. Большое окно сглаживает шум, но может скрыть быстрый излом траектории.	Number of real ball observations used to estimate speed before and after contact in PoseMotion. A larger window smooths noise but may hide a sharp trajectory bend.
+Минимальное время между двумя касаниями, в секундах. Повышение подавляет близкие дубли событий, но может объединить быстрые передачи.	Minimum time between two touches, in seconds. Increasing it suppresses nearby duplicate events but may merge fast passes.
+Нижний порог уверенности VBallNet при построении траектории и розыгрышей. Повышение уменьшает шум, но создаёт больше пропусков.	Minimum VBallNet confidence for building trajectories and rallies. Increasing it reduces noise but creates more gaps.
+Максимальная длина пропуска наблюдений мяча, через которую продолжается один розыгрыш. Меньшее значение чаще разделяет розыгрыши.	Maximum gap in ball observations across which one rally may continue. A lower value splits rallies more often.
+Сколько кадров простоя мяча допустимо до окончания активного розыгрыша.	Number of stationary-ball frames allowed before the active rally ends.
+Порог скорости, ниже которого мяч считается неподвижным, в пикселях/кадр. Повышение быстрее считает медленный мяч остановившимся.	Speed threshold, in pixels per frame, below which the ball is considered stationary. Increasing it classifies slow movement as stationary sooner.
+Минимум реальных наблюдений мяча для сохранения розыгрыша. Повышение убирает плохо подтверждённые фрагменты.	Minimum number of real ball observations required to keep a rally. Increasing it removes weakly supported segments.
+Минимум кандидатов физического касания, необходимых для сохранения розыгрыша. Больший порог отбрасывает короткие серии.	Minimum number of physical-touch candidates required to keep a rally. A higher threshold rejects short sequences.
+Максимальная пауза между подачей и касаниями в Rally Detector. 90 кадров = 3 секунды при 30 FPS. При превышении розыгрыш завершается без автоматического присуждения очка.	Maximum gap between the serve and subsequent touches in Rally Detector. 90 frames = 3 seconds at 30 FPS. If exceeded, the rally ends without automatic point assignment.
+Сколько дополнительных кадров добавлять до и после найденного розыгрыша для удобства предпросмотра и монтажа, не меняя физические касания.	Number of extra frames to add before and after a detected rally for Preview and montage convenience, without changing physical touches.
+Кадр с выделенным игроком	Frame with the selected player
+‹ Назад	‹ Back
+↻ Обновить	↻ Refresh
+↻ Обновить данные	↻ Refresh data
+· мяч не виден	· ball not visible
+Удар о песок ·	Impact with sand ·
+Удалить этот обучающий пример?	Delete this training example?
+Заменить текущую разметку расчётом? Несохранённые изменения будут потеряны.	Replace the current annotation with calculated results? Unsaved changes will be lost.
+Взять текущие CPU-метки за основу черновика?	Use the current CPU labels as the basis for the draft?
+Удалить игрока	Delete player
+из проекта? Фото останутся в библиотеке.	from the project? Photos will remain in the library.
+из активной библиотеки? Исторические фото и привязки сохранятся.	from the active library? Historical photos and assignments will be retained.
+Импортировано игроков:	Players imported:
+Новых:	New:
+Сбросить все привязки Track ID к игрокам в проекте? Игроки и фотографии сохранятся.	Reset all Track ID assignments in the project? Players and photos will be retained.
+Удалить эту фотографию из альбома игрока?	Delete this photo from the player's album?

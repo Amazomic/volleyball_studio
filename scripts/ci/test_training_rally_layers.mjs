@@ -197,6 +197,7 @@ const overlayAnnotation={prediction:{
 }};
 const {drawTrainingTouchCandidate}=runInNewContext(
   js.slice(overlayStart,overlayEnd)+"\n({drawTrainingTouchCandidate})",{
+    uiText:value=>String(value),
     annotation:overlayAnnotation,trainingNames:{attack:"Атака"},annotationSourceValid:()=>true,
     showBallCandidates:()=>detectionVisible,showBallTouchTypes:()=>typeVisible
   });

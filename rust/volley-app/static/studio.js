@@ -3,6 +3,7 @@
 // contact evidence, gold revisions, original clip ranges and montage jobs.
 (() => {
   const $ = id => document.getElementById(id);
+  const uiText=value=>window.VolleyballUi?.translate?.(value)??String(value);
   const ui = {
     project:$("studio-project"),analysis:$("studio-inference"),run:$("studio-run"),
     projectNew:$("studio-project-new"),projectDialog:$("studio-project-dialog"),
@@ -223,6 +224,7 @@
     const refresh=()=>{
       trigger.disabled=select.disabled;
       trigger.textContent=select.selectedOptions[0]?.textContent||"Выберите результат";
+      if(isProject&&select.value)trigger.setAttribute("translate","no");else trigger.removeAttribute("translate");
       wipe(list);
       const group=!primary&&s.chain?.choices.find(item=>item.value===s.analysis&&item.kind==="launch");
       if(group){
@@ -277,6 +279,7 @@
         if(!option.value)continue;
         const row=make("div","analysis-picker-row");
         const choose=make("button","analysis-picker-choice",option.textContent);
+        if(isProject)choose.setAttribute("translate","no");
         choose.type="button";choose.setAttribute("aria-pressed",String(option.value===select.value));
         choose.addEventListener("click",()=>{select.value=option.value;select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();});
         row.append(choose);
@@ -288,7 +291,7 @@
           button.addEventListener("click",async()=>{
             if(editing)return;
             if(isProject){
-              const name=action==="rename"?window.prompt("Новое название проекта",option.textContent):null;
+              const name=action==="rename"?window.prompt(uiText("Новое название проекта"),option.textContent):null;
               if(action==="rename"&&name===null)return;
               editing=true;button.disabled=true;
               const deleting=action==="delete",deletedId=option.value;
@@ -344,7 +347,7 @@
             const project=s.project;
             let name=null;
             if(action==="rename"){
-              name=window.prompt("Новое название результата",primary?source.display_name:(s.chain?.byAnalysis.get(s.analysis)||[]).find(item=>item.rally_run_id===id)?.display_name||"");
+              name=window.prompt(uiText("Новое название результата"),primary?source.display_name:(s.chain?.byAnalysis.get(s.analysis)||[]).find(item=>item.rally_run_id===id)?.display_name||"");
               if(name===null)return;
             }
             const deleting=action==="delete";
@@ -806,7 +809,7 @@
         player.id===event.provisional_track_id&&player.identity_conflict===true);
       const owner=!conflict&&overlayLabels.loaded&&overlayLabels.key===labelsKey?
         overlayLabels.names.get(String(event.provisional_track_id)):null;
-      const touchLabel=label+" · "+(owner||String(event.provisional_track_id??"не определён"));
+      const touchLabel=uiText(label)+" · "+(owner||String(event.provisional_track_id??uiText("не определён")));
       const textWidth=ctx.measureText(touchLabel).width;
       const tx=Math.min(x+width-textWidth-9,Math.max(x+5,px+15));
       const ty=Math.max(y+17,Math.min(y+height-5,py-6));
@@ -843,7 +846,7 @@
           ctx.strokeStyle=color;ctx.lineWidth=3;ctx.stroke();
         }
         ctx.font="bold 12px Inter, sans-serif";ctx.textBaseline="bottom";
-        const text=label+" · "+(owner||String(id??"не определён"));
+        const text=uiText(label)+" · "+(owner||String(id??uiText("не определён")));
         const tw=ctx.measureText(text).width;
         const tx=Math.max(x+5,Math.min(x+width-tw-9,px+15));
         const ty=Math.max(y+17,Math.min(y+height-5,py-6));
@@ -866,7 +869,7 @@
       ctx.beginPath();ctx.arc(px,py,10,0,2*Math.PI);
       ctx.strokeStyle=surfaceContactColor(event);ctx.lineWidth=2.5;ctx.stroke();
       ctx.font="bold 12px Inter, sans-serif";ctx.textBaseline="bottom";
-      const label=surfaceContactLabel(event);
+      const label=uiText(surfaceContactLabel(event));
       const tw=ctx.measureText(label).width;
       const tx=Math.max(x+5,Math.min(x+width-tw-9,px+15));
       const ty=Math.max(y+17,Math.min(y+height-5,py-6));
@@ -921,7 +924,7 @@
     if(ground){
       const [color,half]=groundContactAppearance[ground.landing]||["#ffd166","неизвестно"];
       const px=x+ground.position[0]*width,py=y+ground.position[1]*height;
-      const label="Удар о песок · "+half;
+      const label=uiText("Удар о песок · "+half);
       ctx.save();ctx.lineWidth=3;ctx.strokeStyle=color;ctx.fillStyle=color;
       ctx.beginPath();ctx.arc(px,py,18,0,Math.PI*2);ctx.stroke();
       ctx.beginPath();ctx.arc(px,py,4,0,Math.PI*2);ctx.fill();
@@ -952,7 +955,7 @@
       ctx.beginPath();ctx.arc(px,py,3.5,0,Math.PI*2);ctx.fill();
     }
     ctx.font="bold 13px Inter, sans-serif";ctx.textBaseline="top";
-    const message=ball?label:label+" · мяч не виден";
+    const message=uiText(ball?label:label+" · мяч не виден");
     const textWidth=ctx.measureText(message).width;
     const tx=ball?Math.max(x+5,Math.min(x+width-textWidth-12,px+20)):x+8;
     const ty=ball?Math.max(y+6,Math.min(y+height-22,py-18)):y+8;
@@ -969,7 +972,7 @@
       const stage=record?.spatial_reconstruction;
       if(stage?.state!=="complete"){
         ctx.fillStyle="#dce8f5";
-        ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
+        ctx.fillText(uiText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…"),cw/2,ch/2,Math.max(1,cw-24));
         return;
       }
       const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
@@ -1006,7 +1009,7 @@
       if(side){
         for(let z=0;z<=H;z+=2){
           path([[-X,0,z],[X,0,z]],"#263c54");
-          const [x,y]=point([-X,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x+16,y-8);
+          const [x,y]=point([-X,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" "+uiText("м"),x+16,y-8);
         }
         if(overlay.flags.court)path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
       }else{
@@ -1091,17 +1094,17 @@
           ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
         }
         const [x,y]=dot(p,"#f1bd51",5,"#fff0c1");
-        ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
+        ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" "+uiText("м"),x,y-13);
       }
       ctx.fillStyle="#dce8f5";
       const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · Вращение мышью · Сброс правой кнопкой";
-      ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
+      ctx.fillText(uiText(title),cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
       const marked=overlay.flags.trajectory&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"));
       const estimated=marked&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"&&c.estimated_frame));
       const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
-      ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
-      if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
+      ctx.fillText(uiText(note),cw/2,ch-12,Math.max(1,cw-16));
+      if(!top&&stage.net_check==="unconfirmed")ctx.fillText(uiText("Разметка сетки не согласуется с камерой"),cw/2,ch-27,Math.max(1,cw-16));
     }finally{ctx.restore();}
   };
 
@@ -1277,7 +1280,7 @@
             if(x1>=x2||y1>=y2)continue;
             const px=x+x1*width,py=y+y1*height;
             ctx.strokeRect(px,py,(x2-x1)*width,(y2-y1)*height);
-            ctx.fillText("Интерп.",px+2,py+2);
+            ctx.fillText(uiText("Интерп."),px+2,py+2);
           }
           ctx.restore();
         }
@@ -1623,7 +1626,7 @@
         remove.type="button";remove.className="secondary";remove.textContent="Удалить";
         remove.setAttribute("aria-label","Удалить обучающий пример");
         remove.addEventListener("click",async()=>{
-          if(!window.confirm("Удалить этот обучающий пример?"))return;
+          if(!window.confirm(uiText("Удалить этот обучающий пример?")))return;
           remove.disabled=true;
           window.VolleyballTasks?.set("training-delete",{label:"Дебаг",stage:"Удаление примера",progress:null});
           try{
@@ -2371,7 +2374,7 @@
   annotation.calculate.addEventListener("click",calculateTrajectory);
   annotation.adopt.addEventListener("click",()=>{
     if(!annotation.prediction||annotation.busy||!annotationSourceValid())return;
-    if(annotationReady()&&!window.confirm("Заменить текущую разметку расчётом? Несохранённые изменения будут потеряны."))return;
+    if(annotationReady()&&!window.confirm(uiText("Заменить текущую разметку расчётом? Несохранённые изменения будут потеряны.")))return;
     annotation.data=annotationFromPrediction();
     annotation.touchId=null;annotation.rallyId=null;annotation.dirty=true;
     drawAnnotation();drawTimeline();
@@ -2408,7 +2411,7 @@
   });
   annotation.seed.addEventListener("click",()=>{
     if(annotation.busy||!annotationSourceValid()||!timeline.data)return;
-    if(annotationReady()&&!window.confirm("Взять текущие CPU-метки за основу черновика?"))return;
+    if(annotationReady()&&!window.confirm(uiText("Взять текущие CPU-метки за основу черновика?")))return;
     const touches=[...new Set((timeline.data.touch_frames||[]).filter(n=>Number.isSafeInteger(n)&&n>=0))]
       .slice(0,4096).map(frame=>({id:annotationNewId(),frame}));
     annotation.data={...annotation.data,touches,rallies:annotationTrajectoryRallySeeds(),reviewed:false,metrics:null};
@@ -3904,6 +3907,7 @@
     }
     for(const item of rows){
       const entry=make("option","",label(item));entry.value=String(item[value]);
+      if(select===ui.project)entry.setAttribute("translate","no");
       select.append(entry);
     }
   };
@@ -5119,9 +5123,9 @@
               marker.title="Победное касание";
               member.append(marker);
             }
-            member.append(document.createTextNode(name));
+            const nameNode=make("span","",name);nameNode.setAttribute("translate","no");member.append(nameNode);
             members.append(member);
-          }else members.append(document.createTextNode(name));
+          }else {const nameNode=make("span","",name);nameNode.setAttribute("translate","no");members.append(nameNode);}
         });
         team.append(icon,members);
         if(winner===key)team.append(make("strong","rally-team-point","+1"));
@@ -5203,7 +5207,7 @@
       for(const [key,file] of linkedFiles){
         const row=make("div","studio-project-video-option studio-project-linked-video");
         row.title=String(file.display_name||file.name);
-        const name=make("span","studio-project-video-name",file.display_name||file.name);
+        const name=make("span","studio-project-video-name",file.display_name||file.name);name.setAttribute("translate","no");
         const duration=make("time","studio-project-video-duration",
           formatVideoDuration(file.duration_sec));
         duration.title="Продолжительность видео";
@@ -5233,7 +5237,7 @@
         const checkbox=document.createElement("input");
         checkbox.type="checkbox";checkbox.value=player.id;
         checkbox.checked=selected.has(player.id);
-        label.append(checkbox,make("span","",player.name));
+        const name=make("span","",player.name);name.setAttribute("translate","no");label.append(checkbox,name);
         ui.projectPlayers.append(label);
       }
     };
@@ -5671,6 +5675,7 @@
     });
   };
   bindSpatialOrbit(ui.video,drawOverlay);
+  window.addEventListener("volley:ui-language",()=>drawOverlay());
   const toggleVideoPlayback=()=>{
     if(!s.videoKey||!previewIsVisible())return;
     stopArrowScrub();

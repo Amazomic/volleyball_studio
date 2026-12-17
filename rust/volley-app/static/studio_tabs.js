@@ -66,6 +66,7 @@
     };
     return {read,write};
   })();
+  const uiText=value=>window.VolleyballUi?.translate?.(value)??String(value);
   const make=(tag,klass,text)=>{
     const node=document.createElement(tag);
     if(klass)node.className=klass;
@@ -1911,7 +1912,8 @@
         avatar.append(img);
       }else avatar.textContent=player.name.slice(0,1).toUpperCase();
       const meta=make("div","players-side-meta");
-      meta.append(make("strong","",player.name),
+      const nameNode=make("strong","",player.name);nameNode.setAttribute("translate","no");
+      meta.append(nameNode,
         make("small","",count+" сохранённых фото"+(state.playerTrackCounts?
           " · "+(state.playerTrackCounts[player.id]||0)+" привязанных ID":"")),
         make("span","players-side-membership"+
@@ -1929,7 +1931,7 @@
           detail:{project_id:projectId(),player_id:player.id,name:player.name}
         })));
       remove.addEventListener("click",()=>{
-        if(window.confirm("Удалить игрока «"+player.name+"» из проекта? Фото останутся в библиотеке."))
+        if(window.confirm(uiText("Удалить игрока")+" «"+player.name+"» "+uiText("из проекта? Фото останутся в библиотеке.")))
           window.dispatchEvent(new CustomEvent("volley:remove-project-player",{
             detail:{project_id:projectId(),player_id:player.id}
           }));
@@ -1953,7 +1955,8 @@
       const row=make("article","player-row");
       row.append(make("div","player-avatar",player.name.slice(0,1).toUpperCase()));
       const meta=make("div","player-meta");
-      meta.append(make("strong","",player.name),
+      const nameNode=make("strong","",player.name);nameNode.setAttribute("translate","no");
+      meta.append(nameNode,
         make("small","","ID "+player.id+" · "+
           (Number.isSafeInteger(player.saved_photo_count)?
             player.saved_photo_count:0)+" сохранённых фото · "+
@@ -1994,8 +1997,7 @@
       remove.title="Исключить из активной библиотеки; исторические фото и привязки сохранятся";
       remove.addEventListener("click",async()=>{
         if(state.mutating)return;
-        if(!window.confirm("Удалить игрока «"+player.name+
-          "» из активной библиотеки? Исторические фото и привязки сохранятся."))return;
+        if(!window.confirm(uiText("Удалить игрока")+" «"+player.name+"» "+uiText("из активной библиотеки? Исторические фото и привязки сохранятся.")))return;
         state.mutating=true;remove.disabled=true;edit.disabled=true;
         try{
           const result=await post("/api/players/library/native",{
