@@ -107,7 +107,7 @@ try{
   const selectorSource=source.slice(source.indexOf("  const spatialView="),source.indexOf("  const overlayWindowStart="));
   const drawStart=source.indexOf("  const drawOverlay=");
   const drawHead=source.slice(drawStart,source.indexOf("    const point=ball=>",drawStart))+"};";
-  await evaluate(`(()=>{const canvas=document.querySelector("#studio-video-overlay"),selector=document.querySelector("#studio-overlay-spatial");
+  await evaluate(`(()=>{const uiText=value=>String(value);const canvas=document.querySelector("#studio-video-overlay"),selector=document.querySelector("#studio-overlay-spatial");
     const overlay={canvas,spatialMode:selector,raw:false,source:{},flags:{players:true,trajectory:true,court:true},cache:new Map(),presentedTime:1};
     const s={project:"p",video:"v",run:"r",videoKey:"p:v",analysisOffset:0};
     const ui={video:{src:"fixture",seeking:true,readyState:1,currentTime:1.1,videoWidth:1920,videoHeight:1080,requestVideoFrameCallback(){}}};
@@ -197,8 +197,8 @@ try{
   }
   assert.equal((await evaluate('fixtureProjectionSeek("camera",true)')).opacity,"1");
   console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
-  await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-overlay-spatial\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.ariaSelected=String(mode===\"3d\");const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
-  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-overlay-spatial"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
+  await evaluate("(()=>{const uiText=value=>String(value);const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-overlay-spatial\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.ariaSelected=String(mode===\"3d\");const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
+  await evaluate(`(()=>{const uiText=value=>String(value);const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-overlay-spatial"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
     window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null,orbit=null)=>{overlay.orbit=orbit;overlay.spatialMode.ariaSelected=String(mode==="3d");overlay.flags.trajectory=enabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
       let links=0,dashed=0,labels=[],position=null,markers=0;
@@ -235,7 +235,7 @@ try{
   assert.ok(farLeft.position[0]<farRight.position[0],"Camera-left remains left when rotating 3D overhead");
   assert.ok(farLeft.position[1]<nearLeft.position[1],"Far service zone remains above the near service zone");
 
-  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-overlay-spatial"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
+  await evaluate(`(()=>{const uiText=value=>String(value);const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-overlay-spatial"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
     window.fixtureBody=(mode,kind,enabled=true,poseEnabled=true,interpolated=false,linked=false,conflict=false,far=false,crossed=false,missing=false,unknown=false,touch=false)=>{
       overlay.spatialMode.ariaSelected=String(mode==="3d");overlay.flags.players=enabled;overlay.flags.pose=poseEnabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");

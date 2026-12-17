@@ -18,6 +18,7 @@ const ctx={
   fillText(){}
 };
 const context={
+  uiText:value=>String(value),
   overlay:{rawPlayerInterpolated:{checked:true},rawDetectors:new Map([["p:f:v","rfdetr-medium"]])},
   rawDetectorKey:(p,r,v)=>[p,r,v].join(":"),project:"p",run:"f",video:"v",
   raw:{players_interpolated:[{box:[0.2,0.3,0.4,0.8]}]},
