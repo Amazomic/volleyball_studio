@@ -1923,3 +1923,13 @@ fn profiles_have_golden_defaults_and_reject_invalid_cpu_thresholds() {
     .unwrap();
     assert!(bad.post.tracking.validate().is_err());
 }
+
+#[test]
+fn rally_default_requires_three_contacts_including_serve() {
+    assert_eq!(PostProfile::default().rallies.min_touch_candidates, 3);
+    let mut post = PostProfile::default();
+    post.rallies.min_touch_candidates = 4;
+    let profile = decode_start_profile(empty_profile(), json!(post)).unwrap();
+    assert_eq!(profile.gpu.primary_rallies.min_touch_candidates, 4);
+    assert_eq!(profile.post.rallies.min_touch_candidates, 4);
+}

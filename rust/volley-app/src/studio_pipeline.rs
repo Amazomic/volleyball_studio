@@ -156,7 +156,11 @@ impl Default for PostProfile {
                 require_pose: true,
                 ..TouchSettings::default()
             },
-            rallies: RallySettings::default(),
+            rallies: RallySettings {
+                min_touch_candidates: inference_full::PrimaryRallySettings::default()
+                    .min_touch_candidates,
+                ..Default::default()
+            },
             pose_classification: true,
             auto_assign_threshold_percent: default_auto_assign_threshold_percent(),
             reid_device: Default::default(),
@@ -289,6 +293,7 @@ struct VideoProfileWire {
 
 fn decode_start_profile(gpu: Value, post: Value) -> Result<VideoAnalysisProfile, String> {
     let (mut gpu, mut post) = decode_profiles(gpu, post)?;
+    gpu.primary_rallies.min_touch_candidates = post.rallies.min_touch_candidates;
     gpu.primary_rallies.max_without_touch_frames = post.rallies.max_without_touch_frames;
     gpu.primary_rallies.validate()?;
     post.ball_stabilizer.validate().map_err(str::to_owned)?;

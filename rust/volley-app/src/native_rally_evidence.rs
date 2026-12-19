@@ -763,6 +763,7 @@ fn generate_inner(
     let mut reader = BoundedReader::open(&run.rally_file)?;
     let mut records = Vec::<Value>::with_capacity(limit);
     let mut intervals = Vec::<Interval>::new();
+    let mut primary = true;
     let mut all_ids = HashMap::<String, usize>::new();
     let mut order = Vec::<String>::new();
     let mut filtered_total = 0usize;
@@ -776,6 +777,7 @@ fn generate_inner(
         }
         let item: NativeRally =
             serde_json::from_slice(&bytes).map_err(|e| format!("Invalid saved rally row: {e}"))?;
+        primary &= item.method.as_deref() == Some("primary_gpu_rally_mask_v1");
         let candidate = if timeline {
             Value::Null
         } else {
@@ -1043,6 +1045,15 @@ fn generate_inner(
         } else {
             Vec::new()
         };
+        if primary {
+            serve_proposals.retain(|proposal| {
+                proposal["rally_start_frame"].as_u64().is_none_or(|start| {
+                    intervals
+                        .binary_search_by_key(&start, |interval| interval.start)
+                        .is_ok()
+                })
+            });
+        }
         if serve_proposals.len() > intervals.len()
             || serve_proposals.iter().any(|proposal| {
                 let Some(start) = proposal["rally_start_frame"].as_u64() else {
@@ -1093,7 +1104,7 @@ fn generate_inner(
             let in_rally = intervals
                 .get(rally_index)
                 .is_some_and(|interval| interval.start <= event.frame_index);
-            if event.provisional_track_id.is_none() && !in_rally {
+            if (primary || event.provisional_track_id.is_none()) && !in_rally {
                 continue;
             }
             let mut outside = BTreeMap::new();

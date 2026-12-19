@@ -524,6 +524,35 @@ fn predicted_action_does_not_bypass_source_track_or_score_validation() {
     fs::remove_dir_all(root).expect("remove test fixture");
 }
 #[test]
+fn rejected_primary_rally_keeps_raw_evidence_out_of_final_timeline() {
+    let (mut run, root) = fixture();
+    let mut bytes = Vec::new();
+    for line in fs::read_to_string(&run.rally_file).unwrap().lines().skip(1) {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        row["method"] = json!("primary_gpu_rally_mask_v1");
+        serde_json::to_writer(&mut bytes, &row).unwrap();
+        bytes.push(b'\n');
+    }
+    fs::write(&run.rally_file, &bytes).unwrap();
+    run.rally_sha = format!("{:x}", Sha256::digest(&bytes));
+    run.expected_rallies = 2;
+    let preliminary = serde_json::to_vec(&json!({"initial_serve_proposals":[
+        {"rally_start_frame":30,"trajectory_start_frame":30,"provisional_track_id":42,
+        "kind":"serve","identity_verified":false,"source":"rally_trajectory_start_v1"}
+    ]}))
+    .unwrap();
+    fs::write(root.join("preliminary_rallies.json"), &preliminary).unwrap();
+    fs::write(root.join("manifest.json"),serde_json::to_vec(&json!({
+        "initial_serve_proposal_count":1,"preliminary_rally_sha256":format!("{:x}",Sha256::digest(&preliminary))
+    })).unwrap()).unwrap();
+    let timeline = generate(&run, Choice::Timeline).unwrap().value;
+    assert_eq!(timeline["serve_proposals"], json!([]));
+    assert_eq!(timeline["raw_touch_candidates"], 6);
+    assert_eq!(timeline["touch_frames"], json!([115, 145, 330, 370]));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn timeline_exposes_initial_serves_without_adding_physical_contacts() {
     let (run, root) = fixture();
     let proposals = json!([

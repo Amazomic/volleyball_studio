@@ -740,7 +740,7 @@
     video:[".analysis-profile-source","#studio-analysis-editor"],
     ball:["#studio-gpu-stride","#studio-gpu-memory","#studio-gpu-threads"],
     ball_stabilizer:["#studio-post-ball-stabilizer-gap","#studio-post-ball-stabilizer-step"],
-    rallies:["#studio-gpu-rally-min-seconds","#studio-gpu-rally-merge-seconds","#studio-gpu-rally-stationary-ms","#studio-gpu-rally-padding-before-ms","#studio-gpu-rally-padding-after-ms","#studio-post-no-touch"],
+    rallies:["#studio-gpu-rally-min-seconds","#studio-gpu-rally-merge-seconds","#studio-gpu-rally-stationary-ms","#studio-gpu-rally-padding-before-ms","#studio-gpu-rally-padding-after-ms","#studio-post-min-touches","#studio-post-no-touch"],
     players:["#studio-gpu-person-detector","#studio-gpu-person-stride","#studio-gpu-touch-pose-stride","#studio-gpu-background-pose-stride"],
     pose:["#studio-gpu-pose-enabled","#studio-gpu-interpolate-pose"],
     boxes:["#studio-gpu-interpolate-players","#studio-post-player-score","#studio-post-max-gap","#studio-post-nms"],
@@ -750,7 +750,7 @@
       "#studio-post-smooth","#studio-post-interval","#studio-post-reach","#studio-post-pose-confidence","#studio-post-pose-distance",
       "#studio-post-ball-score","#studio-post-ball-gap",
       "#studio-post-idle","#studio-post-stationary","#studio-post-rally-min",
-      "#studio-post-coverage","#studio-post-samples","#studio-post-min-touches",
+      "#studio-post-coverage","#studio-post-samples",
       "#studio-post-context"],
     identity:["#studio-post-reid-device","#studio-post-reid-buffer","#studio-post-auto-assign-threshold"]
   };
@@ -763,7 +763,7 @@
     sand_detector:"Среди касаний выделяет контакты с поверхностью площадки и за её пределами. Учитывает отскок, остановку и качение мяча.",
     under_net_detector:"Определяет проход мяча под сеткой.",
     ball_hold_detector:"Определяет удержание мяча после свободного полёта.",
-    rallies:"Сопоставляет подачу, касания, сетку и песок. Учитывает потерю мяча, задержку, пролёт под сеткой и паузы между касаниями. При калибровке нужны подача и ещё два игровых касания после перелёта сетки. Передаёт интервалы для поиска игроков.",
+    rallies:"Сопоставляет подачу, касания, сетку и песок. Учитывает потерю мяча, задержку, пролёт под сеткой и паузы между касаниями. По умолчанию нужны три касания, включая подачу. Для итогового отбора и тайм-аута учитываются только касания из списка розыгрыша. Передаёт интервалы для поиска игроков.",
     players:"RF-DETR ищет игроков только внутри найденных игровых интервалов.",
     boxes:"Rally Roster назначает ID непосредственно детекциям RF-DETR внутри розыгрыша, от опорного кадра в обе стороны. При включённой интерполяции восстанавливает пропуски между наблюдениями.",
     pose:"RTMPose-M Body7 измеряет точки тела в исходных кадрах. Рядом с кандидатом касания позы измеряются в каждом кадре окна ±8 кадров. Между измерениями позы одного Track ID интерполируются, если включена интерполяция.",

@@ -40,6 +40,7 @@ pub(crate) struct PrimaryRallySettings {
     pub min_trajectory_seconds: f64,
     pub merge_gap_seconds: f64,
     pub stationary_ball_ms: u32,
+    pub min_touch_candidates: u64,
     pub max_without_touch_frames: u64,
     pub padding_before_ms: u32,
     pub padding_after_ms: u32,
@@ -50,6 +51,7 @@ impl Default for PrimaryRallySettings {
             min_trajectory_seconds: crate::cpu_retrack::ball_track::CONTINUOUS_MIN_SECONDS,
             merge_gap_seconds: crate::cpu_retrack::ball_track::CONTINUOUS_MERGE_SECONDS,
             stationary_ball_ms: crate::cpu_retrack::ball_track::DEFAULT_STATIONARY_BALL_MS,
+            min_touch_candidates: MIN_GAMEPLAY_CONTACTS as u64,
             max_without_touch_frames: volley_core::rally_reconstruction::RallySettings::default()
                 .max_without_touch_frames,
             padding_before_ms: 500,
@@ -68,6 +70,9 @@ impl PrimaryRallySettings {
         }
         if !self.merge_gap_seconds.is_finite() || !(0.0..=60.0).contains(&self.merge_gap_seconds) {
             return Err("Объединение розыгрышей должно быть от 0 до 60 секунд".into());
+        }
+        if !(1..=10).contains(&self.min_touch_candidates) {
+            return Err("Invalid rally contact minimum".into());
         }
         if !(90..=900).contains(&self.max_without_touch_frames) {
             return Err("Invalid rally touch timeout".into());
@@ -331,7 +336,7 @@ impl RallyMask {
                 .collect::<Vec<_>>();
             let count = usize::from(cutoff <= end) + players.len();
             self.gameplay_contact_counts.push((start, end, count));
-            if count >= MIN_GAMEPLAY_CONTACTS {
+            if count >= self.minimum_gameplay_contacts {
                 self.player_frames.extend(players);
                 retained.push(interval);
                 padded.push(padding);
@@ -1104,7 +1109,7 @@ impl RallyMask {
             serve_candidates: launches,
             rejected_no_serve,
             gameplay_contact_filter_version: GAMEPLAY_CONTACT_FILTER_VERSION,
-            minimum_gameplay_contacts: MIN_GAMEPLAY_CONTACTS,
+            minimum_gameplay_contacts: settings.min_touch_candidates as usize,
             gameplay_contact_filter_applied: false,
             gameplay_contact_counts: Vec::new(),
             rejected_insufficient_touches: Vec::new(),

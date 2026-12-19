@@ -232,6 +232,18 @@ pub(crate) fn uncertain_floor_no_crossing_winner(
         .then(|| team_label(volley_core::rally_score::opponent(side)))
 }
 
+pub(super) fn listed_touches(
+    roster: &[u64],
+    observed: &[(u64, Option<u64>, &str)],
+    floor: Option<u64>,
+    offset_sec: f64,
+) -> Vec<Value> {
+    observed.iter().filter(|(frame, _, _)| floor.is_none_or(|at| *frame < at))
+        .filter_map(|(frame, id, kind)| {
+            id.filter(|id| roster.contains(id)).map(|id| json!({"track_id":id,"kind":kind,"time_sec":offset_sec + *frame as f64 / 30.0}))
+        }).collect()
+}
+
 pub(crate) fn build(
     start: u64,
     end: u64,
@@ -261,10 +273,7 @@ pub(crate) fn build(
                 .copied()
         });
     let winner = winning_side(floor.map(|(_, outcome)| outcome), last_touch);
-    let touches = observed.iter().filter(|(frame, _, _)| floor.is_none_or(|(at, _)| *frame < at))
-        .filter_map(|(frame, id, kind)| {
-            id.filter(|id| roster.contains(id)).map(|id| json!({"track_id":id,"kind":kind,"time_sec":offset_sec + *frame as f64 / 30.0}))
-        }).collect::<Vec<_>>();
+    let touches = listed_touches(roster, observed, floor.map(|(at, _)| at), offset_sec);
     json!({
         "start_frame":start,
         "end_frame":end,

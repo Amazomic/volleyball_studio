@@ -108,6 +108,8 @@ pub(super) fn gpu_lineage_valid(
             || mask["stationary_ball_ms"] != json!(request.gpu.primary_rallies.stationary_ball_ms)
             || mask["padding_before_ms"] != json!(request.gpu.primary_rallies.padding_before_ms)
             || mask["padding_after_ms"] != json!(request.gpu.primary_rallies.padding_after_ms)
+            || mask["minimum_gameplay_contacts"]
+                != json!(request.gpu.primary_rallies.min_touch_candidates)
             || mask["max_without_touch_frames"]
                 != json!(request.gpu.primary_rallies.max_without_touch_frames)
             || mask["ball_stabilizer"]["settings"] != json!(request.post.ball_stabilizer))
@@ -352,7 +354,7 @@ pub(super) fn cpu_lineage_valid(project: &Path, request: &StartRequest, saved: &
         && touches["ground_detector_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
         && touches["terminal_net_return_version"] == volley_core::motion::TERMINAL_NET_RETURN_VERSION
         && rallies["ground_boundary_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && rallies["materialization_version"] == "primary_gpu_intervals_direct_v3"
+        && rallies["materialization_version"] == "primary_final_contacts_v4"
         && rallies["rally_score_version"] == volley_core::rally_score::RALLY_SCORE_VERSION
         && rallies["team_side_version"] == volley_core::court_geometry::TEAM_SIDE_VERSION
         && touches["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
