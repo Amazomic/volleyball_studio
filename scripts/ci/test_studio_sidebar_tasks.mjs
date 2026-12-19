@@ -100,10 +100,10 @@ const win={addEventListener:(name,fn)=>listeners.set(name,fn),VolleyballStudioAc
     return {ok:true,json:async()=>gpu};
   }
 }};
-let interval=null,timeout=null;
+let interval=null,timeout=null,delay=null;
 vm.runInNewContext(src,{document:doc,window:win,URLSearchParams,
   setInterval:fn=>{interval=fn;return 1;},
-  setTimeout:fn=>{timeout=fn;return 2;},clearTimeout:()=>{}},{filename:"studio_tasks.js"});
+  setTimeout:(fn,ms)=>{timeout=fn;delay=ms;return 2;},clearTimeout:()=>{timeout=null;}},{filename:"studio_tasks.js"});
 assert.ok(timeout,"active-job card must refresh periodically");
 // The module starts its first probe asynchronously at initialization.
 await new Promise(resolve=>setImmediate(resolve));
@@ -218,7 +218,25 @@ pipeline.stages[0].frames_processed=450;
 pipeline.progress_percent=32;
 await win.VolleyballTasks.refresh();
 assert.match(list.children[0].children[1].textContent,/450\/900 кадров \(50\.0%\)/);
+previews.tasks=[{project_id:"project-a",video:"match.mp4",stage:"gpu",progress:42}];
+await timeout();
+assert.equal(list.children.length,2);
+const previewRow=list.children.find(row=>row.children[0].children[0].textContent.includes("предпросмотра"));
+assert.equal(previewRow.children[0].children[1].textContent,"42%");
+for(const progress of [67,100]){
+  assert.equal(delay,2600);
+  const pending=timeout;
+  win.VolleyballTasks.set("analysis",{projectId:"project-a",progress:33});
+  assert.equal(timeout,pending,"analysis updates must not postpone the sidebar poll");
+  if(progress===100)previews.tasks=[];
+  else previews.tasks[0].progress=progress;
+  await timeout();
+  if(progress===67)assert.equal(previewRow.children[0].children[1].textContent,"67%");
+}
+assert.equal(list.children.length,1);
+assert.match(list.children[0].children[1].textContent,/450\/900/);
 pipeline.status="complete";
 await win.VolleyballTasks.refresh();
 assert.equal(list.children.length,0);
+assert.equal(delay,30000);
 console.log("PASS: sidebar frame progress for analysis stages, GPU, Quick Reel and montage");
