@@ -7,7 +7,7 @@ use volley_core::ball_interpolation::{
 };
 use volley_core::rally_reconstruction::ball_hold::{BALL_HOLD_VERSION, HOLD_FRAMES};
 use volley_core::rally_reconstruction::serve_flight::{
-    preceding_side_exit_contact, ServeFlightDetector, SERVE_FLIGHT_VERSION,
+    preceding_side_exit_contact, serve_candidates, ServeFlightDetector, SERVE_FLIGHT_VERSION,
 };
 use volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION;
 use volley_core::{
@@ -179,6 +179,7 @@ pub(super) struct RallyMask {
     movement_filter_version: &'static str,
     serve_flight_version: &'static str,
     serve_flight_geometry_available: bool,
+    serve_candidates: Vec<u64>,
     rejected_no_serve: Vec<(u64, u64)>,
     gameplay_contact_filter_version: &'static str,
     minimum_gameplay_contacts: usize,
@@ -192,7 +193,7 @@ pub(super) struct RallyMask {
     #[serde(skip)]
     serve_launches: Vec<((u64, u64), u64)>,
     #[serde(skip)]
-    serve_crossings: Vec<((u64, u64), u64)>,
+    serve_contact_cutoffs: Vec<((u64, u64), u64)>,
     terminal_loss_intervals: Vec<(u64, u64)>,
     touch_timeout_intervals: Vec<(u64, u64)>,
     under_net_version: &'static str,
@@ -211,7 +212,7 @@ pub(super) struct RallyMask {
 
 impl RallyMask {
     pub(super) fn rally_events(&self, contacts: &[GroundContact]) -> serde_json::Value {
-        let (mut serves, mut nets, mut sands) = (0, 0, 0);
+        let (mut nets, mut sands) = (0, 0);
         let mut events = Vec::with_capacity(self.merged.len());
         let (mut holds, mut crossings) = (0, 0);
         for &(start, end) in &self.merged {
@@ -237,7 +238,6 @@ impl RallyMask {
                 .copied()
                 .filter(inside)
                 .collect::<Vec<_>>();
-            serves += usize::from(serve.is_some());
             nets += net.len();
             sands += sand.len();
             let interval = (start, end);
@@ -263,7 +263,7 @@ impl RallyMask {
         }
         serde_json::json!({
             "schema":"volley-primary-rally-events/1","intervals":events,
-            "counts":{"serve_detector":self.serve_flight_geometry_available.then_some(serves),
+            "counts":{"serve_detector":self.serve_candidates.len(),
                       "net_detector":nets,"sand_detector":sands,"under_net_detector":self.serve_flight_geometry_available.then_some(crossings),"ball_hold_detector":self.serve_flight_geometry_available.then_some(holds)}
         })
     }
@@ -309,12 +309,12 @@ impl RallyMask {
         let mut padded = Vec::new();
         for (&interval, &padding) in self.merged.iter().zip(&self.rally_intervals) {
             let (start, end) = interval;
-            let crossing = self
-                .serve_crossings
+            let cutoff = self
+                .serve_contact_cutoffs
                 .iter()
-                .find_map(|&(bounds, crossing)| (bounds == interval).then_some(crossing))
+                .find_map(|&(bounds, cutoff)| (bounds == interval).then_some(cutoff))
                 .ok_or("Missing opening serve for confirmed rally")?;
-            let first = touches.partition_point(|&frame| frame <= crossing);
+            let first = touches.partition_point(|&frame| frame <= cutoff);
             let last = touches.partition_point(|&frame| frame <= end);
             let hold_or_under_net = self.ball_hold_intervals.contains(&interval)
                 || self.under_net_intervals.contains(&interval);
@@ -329,7 +329,7 @@ impl RallyMask {
                 })
                 .copied()
                 .collect::<Vec<_>>();
-            let count = usize::from(crossing <= end) + players.len();
+            let count = usize::from(cutoff <= end) + players.len();
             self.gameplay_contact_counts.push((start, end, count));
             if count >= MIN_GAMEPLAY_CONTACTS {
                 self.player_frames.extend(players);
@@ -562,20 +562,24 @@ impl RallyMask {
         let mut contacts = Vec::new();
         stage("Serve Detector")?;
         let mut net_frames = Vec::new();
-        let mut impacts = Vec::new();
+        let impacts = crate::cpu_touches::trajectory_breaks(trajectory, dimensions, cancelled)?;
+        let breaks = impacts
+            .iter()
+            .filter_map(|impact| u64::try_from(impact.frame).ok())
+            .collect::<Vec<_>>();
         let serve_detector = court.and_then(ServeFlightDetector::new);
         let mut mask = Self::from_stabilized_with_contacts(
             trajectory,
             settings,
             stabilizer_settings,
             serve_detector.as_ref(),
+            Some(breaks),
             &mut stage,
             |motion, intervals, stage| {
                 stage("Touch Detector")?;
-                let breaks = crate::cpu_touches::trajectory_breaks(motion, dimensions, cancelled)?;
                 stage("Net Detector")?;
                 if let Some(court) = court {
-                    for impact in &breaks {
+                    for impact in &impacts {
                         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                             return Err("cancelled".into());
                         }
@@ -597,7 +601,7 @@ impl RallyMask {
                 stage("Sand Detector")?;
                 contacts = crate::cpu_touches::ground_stage::candidates(
                     motion,
-                    &breaks,
+                    &impacts,
                     intervals,
                     court,
                     dimensions.0,
@@ -605,17 +609,7 @@ impl RallyMask {
                     cancelled,
                 )?;
 
-                let touch_frames = court.map(|_| {
-                    breaks
-                        .iter()
-                        .filter_map(|impact| u64::try_from(impact.frame).ok())
-                        .collect()
-                });
-                impacts = breaks;
-                Ok((
-                    contacts.iter().map(|contact| contact.frame).collect(),
-                    touch_frames,
-                ))
+                Ok(contacts.iter().map(|contact| contact.frame).collect())
             },
         )?;
         mask.net_frames = net_frames;
@@ -639,8 +633,9 @@ impl RallyMask {
             settings,
             stabilizer_settings,
             serve_detector,
+            None,
             &mut |_| Ok(()),
-            |motion, intervals, _| Ok((ground_candidates(motion, intervals)?, None)),
+            |motion, intervals, _| ground_candidates(motion, intervals),
         )
     }
 
@@ -649,12 +644,13 @@ impl RallyMask {
         settings: PrimaryRallySettings,
         stabilizer_settings: BallStabilizerSettings,
         serve_detector: Option<&ServeFlightDetector>,
+        mut touch_frames: Option<Vec<u64>>,
         stage: &mut dyn FnMut(&'static str) -> Result<(), String>,
         ground_candidates: impl FnOnce(
             &StabilizedBallMotion,
             &[(u64, u64)],
             &mut dyn FnMut(&'static str) -> Result<(), String>,
-        ) -> Result<(Vec<u64>, Option<Vec<u64>>), String>,
+        ) -> Result<Vec<u64>, String>,
     ) -> Result<Self, String> {
         settings.validate()?;
         let frames = trajectory.points.len() as u64;
@@ -679,12 +675,35 @@ impl RallyMask {
                 });
             }
         }
-        let (mut ground_frames, mut touch_frames) =
-            ground_candidates(trajectory, &candidates, stage)?;
         if let Some(touches) = &mut touch_frames {
             touches.sort_unstable();
             touches.dedup();
         }
+        let idle_limit = |start: u64| {
+            let previous_idle = motion
+                .stationary
+                .partition_point(|&(_, right)| right < start);
+            previous_idle
+                .checked_sub(1)
+                .map_or(0, |index| motion.stationary[index].1.saturating_add(1))
+        };
+        let mut calibrated = openings
+            .iter()
+            .filter_map(|(&start, flights)| {
+                flights
+                    .select(start, frames.saturating_sub(1), idle_limit(start))
+                    .map(|(launch, _, _)| launch)
+            })
+            .collect::<Vec<_>>();
+        calibrated.sort_unstable();
+        let launches = serve_candidates(
+            trajectory,
+            touch_frames.as_deref().unwrap_or_default(),
+            &calibrated,
+            serve_detector,
+            &motion.stationary,
+        );
+        let mut ground_frames = ground_candidates(trajectory, &candidates, stage)?;
         ground_frames.sort_unstable();
         ground_frames.dedup();
         let detected = motion.detected;
@@ -760,13 +779,26 @@ impl RallyMask {
             let floor_limit = previous_ground
                 .checked_sub(1)
                 .map_or(0, |index| ground_frames[index].saturating_add(1));
-            let previous_idle = motion
-                .stationary
-                .partition_point(|&(_, right)| right < start);
-            let idle_limit = previous_idle
-                .checked_sub(1)
-                .map_or(0, |index| motion.stationary[index].1.saturating_add(1));
-            floor_limit.max(idle_limit)
+            floor_limit.max(idle_limit(start))
+        };
+        let opening_for = |start: u64, end: u64, limit: u64| {
+            let geometry = openings[&start].select(start, end, limit);
+            let first = start.saturating_sub(90).max(limit);
+            let candidate = launches
+                .get(launches.partition_point(|&f| f < first))
+                .copied()
+                .filter(|&f| f <= end.min(start + 45));
+            match (geometry, candidate) {
+                (Some((launch, _, crossing)), _)
+                    if launches
+                        .iter()
+                        .any(|&f| f >= limit && f <= end && f.abs_diff(launch) <= 90) =>
+                {
+                    Some((launch, crossing))
+                }
+                (_, Some(launch)) => Some((launch, launch.saturating_add(3).min(end))),
+                _ => None,
+            }
         };
         let mut probes = std::collections::BTreeSet::new();
         if serve_detector.is_some() {
@@ -774,9 +806,7 @@ impl RallyMask {
                 if (confirmed_minimum..minimum).contains(&(end - start + 1)) {
                     probes.insert((start, end));
                 }
-                if let Some((_, _, crossing)) =
-                    openings[&start].select(start, end, opening_limit(start))
-                {
+                if let Some((_, crossing)) = opening_for(start, end, opening_limit(start)) {
                     probes.insert((crossing, end));
                 }
             }
@@ -820,7 +850,7 @@ impl RallyMask {
         merged.dedup();
         let mut rejected_no_serve = Vec::new();
         let mut serve_launches = Vec::new();
-        let mut serve_crossings = Vec::new();
+        let mut serve_contact_cutoffs = Vec::new();
         let mut touch_timeout_intervals = Vec::new();
         let mut under_net_intervals = Vec::new();
         let mut ball_hold_intervals = Vec::new();
@@ -830,8 +860,7 @@ impl RallyMask {
                 let (start, end) = *interval;
                 let original_end = end;
                 let limit = earliest.max(opening_limit(start));
-                let Some((launch, _, serve_crossing)) = openings[&start].select(start, end, limit)
-                else {
+                let Some((launch, serve_contact_cutoff)) = opening_for(start, end, limit) else {
                     rejected_no_serve.push((start, end));
                     return false;
                 };
@@ -871,18 +900,20 @@ impl RallyMask {
                     )
                 });
                 let under_net = crossings
-                    .get(&(serve_crossing, end))
+                    .get(&(serve_contact_cutoff, end))
                     .copied()
                     .unwrap_or_else(|| {
-                        detector.first_under_net_crossing(trajectory, serve_crossing, end)
+                        detector.first_under_net_crossing(trajectory, serve_contact_cutoff, end)
                     })
                     .filter(|&frame| {
                         frame < end && timeout.is_none_or(|deadline| frame <= deadline)
                     });
                 let hold = holds
-                    .get(&(serve_crossing, end))
+                    .get(&(serve_contact_cutoff, end))
                     .copied()
-                    .unwrap_or_else(|| detector.first_ball_hold(trajectory, serve_crossing, end))
+                    .unwrap_or_else(|| {
+                        detector.first_ball_hold(trajectory, serve_contact_cutoff, end)
+                    })
                     .filter(|&frame| {
                         frame <= end
                             && timeout.is_none_or(|deadline| frame < deadline)
@@ -913,7 +944,7 @@ impl RallyMask {
                 }
                 *interval = (opening, end);
                 serve_launches.push((*interval, launch));
-                serve_crossings.push((*interval, serve_crossing));
+                serve_contact_cutoffs.push((*interval, serve_contact_cutoff));
                 for candidates in [&mut short_lost, &mut terminal_loss_intervals] {
                     if let Some(previous) = candidates
                         .iter_mut()
@@ -1070,6 +1101,7 @@ impl RallyMask {
             movement_filter_version: crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION,
             serve_flight_version: SERVE_FLIGHT_VERSION,
             serve_flight_geometry_available: serve_detector.is_some(),
+            serve_candidates: launches,
             rejected_no_serve,
             gameplay_contact_filter_version: GAMEPLAY_CONTACT_FILTER_VERSION,
             minimum_gameplay_contacts: MIN_GAMEPLAY_CONTACTS,
@@ -1079,7 +1111,7 @@ impl RallyMask {
             net_frames: Vec::new(),
             player_frames: Vec::new(),
             serve_launches,
-            serve_crossings,
+            serve_contact_cutoffs,
             terminal_loss_intervals,
             touch_timeout_intervals,
             under_net_version: UNDER_NET_VERSION,
@@ -1320,6 +1352,10 @@ mod tests {
             Some("insufficient_gameplay_contacts")
         );
         assert!(!result.mask.rejected_insufficient_touches.is_empty());
+        assert_eq!(
+            result.mask.rally_events(&result.contacts)["counts"]["serve_detector"],
+            1
+        );
         assert!(result.mask.selected.is_empty());
 
         for (touches, surfaces, expected_count) in [
@@ -1951,8 +1987,9 @@ mod tests {
             PrimaryRallySettings::default(),
             BallStabilizerSettings::default(),
             Some(&detector),
+            Some(Vec::new()),
             &mut |_| Ok(()),
-            |_, _, _| Ok((Vec::new(), Some(Vec::new()))),
+            |_, _, _| Ok(Vec::new()),
         )
         .unwrap();
         assert_eq!(timeout.merged, vec![(30, 120)]);
@@ -2012,8 +2049,9 @@ mod tests {
             PrimaryRallySettings::default(),
             BallStabilizerSettings::default(),
             Some(&detector),
+            Some(vec![90, 150, 195]),
             &mut |_| Ok(()),
-            |_, _, _| Ok((Vec::new(), Some(vec![90, 150, 195]))),
+            |_, _, _| Ok(Vec::new()),
         )
         .unwrap();
         assert_eq!(mask.merged.len(), 1);
@@ -2043,8 +2081,9 @@ mod tests {
             PrimaryRallySettings::default(),
             BallStabilizerSettings::default(),
             Some(&detector),
+            Some(vec![90, 150, 195]),
             &mut |_| Ok(()),
-            |_, _, _| Ok((Vec::new(), Some(vec![90, 150, 195]))),
+            |_, _, _| Ok(Vec::new()),
         )
         .unwrap();
         assert_eq!(recovered_mask.under_net_intervals, mask.under_net_intervals);
@@ -2122,8 +2161,9 @@ mod tests {
             PrimaryRallySettings::default(),
             BallStabilizerSettings::default(),
             Some(&detector),
+            Some(vec![90, 120, 155, 195]),
             &mut |_| Ok(()),
-            |_, _, _| Ok((Vec::new(), Some(vec![90, 120, 155, 195]))),
+            |_, _, _| Ok(Vec::new()),
         )
         .unwrap();
         assert_eq!(mask.merged.len(), 1);
@@ -2151,8 +2191,9 @@ mod tests {
             PrimaryRallySettings::default(),
             BallStabilizerSettings::default(),
             Some(&detector),
+            Some(Vec::new()),
             &mut |_| Ok(()),
-            |_, _, _| Ok((Vec::new(), Some(Vec::new()))),
+            |_, _, _| Ok(Vec::new()),
         )
         .unwrap();
         assert_eq!(timeout.merged[0].1, 120);
@@ -2450,7 +2491,24 @@ mod tests {
         let events = mask.rally_events(&contacts);
         let rows = events["intervals"].as_array().unwrap();
         assert_eq!(rows.len(), mask.merged.len());
-        assert_eq!(events["counts"]["serve_detector"], rows.len());
+        assert_eq!(
+            events["counts"]["serve_detector"],
+            mask.serve_candidates.len()
+        );
+        assert!(mask.serve_candidates.len() >= rows.len());
+        if let Ok(expected) = std::env::var("VOLLEY_RALLY_SERVE_FRAMES") {
+            for frame in expected
+                .split(',')
+                .map(|s| s.trim().parse::<u64>().unwrap())
+            {
+                let found = mask
+                    .serve_candidates
+                    .iter()
+                    .filter(|&&f| f.abs_diff(frame) <= 30)
+                    .count();
+                assert_eq!(found, 1, "Expected one serve within one second of {frame}");
+            }
+        }
         for (row, &(start, end)) in rows.iter().zip(&mask.merged) {
             assert_eq!(
                 row["player_candidates"].as_array().unwrap().len() + 1,

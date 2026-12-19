@@ -447,9 +447,9 @@ render({status:"running",stage_id:"net_detector",stages:[{id:"net_detector",star
 assert.equal(rallyCards[1].dataset.status,"running");
 assert.equal(rallyCards[3].dataset.status,"running");
 render({status:"complete",stages:[...rallyCards,detectorCard].map(n=>({id:n.dataset.stageId,finished_ms:3000})),
-  rally_event_counts:{serve_detector:5,net_detector:1,sand_detector:2,under_net_detector:3,ball_hold_detector:0},touch_detector_count:21,gpu_rally_count:5});
+  rally_event_counts:{serve_detector:8,net_detector:1,sand_detector:2,under_net_detector:3,ball_hold_detector:0},touch_detector_count:21,gpu_rally_count:5});
 assert.deepEqual([...rallyCards,detectorCard].map(n=>n.nextElementSibling.textContent),
-  ["Подач · 5","Касаний · 1","Касаний · 2","5 розыгрышей","Проходов · 3","Удержаний · 0","21 касание"]);
+  ["Подач · 8","Касаний · 1","Касаний · 2","5 розыгрышей","Проходов · 3","Удержаний · 0","21 касание"]);
 render({mode:"post",status:"complete",gpu_reused:true,gpu_rally_mask:{rally_events:{counts:{under_net_detector:0,ball_hold_detector:null}}}});
 assert.deepEqual(rallyCards.slice(4).map(n=>n.nextElementSibling.textContent),["Проходов · 0","Нет калибровки"]);
 render({mode:"post",status:"complete",gpu_reused:true,analysis_id:"saved",

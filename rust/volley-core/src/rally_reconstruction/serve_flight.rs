@@ -4,13 +4,127 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v7";
+pub const SERVE_FLIGHT_VERSION: &str = "quiet_opening_serve_flight_v8";
 const NET_HEIGHT_M: f64 = 2.43;
 const MIN_ARC_NET_SPAN_RATIO: f64 = 0.6;
+
+const QUIET_FRAMES: u64 = 5 * 30;
+
+pub fn serve_candidates(
+    trajectory: &StabilizedBallMotion,
+    breaks: &[u64],
+    calibrated: &[u64],
+    detector: Option<&ServeFlightDetector>,
+    stationary: &[(u64, u64)],
+) -> Vec<u64> {
+    let points = &trajectory.points;
+    let active = breaks
+        .iter()
+        .copied()
+        .filter(|&frame| {
+            let i = frame as usize;
+            let Some(&Some([x, y])) = points.get(i) else {
+                return false;
+            };
+            if detector.is_some_and(|court| {
+                points[i.saturating_sub(15)..(i + 16).min(points.len())]
+                    .iter()
+                    .flatten()
+                    .all(|p| p[1] > court.net_top)
+            }) {
+                return false;
+            }
+            let distance = |p: [f64; 2]| (p[0] - x).hypot(p[1] - y);
+            let incoming = points[..i]
+                .iter()
+                .rev()
+                .take(15)
+                .map_while(|p| *p)
+                .map(distance)
+                .fold(0.0, f64::max);
+            let outgoing = points[i + 1..]
+                .iter()
+                .take(15)
+                .map_while(|p| *p)
+                .map(distance)
+                .fold(0.0, f64::max);
+            incoming.min(outgoing) >= 0.04 && incoming.max(outgoing) >= 0.1
+        })
+        .collect::<Vec<_>>();
+    let quiet = |frame: u64| {
+        let before = active.partition_point(|&f| f < frame);
+        before == 0 || frame - active[before - 1] > QUIET_FRAMES
+    };
+    let mut launches = Vec::new();
+    for &launch in calibrated {
+        let i = active.partition_point(|&f| f < launch.saturating_sub(3));
+        let frame = active
+            .get(i)
+            .copied()
+            .filter(|&f| f <= launch)
+            .unwrap_or(launch);
+        if quiet(frame)
+            && launches
+                .last()
+                .is_none_or(|&last| frame - last > QUIET_FRAMES)
+        {
+            launches.push(frame);
+        }
+    }
+    let mut extra = Vec::new();
+    let mut previous_motion = None;
+    for (i, &point) in points.iter().enumerate() {
+        let Some([x, y]) = point else { continue };
+        let frame = i as u64;
+        if previous_motion.is_some_and(|last| frame - last <= 45) {
+            if i >= 6 && points[i - 6].is_some_and(|p| (p[0] - x).hypot(p[1] - y) >= 0.04) {
+                previous_motion = Some(frame);
+            }
+            continue;
+        }
+        let idle = stationary.partition_point(|&(_, end)| end < frame);
+        if stationary
+            .get(idle)
+            .is_some_and(|&(start, _)| start <= frame)
+        {
+            continue;
+        }
+        let mut apex = y;
+        let flight = points[i..]
+            .iter()
+            .take(46)
+            .map_while(|p| *p)
+            .enumerate()
+            .any(|(dt, p)| {
+                apex = apex.min(p[1]);
+                dt >= 14
+                    && detector.is_none_or(|court| apex <= court.net_top)
+                    && (p[0] - x).hypot(p[1] - y) >= 0.22
+                    && (p[1] - y).abs() >= 0.04
+            });
+        if !flight {
+            continue;
+        }
+        previous_motion = Some(frame);
+        let next = launches.partition_point(|&launch| launch < frame.saturating_sub(QUIET_FRAMES));
+        if quiet(frame)
+            && launches
+                .get(next)
+                .is_none_or(|&launch| launch > frame + QUIET_FRAMES)
+            && extra.last().is_none_or(|&last| frame - last > QUIET_FRAMES)
+        {
+            extra.push(frame);
+        }
+    }
+    launches.extend(extra);
+    launches.sort_unstable();
+    launches
+}
 
 pub struct ServeFlightDetector {
     projection: [[f64; 4]; 3],
     min_arc_length: f64,
+    net_top: f64,
 }
 
 struct Flight {
@@ -116,6 +230,7 @@ impl ServeFlightDetector {
         Some(Self {
             projection,
             min_arc_length,
+            net_top: a[1].max(b[1]),
         })
     }
 
@@ -358,6 +473,46 @@ impl ServeFlightDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_requires_more_than_five_seconds_after_a_moving_contact() {
+        let mut motion = trajectory([9., 0., 2.], [-12., 0., 5.]);
+        motion.points = vec![None; 240];
+        for i in 0..=30 {
+            motion.points[i] = Some([0.3 + i as f64 * 0.008, 0.5]);
+        }
+        for start in [165, 166] {
+            motion.points[165..].fill(None);
+            for i in 0..30 {
+                motion.points[start + i] = Some([0.9 - i as f64 * 0.02, 0.32 - i as f64 * 0.006]);
+            }
+            let expected = if start == 165 { vec![] } else { vec![166] };
+            assert_eq!(serve_candidates(&motion, &[15], &[], None, &[]), expected);
+            assert_eq!(
+                serve_candidates(&motion, &[15], &[start as u64], None, &[]),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn long_flights_are_counted_once_before_rally_filtering() {
+        let mut motion = trajectory([9., 0., 2.], [-12., 0., 5.]);
+        motion.points = vec![None; 500];
+        for start in [10, 70, 230, 430] {
+            for i in 0..25 {
+                motion.points[start + i] = Some([0.9 - i as f64 * 0.02, 0.28 - i as f64 * 0.006]);
+            }
+        }
+        motion.points[430..455].fill(Some([0.4, 0.3]));
+        assert_eq!(serve_candidates(&motion, &[], &[], None, &[]), [10, 230]);
+        assert_eq!(
+            serve_candidates(&motion, &[], &[12, 14], None, &[]),
+            [12, 230]
+        );
+        motion.points.iter_mut().flatten().for_each(|p| p[1] += 0.6);
+        assert!(serve_candidates(&motion, &[], &[], Some(&detector()), &[]).is_empty());
+    }
 
     fn project([x, y, z]: [f64; 3]) -> [f64; 2] {
         let depth = 1.0 + 0.05 * x;
