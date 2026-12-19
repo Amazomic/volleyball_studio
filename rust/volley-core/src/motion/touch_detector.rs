@@ -260,6 +260,43 @@ pub fn trajectory_breaks_configured(
     found
 }
 
+fn quantized_free_flight<const RADIUS: usize>(points: &[BallObservation], center: usize) -> bool {
+    if center < RADIUS || center + RADIUS >= points.len() {
+        return false;
+    }
+    let window = &points[center - RADIUS..=center + RADIUS];
+    let at = points[center].frame;
+    if window[2 * RADIUS].frame - window[0].frame != 2 * RADIUS as i64 {
+        return false;
+    }
+    let Some(flight) = fit(window, at) else {
+        return false;
+    };
+    let curvature = flight.y[2];
+    let radius = RADIUS as f64;
+    if curvature <= 0.
+        || flight.y[1].abs() > 2. * curvature * (radius - 1.)
+        || flight.x[2].abs() > 0.3 * curvature
+        || flight.error > 0.25 * curvature * radius * radius
+    {
+        return false;
+    }
+    let mean_distance = radius * (radius + 1.) / window.len() as f64;
+    let mut corner_projection = [0.; 2];
+    let mut corner_energy = 0.;
+    let mut parabola_energy = 0.;
+    for p in window {
+        let t = (p.frame - at) as f64;
+        let corner = t.abs() - mean_distance;
+        corner_projection[0] += corner * (p.x - flight.x[0]);
+        corner_projection[1] += corner * (p.y - flight.y[0]);
+        corner_energy += corner * corner;
+        parabola_energy += (t * t - radius * (radius + 1.) / 3.).powi(2);
+    }
+    (curvature.powi(2) + flight.x[2].powi(2)) * parabola_energy
+        > (corner_projection[0].powi(2) + corner_projection[1].powi(2)) / corner_energy
+}
+
 fn smooth_gravity_apex_near(points: &[BallObservation], frame: i64, max_fit_error_px: f64) -> bool {
     [3, 12].into_iter().any(|radius| {
         let start = points.partition_point(|point| point.frame < frame - radius);
@@ -1914,6 +1951,14 @@ pub fn trajectory_direction_breaks(
             found.push(candidate);
         }
     }
+    found.retain(|event| {
+        !points
+            .binary_search_by_key(&event.frame, |p| p.frame)
+            .is_ok_and(|center| {
+                quantized_free_flight::<7>(points, center)
+                    || quantized_free_flight::<9>(points, center)
+            })
+    });
     for rebound in sustained_down_to_up_rebounds(points, config, false, false) {
         if let Some(nearby) = found.iter_mut().find(|event| {
             event.frame.abs_diff(rebound.frame) <= config.min_separation_frames as u64
@@ -1980,7 +2025,7 @@ pub fn trajectory_direction_breaks(
             found.push(brake);
         }
     }
-    for window in points.windows(7) {
+    for (start, window) in points.windows(7).enumerate() {
         let c = window[4];
         if window[..5]
             .windows(2)
@@ -2005,7 +2050,19 @@ pub fn trajectory_direction_breaks(
             && ay <= -0.8 * vy
             && dt == 2.
             && (c.y - window[3].y).abs() <= config.max_fit_error_px;
-        if (!reversal && speed_after > 0.45 * speed_before)
+        let resumed_descent = points.get(start + 7..start + 10).is_some_and(|tail| {
+            tail[2].frame == c.frame + 5
+                && tail
+                    .iter()
+                    .filter(|p| {
+                        let dt = (p.frame - c.frame) as f64;
+                        p.y - c.y >= 0.5 * dt * vy
+                            && (p.x - c.x - dt * vx).abs() <= config.max_join_error_px
+                    })
+                    .count()
+                    >= 2
+        });
+        if (!reversal && (speed_after > 0.45 * speed_before || resumed_descent))
             || found
                 .iter()
                 .any(|e| e.frame.abs_diff(c.frame) <= config.min_separation_frames as u64)
@@ -2830,6 +2887,42 @@ mod tests {
                 .iter()
                 .all(|event| !(648..=653).contains(&event.frame))
         );
+    }
+
+    #[test]
+    fn quantized_free_flight_and_abrupt_attack_are_distinct() {
+        for (quantum, offset, pause, attack) in [
+            (20., 5., false, false),
+            (8., -4., true, false),
+            (1., 0., false, true),
+        ] {
+            let points = (0..41)
+                .map(|frame| {
+                    let t = (frame - 20) as f64;
+                    let sample = if pause && (28..=29).contains(&frame) {
+                        7.
+                    } else {
+                        t
+                    };
+                    let y =
+                        0.6 * sample * sample + offset + if attack { 24. * t.abs() } else { 0. };
+                    BallObservation {
+                        frame,
+                        x: 500. + 2. * t,
+                        y: 600. + (y / quantum).round() * quantum,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let frames = trajectory_direction_breaks(&points, Default::default())
+                .into_iter()
+                .map(|event| event.frame)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                frames,
+                if attack { vec![20] } else { vec![] },
+                "quantum={quantum}"
+            );
+        }
     }
 
     #[test]
