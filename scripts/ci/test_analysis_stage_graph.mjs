@@ -290,7 +290,7 @@ for(const id of debugRallyFields){
   assert.match(html,new RegExp('id="'+id+'"'));
   assert.doesNotMatch(js,new RegExp('inputValue\\("'+id+'"\\)'));
 }
-assert.match(js,/rallies:\["#studio-gpu-rally-min-seconds","#studio-gpu-rally-merge-seconds","#studio-gpu-rally-stationary-ms","#studio-gpu-rally-padding-before-ms","#studio-gpu-rally-padding-after-ms","#studio-post-no-touch"\]/);
+assert.match(js,/rallies:\["#studio-gpu-rally-min-seconds","#studio-gpu-rally-merge-seconds","#studio-gpu-rally-stationary-ms","#studio-gpu-rally-padding-before-ms","#studio-gpu-rally-padding-after-ms","#studio-post-min-touches","#studio-post-no-touch"\]/);
 assert.match(js,/primary_rallies:\{\s*min_trajectory_seconds:/);
 assert.match(js,/merge_gap_seconds:inputValue\("studio-gpu-rally-merge-seconds"\)/);
 assert.match(js,/stationary_ball_ms:inputValue\("studio-gpu-rally-stationary-ms"\)/);
@@ -322,7 +322,7 @@ assert.ok(replayStart>=0&&primaryEnd>replayStart,"standalone primary analysis mu
 assert.ok(primaryEnd<pipelineBody.indexOf("cpu_touches::load_primary_replay"));
 const detectorStart=pipelineBody.indexOf("ground_stage::prepare_touch_detection");
 const reidStart=pipelineBody.indexOf("compare_primary_reid(");
-assert.ok(primaryEnd<reidStart&&reidStart<detectorStart,"ReID must compare after final tracking and before touch attribution");
+assert.ok(primaryEnd<detectorStart&&detectorStart<pipelineBody.indexOf("cpu_rallies::score_then_publish_primary")&&pipelineBody.indexOf("cpu_rallies::score_then_publish_primary")<reidStart,"ReID must compare only after final rally filtering");
 assert.ok(pipelineBody.indexOf("commit_primary_reid(")>pipelineBody.indexOf("cpu_rallies::score_then_publish_primary"),"Persist links only for verified published rallies");
 assert.ok(detectorStart>=0&&detectorStart<pipelineBody.indexOf("cpu_touches::attribute_primary_with_progress_cancel"));
 assert.match(pipelineBody,/progress\(path, status, "Touch Attribution", 91\.5\)/);

@@ -891,75 +891,6 @@ pub(super) async fn pipeline(
     let replay_sha = replay["sha256"]
         .as_str()
         .ok_or("У треков отсутствует SHA-256")?;
-    let reid_permit = if !status["queue_id"].is_null()
-        && request.post.reid_device != volley_inference::reid_openvino::ReidDevice::Cpu
-    {
-        progress(path, status, "Ожидание очереди ReID", 90.0)?;
-        Some(if let Some(queues) = &turn.independent {
-            queues.reid(cancel).await?
-        } else {
-            acquire_gpu(&app.inference_limit, cancel).await?
-        })
-    } else {
-        None
-    };
-    progress(
-        path,
-        status,
-        "Постобработка · автоматическая привязка игроков",
-        90.0,
-    )?;
-    let refresh_id = Uuid::new_v4().simple().to_string();
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "x-volley-refresh-id",
-        refresh_id.parse().map_err(|_| "Invalid ReID progress ID")?,
-    );
-    let reid_request = crate::native_player_tracks::ReidReviewRequest {
-        project_id: request.project_id.clone(),
-        video: request.video.clone(),
-        replay_id: replay_id.clone(),
-        expected_source_sha256: replay_sha.to_owned(),
-        rally_run_id: None,
-        primary_scope: Some(primary.clone()),
-        action: "postprocess_auto_assign".into(),
-        track_ids: Vec::new(),
-        expected_revision: None,
-        threshold_percent: 30,
-        auto_threshold_percent: Some(request.post.auto_assign_threshold_percent),
-        reid_device: request.post.reid_device,
-    };
-    let identity = crate::native_player_tracks::compare_primary_reid(
-        app.clone(),
-        headers,
-        reid_request.clone(),
-        &shared_reid_crops,
-    );
-    tokio::pin!(identity);
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
-    let comparison = loop {
-        tokio::select! {
-            result = &mut identity => break result,
-            _ = tick.tick() => {
-                if let Some(snapshot) = crate::native_player_tracks::refresh_progress_snapshot(&refresh_id) {
-                    if record_reid_progress(status, snapshot, epoch_ms()) {
-                        save(path, status)?;
-                    }
-                }
-            }
-        }
-    };
-    drop(reid_permit);
-    record_reid_progress(
-        status,
-        json!({"stage":if comparison.is_ok() {"complete"} else {"failed"}}),
-        epoch_ms(),
-    );
-    status["reid_shared_crops"] = shared_reid_crops.stats();
-    save(path, status)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
     let stabilized = tokio::task::block_in_place(|| {
         cpu_touches::load_primary_replay(
             app,
@@ -1105,14 +1036,78 @@ pub(super) async fn pipeline(
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
+    let reid_permit = if !status["queue_id"].is_null()
+        && request.post.reid_device != volley_inference::reid_openvino::ReidDevice::Cpu
+    {
+        progress(path, status, "Ожидание очереди ReID", 97.0)?;
+        Some(if let Some(queues) = &turn.independent {
+            queues.reid(cancel).await?
+        } else {
+            acquire_gpu(&app.inference_limit, cancel).await?
+        })
+    } else {
+        None
+    };
+    progress(
+        path,
+        status,
+        "Постобработка · автоматическая привязка игроков",
+        97.0,
+    )?;
+    let refresh_id = Uuid::new_v4().simple().to_string();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-volley-refresh-id",
+        refresh_id.parse().map_err(|_| "Invalid ReID progress ID")?,
+    );
+    let reid_request = crate::native_player_tracks::ReidReviewRequest {
+        project_id: request.project_id.clone(),
+        video: request.video.clone(),
+        replay_id: replay_id.clone(),
+        expected_source_sha256: replay_sha.to_owned(),
+        rally_run_id: Some(rally_id.clone()),
+        primary_scope: None,
+        action: "postprocess_auto_assign".into(),
+        track_ids: Vec::new(),
+        expected_revision: None,
+        threshold_percent: 30,
+        auto_threshold_percent: Some(request.post.auto_assign_threshold_percent),
+        reid_device: request.post.reid_device,
+    };
+    let identity = crate::native_player_tracks::compare_primary_reid(
+        app.clone(),
+        headers,
+        reid_request.clone(),
+        &shared_reid_crops,
+    );
+    tokio::pin!(identity);
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    let comparison = loop {
+        tokio::select! {
+            result = &mut identity => break result,
+            _ = tick.tick() => {
+                if let Some(snapshot) = crate::native_player_tracks::refresh_progress_snapshot(&refresh_id) {
+                    if record_reid_progress(status, snapshot, epoch_ms()) {
+                        save(path, status)?;
+                    }
+                }
+            }
+        }
+    };
+    drop(reid_permit);
+    record_reid_progress(
+        status,
+        json!({"stage":if comparison.is_ok() {"complete"} else {"failed"}}),
+        epoch_ms(),
+    );
+    status["reid_shared_crops"] = shared_reid_crops.stats();
+    save(path, status)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
     let identity_result = comparison.and_then(|comparison| {
         tokio::task::block_in_place(|| {
-            crate::native_player_tracks::commit_primary_reid(
-                app,
-                reid_request,
-                rally_id.clone(),
-                &comparison,
-            )
+            crate::native_player_tracks::commit_primary_reid(app, reid_request, &comparison)
         })
     });
     let identities = match identity_result {
