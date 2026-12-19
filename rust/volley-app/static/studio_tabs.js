@@ -154,25 +154,23 @@
       if(!media.paused&&(!mediaIsActive(media,activeTab)))media.pause();
     }
   };
-  const switchTab=(requested)=>{
-    const previous=state.tab;
-    const next=runtime.navigate(requested);
-    if(previous!==next)runtime.beginLoad(previous);
-    state.tab=next;
-    ui.preview.classList.toggle("hidden",next!=="preview");
-    ui.montage.classList.toggle("hidden",next!=="montage");
-    ui.quick.classList.toggle("hidden",next!=="quick");
-    ui.analysis.classList.toggle("hidden",next!=="analysis");
-    ui.players.classList.toggle("hidden",next!=="players");
-    ui.report.classList.toggle("hidden",next!=="report");
-    pauseInactiveMedia(next);
-    window.dispatchEvent(new CustomEvent("volley:tab-change",{detail:{tab:next}}));
+  const renderTab=next=>{
+    for(const [name,view] of Object.entries(views))view.classList.toggle("hidden",name!==next);
     for(const nav of document.querySelectorAll("[data-studio-tab]")){
       const active=nav.dataset.studioTab===next;
       nav.classList.toggle("active",active);
       if(active)nav.setAttribute("aria-current","page");
       else nav.removeAttribute("aria-current");
     }
+  };
+  const switchTab=(requested)=>{
+    const previous=state.tab;
+    const next=runtime.navigate(requested);
+    if(previous!==next)runtime.beginLoad(previous);
+    state.tab=next;
+    renderTab(next);
+    pauseInactiveMedia(next);
+    window.dispatchEvent(new CustomEvent("volley:tab-change",{detail:{tab:next}}));
     if(next==="analysis"&&state.formProject!==projectId())loadVideos().catch(failure);
     if(next==="players"&&!state.playersLoaded)loadPlayers().catch(failure);
   };
@@ -2186,6 +2184,8 @@
       }).catch(failure);
     });
   }
+  const initialTab=location.hash.slice(1);
+  renderTab(runtime.tabs.includes(initialTab)?initialTab:runtime.tabs[0]);
   window.addEventListener("hashchange",()=>{
     runtime.ready.then(()=>switchTab(location.hash.slice(1))).catch(failure);
   });

@@ -251,6 +251,24 @@ function createTestEnvironment(initialHash="#preview",flags={}){
   assert.equal(typeof win.VolleyballStudioActivity?.begin,"function");
   return state;
 }
+for(const selected of names){
+  const page=createTestEnvironment("#"+selected);
+  const checkSelection=()=>{
+    for(const tab of page.runtime.tabs){
+      const nav=page.nodes.get(tab==="quick"?"studio-quick-open":"studio-nav-"+tab);
+      assert.equal(nav.classList.contains("active"),tab===selected,selected+" navigation "+tab);
+      assert.equal(page.nodes.get("studio-"+tab+"-view").classList.contains("hidden"),tab!==selected,selected+" view "+tab);
+    }
+  };
+  checkSelection();
+  await page.runtime.ready;
+  await tick();
+  checkSelection();
+}
+for(const tag of markup.match(/<[^>]+data-studio-tab="[^"]+"[^>]*>/g))
+  assert.doesNotMatch(tag,/aria-current="page"|class="[^"]*\bactive\b/);
+for(const tag of markup.match(/<[^>]+id="studio-(?:preview|analysis|players|quick|montage|report)-view"[^>]*>/g))
+  assert.match(tag,/class="[^"]*\bhidden\b/);
 const a=createTestEnvironment("#preview");
 await a.runtime.ready;await tick();
 assert.equal(a.runtime.isReady(),true);
