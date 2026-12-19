@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v31";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v32";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -682,6 +682,132 @@ fn supports_moving_source_after_idle(
             .flatten()
             .any(|&point| distance(point, last_point) <= IDLE_RADIUS * 2.0)
 }
+
+fn recent_motion_anchor(
+    points: &[Option<[f64; 2]>],
+    last: usize,
+    frame: usize,
+    step: f64,
+) -> Option<usize> {
+    let p = points[frame]?;
+    let Some([Some(a), Some(b)]) = points.get(frame + 1..frame + 3) else {
+        return None;
+    };
+    let dist = |u: [f64; 2], v: [f64; 2]| (u[0] - v[0]).hypot(u[1] - v[1]);
+    if dist(p, *a) > step
+        || dist(*a, *b) > step
+        || dist(p, points[last].unwrap()) > step * (frame - last) as f64
+    {
+        return None;
+    }
+    if frame - last >= 3 {
+        let start = points[last].unwrap();
+        let dt = (frame - last) as f64;
+        let v = [(p[0] - start[0]) / dt, (p[1] - start[1]) / dt];
+        return (dist(p, start) <= 0.085
+            && dist(*b, [p[0] + 2.0 * v[0], p[1] + 2.0 * v[1]]) < 0.025
+            && last >= 3
+            && points[last - 3]
+                .is_some_and(|q| (start[0] - q[0]) * v[0] + (start[1] - q[1]) * v[1] > 0.0))
+        .then_some(last);
+    }
+    (last.saturating_sub(2)..=last).rev().find(|&end| {
+        if end < 3 {
+            return false;
+        }
+        let (Some(q), Some(r)) = (points[end - 3], points[end]) else {
+            return false;
+        };
+        let v = [(r[0] - q[0]) / 3.0, (r[1] - q[1]) / 3.0];
+        let predict = |i: usize| {
+            [
+                r[0] + v[0] * (i as f64 - end as f64),
+                r[1] + v[1] * (i as f64 - end as f64),
+            ]
+        };
+        (0.012..=step).contains(&v[0].hypot(v[1]))
+            && (end - 2..end).all(|i| points[i].is_some_and(|s| dist(s, predict(i)) < 0.02))
+            && dist(p, predict(frame)) < 0.025
+            && dist(*a, predict(frame + 1)) < 0.03
+            && dist(*b, predict(frame + 2)) < 0.035
+    })
+}
+
+fn restore_interrupted_launch(
+    raw: &[Option<[f64; 2]>],
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    settings: BallStabilizerSettings,
+) {
+    let dist = |u: [f64; 2], v: [f64; 2]| (u[0] - v[0]).hypot(u[1] - v[1]);
+    let step = settings.max_step_fraction.min(0.035);
+    for right in 7..raw.len().saturating_sub(11) {
+        let Some(p) = raw[right] else { continue };
+        if points[right].is_some()
+            || !raw[right - 1].is_some_and(|q| dist(p, q) > settings.max_step_fraction)
+        {
+            continue;
+        }
+        let Some(end) = raw[right + 11] else { continue };
+        if dist(end, p) < 0.035 || scores[right..right + 12].iter().any(|&s| s < 0.35) {
+            continue;
+        }
+        let coherent = |start: usize, stop: usize| {
+            raw[start..=stop]
+                .windows(2)
+                .all(|w| matches!(w, [Some(a), Some(b)] if dist(*a, *b) <= step))
+        };
+        if !coherent(right, right + 11)
+            || (right + 1..right + 12)
+                .any(|i| dist(raw[i].unwrap(), p) + 0.006 < dist(raw[i - 1].unwrap(), p))
+        {
+            continue;
+        }
+        let Some(left) = (right.saturating_sub(settings.max_gap_frames + 1).max(5)..right - 1)
+            .rev()
+            .find(|&i| {
+                raw[i].is_some_and(|q| dist(q, p) <= 0.045_f64.min(step * (right - i) as f64))
+                    && coherent(i - 5, i)
+                    && scores[i - 5..=i].iter().all(|&s| s >= 0.35)
+            })
+        else {
+            continue;
+        };
+        if (left + 1..right)
+            .any(|i| raw[i].is_some_and(|q| dist(q, p) > 0.065 && scores[i] >= scores[right]))
+        {
+            continue;
+        }
+        let mut start = left - 5;
+        while start > 0 && scores[start - 1] >= 0.35 && coherent(start - 1, start) {
+            start -= 1;
+        }
+        let mut stop = right + 11;
+        while stop + 1 < raw.len()
+            && points[stop + 1].is_none()
+            && scores[stop + 1] >= 0.35
+            && coherent(stop, stop + 1)
+        {
+            stop += 1;
+        }
+        points[start..=left].copy_from_slice(&raw[start..=left]);
+        let origin = raw[left].unwrap();
+        for i in left + 1..right {
+            let t = (i - left) as f64 / (right - left) as f64;
+            let expected = [
+                origin[0] + t * (p[0] - origin[0]),
+                origin[1] + t * (p[1] - origin[1]),
+            ];
+            points[i] = raw[i].filter(|&q| {
+                dist(q, expected) <= 0.02_f64.min(step * 0.5)
+                    && dist(q, origin) <= step * (i - left) as f64
+                    && dist(q, p) <= step * (right - i) as f64
+            });
+        }
+        points[right..=stop].copy_from_slice(&raw[right..=stop]);
+    }
+}
+
 fn reject_unlinked_motion(
     raw_points: &[Option<[f64; 2]>],
     points: &mut [Option<[f64; 2]>],
@@ -807,6 +933,28 @@ fn reject_unlinked_motion(
                     < 2
             });
             if !supported_turn {
+                if let Some(anchor) =
+                    recent_motion_anchor(points, last_frame, frame, settings.max_step_fraction)
+                {
+                    if frame - anchor <= settings.max_gap_frames + 1 {
+                        let origin = points[anchor].unwrap();
+                        for (i, slot) in points.iter_mut().enumerate().take(frame).skip(anchor + 1)
+                        {
+                            let t = (i - anchor) as f64 / (frame - anchor) as f64;
+                            if slot.is_some_and(|q| {
+                                (q[0] - origin[0] - t * (point[0] - origin[0]))
+                                    .hypot(q[1] - origin[1] - t * (point[1] - origin[1]))
+                                    > 0.025
+                            }) {
+                                *slot = None;
+                                rejected.push(i);
+                            }
+                        }
+                        previous = Some((anchor, origin));
+                        latest = Some((frame, point));
+                        continue;
+                    }
+                }
                 if supports_moving_source_after_idle(
                     raw_points,
                     points,
@@ -2357,6 +2505,7 @@ pub fn stabilize_ball_motion(
     let reception_repairs =
         recover_supported_reception_gaps(&raw_points, &mut points, &scores, settings);
     restore_supported_apex_gaps(&raw_points, &mut points, settings);
+    restore_interrupted_launch(&raw_points, &mut points, &scores, settings);
     let mut rejected_frames: Vec<_> = raw_points
         .iter()
         .zip(&points)
@@ -5603,5 +5752,91 @@ mod tests {
         assert!(!mask.iter().any(|flag| *flag));
         assert!(points[0].is_none() && points[8].is_none());
         assert!(points[3..6].iter().all(Option::is_none));
+    }
+    #[test]
+    fn supported_flight_resumes_after_noisy_last_step() {
+        let samples = (0..36)
+            .map(|frame| ScoredBallSample {
+                frame,
+                confidence: 0.6,
+                point: match frame {
+                    0..=7 => [0.645 - frame as f64 * 0.01, 0.355 - frame as f64 * 0.006],
+                    8 => [0.567, 0.299],
+                    9 => [0.56, 0.296],
+                    10 => [0.558, 0.296],
+                    11..=16 => [0.98, 0.75],
+                    _ => [
+                        0.501 - (frame - 17) as f64 * 0.004,
+                        0.334 - (frame - 17) as f64 * 0.001,
+                    ],
+                },
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        assert_eq!(m.points[17], Some(samples[17].point));
+        assert!(m.interpolated[11..17].iter().all(|v| *v));
+        assert!(m.points.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn supported_flight_keeps_descent_after_lateral_jitter() {
+        let samples = (0..25)
+            .map(|frame| ScoredBallSample {
+                frame,
+                confidence: if (10..14).contains(&frame) { 0.2 } else { 0.6 },
+                point: match frame {
+                    10 => [0.61, 0.36],
+                    11 => [0.598, 0.368],
+                    16 => [0.51, 0.48],
+                    0..=15 => [0.635, 0.07 + frame as f64 * 0.031],
+                    _ => [
+                        0.63 - (frame - 17) as f64 * 0.025,
+                        0.595 - (frame - 17) as f64 * 0.021,
+                    ],
+                },
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        for i in [13, 14, 15, 17, 18] {
+            assert_eq!(m.points[i], Some(samples[i].point), "{i}");
+            assert!(!m.interpolated[i]);
+        }
+        assert!(m.interpolated[16]);
+    }
+
+    #[test]
+    fn supported_flight_reclaims_a_previous_hotspot_across_a_remote_glitch() {
+        let samples = (0..100)
+            .map(|frame| ScoredBallSample {
+                frame,
+                confidence: if (50..54).contains(&frame) {
+                    if frame == 53 {
+                        0.4
+                    } else {
+                        0.15
+                    }
+                } else {
+                    0.6
+                },
+                point: match frame {
+                    0..=19 => [0.32, 0.29],
+                    20..=39 | 50..=53 => [0.6, 0.35],
+                    40..=49 => [0.32, 0.29 - (frame - 40) as f64 * 0.002],
+                    _ => [0.33, 0.29 - (frame - 54) as f64 * 0.004],
+                },
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        assert_eq!(m.points[49], Some(samples[49].point));
+        assert!(m.interpolated[50..54].iter().all(|v| *v));
+        assert_eq!(m.points[54], Some(samples[54].point));
+        assert!(m.points[40..].iter().flatten().all(|p| p[0] < 0.4));
+        let mut with_observation = samples.clone();
+        with_observation[51].point = [0.324, 0.28];
+        let recovered =
+            stabilize_ball_motion(&with_observation, samples.len(), Default::default()).unwrap();
+        assert_eq!(recovered.points[51], Some(with_observation[51].point));
+        assert!(!recovered.interpolated[51]);
+        assert!(!recovered.rejected_frames.contains(&51));
     }
 }
