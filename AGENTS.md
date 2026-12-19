@@ -1,5 +1,7 @@
 # Volleyball Studio — agent contract
 
+**Agents must never start a full analysis**, including through scripts or tests. The user runs it personally when needed. Use available saved results and targeted checks. If verification requires a full analysis, report what remains unverified.
+
 Keep shared rules here and details in linked documents. Follow the requested scope.
 
 **Mandatory contract for all agents:** [docs/AGENT_DELIVERY_POLICY.md](docs/AGENT_DELIVERY_POLICY.md). Every task must be performed on a new local branch in a separate worktree, verified, merged into `develop` by the integrator, pushed **only** to `origin/develop`, and deployed to the running Studio with verification of the exact build SHA. Do not modify, merge or push `master` without explicit user instruction, including for releases. A reply of **"Выполнил"** is permitted only after a verified rebuild and deployment, with a link to Studio. All parallel agents work only on their own task branches.
