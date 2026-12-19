@@ -444,6 +444,7 @@ fn opening_serve_classifies_observed_strike_not_opponent_reception() {
         rally_start_frame: 100,
         trajectory_start_frame: Some(145),
         first_crossing_frame: Some(170),
+        projected_from: None,
         provisional_track_id: Some(6),
         kind: "serve",
         identity_verified: false,
@@ -2056,4 +2057,53 @@ fn offscreen_serve_recovers_stable_opening_after_transient_depth_crossing() {
         Some(&court),
     );
     assert_eq!(wrong_edge.provisional_track_id, None);
+}
+
+#[test]
+fn serve_entry_and_projected_crossing_without_a_fitted_arc() {
+    let court = CourtTransform::new([[0.05, 0.9], [0.05, 0.1], [0.95, 0.1], [0.95, 0.9]])
+        .unwrap()
+        .with_net(Some([[0.05, 0.4], [0.95, 0.4]]))
+        .unwrap();
+    for delay in [0, 19, 68] {
+        let mut frames = serve_entry_fixture(100, delay);
+        for (i, f) in frames.iter_mut().enumerate() {
+            let y = if i < 30 { 0.6 } else { 0.3 };
+            f.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [0.51, y - 0.01, 0.53, y + 0.01];
+            if let Some(p) = f.players.get_mut(1) {
+                let feet = if delay == 0 { 0.92 } else { 0.86 } - (i as f64 - delay as f64) * 0.004;
+                p.bbox_xyxy_norm = [0.49, feet - 0.2, 0.55, feet];
+            }
+        }
+        let propose = |frames: &[TouchFrame]| {
+            initial_serve_proposal(
+                frames,
+                &[],
+                100,
+                (1920, 1080),
+                TouchSettings::default(),
+                Some(&court),
+            )
+        };
+        let mut proposal = propose(&frames);
+        assert_eq!(proposal.provisional_track_id, Some(42));
+        assert_eq!(proposal.first_crossing_frame, Some(130));
+        let [mut echo, _] = recorded_rebound_and_departure(116);
+        assert!(!retain_serve_sequence_event(&mut echo, &proposal));
+        echo.frame_index = 125;
+        echo.provisional_track_id = Some(7);
+        echo.body_contact_supported = true;
+        echo.court = court.evidence_for_feet([0.5, 0.3]);
+        proposal.observe_reception(&echo);
+        assert!(retain_serve_sequence_event(&mut echo, &proposal));
+        echo.frame_index = 130;
+        assert!(retain_serve_sequence_event(&mut echo, &proposal));
+        for f in &mut frames {
+            if let Some(mut other) = f.players.get(1).cloned() {
+                other.track_id = 43;
+                f.players.push(other);
+            }
+        }
+        assert_eq!(propose(&frames).provisional_track_id, None);
+    }
 }

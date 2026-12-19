@@ -6,13 +6,15 @@ pub(crate) struct InitialServeProposal {
     pub(super) trajectory_start_frame: Option<u64>,
     #[serde(skip)]
     pub(super) first_crossing_frame: Option<u64>,
+    #[serde(skip)]
+    pub(super) projected_from: Option<CourtSide>,
     pub(super) provisional_track_id: Option<u64>,
     pub(super) kind: &'static str,
     pub(super) identity_verified: bool,
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v17";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "calibrated_consistent_opening_v18";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -480,6 +482,96 @@ fn stable_edge_serve_entry(
     Some((launch, side, id))
 }
 
+fn back_line_entry(
+    frames: &[TouchFrame],
+    launch: u64,
+    court: &CourtTransform,
+) -> Option<(u64, CourtSide)> {
+    use volley_core::court_geometry::{COURT_LENGTH_M, COURT_WIDTH_M, SERVE_ZONE_MARGIN_M};
+    let mut tracks = BTreeMap::<u64, Vec<_>>::new();
+    for frame in frames {
+        for p in &frame.players {
+            if p.score > 0.0 {
+                if let Some(feet) = court.player_evidence(p.bbox_xyxy_norm) {
+                    tracks
+                        .entry(p.track_id)
+                        .or_default()
+                        .push((frame.frame_index, feet));
+                }
+            }
+        }
+    }
+    let line = COURT_LENGTH_M / 2.0;
+    let mut entries = tracks.into_iter().filter_map(|(id, samples)| {
+        let &(first, feet) = samples.first()?;
+        let late = first > launch;
+        if !(feet.in_serve_zone || late && feet.x_m.abs() >= line - 1.2)
+            || feet.y_m.abs() > COURT_WIDTH_M / 2.0 + SERVE_ZONE_MARGIN_M
+            || !serve_track_on_origin_side(frames, id, court, feet.side)
+        {
+            return None;
+        }
+        let inside = samples
+            .iter()
+            .filter(|(frame, e)| {
+                *frame >= launch.max(first) + 10
+                    && e.side == feet.side
+                    && e.x_m.abs() < line - SERVE_ZONE_MARGIN_M
+                    && e.x_m.abs() + 0.75 <= feet.x_m.abs()
+                    && e.y_m.abs() <= COURT_WIDTH_M / 2.0
+            })
+            .take(5)
+            .count();
+        (inside == 5).then_some((id, feet.side))
+    });
+    let entry = entries.next()?;
+    entries.next().is_none().then_some(entry)
+}
+
+fn projected_serve_crossing(
+    frames: &[TouchFrame],
+    launch: u64,
+    court: &CourtTransform,
+    side: CourtSide,
+) -> Option<u64> {
+    let [a, b, _, _] = court.zones()?.net_surface?;
+    let distance = |[x, y]: [f64; 2]| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    let direction =
+        distance(court.floor_to_image([-4.5, 0.])?) - distance(court.floor_to_image([4.5, 0.])?);
+    let sign = if side == CourtSide::Near {
+        direction
+    } else {
+        -direction
+    };
+    if sign.abs() < 1e-5 {
+        return None;
+    }
+    let mut from_server = false;
+    let mut crossing = None;
+    for frame in frames.iter().filter(|f| f.frame_index >= launch) {
+        let Some(ball) = frame
+            .selected_ball
+            .as_ref()
+            .filter(|b| b.is_trajectory_point())
+        else {
+            crossing = None;
+            continue;
+        };
+        let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
+        let d = distance([(x1 + x2) * 0.5, (y1 + y2) * 0.5]) * sign.signum();
+        if d > 0.0 {
+            from_server = true;
+            crossing = None;
+        } else if from_server {
+            let at = *crossing.get_or_insert(frame.frame_index);
+            if frame.frame_index >= at + 2 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn initial_serve_proposal(
     frames: &[TouchFrame],
     poses: &[PoseFrame],
@@ -551,10 +643,29 @@ pub(crate) fn initial_serve_proposal(
             candidate = Some(id);
         }
     }
+    let mut projected_from = None;
+    if let Some(court) = court {
+        if candidate.is_none() && origin.is_none() {
+            if let Some(first) = first_ball {
+                if let Some((id, side)) = back_line_entry(opening, first.frame_index, court) {
+                    candidate = Some(id);
+                    launch = Some(first.frame_index);
+                    attribution = Some((first.frame_index, side, None));
+                }
+            }
+        }
+        if let Some((start, side, crossing)) = &mut attribution {
+            if crossing.is_none() {
+                *crossing = projected_serve_crossing(opening, *start, court, *side);
+                projected_from = crossing.map(|_| *side);
+            }
+        }
+    }
     InitialServeProposal {
         rally_start_frame: rally_start,
         trajectory_start_frame: launch.or_else(|| candidate.map(|_| rally_start)),
         first_crossing_frame: attribution.and_then(|(_, _, crossing)| crossing),
+        projected_from,
         provisional_track_id: candidate,
         kind: "serve",
         identity_verified: false,
@@ -617,6 +728,25 @@ pub(super) fn classify_opening_serve(
     };
     if prediction.valid() {
         event.action_prediction = Some(prediction);
+    }
+}
+
+impl InitialServeProposal {
+    pub(super) fn observe_reception(&mut self, event: &PhysicalTouchCandidate) {
+        if let Some((side, contact)) = self.projected_from.zip(event.court) {
+            if contact.side != side
+                && event.body_contact_supported
+                && event.provisional_track_id.is_some()
+                && self.trajectory_start_frame.is_some_and(|start| {
+                    event.frame_index >= start.saturating_add(INITIAL_SERVE_CONTACT_FRAMES)
+                })
+                && self
+                    .first_crossing_frame
+                    .is_some_and(|end| event.frame_index < end)
+            {
+                self.first_crossing_frame = Some(event.frame_index);
+            }
+        }
     }
 }
 

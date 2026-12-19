@@ -614,10 +614,11 @@ pub(super) fn detect_stream_with_pose(
                     }
                 }
                 if let Some(proposal) = initial_serves
-                    .last()
+                    .last_mut()
                     .filter(|p| preliminary_intervals.is_some() && p.rally_start_frame == window.0)
                 {
                     classify_opening_serve(&mut event, proposal, evidence_frames, (width, height));
+                    proposal.observe_reception(&event);
                     if !retain_serve_sequence_event(&mut event, proposal) {
                         continue;
                     }
