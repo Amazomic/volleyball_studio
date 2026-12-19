@@ -477,10 +477,10 @@
     ["boxes","Стабилизация рамок","cpu",1],
     ["pose","Позы по стабилизированным рамкам","gpu",1],
     ["tracking","Трекинг ID","cpu",2],
-    ["identity","Привязка игроков","mixed",2],
     ["touches","Touch Attribution","cpu",2],
     ["rally_score","Rally Score","cpu",2],
     ["publish","Публикация розыгрышей","output",2],
+    ["identity","Привязка игроков","mixed",2],
     ["spatial_reconstruction","Пространственная реконструкция","cpu",2],
   ];
   const pipelineNames=new Map(pipelineStages.map(item=>[item[0],item[1]]));
@@ -716,7 +716,6 @@
     ["ball_stabilizer","touch_detector"],
     ["ball_stabilizer","touches"],
     ["tracking","touches"],
-    ["identity","touches"],
     ["rallies","touches"],
     ["touch_detector","touches"],
     ["pose","touches","pose"],
@@ -724,6 +723,7 @@
     ["tracking","rally_score"],
     ["touches","rally_score"],
     ["rally_score","publish"],
+    ["publish","identity"],
     ["video","identity"],
     ["tracking","identity"],
     ["rallies","identity"],
@@ -732,6 +732,7 @@
     ["tracking","spatial_reconstruction"],
     ["touches","spatial_reconstruction"],
     ["publish","spatial_reconstruction"],
+    ["identity","spatial_reconstruction","sequence"],
   ];
   const graphLinkState=(condition,run)=>window.VolleyStudioChain.call(6,{kind:"link",condition,
     poseReady:!!(run?.gpu_jobs?.pose||run?.primary_tracking?.pose_ready||Number(run?.player_tracking_stats?.refined_poses)>0),
@@ -773,7 +774,7 @@
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
     publish:"Сохраняет готовые границы, касания, команды и результаты розыгрышей без повторного анализа.",
     spatial_reconstruction:"После публикации розыгрышей независимо восстанавливает координаты мяча, игроков и суставов. Сохранённые касания используются только для сравнения и подсветки, без подгонки координат или изменения игрового анализа.",
-    identity:"Подготавливает фотографии игроков из исходных кадров и сравнивает признаки внешности с библиотекой сразу после Track ID. Привязки сохраняются после проверки опубликованных розыгрышей.",
+    identity:"Подготавливает фотографии игроков из исходных кадров и сравнивает признаки внешности с библиотекой после публикации розыгрышей.",
     cache:"Готовый GPU-анализ переиспользуется при совместимых настройках."
   };
   const graphHoverDescriptions={
@@ -1159,6 +1160,9 @@
     for(const item of stages){const id=pipelineId(item);if(id)seen.set(id,item);}
     const liveRow=run?.project_queue?.active&&run.project_queue.videos?.find(video=>video.id===run.id);
     const active=pipelineStageActivity(liveRow?{...liveRow,live_stale:run.live_stale}:run,liveRow?.mode??run?.mode).ids;
+    const current=liveRow||run;
+    const pendingStage=!run?.live_stale&&current?.status==="running"?String(current.stage||""):"";
+    const beforeTracking=current?.stage_id==="fusion"||pendingStage==="Ожидание очереди публикации"||pendingStage==="Ожидание очереди RTMPose";
     const ballInput=queuedBallInput(run);
     const parallel=new Map();
     if(!run?.live_stale&&run?.project_queue?.active){
@@ -1235,7 +1239,9 @@
       if(heading.textContent!==label)heading.textContent=label;
       const stats=node.nextElementSibling;
       if(stats?.classList.contains("analysis-flow-node-stats")){
-        const statusText=(id==="touch_detector"||id==="touches"||id==="rally_score")?stageResultText(id,entry,run,Date.now(),done||reused,running):
+        const pending=!running&&!done&&!reused&&(id==="tracking"&&beforeTracking||id==="identity"&&pendingStage==="Ожидание очереди ReID");
+        const statusText=pending&&pendingStage?window.VolleyballUi.translate(pendingStage):
+          (id==="touch_detector"||id==="touches"||id==="rally_score")?stageResultText(id,entry,run,Date.now(),done||reused,running):
           inputFrames?stageResultText(id,{...(focused?entry:null),...inputFrames},run,Date.now(),false,true):
           running&&!focused&&!parallelReid?
           window.VolleyballUi.translate("Выполняется")+(otherVideos.length?" · "+otherVideos.join(", "):""):
@@ -1283,12 +1289,14 @@
       const input=!!ballInput&&edgeSource==="video"&&edgeTarget==="ball";
       const ready=state==="available"&&
         (input||partial||source.classList.contains("is-complete")||source.classList.contains("is-reused"));
-      const running=ready&&destination.classList.contains("is-active")&&(input||!active||active.includes(edgeTarget)||edgeTarget==="rallies"&&edgeSource==="ball_stabilizer");
+      const transition=edgeTarget==="tracking"||edgeCondition==="sequence"||edgeSource==="publish"&&edgeTarget==="identity";
+      const running=destination.classList.contains("is-active")&&
+        (transition?state!=="disabled":ready&&(input||!active||active.includes(edgeTarget)||edgeTarget==="rallies"&&edgeSource==="ball_stabilizer"));
       edge.classList.toggle("is-input-active",input&&running);
       edge.dataset.state=state;
       edge.classList.toggle("is-complete",!!ready);
       edge.classList.toggle("is-active",!!running);
-      if(state!=="disabled"){
+      if(state!=="disabled"&&edgeCondition!=="sequence"){
         if(!inputs.has(edgeTarget))inputs.set(edgeTarget,[]);
         inputs.get(edgeTarget).push(window.VolleyballUi.translate(pipelineNames.get(edgeSource)));
       }

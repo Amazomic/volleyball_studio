@@ -171,7 +171,7 @@ const stages=context.stages;
 const ids=stages.map(item=>item[0]);
 assert.equal(new Set(ids).size,ids.length);
 assert.equal(stages.length,19);
-assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","identity","touches","rally_score","publish","spatial_reconstruction"]);
+assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","touches","rally_score","publish","identity","spatial_reconstruction"]);
 assert.ok(!ids.includes("fusion"));
 assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(7,minmax\(0,1fr\)\)/);
 assert.ok(!ids.includes("photos"));
@@ -256,6 +256,8 @@ const edges=vm.runInNewContext(extract("const pipelineEdges=","const graphSettin
 for(const [from,to] of edges){
   assert.ok(ids.includes(from)&&ids.includes(to),from+" -> "+to);
 }
+const postStages=stages.filter(stage=>stage[3]===2).map(stage=>stage[0]);
+for(const [i,to] of postStages.entries())if(i)assert.ok(edges.some(([a,b])=>a===postStages[i-1]&&b===to),"Missing transition into "+to);
 const timeline=extract("const renderStageTimeline=","const renderHistory=");
 assert.doesNotMatch(timeline,/updatePipelineGraph|analysis-flow-grid|analysis-flow-diagram/);
 assert.match(timeline,/analysis-history-stage-duration/);
@@ -298,7 +300,7 @@ assert.match(js,/stationary_ball_ms:inputValue\("studio-gpu-rally-stationary-ms"
 assert.match(js,/identity:"[^"]*исходных кадров[^"]*"/);
 const dataLinks=vm.runInNewContext(extract("const pipelineEdges=","const graphSettings=")
   +"({links:pipelineEdges,state:graphLinkState});",{window:previewWasmWindow()});
-const actualInputs=target=>Array.from(dataLinks.links.filter(link=>link[1]===target),link=>link[0]).sort();
+const actualInputs=target=>Array.from(dataLinks.links.filter(link=>link[1]===target&&link[2]!=="sequence"),link=>link[0]).sort();
 assert.deepEqual(actualInputs("spatial_reconstruction"),["ball_stabilizer","publish","touches","tracking","video"]);
 assert.deepEqual(actualInputs("ball"),["video"]);
 assert.deepEqual(actualInputs("ball_stabilizer"),["ball"]);
@@ -335,10 +337,10 @@ assert.deepEqual(Array.from(ids.slice(2,11)),["ball_stabilizer","serve_detector"
 assert.deepEqual(actualInputs("players"),["rallies","video"]);
 assert.match(js,/rallyGroup\.append\(cell\)/);
 assert.match(css,/\.analysis-flow-rally\{[^}]*border:1px solid/);
-assert.deepEqual(actualInputs("touches"),["ball_stabilizer","identity","pose","rallies","touch_detector","tracking"]);
+assert.deepEqual(actualInputs("touches"),["ball_stabilizer","pose","rallies","touch_detector","tracking"]);
 assert.deepEqual(actualInputs("rally_score"),["rallies","touches","tracking"]);
 assert.deepEqual(actualInputs("publish"),["rally_score"]);
-assert.deepEqual(actualInputs("identity"),["rallies","tracking","video"]);
+assert.deepEqual(actualInputs("identity"),["publish","rallies","tracking","video"]);
 assert.equal(dataLinks.state("pose",null),"optional");
 assert.equal(dataLinks.state("pose",{profile:{gpu:{pose_enabled:false}}}),"disabled");
 assert.equal(dataLinks.state("pose",{gpu_reused:true,gpu_jobs:{pose:"saved"}}),"available");
@@ -394,6 +396,11 @@ assert.equal(inputLink.classList["is-input-active"],true);
 vm.runInContext('paintGraphEdges(inputGraph,{status:"running",stage_id:"boxes"},["boxes"],null);',edgeContext);
 assert.equal(inputLink.classList["is-active"],false,"The input edge must stop animating when VBallNet leaves the stage");
 const rallyCards=["serve_detector","net_detector","sand_detector","rallies","under_net_detector","ball_hold_detector"].map(card);
+const finalLink={dataset:{edgeSource:"pose",edgeTarget:"tracking",edgeCondition:"pose"},classList:card("edge").classList};
+edgeContext.finalGraph={querySelectorAll:selector=>selector===".analysis-flow-node"?
+  [withClass("pose",["is-complete"]),withClass("tracking",["is-active"])]:[finalLink]};
+vm.runInContext('paintGraphEdges(finalGraph,{status:"running",stage_id:"tracking",profile:{gpu:{pose_enabled:true}}},["tracking"]);',edgeContext);
+assert.equal(finalLink.classList["is-active"],true,"Finalize starts before the saved pose ID is published");
 const stabilizerCard=card("ball_stabilizer");
 const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches"),trackingCard=card("tracking"),publishCard=card("publish");
 const graph={
@@ -440,6 +447,20 @@ vm.runInContext('updatePipelineGraph(graph,{status:"failed",stage_id:"ball",stag
 assert.equal(ballCard.dataset.status,"failed");
 assert.equal(poseCard.dataset.status,"idle");
 const render=run=>{stageContext.testRun=run;vm.runInContext("updatePipelineGraph(graph,testRun)",stageContext);};
+for(const [stage_id,stage] of [["fusion","Объединение · VBallNet и рамки игроков"],["other","Ожидание очереди публикации"],["other","Ожидание очереди RTMPose"]]){
+  render({status:"running",stage_id,stage});
+  assert.equal(trackingCard.dataset.status,"idle");
+  assert.equal(trackingCard.nextElementSibling.textContent,stage);
+  render({status:"running",stage_id,stage,live_stale:true});
+  assert.notEqual(trackingCard.nextElementSibling.textContent,stage);
+}
+for(const [from,to,condition] of [["boxes","tracking","no_pose"],["publish","identity",""],["identity","spatial_reconstruction","sequence"]]){
+  const arrow={dataset:{edgeSource:from,edgeTarget:to,edgeCondition:condition},classList:card("edge").classList};
+  edgeContext.transitionGraph={querySelectorAll:selector=>selector===".analysis-flow-node"?
+    [withClass(from,[]),withClass(to,["is-active"])]:[arrow]};
+  vm.runInContext('paintGraphEdges(transitionGraph,{profile:{gpu:{pose_enabled:false}}},["'+to+'"]);',edgeContext);
+  assert.equal(arrow.classList["is-active"],true,from+" → "+to);
+}
 const cachedRun={status:"complete",gpu_reused:true,result_reused:true,gpu_jobs:{ball:"ball-run",pose:"pose-run"},
   cached_stage_results:{ball:{frames_processed:120,frames_total:120},pose:{frames_processed:75,frames_total:75}},
   cpu_runs:{touches:"touch-run"},touch_detector_count:29,touch_attribution_count:20};
