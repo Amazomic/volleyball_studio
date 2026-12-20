@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v34";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v35";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -2947,6 +2947,41 @@ fn fill_remaining_short_motion_gaps(
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         });
+        let joint = joint.or_else(|| {
+            if missing != 1 || left < 3 || right + 3 >= points.len() {
+                return None;
+            }
+            let (incoming, outgoing) = incoming.zip(outgoing)?;
+            let measured = |i: usize| (!synthetic[i]).then_some(points[i]).flatten();
+            let before = [measured(left - 2)?, measured(left - 1)?, begin];
+            let after = [
+                end,
+                measured(right + 1)?,
+                measured(right + 2)?,
+                measured(right + 3)?,
+            ];
+            let joint = [begin[0] + incoming[0], begin[1] + incoming[1]];
+            let deflection = sub(end, joint);
+            let speed = norm(deflection);
+            let direction = deflection[0] * outgoing[0] + deflection[1] * outgoing[1];
+            (valid_point(joint)
+                && incoming[1] >= 0.012
+                && incoming[0].abs() <= incoming[1] * 0.5
+                && norm(incoming) <= max_step
+                && deflection[1] <= -0.02
+                && deflection[0].abs() >= 0.035
+                && speed <= max_step
+                && norm(outgoing) >= 0.012
+                && direction >= 0.8 * speed * norm(outgoing)
+                && before
+                    .windows(2)
+                    .all(|pair| norm(sub(sub(pair[1], pair[0]), incoming)) <= 0.008)
+                && after.windows(2).all(|pair| {
+                    let step = sub(pair[1], pair[0]);
+                    step[0] * outgoing[0] > 0.0 && norm(step) <= max_step
+                }))
+            .then_some((0.0, 1, joint))
+        });
         let chord = [delta[0] / duration, delta[1] / duration];
         if joint.is_none()
             && incoming
@@ -3663,6 +3698,46 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_frame_gap_preserves_the_end_of_a_descent_before_fast_deflection() {
+        let observations = [
+            Some([0.664, 0.297]),
+            Some([0.668, 0.314]),
+            Some([0.669, 0.331]),
+            Some([0.671, 0.348]),
+            None,
+            Some([0.597, 0.322]),
+            Some([0.549, 0.304]),
+            Some([0.543, 0.310]),
+            Some([0.537, 0.314]),
+        ];
+        let mut points = observations;
+        let mut interpolated = vec![false; points.len()];
+        fill_remaining_short_motion_gaps(&mut points, &mut interpolated, Default::default());
+        let recovered = points[4].expect("recover the end of the descending flight");
+        assert!(interpolated[4]);
+        assert!((recovered[0] - 0.673).abs() < 0.004);
+        assert!(recovered[1] > 0.360);
+        assert_eq!(points[5], Some([0.597, 0.322]));
+
+        let mut inconsistent = observations;
+        inconsistent[7] = Some([0.562, 0.310]);
+        interpolated.fill(false);
+        fill_remaining_short_motion_gaps(&mut inconsistent, &mut interpolated, Default::default());
+        assert_eq!(inconsistent[4], None);
+
+        let mut limited = observations;
+        fill_remaining_short_motion_gaps(
+            &mut limited,
+            &mut interpolated,
+            BallStabilizerSettings {
+                max_step_fraction: 0.06,
+                ..Default::default()
+            },
+        );
+        assert_eq!(limited[4], None);
+    }
 
     #[test]
     fn lateral_step_needs_two_consistent_flights_and_room_to_interpolate() {
