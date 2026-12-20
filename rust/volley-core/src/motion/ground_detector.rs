@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v25";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v26";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v6";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -15,6 +15,85 @@ pub struct GroundContact {
 pub struct NetContact {
     pub frame: u64,
     pub position: [f64; 2],
+}
+
+pub fn consecutive_floor_rebounds(
+    points: &[Option<[f64; 2]>],
+    court: &CourtTransform,
+    first: usize,
+    second: usize,
+) -> Option<[GroundContact; 2]> {
+    let flight_frames = second.checked_sub(first)?;
+    if !(20..=42).contains(&flight_frames) {
+        return None;
+    }
+    let start = first.checked_sub(12)?;
+    let end = second.checked_add(14)?;
+    let samples = points.get(start..=end)?;
+    if samples.iter().flatten().count() * 5 < samples.len() * 4
+        || samples.windows(3).any(|w| w.iter().all(Option::is_none))
+    {
+        return None;
+    }
+    let before = points[start]?;
+    let first_peak = points[first]?;
+    let rising = points[first + 8]?;
+    let descending = points[second - 8]?;
+    let second_peak = points[second]?;
+    let settled = points[second + 4]?;
+    let tail = points[end]?;
+    let approach = first_peak[1] - before[1];
+    let rise = first_peak[1] - rising[1];
+    let second_approach = second_peak[1] - descending[1];
+    let lateral_direction = (first_peak[0] - before[0]).signum();
+    if approach < 0.035
+        || rise < 0.022
+        || second_approach < 0.012
+        || second_approach * 12.0 > approach * 8.0 * 0.85
+        || (first_peak[0] - before[0]).abs() < 0.012
+        || lateral_direction * (rising[0] - first_peak[0]) < 0.005
+        || lateral_direction * (second_peak[0] - rising[0]) < 0.012
+        || second_peak[1] - settled[1] < 0.008
+        || second_peak[1] - settled[1] > rise * 0.65
+        || (tail[0] - settled[0]).hypot(tail[1] - settled[1]) > 0.017
+        || points[second + 4..=end]
+            .iter()
+            .flatten()
+            .any(|p| (p[0] - settled[0]).hypot(p[1] - settled[1]) > 0.019)
+    {
+        return None;
+    }
+    let flight = &points[first..=second];
+    let apex = flight[6..flight.len() - 6]
+        .iter()
+        .flatten()
+        .map(|p| p[1])
+        .reduce(f64::min)?;
+    if second_peak[1] - apex < 0.020
+        || flight
+            .iter()
+            .flatten()
+            .any(|p| p[1] > first_peak[1] + 0.006)
+        || flight
+            .windows(2)
+            .any(|w| matches!(w, [Some(a), Some(b)] if lateral_direction * (b[0] - a[0]) < -0.009))
+    {
+        return None;
+    }
+    let contact = |frame, position| {
+        let [x, y] = court.to_court(position)?;
+        let boundary = (x.abs() - crate::court_geometry::COURT_LENGTH_M / 2.0)
+            .max(y.abs() - crate::court_geometry::COURT_WIDTH_M / 2.0);
+        if !(-1.5..=1.5).contains(&boundary) {
+            return None;
+        }
+        Some(GroundContact {
+            frame: frame as u64,
+            position,
+            landing: court.tentative_landing(position)?.to_owned(),
+        })
+    };
+    Some([contact(first, first_peak)?, contact(second, second_peak)?])
 }
 
 pub fn classify_net_tape_deflection(
