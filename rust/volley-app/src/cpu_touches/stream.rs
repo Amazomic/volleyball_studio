@@ -180,18 +180,6 @@ pub(super) fn detect_stream_with_pose(
             exclude_ball_teleports(&block, width, height)
         };
         if start == window.0 {
-            let serve_frames = &clean[..clean.len().min(INITIAL_SERVE_FLIGHT_FRAMES as usize)];
-            let poses = if let Some((root, fusion, interpolation)) = pose_source {
-                pose_frames_policy(root, fusion, serve_frames, Some(interpolation), refined)?
-            } else {
-                refined
-                    .range(window.0..window.0.saturating_add(INITIAL_SERVE_FLIGHT_FRAMES))
-                    .map(|(&frame_index, players)| PoseFrame {
-                        frame_index,
-                        players: players.clone(),
-                    })
-                    .collect()
-            };
             let strike = ground_stage
                 .map(|stage| {
                     stage
@@ -202,25 +190,10 @@ pub(super) fn detect_stream_with_pose(
                 })
                 .transpose()?;
             let propose = |frames: &[TouchFrame]| match strike {
-                Some(at) => detector_serve_proposal(
-                    frames,
-                    &poses,
-                    (window.0, at),
-                    (width, height),
-                    settings,
-                    court,
-                ),
-                None => initial_serve_proposal(
-                    frames,
-                    &poses,
-                    window.0,
-                    (width, height),
-                    settings,
-                    court,
-                ),
+                Some(at) => detector_serve_proposal(frames, (window.0, at), settings, court),
+                None => initial_serve_proposal(frames, window.0, settings, court),
             };
             let mut proposal = propose(&clean);
-            let mut extended = None;
             if court.is_some() && proposal.provisional_track_id.is_none() {
                 let mut context = clean.clone();
                 let next = context.last().map_or(window.0, |row| row.frame_index + 1);
@@ -256,20 +229,9 @@ pub(super) fn detect_stream_with_pose(
                         },
                     )?;
                     proposal = propose(&context);
-                    extended = Some(context);
                 }
             }
-            if let Some(at) = strike {
-                if proposal.provisional_track_id.is_none() {
-                    proposal.provisional_track_id = court.and_then(|c| {
-                        likely_server_by_position(
-                            extended.as_deref().unwrap_or(&clean),
-                            at,
-                            c,
-                            settings.min_ball_score,
-                        )
-                    });
-                }
+            if strike.is_some() {
                 classified.set(classified.get() + 1);
             }
             initial_serves.push(proposal);

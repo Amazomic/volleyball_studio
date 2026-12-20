@@ -62,7 +62,7 @@ mod serve;
 use serve::*;
 pub(crate) use serve::{
     initial_serve_proposal, InitialServeProposal, INITIAL_SERVE_ATTRIBUTION_VERSION,
-    INITIAL_SERVE_CONTACT_FRAMES, INITIAL_SERVE_FLIGHT_FRAMES, INITIAL_SERVE_SEARCH_FRAMES,
+    INITIAL_SERVE_CONTACT_FRAMES, INITIAL_SERVE_SEARCH_FRAMES,
 };
 mod pose_attribution;
 use pose_attribution::*;

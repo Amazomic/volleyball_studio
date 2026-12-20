@@ -1,15 +1,11 @@
 #[test]
-fn server_position_prefers_deep_entry_and_never_fabricates_a_track() {
+fn server_position_accepts_a_stationary_track_after_serve_and_never_fabricates_a_track() {
     let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]]).unwrap();
     let mut frames = serve_entry_fixture(100, 8);
     for row in &mut frames {
         row.selected_ball = None;
         for player in &mut row.players {
-            let x = if player.track_id == 42 {
-                0.9 - (row.frame_index - 108) as f64 * 0.003
-            } else {
-                0.68
-            };
+            let x = if player.track_id == 42 { 0.9 } else { 0.68 };
             player.bbox_xyxy_norm = [x - 0.01, 0.35, x + 0.01, 0.5];
         }
     }
@@ -18,6 +14,14 @@ fn server_position_prefers_deep_entry_and_never_fabricates_a_track() {
         Some(42)
     );
     assert_eq!(likely_server_by_position(&[], 100, &court, 0.3), None);
+    for row in &mut frames[8..] {
+        let mut other = row.players[1].clone();
+        other.track_id = 43;
+        other.bbox_xyxy_norm[0] -= (row.frame_index - 108) as f64 * 0.002;
+        other.bbox_xyxy_norm[2] -= (row.frame_index - 108) as f64 * 0.002;
+        row.players.push(other);
+    }
+    assert_eq!(likely_server_by_position(&frames, 100, &court, 0.3), None);
 }
 
 #[test]
@@ -361,14 +365,7 @@ fn serve_roster_regression_clipped_server_at_flight_start() {
 #[test]
 fn serve_roster_regression_partially_visible_entry() {
     let frames = serve_entry_fixture(100, 0);
-    let proposal = initial_serve_proposal(
-        &frames,
-        &[],
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        None,
-    );
+    let proposal = initial_serve_proposal(&frames, 100, TouchSettings::default(), None);
     assert_eq!(proposal.provisional_track_id, Some(42));
 }
 
@@ -376,36 +373,21 @@ fn serve_roster_regression_partially_visible_entry() {
 fn offscreen_serve_links_unique_stable_edge_entry() {
     for delay in [24, 50] {
         let frames = serve_entry_fixture(100, delay);
-        let proposal = initial_serve_proposal(
-            &frames,
-            &[],
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None,
-        );
+        let proposal = initial_serve_proposal(&frames, 100, TouchSettings::default(), None);
         assert_eq!(proposal.provisional_track_id, Some(42));
         assert!(!proposal.identity_verified);
     }
 }
 
 #[test]
-fn nearby_box_without_strike_does_not_steal_offscreen_serve() {
+fn serve_without_calibration_prefers_a_unique_track_near_the_ball() {
     let mut frames = serve_entry_fixture(100, 50);
     for frame in &mut frames {
         frame.players[0].bbox_xyxy_norm = [0.40, 0.30, 0.45, 0.50];
     }
     assert_eq!(
-        initial_serve_proposal(
-            &frames,
-            &[],
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None
-        )
-        .provisional_track_id,
-        Some(42)
+        initial_serve_proposal(&frames, 100, TouchSettings::default(), None).provisional_track_id,
+        Some(7)
     );
 }
 fn visible_serve_fixture(ids: &[u64], moving: bool) -> (Vec<TouchFrame>, Vec<PoseFrame>) {
@@ -459,23 +441,11 @@ fn visible_serve_fixture(ids: &[u64], moving: bool) -> (Vec<TouchFrame>, Vec<Pos
 
 #[test]
 fn detector_serve_uses_actual_strike_after_padding() {
-    let (frames, poses) = visible_serve_fixture(&[7], true);
-    let mut padded = frames.clone();
-    for row in &mut padded {
+    let (mut frames, _) = visible_serve_fixture(&[7], true);
+    for row in &mut frames {
         row.frame_index += 60;
     }
-    let mut delayed = poses;
-    for row in &mut delayed {
-        row.frame_index += 60;
-    }
-    let result = detector_serve_proposal(
-        &padded,
-        &delayed,
-        (100, 160),
-        (1920, 1080),
-        TouchSettings::default(),
-        None,
-    );
+    let result = detector_serve_proposal(&frames, (100, 160), TouchSettings::default(), None);
     assert_eq!(result.provisional_track_id, Some(7));
 }
 
@@ -662,7 +632,7 @@ fn far_serve_uses_deepest_opening_track_without_pose() {
         calibrated_serve_origin(&frames, 0, &court, settings.min_ball_score),
         Some((0, CourtSide::Far))
     );
-    let proposal = initial_serve_proposal(&frames, &[], 0, (1920, 1080), settings, Some(&court));
+    let proposal = initial_serve_proposal(&frames, 0, settings, Some(&court));
     assert_eq!(proposal.provisional_track_id, Some(7));
     assert_eq!(proposal.trajectory_start_frame, Some(0));
     assert!(!proposal.identity_verified);
@@ -678,8 +648,7 @@ fn far_serve_uses_deepest_opening_track_without_pose() {
         frame.players.push(late.clone());
     }
     assert_eq!(
-        initial_serve_proposal(&frames, &[], 0, (1920, 1080), settings, Some(&court))
-            .provisional_track_id,
+        initial_serve_proposal(&frames, 0, settings, Some(&court)).provisional_track_id,
         Some(7)
     );
 }
@@ -746,8 +715,7 @@ fn side_camera_serve_uses_court_depth_not_image_height() {
             Some((0, CourtSide::Far))
         );
         assert_eq!(
-            initial_serve_proposal(&frames, &[], 0, (1920, 1080), settings, Some(&court))
-                .provisional_track_id,
+            initial_serve_proposal(&frames, 0, settings, Some(&court)).provisional_track_id,
             Some(7)
         );
     }
@@ -755,19 +723,12 @@ fn side_camera_serve_uses_court_depth_not_image_height() {
 
 #[test]
 fn calibrated_serve_does_not_promote_unverified_arm_motion() {
-    let (frames, poses) = visible_serve_fixture(&[7], true);
+    let (frames, _) = visible_serve_fixture(&[7], true);
     let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]])
         .unwrap()
         .with_net(Some([[0.5, 0.05], [0.5, 0.65]]))
         .unwrap();
-    let result = initial_serve_proposal(
-        &frames,
-        &poses,
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        Some(&court),
-    );
+    let result = initial_serve_proposal(&frames, 100, TouchSettings::default(), Some(&court));
     assert_eq!(result.provisional_track_id, None);
     assert_eq!(result.trajectory_start_frame, None);
 }
@@ -835,14 +796,8 @@ fn opening_incoming_trajectory_keeps_server_on_original_side() {
                     }
                 })
                 .collect::<Vec<_>>();
-            let proposal = initial_serve_proposal(
-                &frames,
-                &[],
-                0,
-                (1920, 1080),
-                TouchSettings::default(),
-                Some(&court),
-            );
+            let proposal =
+                initial_serve_proposal(&frames, 0, TouchSettings::default(), Some(&court));
             assert_eq!(
                 proposal.provisional_track_id,
                 Some(7),
@@ -922,51 +877,27 @@ fn serve_track_must_be_on_ballistic_origin_side() {
 
 #[test]
 fn visible_serve_takes_precedence_over_late_entry() {
-    let (frames, poses) = visible_serve_fixture(&[7], true);
+    let (frames, _) = visible_serve_fixture(&[7], true);
     assert_eq!(
-        initial_serve_proposal(
-            &frames,
-            &poses,
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None
-        )
-        .provisional_track_id,
+        initial_serve_proposal(&frames, 100, TouchSettings::default(), None).provisional_track_id,
         Some(7)
     );
 }
 
 #[test]
-fn stationary_arm_does_not_claim_serve() {
-    let (frames, poses) = visible_serve_fixture(&[7], false);
+fn serve_attribution_accepts_a_stationary_player_near_the_ball() {
+    let (frames, _) = visible_serve_fixture(&[7], false);
     assert_eq!(
-        initial_serve_proposal(
-            &frames,
-            &poses,
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None
-        )
-        .provisional_track_id,
-        Some(42)
+        initial_serve_proposal(&frames, 100, TouchSettings::default(), None).provisional_track_id,
+        Some(7)
     );
 }
 
 #[test]
 fn ambiguous_visible_contact_blocks_offscreen_fallback() {
-    let (frames, poses) = visible_serve_fixture(&[7, 8], true);
+    let (frames, _) = visible_serve_fixture(&[7, 8], true);
     assert_eq!(
-        initial_serve_proposal(
-            &frames,
-            &poses,
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None
-        )
-        .provisional_track_id,
+        initial_serve_proposal(&frames, 100, TouchSettings::default(), None).provisional_track_id,
         None
     );
 }
@@ -980,15 +911,7 @@ fn offscreen_serve_rejects_ambiguous_entries_and_interior_reappearance() {
         frame.players.push(another);
     }
     assert_eq!(
-        initial_serve_proposal(
-            &frames,
-            &[],
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None
-        )
-        .provisional_track_id,
+        initial_serve_proposal(&frames, 100, TouchSettings::default(), None).provisional_track_id,
         None
     );
     let mut frames = serve_entry_fixture(100, 24);
@@ -996,15 +919,7 @@ fn offscreen_serve_rejects_ambiguous_entries_and_interior_reappearance() {
         frame.players[1].bbox_xyxy_norm = [0.60, 0.60, 0.65, 0.80];
     }
     assert_eq!(
-        initial_serve_proposal(
-            &frames,
-            &[],
-            100,
-            (1920, 1080),
-            TouchSettings::default(),
-            None
-        )
-        .provisional_track_id,
+        initial_serve_proposal(&frames, 100, TouchSettings::default(), None).provisional_track_id,
         None
     );
 }
@@ -1028,14 +943,7 @@ fn initial_serve_rejects_single_interior_detection_after_launch() {
         bbox_xyxy_norm: [0.44, 0.3, 0.56, 0.75],
         touch_probability: None,
     });
-    let proposal = initial_serve_proposal(
-        &frames,
-        &[],
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        None,
-    );
+    let proposal = initial_serve_proposal(&frames, 100, TouchSettings::default(), None);
     assert_eq!(proposal.rally_start_frame, 100);
     assert_eq!(proposal.trajectory_start_frame, Some(100));
     assert_eq!(proposal.provisional_track_id, None);
@@ -1060,14 +968,7 @@ fn initial_serve_does_not_guess_between_ambiguous_players() {
             })
             .to_vec(),
     }];
-    let proposal = initial_serve_proposal(
-        &frames,
-        &[],
-        200,
-        (1920, 1080),
-        TouchSettings::default(),
-        None,
-    );
+    let proposal = initial_serve_proposal(&frames, 200, TouchSettings::default(), None);
     assert_eq!(proposal.provisional_track_id, None);
 }
 #[test]
@@ -2138,14 +2039,7 @@ fn offscreen_serve_recovers_stable_opening_after_transient_depth_crossing() {
             }
         })
         .collect::<Vec<_>>();
-    let proposal = initial_serve_proposal(
-        &frames,
-        &[],
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        Some(&court),
-    );
+    let proposal = initial_serve_proposal(&frames, 100, TouchSettings::default(), Some(&court));
     assert_eq!(proposal.provisional_track_id, Some(42));
     assert_eq!(proposal.trajectory_start_frame, Some(100));
     assert_eq!(proposal.first_crossing_frame, None);
@@ -2154,14 +2048,7 @@ fn offscreen_serve_recovers_stable_opening_after_transient_depth_crossing() {
         other.track_id = 43;
         frame.players.push(other);
     }
-    let ambiguous = initial_serve_proposal(
-        &frames,
-        &[],
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        Some(&court),
-    );
+    let ambiguous = initial_serve_proposal(&frames, 100, TouchSettings::default(), Some(&court));
     assert_eq!(ambiguous.provisional_track_id, None);
     for frame in &mut frames {
         frame.players.retain(|p| p.track_id != 43);
@@ -2174,28 +2061,14 @@ fn offscreen_serve_recovers_stable_opening_after_transient_depth_crossing() {
             ball.bbox_xyxy_norm = [a, 1.0 - d, c, 1.0 - b];
         }
     }
-    let reversed = initial_serve_proposal(
-        &frames,
-        &[],
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        Some(&court),
-    );
+    let reversed = initial_serve_proposal(&frames, 100, TouchSettings::default(), Some(&court));
     assert_eq!(reversed.provisional_track_id, Some(42));
     for frame in &mut frames[21..] {
         let player = &mut frame.players[1];
         let [a, b, c, d] = player.bbox_xyxy_norm;
         player.bbox_xyxy_norm = [1.0 - c, b, 1.0 - a, d];
     }
-    let wrong_edge = initial_serve_proposal(
-        &frames,
-        &[],
-        100,
-        (1920, 1080),
-        TouchSettings::default(),
-        Some(&court),
-    );
+    let wrong_edge = initial_serve_proposal(&frames, 100, TouchSettings::default(), Some(&court));
     assert_eq!(wrong_edge.provisional_track_id, None);
 }
 
@@ -2216,14 +2089,7 @@ fn serve_entry_and_projected_crossing_without_a_fitted_arc() {
             }
         }
         let propose = |frames: &[TouchFrame]| {
-            initial_serve_proposal(
-                frames,
-                &[],
-                100,
-                (1920, 1080),
-                TouchSettings::default(),
-                Some(&court),
-            )
+            initial_serve_proposal(frames, 100, TouchSettings::default(), Some(&court))
         };
         let mut proposal = propose(&frames);
         assert_eq!(proposal.provisional_track_id, Some(42));
