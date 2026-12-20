@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v33";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v34";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -2071,6 +2071,118 @@ fn repair_lateral_sticky_receptions(
     repaired
 }
 
+fn repair_lateral_sampling_steps(
+    points: &mut [Option<[f64; 2]>],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) -> Vec<usize> {
+    let mut repaired = Vec::new();
+    if settings.max_gap_frames < 5 {
+        return repaired;
+    }
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut estimates = Vec::new();
+    for boundary in 7..points.len().saturating_sub(7) {
+        let (Some(a), Some(b)) = (points[boundary - 1], points[boundary]) else {
+            continue;
+        };
+        let jump = b[0] - a[0];
+        let i = if synthetic[boundary - 1] && !synthetic[boundary] {
+            boundary - 1
+        } else {
+            boundary
+        };
+        if i < 7
+            || jump.abs() < 0.025
+            || (b[1] - a[1]).abs() > 0.02
+            || points[i - 7..=i + 7].iter().any(Option::is_none)
+        {
+            continue;
+        }
+        let fit_side = |start: usize| {
+            let first = points[start]?;
+            let last = points[start + 4]?;
+            let v = [(last[0] - first[0]) / 4., (last[1] - first[1]) / 4.];
+            if v[0] * jump <= 0.
+                || v[0].abs() * 3. > jump.abs()
+                || v[0].hypot(v[1]) > max_step
+                || synthetic[start..=start + 4].iter().filter(|&&s| s).count() > 2
+            {
+                return None;
+            }
+            let project = |t: f64| [first[0] + v[0] * t, first[1] + v[1] * t];
+            for k in 1..4 {
+                if distance(points[start + k]?, project(k as f64)) > 0.012 {
+                    return None;
+                }
+            }
+            Some((v, project(i as f64 - start as f64)))
+        };
+        let (Some((incoming, left)), Some((outgoing, right))) = (fit_side(i - 7), fit_side(i + 3))
+        else {
+            continue;
+        };
+        let rebound = incoming[1] >= 0.001 && outgoing[1] <= -0.003;
+        let uninterrupted = synthetic[i]
+            && (incoming[0] - outgoing[0]).abs() <= 0.003
+            && (incoming[1] - outgoing[1]).abs() <= 0.003;
+        if distance(left, right) > 0.016 || !(rebound || uninterrupted) {
+            continue;
+        }
+        let start = points[i - 3].unwrap();
+        let end = points[i + 3].unwrap();
+        let center = if rebound {
+            [(left[0] + right[0]) * 0.5, (left[1] + right[1]) * 0.5]
+        } else {
+            [(start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5]
+        };
+        if !valid_point(center)
+            || (center[0] - start[0]) * jump <= 0.
+            || (end[0] - center[0]) * jump <= 0.
+            || (rebound && center[1] <= start[1].max(end[1]))
+            || distance(start, center).max(distance(end, center)) > 3. * max_step
+        {
+            continue;
+        }
+        let path: [_; 5] = std::array::from_fn(|k| {
+            let edge = if k < 2 { start } else { end };
+            let t = k.abs_diff(2) as f64 / 3.;
+            [
+                center[0] + (edge[0] - center[0]) * t,
+                center[1] + (edge[1] - center[1]) * t,
+            ]
+        });
+        if path
+            .iter()
+            .enumerate()
+            .any(|(k, &p)| distance(p, points[i - 2 + k].unwrap()) > 0.03)
+        {
+            continue;
+        }
+        estimates.push((i, path));
+    }
+    for (i, path) in estimates {
+        let before = synthetic[..i - 2].iter().rev().take_while(|&&s| s).count();
+        let after = synthetic[i + 3..].iter().take_while(|&&s| s).count();
+        if before + path.len() + after > settings.max_gap_frames
+            || repaired.last().is_some_and(|&last| last >= i - 3)
+        {
+            continue;
+        }
+        for (k, p) in path.into_iter().enumerate() {
+            let frame = i - 2 + k;
+            if points[frame] == Some(p) {
+                continue;
+            }
+            points[frame] = Some(p);
+            synthetic[frame] = true;
+            repaired.push(frame);
+        }
+    }
+    repaired
+}
+
 fn projected_flight_fit(
     points: &[Option<[f64; 2]>],
     synthetic: &[bool],
@@ -2605,7 +2717,15 @@ pub fn stabilize_ball_motion(
         &mut interpolated,
         settings,
     ));
-    let flight_refined_frames = repair_noisy_free_flights(&mut points, &mut interpolated, settings);
+    let mut flight_refined_frames =
+        repair_noisy_free_flights(&mut points, &mut interpolated, settings);
+    flight_refined_frames.extend(repair_lateral_sampling_steps(
+        &mut points,
+        &mut interpolated,
+        settings,
+    ));
+    flight_refined_frames.sort_unstable();
+    flight_refined_frames.dedup();
     rejected_frames.extend(
         flight_refined_frames
             .iter()
@@ -3543,6 +3663,119 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lateral_step_needs_two_consistent_flights_and_room_to_interpolate() {
+        let mut points = (0..15)
+            .map(|i| {
+                let t = i as f64 - 7.;
+                Some([0.5 + 0.006 * t, 0.5 - 0.005 * t.abs()])
+            })
+            .collect::<Vec<_>>();
+        points[6] = Some([0.484, 0.495]);
+        points[7] = Some([0.516, 0.495]);
+        let mut synthetic = vec![false; 15];
+        let original = points.clone();
+        let short = BallStabilizerSettings {
+            max_gap_frames: 4,
+            ..Default::default()
+        };
+        assert!(repair_lateral_sampling_steps(&mut points, &mut synthetic, short).is_empty());
+        assert_eq!(points, original);
+        let mut unrelated = original.clone();
+        for p in unrelated[10..].iter_mut().flatten() {
+            p[1] += 0.04;
+        }
+        assert!(
+            repair_lateral_sampling_steps(&mut unrelated, &mut synthetic, Default::default())
+                .is_empty()
+        );
+        assert!(
+            !repair_lateral_sampling_steps(&mut points, &mut synthetic, Default::default())
+                .is_empty()
+        );
+        assert_eq!(points[7], Some([0.5, 0.5]));
+    }
+
+    #[test]
+    fn lateral_sampling_steps_do_not_move_a_rebound_into_free_flight() {
+        let xy = [
+            (266, 94),
+            (263, 93),
+            (263, 93),
+            (260, 92),
+            (251, 94),
+            (249, 93),
+            (245, 92),
+            (244, 92),
+            (237, 93),
+            (232, 92),
+            (229, 92),
+            (226, 93),
+            (224, 93),
+            (222, 94),
+            (282, 122),
+            (205, 97),
+            (202, 96),
+            (201, 95),
+            (197, 96),
+            (194, 96),
+            (189, 98),
+            (187, 99),
+            (187, 98),
+            (170, 96),
+            (170, 97),
+            (169, 98),
+            (166, 96),
+            (163, 94),
+            (160, 92),
+            (158, 89),
+            (152, 88),
+            (149, 87),
+            (144, 85),
+            (141, 84),
+            (138, 82),
+            (134, 81),
+            (131, 80),
+        ];
+        for sign in [1., -1.] {
+            let samples = xy
+                .iter()
+                .enumerate()
+                .map(|(frame, &(x, y))| ScoredBallSample {
+                    frame,
+                    point: [0.5 + sign * (x as f64 - 200.) / 512., y as f64 / 288.],
+                    confidence: if (14..=15).contains(&frame) {
+                        0.21
+                    } else {
+                        0.5
+                    },
+                })
+                .collect::<Vec<_>>();
+            let motion =
+                stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+            let points = motion
+                .points
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let [x, y] = p.unwrap();
+                    crate::motion::BallObservation {
+                        frame: i as i64,
+                        x: x * 2160.,
+                        y: y * 3840.,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let events = crate::motion::trajectory_direction_breaks(&points, Default::default());
+            assert_eq!(events.iter().map(|e| e.frame).collect::<Vec<_>>(), [23]);
+            assert!(points[11..=17]
+                .windows(2)
+                .all(|p| p[0].y <= p[1].y && (p[0].x - p[1].x) * sign > 0.));
+            assert!(points[20..=23].windows(2).all(|p| p[0].y < p[1].y));
+            assert!(points[23..=26].windows(2).all(|p| p[0].y > p[1].y));
+        }
+    }
 
     #[test]
     fn displaced_plateau_requires_a_consistent_approach_and_departure() {
