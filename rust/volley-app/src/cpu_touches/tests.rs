@@ -2113,3 +2113,30 @@ fn serve_entry_and_projected_crossing_without_a_fitted_arc() {
         assert_eq!(propose(&frames).provisional_track_id, None);
     }
 }
+
+#[test]
+fn detector_serve_uses_clear_strike_position_when_estimated_origin_disagrees() {
+    let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]]).unwrap();
+    let mut frames = serve_entry_fixture(100, 100);
+    frames.truncate(12);
+    for (i, frame) in frames.iter_mut().enumerate() {
+        frame.players[0].bbox_xyxy_norm = [0.595, 0.30, 0.645, 0.45];
+        let ball_x = 0.62 + i as f64 * 0.01;
+        frame.selected_ball.as_mut().unwrap().bbox_xyxy_norm =
+            [ball_x - 0.003, 0.327, ball_x + 0.003, 0.333];
+    }
+    let settings = TouchSettings::default();
+    assert!(serve_track_on_origin_side(
+        &frames,
+        7,
+        &court,
+        CourtSide::Far
+    ));
+    assert_eq!(
+        initial_serve_proposal(&frames, 100, settings, Some(&court)).provisional_track_id,
+        None
+    );
+    let serve = detector_serve_proposal(&frames, (100, 100), settings, Some(&court));
+    assert_eq!(serve.provisional_track_id, Some(7));
+    assert!(!serve.identity_verified);
+}

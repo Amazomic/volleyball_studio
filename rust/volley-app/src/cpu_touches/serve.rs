@@ -14,7 +14,7 @@ pub(crate) struct InitialServeProposal {
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "serve_position_v21";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "serve_strike_position_v22";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -494,6 +494,20 @@ pub(super) fn detector_serve_proposal(
     proposal.rally_start_frame = start;
     proposal.trajectory_start_frame = Some(strike);
     if proposal.provisional_track_id.is_none() {
+        if let Some(frame) = flight.first().filter(|frame| frame.frame_index == strike) {
+            let at_strike = visible_launch_players(
+                std::slice::from_ref(frame),
+                strike,
+                settings.min_ball_score,
+                |_| true,
+            );
+            if let [(id, distance)] = at_strike.as_slice() {
+                if *distance <= 0.6 {
+                    proposal.provisional_track_id = Some(*id);
+                    return proposal;
+                }
+            }
+        }
         let side = court.and_then(|court| {
             serve_attribution_origin(flight, strike, court, settings.min_ball_score, None)
                 .map(|p| p.1)
