@@ -274,9 +274,13 @@ fn quantized_free_flight<const RADIUS: usize>(points: &[BallObservation], center
     };
     let curvature = flight.y[2];
     let radius = RADIUS as f64;
+    let lateral = window[2 * RADIUS].x - window[0].x;
+    let perspective = window.windows(2).all(|p| (p[1].x - p[0].x) * lateral >= 0.)
+        && flight.x[1].abs() > 2. * radius * flight.x[2].abs()
+        && flight.x[2].abs() <= 0.6 * curvature;
     if curvature <= 0.
         || flight.y[1].abs() > 2. * curvature * (radius - 1.)
-        || flight.x[2].abs() > 0.3 * curvature
+        || (flight.x[2].abs() > 0.3 * curvature && !perspective)
         || flight.error > 0.25 * curvature * radius * radius
     {
         return false;
@@ -1208,48 +1212,85 @@ fn sustained_lateral_impulses(
         let before = velocity(left[0], contact);
         let after = velocity(right[0], right[5]);
         let later = velocity(tail[0], tail[5]);
+        if before[1] < 4.0 * tolerance || before[0].abs() > 0.6 * before[1] {
+            continue;
+        }
         let impulse = after[0] - before[0];
         let direction = impulse.signum();
         let mid = (before[0] + after[0]) * 0.5;
         let incoming = velocity(left[5], contact)[0];
         let outgoing = velocity(contact, points[index + 1])[0];
         let next = velocity(points[index + 1], points[index + 2])[0];
-        if before[1] < 4.0 * tolerance
-            || before[0].abs() > 0.6 * before[1]
-            || before[1] - after[1] < 3.0 * tolerance
-            || after[0].abs() < (3.0 * tolerance).max(after[1].abs())
-            || impulse.abs() < 6.0 * tolerance
-            || (incoming - mid) * direction >= 0.0
-            || (outgoing - mid) * direction <= 0.0
-            || (next - mid) * direction <= 0.0
-            || (later[0] - mid) * direction <= tolerance
-            || right
+        let departure = &points[index..=index + 7];
+        let exit = velocity(contact, departure[7]);
+        let redirect = impulse.abs() < 6.0 * tolerance
+            && exit[0].abs() >= 3.0 * tolerance
+            && exit[0].abs() > 2. * before[0].abs()
+            && exit[1] <= -0.5 * tolerance
+            && later[0] * exit[0] > 0.
+            && later[0].abs() >= 3. * tolerance
+            && left.windows(2).all(|p| p[1].y >= p[0].y)
+            && departure
                 .windows(2)
-                .filter(|p| (velocity(p[0], p[1])[0] - mid) * direction > 0.0)
-                .count()
-                < 4
+                .all(|p| (p[1].x - p[0].x) * exit[0] >= 0.)
+            && departure[1..].iter().all(|p| p.y <= contact.y + tolerance)
+            && departure[1].y < contact.y - tolerance;
+        if !redirect
+            && (before[1] - after[1] < 3.0 * tolerance
+                || after[0].abs() < (3.0 * tolerance).max(after[1].abs())
+                || impulse.abs() < 6.0 * tolerance
+                || (incoming - mid) * direction >= 0.0
+                || (outgoing - mid) * direction <= 0.0
+                || (next - mid) * direction <= 0.0
+                || (later[0] - mid) * direction <= tolerance
+                || right
+                    .windows(2)
+                    .filter(|p| (velocity(p[0], p[1])[0] - mid) * direction > 0.0)
+                    .count()
+                    < 4)
         {
             continue;
         }
+        let (right, after) = if redirect {
+            (departure, exit)
+        } else {
+            (right, after)
+        };
         let error = lateral_error(left, before[0]).max(lateral_error(right, after[0]));
-        if error > 3.0 * tolerance || impulse.abs() < 2.0 * error {
+        if error > 3.0 * tolerance || (!redirect && impulse.abs() < 2.0 * error) {
             continue;
         }
         let window = &points[index - 6..=index + 9];
         let Some(smooth) = fit(window, contact.frame) else {
             continue;
         };
-        let smooth_lateral_error = (window
-            .iter()
-            .map(|p| {
-                let t = (p.frame - contact.frame) as f64;
-                (p.x - smooth.x[0] - smooth.x[1] * t - smooth.x[2] * t * t).powi(2)
-            })
-            .sum::<f64>()
-            / window.len() as f64)
-            .sqrt();
-        if smooth_lateral_error <= (1.5 * error).max(2.0 * tolerance) {
-            continue;
+        if redirect {
+            let step = left
+                .windows(2)
+                .map(|p| p[1].y - p[0].y)
+                .filter(|dy| *dy > tolerance)
+                .fold(before[1], f64::min);
+            let limit = step.min(4. * tolerance);
+            if smooth.y[2] >= 0.
+                || smooth.error < limit
+                || fit(left, contact.frame).is_none_or(|f| f.error > limit)
+                || fit(right, contact.frame).is_none_or(|f| f.error > limit)
+            {
+                continue;
+            }
+        } else {
+            let smooth_lateral_error = (window
+                .iter()
+                .map(|p| {
+                    let t = (p.frame - contact.frame) as f64;
+                    (p.x - smooth.x[0] - smooth.x[1] * t - smooth.x[2] * t * t).powi(2)
+                })
+                .sum::<f64>()
+                / window.len() as f64)
+                .sqrt();
+            if smooth_lateral_error <= (1.5 * error).max(2.0 * tolerance) {
+                continue;
+            }
         }
         let speed_before = before[0].hypot(before[1]);
         let speed_after = after[0].hypot(after[1]);
@@ -1265,11 +1306,15 @@ fn sustained_lateral_impulses(
                     .clamp(-1.0, 1.0)
                     .acos()
                     .to_degrees(),
-                residual: impulse.hypot(after[1] - before[1]),
+                residual: (after[0] - before[0]).hypot(after[1] - before[1]),
             },
             fit_error: error,
             before_frames: left[..6].iter().map(|p| p.frame).collect(),
-            after_frames: right.iter().map(|p| p.frame).collect(),
+            after_frames: right
+                .iter()
+                .filter(|p| p.frame > contact.frame)
+                .map(|p| p.frame)
+                .collect(),
             contact_observed: true,
         };
         if let Some(previous) = found
@@ -2887,6 +2932,42 @@ mod tests {
                 .iter()
                 .all(|event| !(648..=653).contains(&event.frame))
         );
+    }
+
+    #[test]
+    fn perspective_arc_then_quantized_sideways_receive() {
+        let xs = [
+            101, 97, 80, 71, 63, 55, 49, 42, 35, 29, 22, 18, 12, 7, 3, -1, -3, -6, -10, -14, -17,
+            -20, -21, -22, -24, -26, -27, -32, -31, -32, -33, -34, -37, -37, -40, -49, -51, -55,
+            -56, -63, -68,
+        ];
+        let ys = [
+            27, 21, 16, 13, 10, 7, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 4, 5, 6, 6, 8, 9, 10,
+            14, 15, 15, 15, 17, 16, 16, 15, 17, 16, 15, 15, 16, 15,
+        ];
+        for direction in [-1., 1.] {
+            let points = xs
+                .iter()
+                .zip(ys)
+                .enumerate()
+                .map(|(i, (x, y))| BallObservation {
+                    frame: i as i64,
+                    x: 800. + direction * f64::from(*x) * 2160. / 512.,
+                    y: 500. + f64::from(y) * 3840. / 288.,
+                })
+                .collect::<Vec<_>>();
+            let frames = trajectory_direction_breaks(&points, Default::default())
+                .into_iter()
+                .map(|b| b.frame)
+                .collect::<Vec<_>>();
+            assert_eq!(frames, [31]);
+            let mut stalled = points.clone();
+            for p in &mut stalled[32..] {
+                p.x = points[31].x;
+                p.y = points[31].y;
+            }
+            assert!(sustained_lateral_impulses(&stalled, Default::default()).is_empty());
+        }
     }
 
     #[test]
