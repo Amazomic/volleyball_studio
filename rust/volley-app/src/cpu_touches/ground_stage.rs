@@ -208,6 +208,37 @@ pub(crate) fn candidates(
                 result.push(contact);
             }
         }
+        for pair in impacts.windows(2) {
+            let first = pair[0].frame as usize;
+            let second = pair[1].frame as usize;
+            let Some(rebounds) = volley_core::motion::consecutive_floor_rebounds(
+                &motion.points,
+                court,
+                first,
+                second,
+            ) else {
+                continue;
+            };
+            if pair
+                .iter()
+                .any(|impact| net_contact(motion, impact, court, width, height).is_some())
+            {
+                continue;
+            }
+            for contact in rebounds {
+                if used_frames
+                    .range(contact.frame.saturating_sub(6)..=contact.frame.saturating_add(6))
+                    .next()
+                    .is_none()
+                {
+                    if result.len() >= LIMIT {
+                        return Err("Ground candidate limit exceeded".into());
+                    }
+                    used_frames.insert(contact.frame);
+                    result.push(contact);
+                }
+            }
+        }
     }
     result.sort_unstable_by_key(|contact| contact.frame);
     Ok(result)
@@ -644,6 +675,76 @@ pub(crate) fn prepare_touch_detection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_damped_rebounds_are_floor_contacts() {
+        let court = CourtTransform::new([[0.1, 0.9], [0.2, 0.3], [0.8, 0.3], [0.9, 0.9]]).unwrap();
+        let knots = [
+            (0, [0.24, 0.23]),
+            (12, [0.28, 0.30]),
+            (22, [0.30, 0.25]),
+            (28, [0.31, 0.24]),
+            (32, [0.32, 0.25]),
+            (42, [0.35, 0.278]),
+            (45, [0.345, 0.265]),
+            (56, [0.35, 0.267]),
+        ];
+        let mut points = vec![None; 130];
+        for pair in knots.windows(2) {
+            let [(start, a), (end, b)] = [pair[0], pair[1]];
+            for (offset, point) in points[start..=end].iter_mut().enumerate() {
+                let t = offset as f64 / (end - start) as f64;
+                *point = Some(std::array::from_fn(|i| a[i] + t * (b[i] - a[i])));
+            }
+        }
+        let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 57,
+            observed_frames: 57,
+        };
+        let cancel = AtomicBool::new(false);
+        let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
+            let impacts = [12, 42].map(|frame| {
+                let [x, y] = motion.points[frame].unwrap();
+                volley_core::motion::TrajectoryBreak {
+                    frame: frame as i64,
+                    position: [x * 2160.0, y * 3840.0],
+                    motion: Default::default(),
+                    fit_error: 0.0,
+                    before_frames: Vec::new(),
+                    after_frames: Vec::new(),
+                    contact_observed: true,
+                }
+            });
+            candidates(
+                motion,
+                &impacts,
+                &[(0, 100)],
+                Some(&court),
+                2160,
+                3840,
+                &cancel,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|contact| contact.frame)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(run(&motion), [12, 42]);
+        motion.interpolated[12..45].fill(true);
+        assert_eq!(run(&motion), [12, 42]);
+        let tail = motion.points[52];
+        motion.points[52] = Some([0.40, 0.21]);
+        assert!(run(&motion).is_empty());
+        motion.points[52] = tail;
+        motion.points[28] = None;
+        motion.points[29] = None;
+        motion.points[30] = None;
+        assert!(run(&motion).is_empty());
+    }
 
     #[test]
     fn detector_contacts_keep_adjacent_events_and_separate_surfaces() {
