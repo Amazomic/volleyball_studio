@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v24";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v25";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v6";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -135,6 +135,23 @@ pub fn classify_net_deflection(
         || after.first()?.frame - impact.frame > 8
     {
         return None;
+    }
+    let tape = [b[0] - a[0], b[1] - a[1]];
+    let tape_length = tape[0].hypot(tape[1]);
+    if tape_length > 1e-6 {
+        let toward_floor =
+            (tape[0] * (c[1] + d[1] - 2.0 * a[1]) - tape[1] * (c[0] + d[0] - 2.0 * a[0])).signum();
+        let depth_velocity = |first: &BallObservation, last: &BallObservation| {
+            let dx = (last.x - first.x) / f64::from(width);
+            let dy = (last.y - first.y) / f64::from(height);
+            toward_floor * (tape[0] * dy - tape[1] * dx)
+                / (tape_length * (last.frame - first.frame) as f64)
+        };
+        let incoming = depth_velocity(before[before.len().saturating_sub(4)], before.last()?);
+        let outgoing = depth_velocity(after.first()?, after[after.len().min(4) - 1]);
+        if incoming >= 0.001 && outgoing <= -0.001 {
+            return None;
+        }
     }
     Some(NetContact { frame, position })
 }
@@ -2224,6 +2241,13 @@ mod tests {
                 .frame,
             10
         );
+        let upward_reversal = observed.map(|mut point| {
+            if point.frame > impact.frame {
+                point.y = 2.0 * impact.position[1] - point.y;
+            }
+            point
+        });
+        assert!(classify_net_deflection(&upward_reversal, &impact, &court, 3840, 2160).is_none());
         assert!(classify_net_deflection(&observed[..2], &impact, &court, 3840, 2160).is_none());
         impact.motion.angle = 12.0;
         assert!(classify_net_deflection(&observed, &impact, &court, 3840, 2160).is_none());
