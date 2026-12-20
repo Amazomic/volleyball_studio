@@ -1,4 +1,26 @@
 #[test]
+fn server_position_prefers_deep_entry_and_never_fabricates_a_track() {
+    let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]]).unwrap();
+    let mut frames = serve_entry_fixture(100, 8);
+    for row in &mut frames {
+        row.selected_ball = None;
+        for player in &mut row.players {
+            let x = if player.track_id == 42 {
+                0.9 - (row.frame_index - 108) as f64 * 0.003
+            } else {
+                0.68
+            };
+            player.bbox_xyxy_norm = [x - 0.01, 0.35, x + 0.01, 0.5];
+        }
+    }
+    assert_eq!(
+        likely_server_by_position(&frames, 100, &court, 0.3),
+        Some(42)
+    );
+    assert_eq!(likely_server_by_position(&[], 100, &court, 0.3), None);
+}
+
+#[test]
 fn overhead_motion_uses_unique_visible_rear_and_rejects_arms_down_front() {
     use super::*;
     let event = PhysicalTouchCandidate {
@@ -433,6 +455,28 @@ fn visible_serve_fixture(ids: &[u64], moving: bool) -> (Vec<TouchFrame>, Vec<Pos
         })
         .collect();
     (frames, poses)
+}
+
+#[test]
+fn detector_serve_uses_actual_strike_after_padding() {
+    let (frames, poses) = visible_serve_fixture(&[7], true);
+    let mut padded = frames.clone();
+    for row in &mut padded {
+        row.frame_index += 60;
+    }
+    let mut delayed = poses;
+    for row in &mut delayed {
+        row.frame_index += 60;
+    }
+    let result = detector_serve_proposal(
+        &padded,
+        &delayed,
+        (100, 160),
+        (1920, 1080),
+        TouchSettings::default(),
+        None,
+    );
+    assert_eq!(result.provisional_track_id, Some(7));
 }
 
 #[test]

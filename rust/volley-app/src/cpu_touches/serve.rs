@@ -14,7 +14,7 @@ pub(crate) struct InitialServeProposal {
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "detector_serve_frame_v19";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "detector_serve_strike_v20";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -570,6 +570,97 @@ fn projected_serve_crossing(
         }
     }
     None
+}
+
+pub(super) fn likely_server_by_position(
+    frames: &[TouchFrame],
+    strike: u64,
+    court: &CourtTransform,
+    min_score: f64,
+) -> Option<u64> {
+    let side = serve_attribution_origin(frames, strike, court, min_score, None).map(|p| p.1);
+    let mut tracks =
+        BTreeMap::<u64, Vec<(u64, volley_core::court_geometry::CourtContactEvidence)>>::new();
+    for frame in frames.iter().filter(|f| f.frame_index >= strike) {
+        for player in &frame.players {
+            if let Some(feet) = court.player_evidence(player.bbox_xyxy_norm) {
+                tracks
+                    .entry(player.track_id)
+                    .or_default()
+                    .push((frame.frame_index, feet));
+            }
+        }
+    }
+    tracks
+        .into_iter()
+        .filter_map(|(id, samples)| {
+            let &(at, first) = samples.first()?;
+            let mut depth = samples
+                .iter()
+                .take(10)
+                .map(|p| p.1.x_m.abs())
+                .collect::<Vec<_>>();
+            depth.sort_by(f64::total_cmp);
+            let opening = depth[depth.len() / 2];
+            let advance = samples
+                .iter()
+                .filter(|(frame, p)| *frame >= at + 10 && *frame <= at + 45 && p.side == first.side)
+                .map(|(_, p)| opening - p.x_m.abs())
+                .fold(0.0, f64::max);
+            Some((
+                id,
+                (
+                    side.is_none_or(|s| s == first.side),
+                    samples.len() >= 5,
+                    first.in_serve_zone,
+                    at > strike && advance > 0.75,
+                ),
+                opening + advance,
+            ))
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+        .map(|p| p.0)
+}
+
+pub(super) fn detector_serve_proposal(
+    frames: &[TouchFrame],
+    poses: &[PoseFrame],
+    (start, strike): (u64, u64),
+    dimensions: (u32, u32),
+    settings: TouchSettings,
+    court: Option<&CourtTransform>,
+) -> InitialServeProposal {
+    let flight = &frames[frames.partition_point(|f| f.frame_index < strike)..];
+    let mut proposal = initial_serve_proposal(flight, poses, strike, dimensions, settings, court);
+    proposal.rally_start_frame = start;
+    proposal.trajectory_start_frame = Some(strike);
+    let nearby = visible_launch_players(frames, strike, settings.min_ball_score, |_| true);
+    let contact = nearby
+        .iter()
+        .filter_map(|&(id, _)| {
+            let row = flight.first()?;
+            if row.frame_index != strike {
+                return None;
+            }
+            let (_, landmark, _) = pose_contact_from_nearby_sample(
+                frames,
+                poses,
+                row,
+                id,
+                dimensions.0,
+                dimensions.1,
+                settings,
+            )?;
+            Some((id, landmark.normalized_distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    proposal.provisional_track_id = contact
+        .map(|p| p.0)
+        .or(proposal.provisional_track_id)
+        .or_else(|| nearby.first().map(|p| p.0))
+        .or_else(|| unique_post_serve_entry(frames, start, strike, |_| true, false))
+        .or_else(|| court.and_then(|c| back_line_entry(frames, strike, c).map(|p| p.0)));
+    proposal
 }
 
 pub(crate) fn initial_serve_proposal(

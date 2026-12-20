@@ -4,7 +4,7 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "quiet_opening_serve_flight_v8";
+pub const SERVE_FLIGHT_VERSION: &str = "opening_strike_v9";
 const NET_HEIGHT_M: f64 = 2.43;
 const MIN_ARC_NET_SPAN_RATIO: f64 = 0.6;
 

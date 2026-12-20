@@ -192,8 +192,35 @@ pub(super) fn detect_stream_with_pose(
                     })
                     .collect()
             };
-            let mut proposal =
-                initial_serve_proposal(&clean, &poses, window.0, (width, height), settings, court);
+            let strike = ground_stage
+                .map(|stage| {
+                    stage
+                        .serves
+                        .get(&window.0)
+                        .copied()
+                        .ok_or("Missing opening serve for confirmed rally")
+                })
+                .transpose()?;
+            let propose = |frames: &[TouchFrame]| match strike {
+                Some(at) => detector_serve_proposal(
+                    frames,
+                    &poses,
+                    (window.0, at),
+                    (width, height),
+                    settings,
+                    court,
+                ),
+                None => initial_serve_proposal(
+                    frames,
+                    &poses,
+                    window.0,
+                    (width, height),
+                    settings,
+                    court,
+                ),
+            };
+            let mut proposal = propose(&clean);
+            let mut extended = None;
             if court.is_some() && proposal.provisional_track_id.is_none() {
                 let mut context = clean.clone();
                 let next = context.last().map_or(window.0, |row| row.frame_index + 1);
@@ -228,25 +255,24 @@ pub(super) fn detect_stream_with_pose(
                             Ok(())
                         },
                     )?;
-                    proposal = initial_serve_proposal(
-                        &context,
-                        &poses,
-                        window.0,
-                        (width, height),
-                        settings,
-                        court,
-                    );
+                    proposal = propose(&context);
+                    extended = Some(context);
                 }
             }
-            if let Some(stage) = ground_stage {
-                if let Some(&frame) = stage.serves.get(&window.0) {
-                    proposal.trajectory_start_frame = Some(frame);
-                    classified.set(classified.get() + 1);
-                    initial_serves.push(proposal);
+            if let Some(at) = strike {
+                if proposal.provisional_track_id.is_none() {
+                    proposal.provisional_track_id = court.and_then(|c| {
+                        likely_server_by_position(
+                            extended.as_deref().unwrap_or(&clean),
+                            at,
+                            c,
+                            settings.min_ball_score,
+                        )
+                    });
                 }
-            } else {
-                initial_serves.push(proposal);
+                classified.set(classified.get() + 1);
             }
+            initial_serves.push(proposal);
         }
         // Reconstruct bounded positions of existing tracked skeletons only.
         // The immutable replay and original GPU player detections remain unchanged.

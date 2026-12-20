@@ -85,6 +85,30 @@ impl PrimaryRallySettings {
     }
 }
 
+fn opening_strike(points: &[Option<[f64; 2]>], launch: u64, end: u64, touches: &[u64]) -> u64 {
+    let first = touches.partition_point(|&frame| frame < launch);
+    let Some(&strike) = touches.get(first) else {
+        return launch;
+    };
+    if strike <= launch || strike > launch + 12 || strike + 4 > end {
+        return launch;
+    }
+    let point = |frame: u64| points.get(frame as usize).copied().flatten();
+    let (Some(start), Some(hit), Some(out)) = (point(launch), point(strike), point(strike + 4))
+    else {
+        return launch;
+    };
+    let travel = (start[0] - hit[0]).hypot(start[1] - hit[1]);
+    let departure = (out[0] - hit[0]).hypot(out[1] - hit[1]);
+    if (hit[1] - start[1] >= 0.01 && hit[1] - out[1] >= 0.01)
+        || (travel < 0.04 && departure >= 0.005 && hit[1] >= start[1] - 0.01)
+    {
+        strike
+    } else {
+        launch
+    }
+}
+
 fn touch_timeout_end(
     launch: u64,
     end: u64,
@@ -551,6 +575,19 @@ impl RallyMask {
                         .any(|s| s.abs_diff(*f) <= 3)
                 })
                 .collect();
+            let mask = &mut detection.mask;
+            for &(start, end) in &mask.merged {
+                let launch = mask
+                    .serve_candidates
+                    .iter()
+                    .copied()
+                    .find(|&at| at >= start && at <= end.min(start + 45))
+                    .unwrap_or(start);
+                let strike = opening_strike(&trajectory.points, launch, end, &mask.player_frames);
+                mask.serve_launches.push(((start, end), strike));
+                mask.player_frames
+                    .retain(|&frame| frame < start || frame > strike);
+            }
         }
         let mask = &mut detection.mask;
         if !mask.rally_intervals.is_empty() {
@@ -812,9 +849,9 @@ impl RallyMask {
                         .iter()
                         .any(|&f| f >= limit && f <= end && f.abs_diff(launch) <= 90) =>
                 {
-                    Some((launch, crossing))
+                    Some((launch, crossing, true))
                 }
-                (_, Some(launch)) => Some((launch, launch.saturating_add(3).min(end))),
+                (_, Some(launch)) => Some((launch, launch.saturating_add(3).min(end), false)),
                 _ => None,
             }
         };
@@ -824,7 +861,7 @@ impl RallyMask {
                 if (confirmed_minimum..minimum).contains(&(end - start + 1)) {
                     probes.insert((start, end));
                 }
-                if let Some((_, crossing)) = opening_for(start, end, opening_limit(start)) {
+                if let Some((_, crossing, _)) = opening_for(start, end, opening_limit(start)) {
                     probes.insert((crossing, end));
                 }
             }
@@ -878,7 +915,9 @@ impl RallyMask {
                 let (start, end) = *interval;
                 let original_end = end;
                 let limit = earliest.max(opening_limit(start));
-                let Some((launch, serve_contact_cutoff)) = opening_for(start, end, limit) else {
+                let Some((launch, serve_contact_cutoff, calibrated)) =
+                    opening_for(start, end, limit)
+                else {
                     rejected_no_serve.push((start, end));
                     return false;
                 };
@@ -961,8 +1000,18 @@ impl RallyMask {
                     return false;
                 }
                 *interval = (opening, end);
-                serve_launches.push((*interval, launch));
-                serve_contact_cutoffs.push((*interval, serve_contact_cutoff));
+                let strike = if calibrated || launch != visible_return_launch {
+                    launch
+                } else {
+                    opening_strike(
+                        &trajectory.points,
+                        launch,
+                        end,
+                        touch_frames.as_deref().unwrap_or_default(),
+                    )
+                };
+                serve_launches.push((*interval, strike));
+                serve_contact_cutoffs.push((*interval, serve_contact_cutoff.max(strike)));
                 for candidates in [&mut short_lost, &mut terminal_loss_intervals] {
                     if let Some(previous) = candidates
                         .iter_mut()
@@ -1175,6 +1224,23 @@ impl RallyMask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_strike_replaces_toss_without_swallowing_reception() {
+        for delay in [4, 7] {
+            let mut points = vec![Some([0.4, 0.2]); 45];
+            for (i, p) in points.iter_mut().enumerate() {
+                let t = (i as f64 - delay as f64).abs();
+                *p = Some([0.4, 0.35 - t * 0.006]);
+            }
+            assert_eq!(opening_strike(&points, 0, 44, &[delay, 38]), delay);
+            assert_eq!(opening_strike(&points, 0, 44, &[38]), 0);
+            points[0] = Some([0.1, 0.35]);
+            assert_eq!(opening_strike(&points, 0, 44, &[delay, 38]), 0);
+            points.fill(Some([0.4, 0.2]));
+            assert_eq!(opening_strike(&points, 0, 44, &[delay, 38]), 0);
+        }
+    }
 
     fn moving_samples(start: u64, end: u64) -> Vec<RawDetection> {
         (start..=end)
@@ -1526,6 +1592,20 @@ mod tests {
         )
         .unwrap();
         assert!(contacts.is_empty());
+        let published = RallyMask::detect_continuous(
+            &trajectory,
+            settings,
+            stabilizer,
+            None,
+            (1920, 1080),
+            &cancel,
+            |_| Ok(()),
+        )
+        .unwrap()
+        .mask;
+        assert_eq!(published.merged, mask.merged);
+        assert!(!published.merged.is_empty());
+        assert_eq!(published.serve_launches.len(), published.merged.len());
         let expected =
             crate::cpu_touches::trajectory_breaks(&trajectory, (1920, 1080), &cancel).unwrap();
         assert_eq!(
