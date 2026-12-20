@@ -417,6 +417,13 @@ try{
     const group=await evaluate(`(()=>{const group=document.querySelector("#analysis-flow-diagram .analysis-flow-rally"),r=group.getBoundingClientRect();return [...group.querySelectorAll(".analysis-flow-node")].map(n=>{const b=n.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom?n.dataset.stageId:null})})()`);
     assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector","under_net_detector","ball_hold_detector"]);
     assert.deepEqual(result.slice(3,11).map(n=>n.id),[...group,"rallies","players"]);
+    const misplaced=await evaluate(`[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")].filter(node=>{
+      const icon=node.querySelector(".analysis-flow-node-icon").getBoundingClientRect();
+      const title=node.querySelector(".analysis-flow-node-title").getBoundingClientRect();
+      if(!node.closest(".analysis-flow-rally"))return icon.bottom>title.top;
+      return icon.left<title.right||Math.abs(icon.top+icon.height/2-title.top-title.height/2)>1||icon.right>node.getBoundingClientRect().right;
+    }).map(node=>node.dataset.stageId)`);
+    assert.deepEqual(misplaced,[],width+" stage icon placement");
     const primary=result.filter(n=>n.phase==="gpu");
     const rally=primary.find(n=>n.id==="rallies");
     const children=primary.filter(n=>group.includes(n.id));
@@ -431,7 +438,7 @@ try{
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);
     for(const n of result){
-      assert.ok(Math.abs(n.h-(group.includes(n.id)?88:112))<=1,width+" incorrect stage height "+JSON.stringify(n));
+      assert.ok(Math.abs(n.h-(group.includes(n.id)?68:112))<=1,width+" incorrect stage height "+JSON.stringify(n));
       assert.ok(n.inside,width+" clipped title "+n.id);
     }
     for(const phase of ["gpu","cpu"]){
