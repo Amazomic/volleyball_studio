@@ -49,7 +49,7 @@ await api.refreshProjectRallies();
 assert.deepEqual([...s.projectRallies.keys()],["run-a","run-b"]);
 assert.equal(requests.length,6);
 assert.equal(messages.length,0);
-assert.deepEqual(Array.from(s.projectRallies.get("run-b").timeline.touch_frames),[40],"Inactive video uses the same linked-contact projection");
+assert.deepEqual(Array.from(s.projectRallies.get("run-b").timeline.touch_frames),[40,45],"Inactive video retains assigned and unassigned contacts");
 await api.refreshProjectRallies();
 assert.equal(requests.length,6,"Repainting does not reload unchanged sources");
 const entries=(filter="all")=>Array.from(api.projectRallyEntries(
@@ -176,8 +176,8 @@ console.log("PASS: project rally list, per-source versions, filters and cross-vi
   assert.equal(state.clipEnd,80+61/30);
   assert.equal(data.data.video,"b.mp4");
   assert.equal(data.data.rally_run_id,"run-b");
-  assert.deepEqual(Array.from(data.data.touch_frames),[31],"Only player-linked contacts enter preview");
-  assert.deepEqual(Array.from(data.data.touch_annotations,event=>event.provisional_track_id),[6]);
+  assert.deepEqual(Array.from(data.data.touch_frames),[31,35,40],"Preview keeps every contact from the selected timeline");
+  assert.deepEqual(Array.from(data.data.touch_annotations,event=>event.provisional_track_id),[6,null,null]);
   assert.deepEqual(Array.from(data.data.serve_proposals,event=>event.provisional_track_id),[null,6]);
   assert.equal(data.data.surface_contact_candidates.length,1,"Floor evidence remains visible independently");
   assert.equal(data.data.raw_touch_candidates,3,"Raw detector count is preserved");

@@ -202,7 +202,6 @@ fn scan_native_contacts(
         ..ContactCounts::default()
     };
     let mut verified_touches = 0_u64;
-    let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); windows.intervals.len()];
     let mut distance_points = BTreeMap::<u64, Vec<(u64, [f64; 2])>>::new();
     for frame in 0..run.frames {
         let raw = source
@@ -303,16 +302,10 @@ fn scan_native_contacts(
                 let pose_verified =
                     event.body_contact_supported && event.contact_landmark.is_some();
                 let interval = windows.intervals.partition_point(|(_, end)| *end < frame);
-                let mut outside = BTreeMap::new();
                 let final_touch = native_rally_evidence::finalize_touch(
                     event,
                     windows.contains(frame),
                     windows.contexts.get(&frame),
-                    if windows.contains(frame) {
-                        &mut last_attributed[interval]
-                    } else {
-                        &mut outside
-                    },
                 )?;
                 let previous_candidates = total.report_candidates();
                 if !windows.contains(frame) {

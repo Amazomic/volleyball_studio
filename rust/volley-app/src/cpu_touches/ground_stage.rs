@@ -3,7 +3,73 @@ use super::*;
 pub(crate) const FILE: &str = "ground_detector.json";
 const LIMIT: usize = 30_000;
 
+#[derive(Deserialize)]
+struct DetectorInterval {
+    start: u64,
+    end: u64,
+    serve_candidate: Option<u64>,
+    player_candidates: Vec<u64>,
+    sand: Vec<u64>,
+    net: Vec<u64>,
+}
+
+#[derive(Default)]
+struct DetectorContacts {
+    players: BTreeSet<u64>,
+    serves: BTreeMap<u64, u64>,
+    sand: BTreeSet<u64>,
+    net: BTreeSet<u64>,
+}
+
+fn detector_contacts(mask: &Value, intervals: &[(u64, u64)]) -> Result<DetectorContacts, String> {
+    let events = &mask["rally_events"];
+    if events["schema"] != "volley-primary-rally-events/1" {
+        return Err("Missing Rally Detector contact list".into());
+    }
+    let rows: Vec<DetectorInterval> = serde_json::from_value(events["intervals"].clone())
+        .map_err(|_| "Invalid Rally Detector contacts")?;
+    if rows.len() != intervals.len() {
+        return Err("Rally Detector interval count mismatch".into());
+    }
+    let mut contacts = DetectorContacts::default();
+    for (row, &(start, end)) in rows.into_iter().zip(intervals) {
+        let inside =
+            |frame| start <= frame && frame <= end && row.start <= frame && frame <= row.end;
+        if row.start < start || row.start > row.end || row.start > end {
+            return Err("Rally Detector boundaries mismatch".into());
+        }
+        if let Some(frame) = row.serve_candidate {
+            if !inside(frame) || contacts.serves.insert(start, frame).is_some() {
+                return Err("Invalid Rally Detector serve".into());
+            }
+        }
+        for (frames, set) in [
+            (row.sand, &mut contacts.sand),
+            (row.net, &mut contacts.net),
+            (row.player_candidates, &mut contacts.players),
+        ] {
+            for frame in frames {
+                if !inside(frame) || !set.insert(frame) {
+                    return Err("Invalid or duplicate Rally Detector contact".into());
+                }
+            }
+        }
+    }
+    if !contacts.players.is_disjoint(&contacts.sand)
+        || !contacts.players.is_disjoint(&contacts.net)
+        || contacts
+            .serves
+            .values()
+            .any(|at| contacts.players.contains(at))
+    {
+        return Err("Conflicting Rally Detector player contact".into());
+    }
+    Ok(contacts)
+}
+
 pub(crate) struct PrimaryTouchDetection {
+    pub(super) serves: BTreeMap<u64, u64>,
+    pub(super) net: Vec<volley_core::motion::NetContact>,
     pub(crate) breaks: Vec<volley_core::motion::TrajectoryBreak>,
     pub(crate) contacts: Vec<volley_core::motion::GroundContact>,
     pub(crate) summary: Value,
@@ -460,15 +526,6 @@ pub(crate) fn prepare_touch_detection(
         dim.height,
         stabilized.frames,
     )?;
-    breaks.retain(|impact| {
-        impact.frame >= 0
-            && impact.frame < stabilized.frames as i64
-            && impact
-                .before_frames
-                .iter()
-                .chain(&impact.after_frames)
-                .all(|&f| f >= 0 && f < stabilized.frames as i64)
-    });
     let primary = &mask["mask"]["ground_detector"];
     let revision = json!(court.as_ref().map(|c| c.revision.as_str()));
     let version = primary["version"]
@@ -553,54 +610,30 @@ pub(crate) fn prepare_touch_detection(
     )?;
     summary["primary_reused"] = json!(true);
     summary["primary_breaks_reused"] = json!(true);
-    contacts.retain(|contact| {
-        let index = intervals.partition_point(|&(_, end)| end < contact.frame);
-        let Some(&(start, end)) = intervals.get(index) else {
-            return false;
-        };
-        if contact.frame < start
-            || breaks
-                .binary_search_by_key(&(contact.frame as i64), |b| b.frame)
-                .is_err()
-        {
-            return false;
-        }
-        end.saturating_sub(contact.frame) <= 45
-            || (matches!(contact.landing.as_str(), "line_uncertain" | "out")
-                && breaks
-                    .binary_search_by_key(&(contact.frame as i64), |impact| impact.frame)
-                    .is_ok_and(|i| breaks[i].contact_observed))
-            || (matches!(contact.landing.as_str(), "near_half" | "far_half")
-                && end.saturating_sub(contact.frame) <= 75
-                && court
-                    .as_ref()
-                    .and_then(|c| c.transform.as_ref())
-                    .is_some_and(|calibration| {
-                        breaks
-                            .binary_search_by_key(&(contact.frame as i64), |impact| impact.frame)
-                            .is_ok_and(|i| {
-                                classify_impact(
-                                    &stabilized.motion,
-                                    &breaks[i],
-                                    calibration,
-                                    dim.width,
-                                    dim.height,
-                                    end,
-                                )
-                                .as_ref()
-                                    == Some(contact)
-                            })
-                    }))
-    });
+    let accepted = detector_contacts(&mask["mask"], &intervals)?;
+    contacts.retain(|contact| accepted.sand.contains(&contact.frame));
+    let net = breaks
+        .iter()
+        .filter(|impact| accepted.net.contains(&(impact.frame as u64)))
+        .map(|impact| volley_core::motion::NetContact {
+            frame: impact.frame as u64,
+            position: [
+                impact.position[0] / f64::from(dim.width),
+                impact.position[1] / f64::from(dim.height),
+            ],
+        })
+        .collect::<Vec<_>>();
+    breaks.retain(|impact| accepted.players.contains(&(impact.frame as u64)));
+    if breaks.len() != accepted.players.len()
+        || net.len() != accepted.net.len()
+        || contacts.len() != accepted.sand.len()
+    {
+        return Err("Saved evidence does not cover Rally Detector contacts".into());
+    }
     summary["scoped_candidate_count"] = json!(contacts.len());
-    breaks.retain(|impact| {
-        let frame = impact.frame as u64;
-        let index = intervals.partition_point(|&(_, end)| end < frame);
-        intervals
-            .get(index)
-            .is_some_and(|&(start, _)| frame >= start)
-    });
     Ok(PrimaryTouchDetection {
+        serves: accepted.serves,
+        net,
         breaks,
         contacts,
         summary,
@@ -611,6 +644,22 @@ pub(crate) fn prepare_touch_detection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detector_contacts_keep_adjacent_events_and_separate_surfaces() {
+        let mask = json!({"rally_events":{"schema":"volley-primary-rally-events/1","intervals":[
+            {"start":95,"end":234,"serve_candidate":95,"player_candidates":[110,111,144],"net":[150,234],"sand":[234]},
+            {"start":55916,"end":56049,"serve_candidate":55916,"player_candidates":[55944,55995],"net":[],"sand":[]}
+        ]}});
+        let accepted = detector_contacts(&mask, &[(80, 234), (55901, 56049)]).unwrap();
+        assert_eq!(
+            accepted.players,
+            BTreeSet::from([110, 111, 144, 55944, 55995])
+        );
+        assert_eq!(accepted.serves, BTreeMap::from([(80, 95), (55901, 55916)]));
+        assert_eq!(accepted.net, BTreeSet::from([150, 234]));
+        assert_eq!(accepted.sand, BTreeSet::from([234]));
+    }
 
     #[test]
     fn tape_impact_is_classified_from_canonical_points_before_player_attribution() {

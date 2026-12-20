@@ -50,6 +50,7 @@ pub use history::{clear_history, history};
 mod progress;
 use progress::*;
 mod primary_scope;
+pub(crate) use primary_scope::load_primary_rally_scope;
 use primary_scope::*;
 mod lineage;
 pub(crate) use lineage::unfinished_pipeline_videos;

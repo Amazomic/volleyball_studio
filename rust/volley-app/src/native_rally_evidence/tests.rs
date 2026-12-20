@@ -169,7 +169,7 @@ fn unlinked_ball_trajectory_touch_remains_a_valid_unknown_candidate() {
     }))
     .unwrap();
     assert!(event.valid(700, 1920, 1080));
-    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    let result = finalize_touch(&event, true, None).unwrap();
     assert!(!result.attributed);
     assert!(result.kind.is_none());
 
@@ -192,18 +192,14 @@ fn unlinked_ball_trajectory_touch_remains_a_valid_unknown_candidate() {
     }))
     .unwrap();
     assert!(event.valid(700, 1920, 1080));
-    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    let result = finalize_touch(&event, true, None).unwrap();
     assert!(result.attributed);
     assert!(!result.pose_supported);
     assert!(result.kind.is_none());
-}
-
-#[cfg(test)]
-#[test]
-fn second_strike_by_same_player_is_not_a_duplicate_when_time_separated() {
-    assert!(adjacent_same_track(Some((3, 100)), 3, 104));
-    assert!(!adjacent_same_track(Some((3, 100)), 3, 130));
-    assert!(!adjacent_same_track(Some((3, 100)), 4, 103));
+    let mut next = event;
+    next.frame_index += 1;
+    next.motion_frame_index += 1;
+    assert!(finalize_touch(&next, true, None).unwrap().attributed);
 }
 #[cfg(test)]
 #[test]
@@ -296,35 +292,23 @@ fn pose_and_motion_are_required_to_name_a_touch() {
             "method":"contact_geometry_v1","depth_ratio":-0.1,"posture_ratio":0.4}
     });
     let mut event: NativeMotion = serde_json::from_value(row.clone()).unwrap();
-    let mut last = BTreeMap::new();
-    let result = finalize_touch(&event, true, None, &mut last).unwrap();
+    let result = finalize_touch(&event, true, None).unwrap();
     assert!(result.attributed && result.pose_supported);
     assert!(result.kind.is_none());
     event.action_prediction.as_mut().unwrap().method =
         volley_core::action_prediction::PredictionMethod::PoseKeypointsMotionV1;
     assert_eq!(
-        finalize_touch(&event, true, None, &mut BTreeMap::new())
-            .unwrap()
-            .kind,
+        finalize_touch(&event, true, None).unwrap().kind,
         Some(ActionKind::Attack)
     );
     event.action_prediction.as_mut().unwrap().method =
         volley_core::action_prediction::PredictionMethod::CourtGeometryV1;
-    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
-        .unwrap()
-        .kind
-        .is_none());
+    assert!(finalize_touch(&event, true, None).unwrap().kind.is_none());
     event.action_prediction.as_mut().unwrap().method =
         volley_core::action_prediction::PredictionMethod::PoseKeypointsV1;
-    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
-        .unwrap()
-        .kind
-        .is_none());
+    assert!(finalize_touch(&event, true, None).unwrap().kind.is_none());
     event.action_prediction.as_mut().unwrap().kind = ActionKind::LowTouch;
-    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
-        .unwrap()
-        .kind
-        .is_none());
+    assert!(finalize_touch(&event, true, None).unwrap().kind.is_none());
 }
 
 fn fixture() -> (ValidatedRun, PathBuf) {

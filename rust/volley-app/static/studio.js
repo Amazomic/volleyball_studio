@@ -728,8 +728,7 @@
   };
   const cpuTouchKind=kind=>Object.hasOwn(cpuTouchStyle,kind)?kind:"unknown_touch";
   const previewTouchTimeline=raw=>{
-    const linked=event=>Number.isSafeInteger(event.provisional_track_id)&&event.provisional_track_id>0;
-    const touch_annotations=(raw.touch_annotations||[]).filter(linked);
+    const touch_annotations=raw.touch_annotations||[];
     return {...raw,touch_annotations,touch_frames:touch_annotations.map(event=>event.frame_index),
       serve_proposals:(raw.serve_proposals||[]).filter(event=>event.kind==="serve"&&Number.isSafeInteger(event.trajectory_start_frame??event.rally_start_frame))};
   };

@@ -102,7 +102,7 @@ pub(super) fn parse_primary_rally_scope(
     ))
 }
 
-pub(super) fn load_primary_rally_scope(
+pub(crate) fn load_primary_rally_scope(
     app: &AppState,
     project_id: &str,
     status: &Value,

@@ -124,7 +124,9 @@ pub(super) fn detect_stream_with_pose(
     let mut emitted_touch_frames = Vec::new();
     let mut initial_serves = Vec::<InitialServeProposal>::new();
     let mut ground_contacts = Vec::<volley_core::motion::GroundContact>::new();
-    let mut net_contacts = Vec::<volley_core::motion::NetContact>::new();
+    let mut net_contacts = ground_stage
+        .map(|stage| stage.net.clone())
+        .unwrap_or_default();
     let separation = (settings.min_interval_sec * 30.0).round().max(1.0) as u64;
     let mut process_block = |start: u64,
                              end: u64,
@@ -236,7 +238,15 @@ pub(super) fn detect_stream_with_pose(
                     );
                 }
             }
-            initial_serves.push(proposal);
+            if let Some(stage) = ground_stage {
+                if let Some(&frame) = stage.serves.get(&window.0) {
+                    proposal.trajectory_start_frame = Some(frame);
+                    classified.set(classified.get() + 1);
+                    initial_serves.push(proposal);
+                }
+            } else {
+                initial_serves.push(proposal);
+            }
         }
         // Reconstruct bounded positions of existing tracked skeletons only.
         // The immutable replay and original GPU player detections remain unchanged.
@@ -269,27 +279,39 @@ pub(super) fn detect_stream_with_pose(
                     stage.contacts[first..last].to_vec()
                 })
                 .unwrap_or_default();
-            let mut events = detect_ball_trajectory_touches(
-                evidence_frames,
-                width,
-                height,
-                start,
-                end,
-                settings,
-                if ground_stage.is_some() {
-                    None
-                } else {
-                    court.map(|court| (court, window.1))
-                },
-                primary_breaks.map(|events| {
-                    let first = events.partition_point(|event| event.frame < start as i64);
-                    let last = events.partition_point(|event| event.frame < end as i64);
-                    &events[first..last]
-                }),
-                &mut possible_ground,
-            )?;
-            if let (Some(stabilized), Some(court), Some(breaks)) =
-                (stabilized, court, primary_breaks)
+            let impacts = primary_breaks.map(|events| {
+                let first = events.partition_point(|event| event.frame < start as i64);
+                let last = events.partition_point(|event| event.frame < end as i64);
+                &events[first..last]
+            });
+            let mut events = if let Some(stage_impacts) = impacts.filter(|_| ground_stage.is_some())
+            {
+                stage_impacts
+                    .iter()
+                    .map(|impact| {
+                        let row = &evidence_frames
+                            [(impact.frame as u64 - evidence_frames[0].frame_index) as usize];
+                        volley_core::touch_pipeline::trajectory_touch_candidate(
+                            impact,
+                            row.selected_ball.is_none(),
+                        )
+                    })
+                    .collect()
+            } else {
+                detect_ball_trajectory_touches(
+                    evidence_frames,
+                    width,
+                    height,
+                    start,
+                    end,
+                    settings,
+                    court.map(|court| (court, window.1)),
+                    impacts,
+                    &mut possible_ground,
+                )?
+            };
+            if let (None, Some(stabilized), Some(court), Some(breaks)) =
+                (ground_stage, stabilized, court, primary_breaks)
             {
                 let first = breaks.partition_point(|event| event.frame < start as i64);
                 let last = breaks.partition_point(|event| event.frame < end as i64);
@@ -393,7 +415,7 @@ pub(super) fn detect_stream_with_pose(
                 training,
                 refined,
             )?;
-            if let Some(intervals) = preliminary_intervals {
+            if let Some(intervals) = preliminary_intervals.filter(|_| ground_stage.is_none()) {
                 events.retain(|event| {
                     intervals.iter().any(|(first, last)| {
                         event.frame_index >= *first && event.frame_index <= *last
@@ -434,8 +456,8 @@ pub(super) fn detect_stream_with_pose(
                     }
                 }
             }
-            if let (Some(stabilized), Some(court), Some(breaks)) =
-                (stabilized, court, primary_breaks)
+            if let (None, Some(stabilized), Some(court), Some(breaks)) =
+                (ground_stage, stabilized, court, primary_breaks)
             {
                 events.retain(|event| {
                     if event.provisional_track_id.is_some()
@@ -469,7 +491,9 @@ pub(super) fn detect_stream_with_pose(
                     return Err("Net contact count exceeds limit".into());
                 }
             }
-            separate_ground_contacts(&mut events, &mut possible_ground);
+            if ground_stage.is_none() {
+                separate_ground_contacts(&mut events, &mut possible_ground);
+            }
             if let Some(calibration) = court {
                 court_touch::attach_occluded_followups(
                     &mut events,
@@ -613,10 +637,11 @@ pub(super) fn detect_stream_with_pose(
                         }
                     }
                 }
-                if let Some(proposal) = initial_serves
-                    .last_mut()
-                    .filter(|p| preliminary_intervals.is_some() && p.rally_start_frame == window.0)
-                {
+                if let Some(proposal) = initial_serves.last_mut().filter(|p| {
+                    ground_stage.is_none()
+                        && preliminary_intervals.is_some()
+                        && p.rally_start_frame == window.0
+                }) {
                     classify_opening_serve(&mut event, proposal, evidence_frames, (width, height));
                     proposal.observe_reception(&event);
                     if !retain_serve_sequence_event(&mut event, proposal) {
@@ -627,7 +652,10 @@ pub(super) fn detect_stream_with_pose(
                     .as_ref()
                     .map(|(_, p)| (p.frame_index, p.court.map(|c| c.side)))
                     .or(previous_touch)
-                    .filter(|(frame, _)| event.frame_index.saturating_sub(*frame) > separation)
+                    .filter(|(frame, _)| {
+                        ground_stage.is_some()
+                            || event.frame_index.saturating_sub(*frame) > separation
+                    })
                     .and_then(|p| {
                         previous_touch_side(
                             Some(p),
@@ -734,10 +762,20 @@ pub(super) fn detect_stream_with_pose(
                     (width, height),
                     settings,
                 );
-                if let Some((_, last)) =
+                let ready = if ground_stage.is_some() {
+                    if resolved.action_prediction.as_ref().is_some_and(|p| {
+                        p.kind == volley_core::action_prediction::ActionKind::Serve
+                    }) {
+                        resolved.action_prediction = None;
+                    }
+                    pending.replace((event, resolved))
+                } else {
                     select_pending_touch_by(&mut pending, (event, resolved), separation, |p| &p.0)
-                {
-                    snap_initial_serve(&mut initial_serves, &last);
+                };
+                if let Some((_, last)) = ready {
+                    if ground_stage.is_none() {
+                        snap_initial_serve(&mut initial_serves, &last);
+                    }
                     emitted_touch_frames.push(last.frame_index);
                     let typed = emit_contextual_touch(
                         &mut writer,
@@ -884,7 +922,9 @@ pub(super) fn detect_stream_with_pose(
         return Err("CPU replay SHA-256 changed while reading Touch input".into());
     }
     if let Some((_, last)) = pending {
-        snap_initial_serve(&mut initial_serves, &last);
+        if ground_stage.is_none() {
+            snap_initial_serve(&mut initial_serves, &last);
+        }
         emitted_touch_frames.push(last.frame_index);
         let typed = emit_contextual_touch(
             &mut writer,
@@ -912,7 +952,16 @@ pub(super) fn detect_stream_with_pose(
         .sync_all()
         .map_err(|e| format!("Sync physical touch candidates: {e}"))?;
     if let Some(intervals) = preliminary_intervals {
-        if let (Some(stabilized), Some(court)) = (stabilized, court) {
+        if let Some(stage) = ground_stage {
+            if emitted_touch_frames
+                .iter()
+                .copied()
+                .ne(stage.breaks.iter().map(|impact| impact.frame as u64))
+                || initial_serves.len() != stage.serves.len()
+            {
+                return Err("Touch Attribution changed the Rally Detector event list".into());
+            }
+        } else if let (Some(stabilized), Some(court)) = (stabilized, court) {
             ground_stage::reconcile_terminal_net_returns(
                 &stabilized.motion,
                 court,

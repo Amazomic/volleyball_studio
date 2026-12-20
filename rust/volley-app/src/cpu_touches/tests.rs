@@ -1743,6 +1743,102 @@ fn sample_frames(curve: bool, impact: u64) -> (Vec<u8>, String) {
     (bytes, sha)
 }
 #[test]
+fn primary_attribution_preserves_detector_frames_despite_threshold_gap_and_surface_proximity() {
+    let root = std::env::temp_dir().join(format!("touch-fixed-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let source = root.join("source.jsonl");
+    let (bytes, sha) = sample_frames(true, 320);
+    fs::write(&source, bytes).unwrap();
+    let stage = ground_stage::PrimaryTouchDetection {
+        serves: BTreeMap::from([(285, 317)]),
+        contacts: vec![volley_core::motion::GroundContact {
+            frame: 324,
+            landing: "out".into(),
+            position: [0.5, 0.4],
+        }],
+        net: vec![volley_core::motion::NetContact {
+            frame: 323,
+            position: [0.5, 0.4],
+        }],
+        breaks: [318, 319, 320, 322]
+            .into_iter()
+            .map(|frame| volley_core::motion::TrajectoryBreak {
+                frame,
+                position: if frame == 322 {
+                    [639.0, 355.0]
+                } else {
+                    [270.0, 130.0]
+                },
+                motion: volley_core::motion::MotionEvidence {
+                    motion_frame: frame,
+                    speed_before: 14.0,
+                    speed_after: 12.0,
+                    angle: if frame == 319 { 10.0 } else { 145.0 },
+                    residual: if frame == 319 { 2.0 } else { 24.0 },
+                },
+                fit_error: 4.0,
+                before_frames: vec![frame - 1],
+                after_frames: vec![frame + 1],
+                contact_observed: true,
+            })
+            .collect(),
+        summary: Value::Null,
+        trajectory_detector_version: String::new(),
+    };
+    let output = root.join("out.jsonl");
+    let (_, emitted, _) = detect_stream_with_pose(
+        &source,
+        &output,
+        &sha,
+        630,
+        640,
+        360,
+        TouchSettings {
+            threshold: 1.0,
+            ..Default::default()
+        },
+        true,
+        None,
+        None,
+        None,
+        &[],
+        None,
+        None,
+        Some(&stage),
+        &[0, 285],
+        Some(&[(285, 365)]),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(emitted, 4);
+    let rows = fs::read_to_string(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["frame_index"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [318, 319, 320, 322]
+    );
+    assert_eq!(rows[0]["provisional_track_id"], 1);
+    assert!(rows[3]["provisional_track_id"].is_null());
+    let saved: Value = serde_json::from_slice(
+        &fs::read(root.join("initial_serve_proposals.partial.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        saved["initial_serve_proposals"][0]["trajectory_start_frame"],
+        317
+    );
+    assert_eq!(saved["net_contacts"][0]["frame"], 323);
+    assert_eq!(saved["ground_contacts"][0]["frame"], 324);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn scoped_touch_replay_only_processes_primary_rally_frames() {
     let root = std::env::temp_dir().join(format!("touch-primary-scope-{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();

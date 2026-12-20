@@ -30,28 +30,6 @@ const MAX_EVIDENCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_PREVIEW: usize = 80;
 const MAX_EVENTS_PER_CARD: usize = 48;
 const MAX_RALLIES: usize = 200_000;
-const DUPLICATE_TRACK_FRAMES: u64 = 4;
-
-fn adjacent_same_track(last: Option<(u64, u64)>, track_id: u64, frame: u64) -> bool {
-    last.is_some_and(|(id, previous)| {
-        id == track_id && frame.saturating_sub(previous) <= DUPLICATE_TRACK_FRAMES
-    })
-}
-
-pub(crate) fn retain_rally_touch(
-    last: &mut BTreeMap<u64, u64>,
-    frame: u64,
-    track: u64,
-    pose_verified: bool,
-) -> bool {
-    if !pose_verified && adjacent_same_track(last.get(&track).map(|&at| (track, at)), track, frame)
-    {
-        return false;
-    }
-    last.insert(track, frame);
-    true
-}
-
 type ContactContext = (Option<u64>, bool, Option<ActionKind>);
 
 pub(crate) struct FinalTouch {
@@ -64,7 +42,6 @@ pub(crate) fn finalize_touch(
     event: &NativeMotion,
     in_rally: bool,
     context: Option<&ContactContext>,
-    last: &mut BTreeMap<u64, u64>,
 ) -> Result<FinalTouch, String> {
     if context.is_some_and(|(id, _, _)| *id != event.provisional_track_id) {
         return Err("Rally context references a foreign-frame Track ID".into());
@@ -72,9 +49,7 @@ pub(crate) fn finalize_touch(
     let pose_supported = event.body_contact_supported && event.contact_landmark.is_some();
     let attributed = in_rally
         && !context.is_some_and(|(_, ignored, _)| *ignored)
-        && event
-            .provisional_track_id
-            .is_some_and(|id| retain_rally_touch(last, event.frame_index, id, pose_supported));
+        && event.provisional_track_id.is_some();
     let kind = if attributed && event.supports_action_estimate() {
         let predicted = event.predicted_kind();
         match context {
@@ -814,10 +789,11 @@ fn generate_inner(
                 .surface_event_candidates
                 .iter()
                 .any(|event| !event.valid(start, end))
-            || item
-                .surface_event_candidates
-                .windows(2)
-                .any(|pair| pair[0].frame_index >= pair[1].frame_index)
+            || item.surface_event_candidates.windows(2).any(|pair| {
+                pair[0].frame_index > pair[1].frame_index
+                    || (pair[0].frame_index == pair[1].frame_index
+                        && !(pair[0].surface == "floor" && pair[1].surface == "net"))
+            })
             || all_ids
                 .insert(item.candidate_id.clone(), intervals.len())
                 .is_some()
@@ -1080,7 +1056,6 @@ fn generate_inner(
         let mut contacts = BoundedReader::open(&run.touch_file)?;
         let mut touch_frames = Vec::<u64>::new();
         let mut raw_touch_count = 0u64;
-        let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); intervals.len()];
 
         let mut estimated_actions = Vec::<Value>::new();
         // Complete postprocessing result, including physical Touch candidates
@@ -1107,17 +1082,7 @@ fn generate_inner(
             if (primary || event.provisional_track_id.is_none()) && !in_rally {
                 continue;
             }
-            let mut outside = BTreeMap::new();
-            let final_touch = finalize_touch(
-                &event,
-                in_rally,
-                contextual,
-                if in_rally {
-                    &mut last_attributed[rally_index]
-                } else {
-                    &mut outside
-                },
-            )?;
+            let final_touch = finalize_touch(&event, in_rally, contextual)?;
             if contextual.is_some_and(|(_, ignored, _)| *ignored) {
                 continue;
             }
@@ -1313,7 +1278,6 @@ fn generate_inner(
     let mut contacts = BoundedReader::open(&run.touch_file)?;
     let mut prior = None;
     let mut count = 0u64;
-    let mut last_attributed = vec![BTreeMap::<u64, u64>::new(); cards.len()];
 
     let check_winners = selected_indices
         .iter()
@@ -1364,9 +1328,6 @@ fn generate_inner(
             let row = &mut cards[idx];
             let raw = row["raw_motion_event_count"].as_u64().unwrap_or(0);
             row["raw_motion_event_count"] = json!(raw + 1);
-            let Some(track_id) = event.provisional_track_id else {
-                continue;
-            };
             let context = row["court_contact_context"]["events"]
                 .as_array()
                 .and_then(|entries| {
@@ -1389,14 +1350,6 @@ fn generate_inner(
                 continue;
             }
             let pose_verified = event.body_contact_supported && event.contact_landmark.is_some();
-            if !retain_rally_touch(
-                &mut last_attributed[idx],
-                event.frame_index,
-                track_id,
-                pose_verified,
-            ) {
-                continue;
-            }
             let prev = row["motion_event_count"].as_u64().unwrap_or(0);
             row["motion_event_count"] = json!(prev + 1);
             let resolved_kind = if event.supports_action_estimate() {
@@ -1434,7 +1387,9 @@ fn generate_inner(
                 } else {
                     Value::Null
                 };
-                detail["assignment_method"] = json!(if pose_verified {
+                detail["assignment_method"] = json!(if event.provisional_track_id.is_none() {
+                    "candidate"
+                } else if pose_verified {
                     "pose"
                 } else {
                     "nearest_player"

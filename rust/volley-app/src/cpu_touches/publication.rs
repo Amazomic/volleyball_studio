@@ -155,6 +155,23 @@ fn process_with_ball_scope_and_rally_settings_report(
         .as_u64()
         .filter(|n| *n > 0 && *n <= 48 * 3600 * 30)
         .ok_or_else(|| storage::bad_request("Invalid CPU tracked frame count"))?;
+    let saved_scope =
+        if primary_scope.is_none() && manifest["player_frame_scope_ball_job_id"].is_string() {
+            let status = json!({
+                "gpu_jobs":{"ball":manifest["player_frame_scope_ball_job_id"]},
+                "gpu_rally_mask_sha256":manifest["player_frame_scope_sha256"],
+                "original_source":manifest["original_source"],
+                "analysis_range":manifest["analysis_range"]
+            });
+            Some(
+                crate::studio_pipeline::load_primary_rally_scope(state, &req.project_id, &status)
+                    .map_err(storage::bad_request)?
+                    .0,
+            )
+        } else {
+            None
+        };
+    let primary_scope = primary_scope.or(saved_scope.as_ref());
     let primary_intervals = primary_scope
         .map(|scope| align_primary_intervals(&scope.intervals, scope.source_frames, frames))
         .transpose()
@@ -213,6 +230,20 @@ fn process_with_ball_scope_and_rally_settings_report(
             ));
         }
     }
+    let saved_ground = saved_scope
+        .as_ref()
+        .map(|scope| {
+            ground_stage::prepare_touch_detection(
+                state,
+                req,
+                stabilized,
+                scope,
+                cancel.unwrap_or(&local_cancel),
+            )
+        })
+        .transpose()
+        .map_err(storage::bad_request)?;
+    let ground = ground.or(saved_ground.as_ref());
     let fusion_id = manifest["source_fusion_id"]
         .as_str()
         .filter(|id| opaque_id(id))

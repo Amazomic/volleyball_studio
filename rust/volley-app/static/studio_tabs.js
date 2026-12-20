@@ -745,12 +745,7 @@
     boxes:["#studio-gpu-interpolate-players","#studio-post-player-score","#studio-post-max-gap","#studio-post-nms"],
     tracking:["#studio-gpu-interpolate-players","#studio-post-player-score","#studio-post-max-gap",
       "#studio-post-lost-low-gap","#studio-post-lost-low-iou","#studio-post-min-track-frames","#studio-post-nms","#studio-post-assignment","#studio-post-margin"],
-    touches:["#studio-post-touch-threshold","#studio-post-occluded-turn","#studio-post-touch-gap",
-      "#studio-post-smooth","#studio-post-interval","#studio-post-reach","#studio-post-pose-confidence","#studio-post-pose-distance",
-      "#studio-post-ball-score","#studio-post-ball-gap",
-      "#studio-post-idle","#studio-post-stationary","#studio-post-rally-min",
-      "#studio-post-coverage","#studio-post-samples",
-      "#studio-post-context"],
+    touches:["#studio-post-reach","#studio-post-pose-confidence","#studio-post-pose-distance"],
     identity:["#studio-post-reid-device","#studio-post-reid-buffer","#studio-post-auto-assign-threshold"]
   };
   const graphDescriptions={
@@ -768,7 +763,7 @@
     pose:"RTMPose-M Body7 измеряет точки тела в исходных кадрах. Рядом с кандидатом касания позы измеряются в каждом кадре окна ±8 кадров. Между измерениями позы одного Track ID интерполируются, если включена интерполяция.",
     tracking:"Публикует готовые Track ID и прикрепляет измеренные позы RTMPose. Повторного сопоставления ID нет.",
     touch_detector:"На всей траектории находит изменения движения, которые не объясняются свободным полётом под действием гравитации. В счётчик входят только касания внутри принятых розыгрышей.",
-    touches:"По траектории мяча, стабилизированным рамкам и точкам RTMPose уточняет контакт, привязывает событие к Track ID и определяет тип касания. Если признаков недостаточно, тип остаётся unknown_touch. Достоверный контакт тела может опровергнуть кандидата пола. ReID выполняется позднее.",
+    touches:"Сохраняет все касания Rally Detector на исходных кадрах. Уточняет тип и привязывает игрока по Track ID. Если тип неизвестен, сохраняет ID. Если игрок не определён, касание остаётся без привязки.",
     rally_score:"После Touch Attribution определяет победителя по сохранённым касаниям, командам и событиям пола. Не публикует промежуточный результат.",
     publish:"Сохраняет готовые границы, касания, команды и результаты розыгрышей без повторного анализа.",
     spatial_reconstruction:"После публикации розыгрышей независимо восстанавливает координаты мяча, игроков и суставов. Сохранённые касания используются только для сравнения и подсветки, без подгонки координат или изменения игрового анализа.",

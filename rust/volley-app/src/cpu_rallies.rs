@@ -751,14 +751,7 @@ fn parse_ground_contacts(
         }
         events
             .make_contiguous()
-            .sort_unstable_by_key(|event| event.frame_index);
-        if events
-            .iter()
-            .zip(events.iter().skip(1))
-            .any(|(a, b)| a.frame_index == b.frame_index)
-        {
-            return Err("Conflicting surface contacts".into());
-        }
+            .sort_by_key(|event| event.frame_index);
     }
     Ok(events)
 }
@@ -831,7 +824,6 @@ fn publish_primary_from_touches(
     for (&(start, end), roster) in intervals.iter().zip(rosters) {
         let mut raw = Vec::new();
         let mut observed = Vec::new();
-        let mut final_attributed = std::collections::BTreeMap::new();
         while next
             .as_ref()
             .is_some_and(|(item, _)| item.frame_index <= end)
@@ -856,22 +848,15 @@ fn publish_primary_from_touches(
                 item.probability,
                 item.provisional_track_id.is_none(),
             ));
-            let final_touch = crate::native_rally_evidence::finalize_touch(
-                &evidence,
-                true,
-                None,
-                &mut final_attributed,
-            )?;
-            if final_touch.attributed || item.provisional_track_id.is_none() {
-                observed.push((
-                    item.frame_index,
-                    item.provisional_track_id,
-                    final_touch
-                        .kind
-                        .map(|kind| kind.as_str())
-                        .unwrap_or("unknown_touch"),
-                ));
-            }
+            let final_touch = crate::native_rally_evidence::finalize_touch(&evidence, true, None)?;
+            observed.push((
+                item.frame_index,
+                item.provisional_track_id,
+                final_touch
+                    .kind
+                    .map(|kind| kind.as_str())
+                    .unwrap_or("unknown_touch"),
+            ));
             counters.ingested_touch_candidates += 1;
             if let Some(track_id) = item.provisional_track_id {
                 if roster.binary_search(&track_id).is_err() {
@@ -880,7 +865,7 @@ fn publish_primary_from_touches(
             }
             next = next_primary(&mut source)?;
         }
-        let serve = Some(initial_serves.get(&start).copied().unwrap_or((start, None)));
+        let serve = initial_serves.get(&start).copied();
         let proposal = RallyProposal {
             detected_start_frame: start,
             detected_end_frame: end,
@@ -995,10 +980,15 @@ fn publish_primary_from_touches(
             &mut metadata,
             roster,
             (start, end),
-            first_floor.map(|event| event.frame_index),
+            None,
             offset_sec,
             serve,
         );
+        if metadata["touches"].as_array().map(Vec::len)
+            != Some(raw.len() + usize::from(serve.is_some()))
+        {
+            return Err("Published touch count differs from Rally Detector".into());
+        }
         write_proposal(
             &mut writer,
             &mut digest,
@@ -1200,6 +1190,14 @@ fn process_inner(
         .filter(|n| *n <= frames)
         .ok_or_else(|| storage::bad_request("Unbounded or missing motion Touch count"))?;
     let primary = contacts["preliminary_rally_scope_version"] == "primary_gpu_rally_mask_v1";
+    if primary
+        && contacts["initial_serve_attribution_version"]
+            != crate::cpu_touches::INITIAL_SERVE_ATTRIBUTION_VERSION
+    {
+        return Err(storage::bad_request(
+            "Recompute Touch Attribution from saved Rally Detector contacts before scoring",
+        ));
+    }
     if primary_only && !primary {
         return Err(storage::bad_request(
             "Primary VBallNet rally evidence is required",
@@ -1522,7 +1520,7 @@ fn process_inner(
                 "trajectory_court_surface_v3"
             },
             "materialization_version": if primary {
-                "primary_detector_intervals_v5"
+                "primary_detector_contacts_v6"
             } else {
                 "cpu_rally_frame_reconstruction_v1"
             },
@@ -1682,14 +1680,18 @@ mod tests {
     }
 
     #[test]
-    fn unassigned_candidate_is_not_listed_as_a_player_touch() {
+    fn unassigned_candidate_keeps_its_frame_without_an_invented_track() {
         let observed = [
             (3287, Some(18), "overhead_pass"),
             (3326, None, "unknown_touch"),
         ];
-        let touches = rally_metadata::listed_touches(&[13, 18], &observed, None, 309.71);
-        assert_eq!(touches.len(), 1);
+        let touches = rally_metadata::listed_touches(&[13, 18], &observed, 309.71);
+        assert_eq!(touches.len(), 2);
         assert_eq!(touches[0]["track_id"], 18);
+        assert_eq!(
+            touches[1],
+            json!({"track_id":null,"kind":"unknown_touch","time_sec":309.71+3326.0/30.0})
+        );
     }
 
     #[test]

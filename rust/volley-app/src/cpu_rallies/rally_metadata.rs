@@ -235,13 +235,15 @@ pub(crate) fn uncertain_floor_no_crossing_winner(
 pub(super) fn listed_touches(
     roster: &[u64],
     observed: &[(u64, Option<u64>, &str)],
-    floor: Option<u64>,
     offset_sec: f64,
 ) -> Vec<Value> {
-    observed.iter().filter(|(frame, _, _)| floor.is_none_or(|at| *frame < at))
-        .filter_map(|(frame, id, kind)| {
-            id.filter(|id| roster.contains(id)).map(|id| json!({"track_id":id,"kind":kind,"time_sec":offset_sec + *frame as f64 / 30.0}))
-        }).collect()
+    observed
+        .iter()
+        .map(|(frame, id, kind)| {
+            let track = id.filter(|id| roster.contains(id));
+            json!({"track_id":track,"kind":kind,"time_sec":offset_sec + *frame as f64 / 30.0})
+        })
+        .collect()
 }
 
 pub(crate) fn build(
@@ -273,7 +275,7 @@ pub(crate) fn build(
                 .copied()
         });
     let winner = winning_side(floor.map(|(_, outcome)| outcome), last_touch);
-    let touches = listed_touches(roster, observed, floor.map(|(at, _)| at), offset_sec);
+    let touches = listed_touches(roster, observed, offset_sec);
     json!({
         "start_frame":start,
         "end_frame":end,
@@ -718,7 +720,25 @@ mod tests {
         );
     }
     #[test]
-    fn metadata_uses_only_roster_and_first_floor() {
+    fn accepted_touch_frames_survive_unknown_players_and_types() {
+        let contacts = [
+            (110, None, "unknown_touch"),
+            (111, Some(3), "unknown_touch"),
+            (112, Some(3), "dig"),
+        ];
+        let saved = build(80, 234, &BTreeMap::new(), &[3], &contacts, None, 0.0);
+        assert_eq!(
+            saved["touches"],
+            json!([
+                {"track_id":null,"kind":"unknown_touch","time_sec":110.0/30.0},
+                {"track_id":3,"kind":"unknown_touch","time_sec":111.0/30.0},
+                {"track_id":3,"kind":"dig","time_sec":112.0/30.0}
+            ])
+        );
+    }
+
+    #[test]
+    fn first_floor_limits_scoring_without_removing_detector_contacts() {
         let sides = BTreeMap::from([
             (1, CourtSide::Near),
             (2, CourtSide::Far),
@@ -733,7 +753,8 @@ mod tests {
         assert_eq!(result["team_1"], json!([1]));
         assert_eq!(result["team_2"], json!([2]));
         assert_eq!(result["winning_team"], "team_1");
-        assert_eq!(result["touches"].as_array().unwrap().len(), 2);
+        assert_eq!(result["touches"].as_array().unwrap().len(), 3);
+        assert_eq!(result["touches"][2]["kind"], "dig");
         assert_eq!(result["touches"][0]["kind"], "serve");
         assert_eq!(result["touches"][0]["time_sec"], json!(2.0 + 10.0 / 30.0));
         let unknown = build(
