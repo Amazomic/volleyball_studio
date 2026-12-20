@@ -143,7 +143,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             "schema":"volley-native-cpu-rally-proposals/1","state":"provisional_rally_segments","rally_run_id":rally,
             "court_contact_context_version":"not_computed_primary_gpu_v1",
             "ground_boundary_version":volley_core::motion::GROUND_DETECTOR_VERSION,
-            "materialization_version":"primary_final_contacts_v4",
+            "materialization_version":"primary_detector_intervals_v5",
             "rally_score_version":volley_core::rally_score::RALLY_SCORE_VERSION,
             "team_side_version":volley_core::court_geometry::TEAM_SIDE_VERSION,
             "preliminary_rally_scope_version":"primary_gpu_rally_mask_v1",

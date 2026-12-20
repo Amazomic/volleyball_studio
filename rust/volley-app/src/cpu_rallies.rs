@@ -763,25 +763,6 @@ fn parse_ground_contacts(
     Ok(events)
 }
 
-fn listed_rally_end(
-    metadata: &Value,
-    offset: f64,
-    end: u64,
-    settings: RallySettings,
-) -> Option<u64> {
-    let mut deadline = end;
-    let mut count = 0;
-    for touch in metadata["touches"].as_array()? {
-        let frame = ((touch["time_sec"].as_f64()? - offset) * 30.0).round() as u64;
-        if frame > deadline {
-            break;
-        }
-        count += 1;
-        deadline = end.min(frame.saturating_add(settings.max_without_touch_frames));
-    }
-    (count >= settings.min_touch_candidates).then_some(deadline)
-}
-
 #[expect(clippy::too_many_arguments)]
 fn publish_primary_from_touches(
     touch_file: &Path,
@@ -899,28 +880,7 @@ fn publish_primary_from_touches(
             }
             next = next_primary(&mut source)?;
         }
-        let floor = surface_events
-            .iter()
-            .find(|event| event.surface == "floor" && (start..=end).contains(&event.frame_index))
-            .map(|event| event.frame_index);
         let serve = Some(initial_serves.get(&start).copied().unwrap_or((start, None)));
-        let mut listed =
-            json!({"touches":rally_metadata::listed_touches(roster,&observed,floor,offset_sec)});
-        rally_metadata::include_initial_serve(
-            &mut listed,
-            roster,
-            (start, end),
-            floor,
-            offset_sec,
-            serve,
-        );
-        let Some(final_end) = listed_rally_end(&listed, offset_sec, end, settings) else {
-            continue;
-        };
-        let timed_out = final_end < end;
-        let end = final_end;
-        observed.retain(|(frame, _, _)| *frame <= end);
-        raw.retain(|(frame, _, _)| *frame <= end);
         let proposal = RallyProposal {
             detected_start_frame: start,
             detected_end_frame: end,
@@ -940,11 +900,7 @@ fn publish_primary_from_touches(
             serve_verified: false,
             suggested_context_before_frames: settings.suggested_context_frames,
             suggested_context_after_frames: settings.suggested_context_frames,
-            end_reason: if timed_out {
-                "touchless_timeout"
-            } else {
-                "primary_gpu_ball_trajectory"
-            },
+            end_reason: "primary_gpu_ball_trajectory",
         };
         let sides = if let Some((path, sha, snapshot)) = side_source {
             if let Some(court) = snapshot.transform.as_ref() {
@@ -1043,9 +999,6 @@ fn publish_primary_from_touches(
             offset_sec,
             serve,
         );
-        if timed_out {
-            metadata["winning_team"] = Value::Null;
-        }
         write_proposal(
             &mut writer,
             &mut digest,
@@ -1074,7 +1027,6 @@ fn publish_primary_from_touches(
         .map_err(|e| format!("Sync primary rally snapshot: {e}"))?;
     let stats = RallyTotals {
         accepted_proposals: counters.proposals,
-        rejected_missing_touches: intervals.len() as u64 - counters.proposals,
         ..RallyTotals::default()
     };
     Ok((format!("{:x}", digest.finalize()), stats, counters))
@@ -1397,7 +1349,7 @@ fn process_inner(
     }
     let ground_events =
         parse_ground_contacts(&data, &contacts, &intervals).map_err(storage::bad_request)?;
-    let initial_serves = if primary_only {
+    let initial_serves = if primary {
         rally_metadata::parse_initial_serves(&data, &contacts, &intervals)
             .map_err(storage::bad_request)?
     } else {
@@ -1440,7 +1392,7 @@ fn process_inner(
             .as_ref()
             .map(|(starts, score)| (starts.as_slice(), *score))
             .unwrap_or((&[], settings.min_ball_score));
-        let (output_sha, stats, output) = if primary_only {
+        let (output_sha, stats, output) = if primary {
             publish_primary_from_touches(
                 &touch_file,
                 &touch_sha,
@@ -1502,7 +1454,7 @@ fn process_inner(
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());
         }
-        let timeline_sha = if primary_only {
+        let timeline_sha = if primary {
             let score_run = crate::native_rally_evidence::ValidatedRun {
                 project_id: request.project_id.clone(),
                 video: request.video.clone(),
@@ -1559,23 +1511,23 @@ fn process_inner(
             "leading_ball_min_score":contacts["leading_ball_min_score"],
             "court_revision":contacts["court_revision"],
             "court_context_enabled":contacts["court_context_enabled"],
-            "court_contact_context_version":if primary_only {
+            "court_contact_context_version":if primary {
                 "not_computed_primary_gpu_v1"
             } else {
                 "python_serve_toss_possession_v2"
             },
-            "ground_boundary_version":if primary_only {
+            "ground_boundary_version":if primary {
                 contacts["ground_detector_version"].as_str().unwrap_or("not_computed_primary_gpu_v1")
             } else {
                 "trajectory_court_surface_v3"
             },
-            "materialization_version": if primary_only {
-                "primary_final_contacts_v4"
+            "materialization_version": if primary {
+                "primary_detector_intervals_v5"
             } else {
                 "cpu_rally_frame_reconstruction_v1"
             },
             "touch_candidates_ingested":output.ingested_touch_candidates,
-            "stable_track_count_policy":if primary_only {"stable_rally_roster_ids_v2"} else {"observed_nonzero_frame_mode_v1"},
+            "stable_track_count_policy":if primary {"stable_rally_roster_ids_v2"} else {"observed_nonzero_frame_mode_v1"},
             "physical_touch_player_gate":"same_frame_verified_cpu_track",
             "physical_touch_ball_gate":"same_frame_selected_ball",
             "unknown_player_contacts_allowed":true,
@@ -1679,42 +1631,65 @@ mod tests {
     }
 
     #[test]
-    fn unassigned_candidate_cannot_qualify_or_extend_a_rally() {
-        let offset = 309.71;
-        let settings = RallySettings {
-            min_touch_candidates: 3,
-            ..Default::default()
-        };
+    fn detector_intervals_survive_missing_tracks_and_long_gaps() {
+        let root = std::env::temp_dir().join(format!("detector-boundaries-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let touches = root.join("touches.jsonl");
+        let output = root.join("rallies.jsonl");
+        fs::write(&touches, []).unwrap();
+        let intervals = [(80, 234), (3235, 3416), (55901, 56049)];
+        let (_, stats, counts) = publish_primary_from_touches(
+            &touches,
+            &format!("{:x}", Sha256::digest([])),
+            0,
+            56050,
+            640,
+            360,
+            &intervals,
+            RallySettings {
+                min_touch_candidates: 3,
+                max_without_touch_frames: 90,
+                ..Default::default()
+            },
+            &output,
+            "replay",
+            "touch",
+            &[vec![1], vec![13], vec![217]],
+            None,
+            309.71,
+            &Default::default(),
+            &Default::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        let rows: Vec<Value> = fs::read_to_string(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), intervals.len());
+        assert_eq!(stats.rejected_missing_touches, 0);
+        assert_eq!(counts.scored_points, 0);
+        for (row, (start, end)) in rows.iter().zip(intervals) {
+            assert_eq!(row["detected_start_frame"], start);
+            assert_eq!(row["detected_end_frame"], end);
+            assert_eq!(row["metadata"]["start_frame"], start);
+            assert_eq!(row["metadata"]["end_frame"], end);
+            assert!(row["metadata"]["winning_team"].is_null());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unassigned_candidate_is_not_listed_as_a_player_touch() {
         let observed = [
             (3287, Some(18), "overhead_pass"),
             (3326, None, "unknown_touch"),
         ];
-        let mut listed =
-            json!({"touches":rally_metadata::listed_touches(&[13,18],&observed,None,offset)});
-        rally_metadata::include_initial_serve(
-            &mut listed,
-            &[13, 18],
-            (3235, 3416),
-            None,
-            offset,
-            Some((3250, Some(13))),
-        );
-        assert_eq!(listed_rally_end(&listed, offset, 3416, settings), None);
-        let relaxed = RallySettings {
-            min_touch_candidates: 2,
-            ..settings
-        };
-        assert_eq!(listed_rally_end(&listed, offset, 3416, relaxed), Some(3377));
-        listed["touches"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"time_sec":offset+3378.0/30.0}));
-        assert_eq!(listed_rally_end(&listed, offset, 3416, settings), None);
-        listed["touches"][2]["time_sec"] = json!(offset + 3377.0 / 30.0);
-        assert_eq!(
-            listed_rally_end(&listed, offset, 3416, settings),
-            Some(3416)
-        );
+        let touches = rally_metadata::listed_touches(&[13, 18], &observed, None, 309.71);
+        assert_eq!(touches.len(), 1);
+        assert_eq!(touches[0]["track_id"], 18);
     }
 
     #[test]
@@ -1756,32 +1731,6 @@ mod tests {
             &json!({"ground_contact_count":3,"net_contact_count":2,"ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION}),
             &[(12,33),(50,78),(80,88)],
         ).unwrap();
-        let (_, rejected, _) = publish_primary_from_touches(
-            &touches,
-            &touch_sha,
-            1,
-            90,
-            640,
-            360,
-            &[(12, 33), (50, 78), (80, 88)],
-            RallySettings {
-                min_touch_candidates: 3,
-                ..Default::default()
-            },
-            &root.join("filtered.jsonl"),
-            "replay-primary",
-            "touch-primary",
-            &rosters,
-            None,
-            0.0,
-            &surface,
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(rejected.rejected_missing_touches, 3);
-        assert_eq!(rejected.accepted_proposals, 0);
         let (sha, stats, output_counts) = publish_primary_from_touches(
             &touches,
             &touch_sha,
@@ -1791,7 +1740,7 @@ mod tests {
             360,
             &[(12, 33), (50, 78), (80, 88)],
             RallySettings {
-                min_touch_candidates: 1,
+                min_touch_candidates: 3,
                 ..Default::default()
             },
             &output,

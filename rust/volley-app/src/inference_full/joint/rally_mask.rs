@@ -552,6 +552,19 @@ impl RallyMask {
                 })
                 .collect();
         }
+        let mask = &mut detection.mask;
+        if !mask.rally_intervals.is_empty() {
+            let frames = mask.source_frame_count;
+            let intervals = crate::cpu_touches::align_primary_intervals(
+                &mask.rally_intervals,
+                frames,
+                frames / 9 * 9,
+            )?;
+            if intervals.len() != mask.merged.len() {
+                return Err("Confirmed rally outside the replay timeline".into());
+            }
+            mask.rally_intervals = intervals;
+        }
         Ok(detection)
     }
 
@@ -1743,6 +1756,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mask.merged, vec![(80, 255), (315, 520)]);
+    }
+
+    #[test]
+    fn detector_fixes_publishable_bounds_before_replay() {
+        let settings = BallStabilizerSettings::default();
+        let trajectory = RallyMask::stabilize(&moving_samples(60, 250), 260, settings).unwrap();
+        let result = RallyMask::detect_continuous(
+            &trajectory,
+            PrimaryRallySettings::default(),
+            settings,
+            None,
+            (1920, 1080),
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(result.mask.merged, vec![(60, 250)]);
+        assert_eq!(result.mask.rally_intervals, vec![(45, 251)]);
     }
 
     #[test]

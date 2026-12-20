@@ -354,7 +354,7 @@ pub(super) fn cpu_lineage_valid(project: &Path, request: &StartRequest, saved: &
         && touches["ground_detector_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
         && touches["terminal_net_return_version"] == volley_core::motion::TERMINAL_NET_RETURN_VERSION
         && rallies["ground_boundary_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && rallies["materialization_version"] == "primary_final_contacts_v4"
+        && rallies["materialization_version"] == "primary_detector_intervals_v5"
         && rallies["rally_score_version"] == volley_core::rally_score::RALLY_SCORE_VERSION
         && rallies["team_side_version"] == volley_core::court_geometry::TEAM_SIDE_VERSION
         && touches["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY

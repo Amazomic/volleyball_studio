@@ -236,6 +236,8 @@ VballNet · мяч, RF-DETR + RTMPose · игроки. Два независим
 Порог неподвижности, пикс/кадр	Stillness threshold, px/frame
 Мин. отсчётов мяча	Min. ball samples
 Мин. касаний	Min. touches
+Минимум касаний в Rally Detector, включая подачу. Последующая привязка к игрокам не влияет на отбор.	Minimum touches in Rally Detector, including the serve. Later player attribution does not affect selection.
+Сопоставляет подачу, касания, сетку и песок. Учитывает потерю мяча, задержку, пролёт под сеткой и паузы между касаниями. По умолчанию нужны три касания, включая подачу. Здесь фиксируются состав и границы розыгрышей. Уточнение касаний и расчёт счёта их не меняют.	Matches serves, touches, net contacts and landings. Accounts for lost balls, holds, under-net crossings and gaps between touches. The default minimum is three touches including the serve. This stage fixes the rally list and boundaries. Touch refinement and scoring preserve both.
 Макс. без касания, кадров	Max. without touch, frames
 Контекст розыгрыша, кадров	Rally context, frames
 CPU-параметры создают отдельную постобработку для выбранного GPU-анализа.	CPU parameters create a separate post-processing for the selected GPU analysis.
