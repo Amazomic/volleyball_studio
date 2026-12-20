@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v32";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v33";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -710,6 +710,47 @@ fn recent_motion_anchor(
             && points[last - 3]
                 .is_some_and(|q| (start[0] - q[0]) * v[0] + (start[1] - q[1]) * v[1] > 0.0))
         .then_some(last);
+    }
+    let plateau = points[last]?;
+    if last > 0
+        && points[last - 1].is_some_and(|q| dist(q, plateau) <= 0.004)
+        && p[1] > a[1]
+        && a[1] > b[1]
+        && p[1] - b[1] >= 0.01
+    {
+        for anchor in (last.saturating_sub(5)..last - 1).rev() {
+            let Some(turn) = points[anchor] else { continue };
+            let dt = (frame - anchor) as f64;
+            if (turn[1] - plateau[1]).abs() > 0.01
+                || (turn[0] - plateau[0]).abs() < 0.025
+                || turn[1] - p[1] < 0.04
+                || dist(turn, p) > step * dt
+                || [p, *a, *b].iter().any(|q| (turn[0] - q[0]).abs() > 0.02)
+                || points[anchor + 1..frame]
+                    .iter()
+                    .flatten()
+                    .any(|q| dist(*q, plateau) > 0.01)
+            {
+                continue;
+            }
+            let Some(prev) = (anchor.saturating_sub(5)..anchor)
+                .rev()
+                .find(|&i| points[i].is_some())
+            else {
+                continue;
+            };
+            let approach = points[prev]?;
+            if prev >= 2
+                && turn[1] - approach[1] >= 0.03
+                && dist(turn, approach) <= step * (anchor - prev) as f64
+                && (turn[0] - approach[0]).abs() <= 0.025
+                && points[prev - 2..=prev]
+                    .windows(2)
+                    .all(|pair| matches!(pair, [Some(u), Some(v)] if u[1] < v[1] && dist(*u, *v) <= step))
+            {
+                return Some(anchor);
+            }
+        }
     }
     (last.saturating_sub(2)..=last).rev().find(|&end| {
         if end < 3 {
@@ -3502,6 +3543,101 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn displaced_plateau_requires_a_consistent_approach_and_departure() {
+        let points = [
+            Some([0.3, 0.38]),
+            Some([0.3, 0.40]),
+            Some([0.3, 0.42]),
+            None,
+            None,
+            Some([0.3, 0.48]),
+            None,
+            Some([0.34, 0.48]),
+            Some([0.34, 0.48]),
+            Some([0.3, 0.41]),
+            Some([0.3, 0.40]),
+            Some([0.3, 0.39]),
+        ];
+        assert_eq!(recent_motion_anchor(&points, 8, 9, 0.12), Some(5));
+        for (frame, point) in [(0, [0.3, 0.45]), (10, [0.38, 0.40]), (11, [0.3, 0.42])] {
+            let mut unrelated = points;
+            unrelated[frame] = Some(point);
+            assert_eq!(recent_motion_anchor(&unrelated, 8, 9, 0.12), None);
+        }
+    }
+
+    #[test]
+    fn vertical_return_after_a_displaced_plateau_preserves_the_rising_branch() {
+        let coords = [
+            (77, 98),
+            (76, 100),
+            (73, 104),
+            (70, 109),
+            (67, 112),
+            (65, 117),
+            (65, 122),
+            (65, 126),
+            (62, 136),
+            (357, 166),
+            (357, 166),
+            (356, 160),
+            (57, 153),
+            (354, 160),
+            (73, 153),
+            (73, 153),
+            (57, 134),
+            (58, 133),
+            (54, 130),
+            (67, 121),
+            (66, 120),
+            (66, 118),
+            (67, 115),
+            (70, 112),
+            (71, 110),
+        ];
+        let samples = coords
+            .iter()
+            .enumerate()
+            .map(|(frame, &(x, y))| ScoredBallSample {
+                frame,
+                point: [x as f64 / 512., y as f64 / 288.],
+                confidence: if (8..=15).contains(&frame) || (18..=19).contains(&frame) {
+                    0.28
+                } else {
+                    0.5
+                },
+            })
+            .collect::<Vec<_>>();
+        let motion = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        for i in [12, 16, 17, 18] {
+            assert_eq!(motion.points[i], Some(samples[i].point));
+            assert!(!motion.interpolated[i] && !motion.rejected_frames.contains(&i));
+        }
+        for i in 13..16 {
+            assert!(motion.interpolated[i] && motion.rejected_frames.contains(&i));
+            assert!(motion.points[i].unwrap()[1] < motion.points[i - 1].unwrap()[1]);
+        }
+        let points = motion
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let [x, y] = (*p)?;
+                Some(crate::motion::BallObservation {
+                    frame: i as i64,
+                    x: x * 2160.,
+                    y: y * 3840.,
+                })
+            })
+            .collect::<Vec<_>>();
+        let frames = crate::motion::trajectory_direction_breaks(&points, Default::default())
+            .into_iter()
+            .map(|e| e.frame)
+            .collect::<Vec<_>>();
+        assert_eq!(frames, [12]);
+    }
 
     #[test]
     fn lateral_sticky_observations_do_not_hide_a_reception() {
