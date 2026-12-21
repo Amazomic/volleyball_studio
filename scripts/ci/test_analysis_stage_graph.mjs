@@ -401,11 +401,11 @@ edgeContext.finalGraph={querySelectorAll:selector=>selector===".analysis-flow-no
   [withClass("pose",["is-complete"]),withClass("tracking",["is-active"])]:[finalLink]};
 vm.runInContext('paintGraphEdges(finalGraph,{status:"running",stage_id:"tracking",profile:{gpu:{pose_enabled:true}}},["tracking"]);',edgeContext);
 assert.equal(finalLink.classList["is-active"],true,"Finalize starts before the saved pose ID is published");
-const stabilizerCard=card("ball_stabilizer");
+const stabilizerCard=card("ball_stabilizer"),rosterCard=card("boxes");
 const videoCard=card("video"),ballCard=card("ball"),poseCard=card("pose"),detectorCard=card("touch_detector"),touchCard=card("touches"),trackingCard=card("tracking"),publishCard=card("publish");
 const graph={
   querySelector:()=>true,
-  querySelectorAll:selector=>selector===".analysis-flow-node"?[...rallyCards,stabilizerCard,videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard]:[]
+  querySelectorAll:selector=>selector===".analysis-flow-node"?[...rallyCards,stabilizerCard,videoCard,ballCard,poseCard,detectorCard,touchCard,trackingCard,publishCard,rosterCard]:[]
 };
 const stageContext=vm.createContext({graph,window:edgeContext.window,document:{},$:context.$});
 vm.runInContext(definitions+extract("const pipelineEdges=","const graphSettings=")+
@@ -447,6 +447,17 @@ vm.runInContext('updatePipelineGraph(graph,{status:"failed",stage_id:"ball",stag
 assert.equal(ballCard.dataset.status,"failed");
 assert.equal(poseCard.dataset.status,"idle");
 const render=run=>{stageContext.testRun=run;vm.runInContext("updatePipelineGraph(graph,testRun)",stageContext);};
+const rosterStats={association:"direct_rally_roster_v1",total_track_ids:719};
+render({status:"complete",primary_tracking:{replay_id:"roster"},player_tracking_stats:rosterStats});
+assert.equal(rosterCard.nextElementSibling.textContent,"719 Track ID");
+assert.match(rosterCard.nextElementSibling.title,/предварительных Track ID до фильтрации/);
+render({status:"complete",cached_stage_results:{boxes:{finished_ms:1000}},player_tracking_stats:rosterStats});
+assert.equal(rosterCard.classList["is-reused"],true);
+assert.equal(rosterCard.nextElementSibling.textContent,"719 Track ID");
+render({status:"complete",cached_stage_results:{boxes:{rallies_total:2,rallies_completed:2,tracks:719}},player_tracking_stats:rosterStats});
+assert.equal(rosterCard.nextElementSibling.textContent,"719 Track ID · 2/2 розыгр.");
+render({status:"running",stage_id:"boxes",stages:[{id:"boxes",started_ms:2000}],player_tracking_stats:rosterStats});
+assert.doesNotMatch(rosterCard.nextElementSibling.textContent,/719/);
 for(const [stage_id,stage] of [["fusion","Объединение · VBallNet и рамки игроков"],["other","Ожидание очереди публикации"],["other","Ожидание очереди RTMPose"]]){
   render({status:"running",stage_id,stage});
   assert.equal(trackingCard.dataset.status,"idle");

@@ -639,6 +639,10 @@
       return count+" · "+fmt(entry.rallies_completed)+"/"+fmt(entry.rallies_total)+" розыгр."+
         (entry.state==="waiting"?" · Ожидание":"");
     }
+    if(id==="boxes"&&done&&!running){
+      const summary=playerTrackingSummary(run,id);
+      if(summary)return summary.text;
+    }
     if(id==="pose"&&!entry&&!running&&done){
       const {processed,total}=run?.pose_frame_progress||{};
       if(Number.isSafeInteger(processed)&&processed>=0&&Number.isSafeInteger(total)&&total>0&&processed===total)
@@ -1096,7 +1100,6 @@
       node.addEventListener("click",()=>openGraphSettings(id));
       const stats=make("small","analysis-flow-node-stats","—");
       cell.append(node,stats);
-      if(id==="boxes")cell.append(make("small","analysis-flow-node-stage-metrics hidden"));
       if(id==="serve_detector")phases.get(row).append(rallyGroup);
       if(id==="rallies")cell.classList.add("analysis-flow-rally-result");
       if(["serve_detector","touch_detector","net_detector","sand_detector","under_net_detector","ball_hold_detector"].includes(id))rallyGroup.append(cell);
@@ -1248,17 +1251,9 @@
           (run?.shared_pose?.source_stage_id==="players"||
             /RF-DETR.*RTMPose/.test(String(seen.get("players")?.name||"")));
         stats.title=stats.textContent==="—"?"Нет данных об этапе":
-          id==="tracking"&&(done||reused)?playerTrackingSummary(run,id)?.title||stats.textContent:
+          (id==="tracking"||id==="boxes"&&!resultEntry?.rallies_total)&&(done||reused)?
+          playerTrackingSummary(run,id)?.title||stats.textContent:
           sharedPose?"RTMPose и RF-DETR использовали общий GPU-проход. "+stats.textContent:stats.textContent;
-      }
-      if(id==="boxes"){
-        const metrics=(done||reused)&&!resultEntry?.rallies_total?playerTrackingSummary(run,id):null;
-        const detail=node.parentElement.querySelector(".analysis-flow-node-stage-metrics");
-        if(detail){
-          detail.textContent=metrics?.text||"";
-          detail.title=metrics?.title||"";
-          detail.classList.toggle("hidden",!metrics);
-        }
       }
       if(node.title!==(graphHoverDescriptions[id]||label))node.title=graphHoverDescriptions[id]||label;
       const statusLabel={complete:"Завершено",failed:"Ошибка",running:"Выполняется",idle:"Не выполнялось"};
