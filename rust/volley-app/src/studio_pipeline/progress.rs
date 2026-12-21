@@ -406,9 +406,12 @@ pub(super) fn tracking_progress(
             status["player_tracking_stats"]["total_track_ids"] = json!(total);
             save(path, status)
         }
-        cpu_retrack::TrackingProgress::PoseSelection => {
-            progress(path, status, "Touch Detector", 87.9)
-        }
+        cpu_retrack::TrackingProgress::PoseSelection => progress(
+            path,
+            status,
+            "RTMPose · Выбор кадров по сохранённым касаниям",
+            87.9,
+        ),
         cpu_retrack::TrackingProgress::PoseCached(total) => {
             status["pose_frame_progress"] =
                 json!({"processed":total,"total":total,"basis":"stable_crop_frames_v1"});

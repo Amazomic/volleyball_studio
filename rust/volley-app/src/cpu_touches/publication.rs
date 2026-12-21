@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn published_touch_settings(
+pub(crate) fn published_touch_settings(
     requested: Option<TouchSettings>,
 ) -> Result<TouchSettings, String> {
     let mut settings = requested.unwrap_or_default().validate()?;

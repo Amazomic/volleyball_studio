@@ -1737,6 +1737,14 @@ fn tracking_progress_publishes_boxes_and_pose_before_final_track_stage() {
         &path,
         &mut status,
         PipelineMode::Full,
+        TrackingProgress::PoseSelection,
+    )
+    .unwrap();
+    assert_eq!(status["stage_id"], "pose");
+    tracking_progress(
+        &path,
+        &mut status,
+        PipelineMode::Full,
         TrackingProgress::PoseFrames {
             processed: 0,
             total: 40,

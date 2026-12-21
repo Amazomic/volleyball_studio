@@ -614,12 +614,10 @@ fn cached_stage_results(source: &Value, full: bool) -> Value {
                 | "ball_hold_detector"
                 | "touch_detector"
                 | "players"
-                | "boxes"
-                | "pose"
         ) || (full
             && matches!(
                 id,
-                "tracking" | "touches" | "rally_score" | "publish" | "identity"
+                "boxes" | "pose" | "tracking" | "touches" | "rally_score" | "publish" | "identity"
             ))
     };
     if let Some(inherited) = source["cached_stage_results"].as_object() {
@@ -638,10 +636,12 @@ fn cached_stage_results(source: &Value, full: bool) -> Value {
             }
         }
     }
-    for id in ["boxes", "pose"] {
-        let block = &source["rally_stage_progress"][id];
-        if block["state"] == "complete" {
-            results[id] = block.clone();
+    if full {
+        for id in ["boxes", "pose"] {
+            let block = &source["rally_stage_progress"][id];
+            if block["state"] == "complete" {
+                results[id] = block.clone();
+            }
         }
     }
     results
@@ -653,6 +653,7 @@ fn cache_stage_results_preserve_metrics_without_cpu_results_for_gpu_reuse() {
         "stages":[
             {"id":"ball","finished_ms":100,"frames_processed":120,"frames_total":120},
             {"id":"players","finished_ms":200,"frames_processed":50,"frames_total":50},
+            {"id":"boxes","finished_ms":250},
             {"id":"tracking","finished_ms":300,"frames_processed":80,"frames_total":80},
             {"id":"identity","started_ms":400}
         ],
@@ -661,11 +662,14 @@ fn cache_stage_results_preserve_metrics_without_cpu_results_for_gpu_reuse() {
     });
     let gpu = cached_stage_results(&source, false);
     assert_eq!(gpu["ball"]["frames_processed"], 120);
-    assert_eq!(gpu["pose"]["sampled_frames"], 20);
+    assert!(gpu["pose"].is_null());
+    assert!(gpu["boxes"].is_null());
     assert_eq!(gpu["rallies"]["finished_ms"], 50);
     assert!(gpu["tracking"].is_null());
     let full = cached_stage_results(&source, true);
     assert_eq!(full["tracking"]["frames_total"], 80);
+    assert_eq!(full["pose"]["sampled_frames"], 20);
+    assert_eq!(full["boxes"]["finished_ms"], 250);
     assert!(full["identity"].is_null());
 }
 
