@@ -575,13 +575,13 @@
   const visibleUnassigned=ids=>window.VolleyStudioChain.call(7,{kind:"visible",ids,
     unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]});
   const visibleUnassignedCount=()=>visibleUnassigned().length;
-  const sortBySimilarity=(items,idsOf)=>{
+  const sortBySimilarity=(items,idsOf,sizeFirst=false)=>{
     if(!items.length)return items;
     const cards=items.map(item=>{
       const ids=idsOf(item);
       return {id:Number(ids[0]),track_ids:ids,score:playerCandidates(ids)[0]?.score??-1};
     });
-    const order=window.VolleyStudioChain.call(7,{kind:"order",cards,deferred:state.deferredIds});
+    const order=window.VolleyStudioChain.call(7,{kind:"order",cards,deferred:state.deferredIds,sizeFirst});
     const sorted=order.map(index=>items[index]);
     for(let i=0;i<sorted.length;i++)items[i]=sorted[i];
     return items;
@@ -1418,7 +1418,7 @@
     }
     const visibleGroups=state.groups.length?window.VolleyStudioChain.call(7,{kind:"groups",groups:state.groups,
       unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]}):[];
-    sortBySimilarity(visibleGroups,group=>group.ids);
+    sortBySimilarity(visibleGroups,group=>group.ids,true);
     if(state.groups.length&&!visibleGroups.length&&state.groupLoaded)
       cards.push(node("div","empty-state","Нет групп с непривязанными Track ID."));
     for(const group of visibleGroups.slice(0,state.groupShown)){

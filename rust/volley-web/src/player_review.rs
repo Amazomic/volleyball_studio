@@ -125,6 +125,7 @@ fn candidates(input: &Value) -> Value {
 }
 
 fn order(input: &Value) -> Value {
+    let size_first = input["sizeFirst"] == true;
     let deferred: BTreeMap<_, _> = ids(&input["deferred"])
         .into_iter()
         .enumerate()
@@ -136,7 +137,8 @@ fn order(input: &Value) -> Value {
         .flatten()
         .enumerate()
         .map(|(index, row)| {
-            let returned = ids(&row["track_ids"])
+            let members = ids(&row["track_ids"]);
+            let returned = members
                 .iter()
                 .filter_map(|id| deferred.get(id))
                 .max()
@@ -146,11 +148,13 @@ fn order(input: &Value) -> Value {
                 row["score"].as_f64().unwrap_or(-1.0),
                 row["id"].as_u64().unwrap_or(u64::MAX),
                 returned,
+                if size_first { members.len() } else { 0 },
             )
         })
         .collect();
     rows.sort_by(|a, b| {
-        a.3.cmp(&b.3)
+        b.4.cmp(&a.4)
+            .then_with(|| a.3.cmp(&b.3))
             .then_with(|| b.1.total_cmp(&a.1))
             .then_with(|| a.2.cmp(&b.2))
     });
