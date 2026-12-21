@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v35";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v36";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -2195,51 +2195,20 @@ fn projected_flight_fit(
     if distance(first, last) < 0.025 || points.iter().any(Option::is_none) {
         return None;
     }
-    let mut system = [[0.0; 5]; 3];
-    let mut observed = 0;
-    for (i, (&point, &inferred)) in points.iter().zip(synthetic).enumerate() {
-        if inferred {
-            continue;
-        }
-        let p = point?;
-        let t = i as f64 - RADIUS as f64;
-        let basis = [1.0, t, t * t];
-        for (row, &v) in system.iter_mut().zip(&basis) {
-            for (slot, &b) in row[..3].iter_mut().zip(&basis) {
-                *slot += v * b;
-            }
-            row[3] += v * p[0];
-            row[4] += v * p[1];
-        }
-        observed += 1;
-    }
+    let observed = synthetic.iter().filter(|&&v| !v).count();
     if observed < 11
         || synthetic[..RADIUS].iter().filter(|&&v| !v).count() < 4
         || synthetic[RADIUS + 1..].iter().filter(|&&v| !v).count() < 4
     {
         return None;
     }
-    for i in 0..3 {
-        let pivot = (i..3).max_by(|&a, &b| system[a][i].abs().total_cmp(&system[b][i].abs()))?;
-        system.swap(i, pivot);
-        let divisor = system[i][i];
-        if divisor.abs() < 1e-9 {
-            return None;
-        }
-        for v in &mut system[i] {
-            *v /= divisor;
-        }
-        let row = system[i];
-        for (j, other) in system.iter_mut().enumerate() {
-            if i != j {
-                let factor = other[i];
-                for (value, coefficient) in other.iter_mut().zip(row) {
-                    *value -= factor * coefficient;
-                }
-            }
-        }
-    }
-    let fit = system.map(|row| [row[3], row[4]]);
+    let fit = fit_projected_quadratic(points.iter().zip(synthetic).enumerate().filter_map(
+        |(i, (&point, &inferred))| {
+            point
+                .filter(|_| !inferred)
+                .map(|p| (i as f64 - RADIUS as f64, p))
+        },
+    ))?;
     let acceleration = [2.0 * fit[2][0], 2.0 * fit[2][1]];
     if acceleration[0].abs() > 0.0015 || !(-0.0004..=0.004).contains(&acceleration[1]) {
         return None;
@@ -2300,6 +2269,43 @@ fn projected_flight_fit(
         }
     }
     Some(fit)
+}
+
+fn fit_projected_quadratic(
+    observations: impl Iterator<Item = (f64, [f64; 2])>,
+) -> Option<[[f64; 2]; 3]> {
+    let mut system = [[0.0; 5]; 3];
+    for (t, p) in observations {
+        let basis = [1.0, t, t * t];
+        for (row, &v) in system.iter_mut().zip(&basis) {
+            for (slot, &b) in row[..3].iter_mut().zip(&basis) {
+                *slot += v * b;
+            }
+            row[3] += v * p[0];
+            row[4] += v * p[1];
+        }
+    }
+    for i in 0..3 {
+        let pivot = (i..3).max_by(|&a, &b| system[a][i].abs().total_cmp(&system[b][i].abs()))?;
+        system.swap(i, pivot);
+        let divisor = system[i][i];
+        if divisor.abs() < 1e-9 {
+            return None;
+        }
+        for v in &mut system[i] {
+            *v /= divisor;
+        }
+        let row = system[i];
+        for (j, other) in system.iter_mut().enumerate() {
+            if i != j {
+                let factor = other[i];
+                for (value, coefficient) in other.iter_mut().zip(row) {
+                    *value -= factor * coefficient;
+                }
+            }
+        }
+    }
+    Some(system.map(|row| [row[3], row[4]]))
 }
 
 fn evaluate_projected_flight(fit: [[f64; 2]; 3], t: f64) -> [f64; 2] {
@@ -2393,6 +2399,87 @@ fn repair_noisy_free_flights(
         repaired.push(i);
         points[i] = Some(estimate);
         synthetic[i] = true;
+    }
+    repaired
+}
+
+fn repair_interpolated_apexes(
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    synthetic: &mut [bool],
+    settings: BallStabilizerSettings,
+) -> Vec<usize> {
+    const SUPPORT: usize = 5;
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let mut repaired = Vec::new();
+    let mut previous = None;
+    for right in 0..points.len() {
+        let reliable = |i: usize| points[i].is_some() && !synthetic[i] && scores[i] >= 0.35;
+        if !reliable(right) {
+            continue;
+        }
+        let Some(left) = previous.replace(right) else {
+            continue;
+        };
+        if !(2..=settings.max_gap_frames.min(12)).contains(&(right - left - 1))
+            || left + 1 < SUPPORT
+            || right + SUPPORT > points.len()
+            || !(left + 1..right).any(|i| synthetic[i])
+            || points[left + 1..right].iter().any(Option::is_none)
+        {
+            continue;
+        }
+        let support = (left + 1 - SUPPORT..=left).chain(right..right + SUPPORT);
+        if !support.clone().all(reliable) {
+            continue;
+        }
+        let time = |i: usize| i as f64 - left as f64;
+        let Some(fit) =
+            fit_projected_quadratic(support.clone().map(|i| (time(i), points[i].unwrap())))
+        else {
+            continue;
+        };
+        let estimate = |i| evaluate_projected_flight(fit, time(i));
+        let span = time(right);
+        let y_curve = fit[2][1];
+        if !(0.00015..=0.00125).contains(&y_curve)
+            || fit[2][0].abs() > 0.0005
+            || !(0.0..=span).contains(&(-fit[1][1] / (2.0 * y_curve)))
+            || support
+                .clone()
+                .any(|i| distance(points[i].unwrap(), estimate(i)) > 0.0045)
+        {
+            continue;
+        }
+        let begin = points[left].unwrap();
+        let end = points[right].unwrap();
+        let a = estimate(left);
+        let b = estimate(right);
+        let fitted = |i| {
+            let p = estimate(i);
+            let u = time(i) / span;
+            std::array::from_fn(|axis| {
+                p[axis] + (1.0 - u) * (begin[axis] - a[axis]) + u * (end[axis] - b[axis])
+            })
+        };
+        let apex = -(fit[1][1] + ((end[1] - b[1]) - (begin[1] - a[1])) / span) / (2.0 * y_curve);
+        if !(0.0..=span).contains(&apex)
+            || !(left + 1..right).any(|i| distance(points[i].unwrap(), fitted(i)) > 0.006)
+            || (left + 1..=right).any(|i| {
+                let p = fitted(i);
+                !valid_point(p)
+                    || distance(fitted(i - 1), p) > max_step
+                    || distance(points[i].unwrap(), p) > if synthetic[i] { 0.045 } else { 0.025 }
+            })
+        {
+            continue;
+        }
+        for i in left + 1..right {
+            points[i] = Some(fitted(i));
+            synthetic[i] = true;
+            repaired.push(i);
+        }
     }
     repaired
 }
@@ -2721,6 +2808,12 @@ pub fn stabilize_ball_motion(
         repair_noisy_free_flights(&mut points, &mut interpolated, settings);
     flight_refined_frames.extend(repair_lateral_sampling_steps(
         &mut points,
+        &mut interpolated,
+        settings,
+    ));
+    flight_refined_frames.extend(repair_interpolated_apexes(
+        &mut points,
+        &scores,
         &mut interpolated,
         settings,
     ));
@@ -3698,6 +3791,44 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_apex_gap_uses_supported_flight_instead_of_weak_edge_observations() {
+        let flight = |frame: usize| {
+            let t = frame as f64 - 17.0;
+            [0.35 + t * (0.002 + 0.00012 * t), 0.22 + 0.00025 * t * t]
+        };
+        let samples = (0..35)
+            .filter(|frame| !(17..22).contains(frame))
+            .map(|frame| {
+                let mut point = flight(frame);
+                let confidence = if (13..17).contains(&frame) {
+                    point[0] += 0.009;
+                    point[1] += 0.014;
+                    0.28
+                } else {
+                    0.60
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence,
+                }
+            })
+            .collect::<Vec<_>>();
+        let motion = stabilize_ball_motion(&samples, 35, Default::default()).unwrap();
+        for frame in 13..22 {
+            let point = motion.points[frame].unwrap();
+            let expected = flight(frame);
+            assert!(
+                (point[0] - expected[0]).hypot(point[1] - expected[1]) < 0.002,
+                "{frame}: {point:?}"
+            );
+            assert!(motion.interpolated[frame]);
+        }
+        assert_eq!(motion.points[12], Some(flight(12)));
+        assert_eq!(motion.points[22], Some(flight(22)));
+    }
 
     #[test]
     fn single_frame_gap_preserves_the_end_of_a_descent_before_fast_deflection() {
