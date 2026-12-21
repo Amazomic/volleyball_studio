@@ -13,11 +13,12 @@ const localEnd=js.indexOf("  const edit=async",localStart);
 assert.ok(animationStart>0&&animationEnd>animationStart&&localStart>0&&localEnd>localStart);
 
 const moves=[],ghosts=[],removed=[];
+let scrollTop=840;
 const makeCard=(id,index)=>({
   id,
   dataset:{trackCardKey:"single:"+id},
   style:{},
-  getBoundingClientRect:()=>({left:index*232,top:100,width:220,height:280}),
+  getBoundingClientRect:()=>({left:index*232,top:940-scrollTop,width:220,height:280}),
   querySelectorAll:()=>[],
   animate:(frames,opts)=>{
     moves.push({id,frames,opts});
@@ -26,7 +27,11 @@ const makeCard=(id,index)=>({
   remove(){removed.push(id);}
 });
 let cards=[makeCard(7,0),makeCard(8,1),makeCard(9,2)];
-const list={querySelectorAll:()=>cards};
+const scrollPane={
+  get scrollTop(){return scrollTop;},
+  set scrollTop(value){scrollTop=cards.length?value:0;}
+};
+const list={querySelectorAll:()=>cards,closest:selector=>selector===".content"?scrollPane:null};
 const gallery={querySelectorAll:()=>[]};
 const state={
   roster:[{id:"player",name:"Игрок"}],
@@ -44,7 +49,10 @@ const context={
   },
   window:{...previewWasmWindow(),matchMedia:()=>({matches:false})},
   updateUnassignedLabel:()=>{},
-  renderRows:()=>{cards=state.rows.map((row,index)=>makeCard(row.track_id,index));},
+  renderRows:()=>{
+    scrollPane.scrollTop=0;
+    cards=state.rows.map((row,index)=>makeCard(row.track_id,index));
+  },
   renderGroupCards:()=>{},unlock:()=>{}
 };
 runInNewContext(js.slice(animationStart,animationEnd)+js.slice(localStart,localEnd)+
@@ -55,6 +63,7 @@ context.update("assign",[7],"player",{
 });
 assert.deepEqual(state.rows.map(row=>row.track_id),[8,9],"Confirmed card must disappear immediately");
 assert.equal(state.filteredTotal,2);
+assert.equal(scrollPane.scrollTop,840,"Attaching an ID preserves the gallery scroll position");
 assert.deepEqual(Array.from(state.deferredIds),[9]);
 assert.equal(state.unassignedReasons["9"],"manually_suppressed","server reason reaches the gallery before repaint");
 assert.equal(ghosts.includes(7),true,"Departing card fades out in a detached overlay");
@@ -81,4 +90,5 @@ context.update("assign",[9],"player",{
 });
 assert.deepEqual(state.rows.map(row=>row.track_id),[]);
 assert.equal(ghosts.length,beforeGhosts,"Reduced-motion mode must not animate ghosts");
+assert.equal(scrollPane.scrollTop,0,"An empty gallery clamps to its valid scroll range");
 console.log("Manual assignments remove cards, reflow the grid with FLIP and respect reduced motion: OK");

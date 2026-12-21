@@ -372,12 +372,15 @@
     }}));
   };
   const animateTrackCards=update=>{
+    const scrollPane=ui.list.closest(".content");
+    const scrollTop=scrollPane?.scrollTop;
     const cards=()=>[...ui.list.querySelectorAll("[data-track-card-key]"),
       ...galleryItems.querySelectorAll("[data-track-card-key]")];
     const previous=new Map(cards().map(card=>[card.dataset.trackCardKey,{
       card,rect:card.getBoundingClientRect(),portraits:[...card.querySelectorAll(".track-portrait")]
     }]));
     update();
+    if(scrollPane)scrollPane.scrollTop=scrollTop;
     const current=cards();
     const motion=document.body.dataset.uiMotion!=="reduce"&&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
