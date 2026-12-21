@@ -495,6 +495,8 @@ struct RosterSlot {
     max_gap_frames: usize,
     bbox: [f64; 4],
     measured_bbox: [f64; 4],
+    measured_score: f64,
+    velocity: Option<[f64; 2]>,
     config: TrackingOptions,
 }
 
@@ -507,19 +509,41 @@ impl RosterSlot {
             max_gap_frames: config.max_gap_frames as usize,
             bbox: observation.bbox,
             measured_bbox: observation.bbox,
+            measured_score: observation.score,
+            velocity: None,
             config,
         }
+    }
+
+    fn association_boxes(&self, frame: usize) -> [[f64; 4]; 2] {
+        let gap = self.frame.abs_diff(frame);
+        let [vx, vy] = self.velocity.filter(|_| gap <= 2).unwrap_or_default();
+        let delta = if frame < self.frame {
+            -(gap as f64)
+        } else {
+            gap as f64
+        };
+        let translate = |[x1, y1, x2, y2]: [f64; 4]| {
+            [
+                x1 + vx * delta,
+                y1 + vy * delta,
+                x2 + vx * delta,
+                y2 + vy * delta,
+            ]
+        };
+        [translate(self.measured_bbox), translate(self.bbox)]
     }
 
     fn continuation_cost(&self, observation: RosterObservation, frame: usize) -> Option<f64> {
         if self.frame.abs_diff(frame) > 2 {
             return None;
         }
+        let [measured, full] = self.association_boxes(frame);
         let b = observation.bbox;
-        Self::continuation_box_cost(self.measured_bbox, b)
-            .or_else(|| Self::continuation_box_cost(self.bbox, b))
+        Self::continuation_box_cost(measured, b)
+            .or_else(|| Self::continuation_box_cost(full, b))
             .or_else(|| {
-                let overlap = volley_core::bbox_iou(self.measured_bbox, b);
+                let overlap = volley_core::bbox_iou(measured, b);
                 (overlap >= 0.5).then_some(1.0 - overlap)
             })
     }
@@ -546,8 +570,9 @@ impl RosterSlot {
         if gap > self.max_gap_frames {
             return Err("player_gap_exceeds_limit");
         }
-        let measured = self.score_box(self.measured_bbox, observation, gap);
-        let full = self.score_box(self.bbox, observation, gap);
+        let [measured, full] = self.association_boxes(frame);
+        let measured = self.score_box(measured, observation, gap);
+        let full = self.score_box(full, observation, gap);
         match (measured, full) {
             (Ok(a), Ok(b)) => Ok(a.max(b)),
             (Ok(score), _) | (_, Ok(score)) => Ok(score),
@@ -636,8 +661,28 @@ impl RosterSlot {
                 previous[3] + dy,
             ];
         }
+        let gap = self.frame.abs_diff(frame);
+        let high_score = volley_core::tracker::bytetrack::HIGH_DETECTION_SCORE;
+        self.velocity = if (1..=2).contains(&gap)
+            && self.measured_score >= high_score
+            && observation.score >= high_score
+            && Self::continuation_box_cost(self.measured_bbox, observation.bbox).is_some()
+        {
+            let delta = if frame < self.frame {
+                -(gap as f64)
+            } else {
+                gap as f64
+            };
+            Some([
+                (box_center_x(observation.bbox) - box_center_x(self.measured_bbox)) / delta,
+                (observation.bbox[3] - self.measured_bbox[3]) / delta,
+            ])
+        } else {
+            None
+        };
         self.bbox = bbox;
         self.measured_bbox = observation.bbox;
+        self.measured_score = observation.score;
         self.frame = frame;
         self.source_id = observation.id;
     }
@@ -2985,6 +3030,33 @@ mod tests {
                 assign_roster_frame(&[returned], &mut slots, c, &mut Vec::new()),
                 vec![Some(1)]
             );
+        }
+    }
+
+    #[test]
+    fn rally_roster_preserves_ids_when_two_players_cross() {
+        let config = TrackingOptions::default();
+        let observation = |id, x: f64| RosterObservation {
+            id,
+            bbox: [x, 0.30, x + 0.05, 0.42],
+            score: 0.9,
+        };
+        for reverse in [false, true] {
+            let frame = |step| if reverse { 100 - step } else { step };
+            let mut slots = [
+                RosterSlot::new(observation(1, 0.400), frame(0), 1, config),
+                RosterSlot::new(observation(2, 0.475), frame(0), 2, config),
+            ];
+            for step in 1..=4 {
+                let left = observation(10 + step as u64, 0.400 + step as f64 * 0.015);
+                let right = observation(20 + step as u64, 0.475 - step as f64 * 0.017);
+                let mut diagnostics = Vec::new();
+                assert_eq!(
+                    assign_roster_frame(&[right, left], &mut slots, frame(step), &mut diagnostics),
+                    vec![Some(2), Some(1)],
+                    "step={step}, reverse={reverse}: {diagnostics:?}"
+                );
+            }
         }
     }
 
