@@ -2657,11 +2657,12 @@ fn repair_jittered_apexes(
     candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut covered = vec![false; points.len()];
     let mut repaired = Vec::new();
-    for (_, start, path) in candidates {
+    for (_, start, mut path) in candidates {
         let span = start..start + path.len();
         if covered[span.clone()].iter().any(|&v| v) {
             continue;
         }
+        preserve_fast_apex_entry(points, start, &mut path);
         covered[span].fill(true);
         let last = path.len() - 1;
         for (offset, p) in path.into_iter().enumerate().take(last).skip(1) {
@@ -2674,6 +2675,35 @@ fn repair_jittered_apexes(
         }
     }
     repaired
+}
+
+fn preserve_fast_apex_entry(points: &[Option<[f64; 2]>], start: usize, path: &mut [[f64; 2]]) {
+    const BLEND_FRAMES: usize = 6;
+    let Some(entry) = path
+        .iter()
+        .enumerate()
+        .position(|(i, &point)| points[start + i] != Some(point))
+    else {
+        return;
+    };
+    let frame = start + entry;
+    let Some(before) = frame.checked_sub(4).and_then(|i| points[i]) else {
+        return;
+    };
+    let first = points[frame].unwrap();
+    let rise = before[1] - first[1];
+    let lateral = (before[0] - first[0]).abs();
+    let correction = (path[entry][0] - first[0]).hypot(path[entry][1] - first[1]);
+    if rise <= 0.026_f64.max(2.0 * lateral) || correction >= 0.005 {
+        return;
+    }
+    for (offset, point) in path[entry..].iter_mut().take(BLEND_FRAMES).enumerate() {
+        let original = points[frame + offset].unwrap();
+        let t = offset as f64 / BLEND_FRAMES as f64;
+        let weight = t * t * (3.0 - 2.0 * t);
+        *point =
+            std::array::from_fn(|axis| original[axis] + weight * (point[axis] - original[axis]));
+    }
 }
 
 fn fit_jittered_apex(
@@ -4092,6 +4122,36 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_vertical_apex_entry_preserves_the_observed_launch() {
+        let flight = |frame: usize, lateral_step: f64| {
+            [
+                0.30 + lateral_step * frame as f64,
+                0.50 - 0.008 * frame as f64,
+            ]
+        };
+        for lateral_step in [0.001, 0.006] {
+            let points = (0..20)
+                .map(|frame| Some(flight(frame, lateral_step)))
+                .collect::<Vec<_>>();
+            let mut path = (5..15)
+                .map(|frame| {
+                    let [x, y] = flight(frame, lateral_step);
+                    [x, y - 0.002]
+                })
+                .collect::<Vec<_>>();
+            let proposed = path.clone();
+            preserve_fast_apex_entry(&points, 5, &mut path);
+            if lateral_step < 0.004 {
+                assert_eq!(path[0], points[5].unwrap());
+                assert!(path[1][1] > proposed[1][1]);
+                assert_eq!(path[6..], proposed[6..]);
+            } else {
+                assert_eq!(path, proposed);
+            }
+        }
+    }
 
     #[test]
     fn short_apex_flight_smooths_jitter_across_observed_and_interpolated_points() {
