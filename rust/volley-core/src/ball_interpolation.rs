@@ -443,7 +443,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v36";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v37";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -2484,6 +2484,304 @@ fn repair_interpolated_apexes(
     repaired
 }
 
+fn repair_jittered_apexes(
+    points: &mut [Option<[f64; 2]>],
+    scores: &[f32],
+    synthetic: &mut [bool],
+    gap_repairs: &[usize],
+    settings: BallStabilizerSettings,
+) -> Vec<usize> {
+    let mut protected = projected_flight_boundaries(points);
+    for i in 8..points.len().saturating_sub(8) {
+        let Some((before, after)) = points[i - 8].zip(points[i + 8]) else {
+            continue;
+        };
+        let peak = points[i - 2..=i + 2]
+            .iter()
+            .flatten()
+            .map(|p| p[1])
+            .fold(0.0, f64::max);
+        if peak - before[1] > 0.010 && peak - after[1] > 0.023 {
+            protected[i.saturating_sub(10)..=i + 4].fill(true);
+        }
+        let Some((near_before, near_after)) = points[i - 3].zip(points[i + 3]) else {
+            continue;
+        };
+        let entering = (near_before[0] - before[0]) / 5.0;
+        let leaving = (after[0] - near_after[0]) / 5.0;
+        if entering * leaving < 0.0 && entering.abs().min(leaving.abs()) > 0.0035 {
+            protected[i.saturating_sub(13)..=i + 6].fill(true);
+        }
+    }
+    for i in 1..points.len().saturating_sub(1) {
+        if scores[i] >= 0.35 {
+            continue;
+        }
+        let Some((before, current, after)) = points[i - 1]
+            .zip(points[i])
+            .zip(points[i + 1])
+            .map(|((before, current), after)| (before, current, after))
+        else {
+            continue;
+        };
+        if before[1].min(after[1]) - current[1] > 0.010 && (before[1] - after[1]).abs() < 0.008 {
+            protected[i] = false;
+        }
+    }
+    for &frame in gap_repairs {
+        let start = frame.saturating_sub(20);
+        let end = (frame + 21).min(points.len());
+        protected[start..end].fill(true);
+    }
+    let uncertain = (0..points.len())
+        .map(|i| synthetic[i] || scores[i] < 0.35)
+        .collect::<Vec<_>>();
+    let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
+    let mut candidates = Vec::new();
+    for radius in [7, 9, 11, 13, 16] {
+        for (start, window) in points.windows(2 * radius + 1).enumerate() {
+            let context = start.saturating_sub(3)..(start + window.len() + 3).min(points.len());
+            if !context.clone().any(|i| synthetic[i])
+                || !context
+                    .clone()
+                    .any(|i| scores[i] < 0.35 && points[i].is_some())
+            {
+                continue;
+            }
+            let erratic = points[context.clone()].windows(3).any(|p| {
+                let Some((a, b, c)) = p[0].zip(p[1]).zip(p[2]).map(|((a, b), c)| (a, b, c)) else {
+                    return false;
+                };
+                (b[1] - a[1]).min(b[1] - c[1]) > 0.0025
+            });
+            if !erratic && !synthetic[context].windows(6).any(|v| v.iter().all(|&b| b)) {
+                continue;
+            }
+            if synthetic[start + window.len() - 1]
+                || window.iter().any(Option::is_none)
+                || !uncertain[start..start + window.len()].iter().any(|&v| v)
+            {
+                continue;
+            }
+            if let Some((cost, path)) = fit_jittered_apex(
+                window,
+                &protected[start..start + window.len()],
+                &synthetic[start..start + window.len()],
+                max_step,
+            ) {
+                let end = start + path.len() - 1;
+                let start_rise = (start.saturating_sub(4).max(2)..start + 2).any(|i| {
+                    points[i - 2]
+                        .zip(points[i])
+                        .is_some_and(|(a, b)| a[1] - b[1] > 0.027)
+                });
+                let late_loss = points
+                    .get(end + 1..end + 4)
+                    .is_some_and(|tail| tail.iter().any(Option::is_none))
+                    && window[window.len() - 6..]
+                        .windows(2)
+                        .any(|p| p[1].unwrap()[1] - p[0].unwrap()[1] > 0.020);
+                if start_rise || late_loss {
+                    continue;
+                }
+                let continuous = |i: usize, step: usize| {
+                    let before = |i: usize| points.get(i).copied().flatten();
+                    let after = |i: usize| {
+                        if (start..=end).contains(&i) {
+                            Some(path[i - start])
+                        } else {
+                            before(i)
+                        }
+                    };
+                    let curvature = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+                        (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1]) / step as f64
+                    };
+                    let left = i - step;
+                    let right = i + step;
+                    let Some((a, b, c)) = before(left)
+                        .zip(before(i))
+                        .zip(before(right))
+                        .map(|((a, b), c)| (a, b, c))
+                    else {
+                        return true;
+                    };
+                    let old = curvature(a, b, c);
+                    let new = curvature(
+                        after(left).unwrap(),
+                        after(i).unwrap(),
+                        after(right).unwrap(),
+                    );
+                    new <= (old + 0.0025).max(0.009)
+                };
+                if [2, 4].into_iter().any(|step| {
+                    ((start.saturating_sub(step)).max(step)..=end + step)
+                        .any(|i| !continuous(i, step))
+                }) {
+                    continue;
+                }
+                let join_error = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+                    (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1]) / 3.0
+                };
+                let right = points.get(end + 3).copied().flatten().map_or(0.0, |after| {
+                    join_error(path[path.len() - 4], path[path.len() - 1], after)
+                });
+                let left = start
+                    .checked_sub(3)
+                    .and_then(|i| points[i])
+                    .map_or(0.0, |before| join_error(before, path[0], path[3]));
+                let mut continuation = (end + 1..(end + 8).min(points.len()))
+                    .filter(|&i| !synthetic[i] && !protected[i] && scores[i] >= 0.45)
+                    .filter_map(|i| {
+                        let observed = points[i]?;
+                        let p = path[path.len() - 1];
+                        let before = path[path.len() - 4];
+                        let t = (i - end) as f64 / 3.0;
+                        Some(
+                            (observed[0] - p[0] - t * (p[0] - before[0]))
+                                .hypot(observed[1] - p[1] - t * (p[1] - before[1])),
+                        )
+                    })
+                    .take(2);
+                let continuation = continuation
+                    .next()
+                    .zip(continuation.next())
+                    .map_or(0.0, |(a, b)| (a + b) * 0.5);
+                candidates.push((
+                    cost + 0.6 * (left + right) + 1.0 * continuation,
+                    start,
+                    path,
+                ));
+            }
+        }
+    }
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut covered = vec![false; points.len()];
+    let mut repaired = Vec::new();
+    for (_, start, path) in candidates {
+        let span = start..start + path.len();
+        if covered[span.clone()].iter().any(|&v| v) {
+            continue;
+        }
+        covered[span].fill(true);
+        let last = path.len() - 1;
+        for (offset, p) in path.into_iter().enumerate().take(last).skip(1) {
+            let frame = start + offset;
+            if points[frame] != Some(p) {
+                points[frame] = Some(p);
+                synthetic[frame] = true;
+                repaired.push(frame);
+            }
+        }
+    }
+    repaired
+}
+
+fn fit_jittered_apex(
+    window: &[Option<[f64; 2]>],
+    protected: &[bool],
+    synthetic: &[bool],
+    max_step: f64,
+) -> Option<(f64, Vec<[f64; 2]>)> {
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let first = window[0]?;
+    let last = *window.last()?.as_ref()?;
+    let lowest_y = window.iter().flatten().map(|p| p[1]).fold(1.0, f64::min);
+    if first[1].max(last[1]) - lowest_y < 0.013
+        || !window.windows(3).any(|p| {
+            let [a, b, c] = [p[0].unwrap(), p[1].unwrap(), p[2].unwrap()];
+            distance([a[0] + c[0], a[1] + c[1]], [2.0 * b[0], 2.0 * b[1]]) > 0.008
+        })
+    {
+        return None;
+    }
+    let radius = window.len() / 2;
+    let time = |i| i as f64 - radius as f64;
+    let mut observations = window
+        .iter()
+        .enumerate()
+        .map(|(i, point)| (time(i), point.unwrap()))
+        .collect::<Vec<_>>();
+    let mut fit = fit_projected_quadratic(observations.iter().copied())?;
+    for _ in 0..2 {
+        observations.sort_by(|a, b| {
+            distance(a.1, evaluate_projected_flight(fit, a.0))
+                .total_cmp(&distance(b.1, evaluate_projected_flight(fit, b.0)))
+        });
+        let retained = observations.len() - observations.len() / 5;
+        fit = fit_projected_quadratic(observations[..retained].iter().copied())?;
+    }
+    let limit = (radius - 3) as f64;
+    let apex_time = -fit[1][1] / (2.0 * fit[2][1]);
+    let apex_y = evaluate_projected_flight(fit, apex_time)[1];
+    if !(0.00014..=0.0015).contains(&fit[2][1])
+        || fit[2][0].abs() > 0.00075
+        || !(-limit..=limit).contains(&apex_time)
+        || first[1].min(last[1]) - apex_y < 0.0015
+    {
+        return None;
+    }
+    let center = (apex_time + radius as f64).round() as usize;
+    let local = center.saturating_sub(7)..(center + 8).min(window.len());
+    let reversal = window[local.clone()].windows(3).any(|p| {
+        let [a, b, c] = [p[0].unwrap(), p[1].unwrap(), p[2].unwrap()];
+        (b[1] - a[1]).min(b[1] - c[1]) > 0.0025 || (a[0] - 2.0 * b[0] + c[0]).abs() > 0.006
+    });
+    if !reversal && !synthetic[local].windows(5).any(|v| v.iter().all(|&b| b)) {
+        return None;
+    }
+    let estimate = |i| evaluate_projected_flight(fit, time(i));
+    let residuals = window
+        .iter()
+        .enumerate()
+        .map(|(i, point)| distance(point.unwrap(), estimate(i)))
+        .collect::<Vec<_>>();
+    let end = window.len() - 1;
+    let edge_error = residuals[..3]
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        .max(
+            residuals[end - 2..]
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min),
+        );
+    let mut sorted = residuals.clone();
+    sorted.sort_unstable_by(f64::total_cmp);
+    if edge_error > 0.009
+        || sorted[3 * end / 4] > 0.011
+        || sorted[end] > 0.045
+        || residuals[0].max(residuals[end]) > 0.021
+        || !residuals[2..end - 1].iter().any(|&v| v > 0.006)
+    {
+        return None;
+    }
+    let path: Vec<_> = window
+        .iter()
+        .enumerate()
+        .map(|(i, point)| {
+            let observed = point.unwrap();
+            let fitted = estimate(i);
+            let weight = if protected[i] {
+                0.0
+            } else {
+                {
+                    let t = i.min(end - i).min(3) as f64 / 3.0;
+                    t * t * (3.0 - 2.0 * t)
+                }
+            };
+            std::array::from_fn(|axis| observed[axis] + weight * (fitted[axis] - observed[axis]))
+        })
+        .collect();
+    if path.iter().any(|&p| !valid_point(p))
+        || path.windows(2).any(|p| distance(p[0], p[1]) > max_step)
+    {
+        return None;
+    }
+    let cost = sorted[2 * end / 3] + 0.5 * edge_error - radius as f64 * 0.00024;
+    Some((cost, path))
+}
+
 fn restore_supported_apex_gaps(
     raw: &[Option<[f64; 2]>],
     points: &mut [Option<[f64; 2]>],
@@ -2811,12 +3109,15 @@ pub fn stabilize_ball_motion(
         &mut interpolated,
         settings,
     ));
-    flight_refined_frames.extend(repair_interpolated_apexes(
+    let gap_repairs = repair_interpolated_apexes(&mut points, &scores, &mut interpolated, settings);
+    flight_refined_frames.extend(repair_jittered_apexes(
         &mut points,
         &scores,
         &mut interpolated,
+        &gap_repairs,
         settings,
     ));
+    flight_refined_frames.extend(gap_repairs);
     flight_refined_frames.sort_unstable();
     flight_refined_frames.dedup();
     rejected_frames.extend(
@@ -3791,6 +4092,40 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_apex_flight_smooths_jitter_across_observed_and_interpolated_points() {
+        let flight = |frame: usize| {
+            let t = frame as f64 - 17.0;
+            [0.45 + 0.002 * t, 0.27 + 0.00035 * t * t]
+        };
+        let samples = (0..35)
+            .filter(|&frame| frame != 15)
+            .map(|frame| {
+                let mut point = flight(frame);
+                let jitter = match frame {
+                    13 => 0.010,
+                    16 => -0.010,
+                    18 => 0.012,
+                    20 => 0.006,
+                    _ => 0.0,
+                };
+                point[1] += jitter;
+                let confidence = if jitter == 0.0 { 0.60 } else { 0.25 };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence,
+                }
+            })
+            .collect::<Vec<_>>();
+        let points = stabilize_ball_motion(&samples, 35, Default::default())
+            .unwrap()
+            .points;
+        for frame in 13..=20 {
+            assert!((points[frame].unwrap()[1] - flight(frame)[1]).abs() < 0.004);
+        }
+    }
 
     #[test]
     fn short_apex_gap_uses_supported_flight_instead_of_weak_edge_observations() {
