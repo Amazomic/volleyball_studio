@@ -1212,6 +1212,45 @@ fn independent_roster_observation(row: &DirectFrame, index: usize) -> bool {
 
 type GroupedRoster = (Vec<DirectFrame>, Vec<Vec<usize>>, Vec<Vec<usize>>);
 
+fn overlapping_players(frames: &[DirectFrame], at: usize) -> BTreeSet<usize> {
+    let mut separate = BTreeSet::new();
+    let row = &frames[at].strong;
+    for (i, a) in row.iter().enumerate() {
+        for (j, b) in row.iter().enumerate().skip(i + 1) {
+            let (left, right) = (a.bbox, b.bbox);
+            let [aw, ah] = box_size(left);
+            let [bw, bh] = box_size(right);
+            if a.score.min(b.score) < 0.50
+                || left[2].min(right[2]) - left[0].max(right[0]) < 0.40 * aw.min(bw)
+                || left[3].min(right[3]) - left[1].max(right[1]) < 0.40 * ah.min(bh)
+                || box_coverage(left, right).max(box_coverage(right, left)) >= 0.85
+            {
+                continue;
+            }
+            let supported = (at.saturating_sub(3)..frames.len().min(at + 4))
+                .filter(|&frame| {
+                    if frame == at {
+                        return false;
+                    }
+                    let closest = |bbox| {
+                        frames[frame].strong.iter()
+                            .filter(|o| o.score >= 0.50)
+                            .map(|o| (o.id, volley_core::bbox_iou(o.bbox, bbox)))
+                            .filter(|&(_, iou)| iou >= 0.60)
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                    };
+                    matches!((closest(left), closest(right)), (Some((a, _)), Some((b, _))) if a != b)
+                })
+                .nth(1)
+                .is_some();
+            if supported {
+                separate.extend([i, j]);
+            }
+        }
+    }
+    separate
+}
+
 fn group_rally_fragments(
     frames: &[DirectFrame],
     eligible: &[Vec<usize>],
@@ -1227,11 +1266,15 @@ fn group_rally_fragments(
             return Err("cancelled".into());
         }
         let observations = row.strong.iter().chain(&row.weak).collect::<Vec<_>>();
+        let separate = overlapping_players(frames, at);
         let mut partners = vec![Vec::<(usize, [f64; 4])>::new(); observations.len()];
         for (i, a) in observations.iter().enumerate() {
             for (j, b) in observations.iter().enumerate().skip(i + 1) {
                 if i >= row.strong.len() {
                     break;
+                }
+                if separate.contains(&i) || separate.contains(&j) {
+                    continue;
                 }
                 if let Some(full) = supported_fragment(frames, at, a.bbox, b.bbox, limit) {
                     partners[i].push((j, full));
@@ -3308,6 +3351,29 @@ mod tests {
         )
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn rally_roster_keeps_two_overlapping_players_through_a_shared_silhouette() {
+        let observation = |id, bbox, score| RosterObservation { id, bbox, score };
+        let mut frames = vec![vec![observation(1, [0.37, 0.32, 0.43, 0.42], 0.88)]; 12];
+        for step in 0..34 {
+            let x = 0.37 - 0.004 * f64::from(step);
+            let mut row = vec![
+                observation(1, [x, 0.348, x + 0.064, 0.422], 0.88),
+                observation(2, [0.372, 0.325, 0.409, 0.389], 0.81),
+            ];
+            if step == 6 {
+                row.push(observation(3, [0.377, 0.363, 0.406, 0.420], 0.39));
+            }
+            frames.push(row);
+        }
+        let plan = fixture_direct_plan(&frames, None);
+        let last = plan.last().unwrap();
+        assert!(last[0].is_some() && last[1].is_some() && last[0] != last[1]);
+        for (frame, row) in plan.iter().enumerate().skip(12) {
+            assert_eq!(row[..2], last[..2], "frame {frame}");
+        }
     }
 
     #[test]

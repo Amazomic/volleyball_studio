@@ -14,6 +14,7 @@ use volley_media::raw_decoder::AnalysisRange;
 struct Sample {
     frame: u64,
     feature: Vec<f32>,
+    isolated_bbox: Option<[f64; 4]>,
 }
 
 type Evidence = BTreeMap<(u64, u64), Vec<Sample>>;
@@ -105,6 +106,15 @@ fn corrections(evidence: &Evidence) -> Vec<Correction> {
             uncertain_start = uncertain_start.min(other_left);
             start = start.max(other_start);
             swap_with = Some(transitions[other].id);
+        } else if let (Some(a), Some(b)) = (
+            transition.before[1].isolated_bbox,
+            transition.after[0].isolated_bbox,
+        ) {
+            if start - transition.before[1].frame == SAMPLE_STRIDE
+                && volley_core::bbox_iou(a, b) >= 0.50
+            {
+                continue;
+            }
         }
         changes.push(Correction {
             window: transition.window,
@@ -120,13 +130,14 @@ fn corrections(evidence: &Evidence) -> Vec<Correction> {
 
 const SAMPLE_STRIDE: u64 = 10;
 const BATCH_SIZE: usize = 32;
-pub(super) const POLICY: &str = "local_appearance_handoffs_v1";
+pub(super) const POLICY: &str = "local_appearance_handoffs_v2";
 
 struct Crop {
     frame: u64,
     window: u64,
     id: u64,
     bbox: [f64; 4],
+    isolated: bool,
 }
 
 #[derive(Default)]
@@ -175,7 +186,14 @@ fn sample_plan(input: &Input<'_>, cancel: &AtomicBool) -> Result<BTreeMap<u64, V
         let players = row["tracked_players"]
             .as_array()
             .ok_or("Missing appearance players")?;
-        for player in players {
+        let boxes = players
+            .iter()
+            .map(|player| {
+                serde_json::from_value::<[f64; 4]>(player["detection"]["bbox_xyxy_norm"].clone())
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, player) in players.iter().enumerate() {
             if player["measurement_source"] != "detector_bbox"
                 || !player["pose_crop_origin"].is_null()
                 || !player["occluding_track_id"].is_null()
@@ -191,13 +209,16 @@ fn sample_plan(input: &Input<'_>, cancel: &AtomicBool) -> Result<BTreeMap<u64, V
             let id = player["track_id"]
                 .as_u64()
                 .ok_or("Missing appearance Track ID")?;
-            let bbox = serde_json::from_value(player["detection"]["bbox_xyxy_norm"].clone())
-                .map_err(|error| error.to_string())?;
+            let bbox = boxes[index];
+            let isolated = boxes.iter().enumerate().all(|(other, &candidate)| {
+                index == other || volley_core::bbox_iou(bbox, candidate) == 0.0
+            });
             plan.entry(frame).or_default().push(Crop {
                 frame,
                 window,
                 id,
                 bbox,
+                isolated,
             });
             *counts.entry((window, id)).or_default() += 1;
         }
@@ -260,6 +281,7 @@ fn infer(
             .push(Sample {
                 frame: crop.frame,
                 feature,
+                isolated_bbox: crop.isolated.then_some(crop.bbox),
             });
         *sample_count += 1;
     }
@@ -540,6 +562,7 @@ mod tests {
             .map(|(index, &label)| Sample {
                 frame: 100 + index as u64 * 10,
                 feature: (0..3).map(|i| f32::from(i == label)).collect(),
+                isolated_bbox: None,
             })
             .collect()
     }
@@ -672,6 +695,32 @@ mod tests {
         assert_eq!(result.sha, sha);
         assert_eq!(fs::read(&tracked).unwrap(), bytes);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn appearance_keeps_an_isolated_player_when_the_crop_changes() {
+        let mut run = samples(&[0, 0, 1, 1]);
+        for (sample, bbox) in run.iter_mut().zip([
+            [0.531, 0.329, 0.582, 0.371],
+            [0.531, 0.328, 0.583, 0.370],
+            [0.525, 0.321, 0.583, 0.370],
+            [0.518, 0.319, 0.560, 0.372],
+        ]) {
+            sample.isolated_bbox = Some(bbox);
+        }
+        assert!(corrections(&BTreeMap::from([((10, 4), run)])).is_empty());
+    }
+
+    #[test]
+    fn appearance_keeps_reciprocal_evidence_when_one_box_stays_in_place() {
+        let mut run = samples(&[0, 0, 1, 1]);
+        for sample in &mut run {
+            sample.isolated_bbox = Some([0.3, 0.4, 0.4, 0.6]);
+        }
+        let evidence = BTreeMap::from([((10, 4), run), ((10, 7), samples(&[1, 1, 0, 0]))]);
+        let changes = corrections(&evidence);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].swap_with, Some(7));
     }
 
     #[test]
