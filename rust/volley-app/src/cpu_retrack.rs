@@ -37,7 +37,9 @@ const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const OUTPUT_FILE: &str = "tracked_frames.jsonl";
 pub(crate) const PLAYER_INTERPOLATION_VERSION: &str = "bounded_same_track_shared_gap_v3";
 pub(crate) const TRACK_ASSOCIATION_VERSION: &str = "direct_rally_roster_v42";
+mod appearance;
 pub(crate) mod ball_track;
+pub(crate) const TRACK_APPEARANCE_POLICY: &str = appearance::POLICY;
 mod gap_interpolation;
 mod occlusion;
 mod pose_refinement;
@@ -968,7 +970,7 @@ pub(crate) fn has_refined_pose(
 }
 
 pub(crate) fn process(state: &AppState, req: &ReplayRequest) -> Result<Value, ApiError> {
-    process_inner(state, req, None, None, |_| Ok(()))
+    process_inner(state, req, None, None, None, |_| Ok(()))
 }
 
 pub(crate) enum TrackingProgress {
@@ -977,6 +979,7 @@ pub(crate) enum TrackingProgress {
     PoseCached(u64),
     PoseFrames { processed: u64, total: u64 },
     FinalPass,
+    Appearance,
 }
 
 pub(crate) fn process_with_cancel(
@@ -984,9 +987,10 @@ pub(crate) fn process_with_cancel(
     req: &ReplayRequest,
     cancel: &AtomicBool,
     refinement: Option<PoseRefinement>,
+    appearance: Option<(volley_inference::reid_openvino::ReidDevice, &str)>,
     on_pose: impl FnMut(TrackingProgress) -> Result<(), String>,
 ) -> Result<Value, ApiError> {
-    process_inner(state, req, Some(cancel), refinement, on_pose)
+    process_inner(state, req, Some(cancel), refinement, appearance, on_pose)
 }
 
 fn copy_stable_plan(
@@ -1044,6 +1048,7 @@ fn process_inner(
     req: &ReplayRequest,
     cancel: Option<&AtomicBool>,
     mut refinement: Option<PoseRefinement>,
+    appearance: Option<(volley_inference::reid_openvino::ReidDevice, &str)>,
     mut on_pose: impl FnMut(TrackingProgress) -> Result<(), String>,
 ) -> Result<Value, ApiError> {
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
@@ -1197,7 +1202,7 @@ fn process_inner(
             })
             .transpose()?;
         let assembled = completed.is_some();
-        let (mut digest, mut totals, track_count, assembled_pose) = if let Some(completed) =
+        let (mut digest, mut totals, mut track_count, assembled_pose) = if let Some(completed) =
             completed
         {
             if !refine_pose {
@@ -1378,6 +1383,54 @@ fn process_inner(
                 &manifest["original_source"],
             )?;
         }
+        let appearance_result = if let (Some((device, fingerprint)), Some(scope), Some(cancel)) =
+            (appearance, player_scope.as_ref(), cancel)
+        {
+            on_pose(TrackingProgress::Appearance)?;
+            let decoded_frames = manifest["decoded_frames"]
+                .as_u64()
+                .filter(|n| (frames..=frames + 8).contains(n))
+                .ok_or("Appearance requires the original decoded frame count")?;
+            let range = serde_json::from_value(manifest["analysis_range"].clone())
+                .map_err(|error| format!("Invalid appearance analysis range: {error}"))?;
+            let permit = tokio::runtime::Handle::current()
+                .block_on(state.reid_limit.acquire())
+                .map_err(|_| "Appearance inference queue closed")?;
+            let result = appearance::check(
+                appearance::Input {
+                    path: &part,
+                    sha: &digest,
+                    frames,
+                    decoded_frames,
+                    original: &plan.source,
+                    range,
+                    scope,
+                    repository: &state.repository_root,
+                    device,
+                    fingerprint,
+                    last_allocated_id: totals.tentative_tracks,
+                },
+                cancel,
+            )?;
+            drop(permit);
+            volley_media::preparation::verify_source_provenance(
+                &plan.source,
+                &manifest["original_source"],
+            )?;
+            digest = result.sha;
+            totals.tentative_tracks += result.splits;
+            track_count += result.splits;
+            totals.identity_handoff_splits += result.splits;
+            totals.detections = totals.detections.saturating_sub(result.withheld_detections);
+            totals.ambiguous += result.withheld_detections;
+            refined_poses = refined_poses.saturating_sub(result.withheld_poses);
+            totals.pose_detections = refined_poses;
+            json!({"policy":TRACK_APPEARANCE_POLICY,"model_fingerprint":fingerprint,"device":device,
+                "samples":result.samples,"swaps":result.swaps,"splits":result.splits,
+                "withheld_detections":result.withheld_detections})
+        } else {
+            Value::Null
+        };
         let mut interpolated_poses = 0;
         if req.interpolate_pose && refined_pose_sha.is_some() {
             let (interpolated_sha, count) =
@@ -1423,7 +1476,7 @@ fn process_inner(
             "discarded_short_track_ids":totals.unconfirmed_tracks,
             "tentative_track_count":totals.tentative_tracks,
             "duplicate_track_ids_merged":totals.duplicate_track_ids_merged,
-            "identity_turnover_version":"disabled_v1",
+
             "identity_turnover_splits":totals.identity_turnover_splits,
             "identity_handoff_splits":totals.identity_handoff_splits,
             "ambiguous_detections":totals.ambiguous,
@@ -1436,6 +1489,10 @@ fn process_inner(
             "touches_confirmed":false,
             "cpu_processing_complete":false,
         });
+        record["identity_turnover_version"] = json!(appearance_result["policy"]
+            .as_str()
+            .unwrap_or("disabled_v1"));
+        record["track_appearance"] = appearance_result;
         record["player_association"] = json!(if player_scope
             .as_ref()
             .is_some_and(|s| !s.rallies.is_empty())

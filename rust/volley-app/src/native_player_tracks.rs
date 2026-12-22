@@ -168,12 +168,14 @@ mod reid_handlers;
 pub(crate) use reid_handlers::*;
 mod photo_comparison;
 mod photo_samples;
-use photo_samples::{crop_box, independent_photo_samples};
+pub(crate) use photo_samples::crop_box;
+use photo_samples::independent_photo_samples;
 mod photos;
 pub(crate) use photos::*;
 mod shared_crops;
 pub(crate) use shared_crops::{
-    plan_shared_reid_crops, SharedReidCrops, DEFAULT_REID_BUFFER_MIB, MAX_REID_BUFFER_MIB,
+    plan_shared_reid_crops, rgb_crop_bgr, SharedReidCrops, DEFAULT_REID_BUFFER_MIB,
+    MAX_REID_BUFFER_MIB,
 };
 mod embedding_jobs;
 pub(crate) use embedding_jobs::*;

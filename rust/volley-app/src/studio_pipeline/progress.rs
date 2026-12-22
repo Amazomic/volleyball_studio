@@ -428,6 +428,9 @@ pub(super) fn tracking_progress(
                 Some((processed, total)),
             )
         }
+        cpu_retrack::TrackingProgress::Appearance => {
+            progress(path, status, "Track ID · Проверка внешности", 89.2)
+        }
         cpu_retrack::TrackingProgress::FinalPass => {
             if mode == PipelineMode::Full {
                 progress(path, status, "CPU · Track ID", 89.0)

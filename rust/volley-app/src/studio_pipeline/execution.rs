@@ -291,6 +291,19 @@ pub(super) async fn pipeline(
         "Проверка GPU/CPU профилей, подготовленного видео и подписанных идентификаторов источника",
     )?;
     let project = projects::project_root(app).join(&request.project_id);
+    let appearance_fingerprint =
+        volley_inference::reid_openvino::fingerprint(&app.repository_root).ok();
+    let appearance_is_current = |track: &Value| {
+        let appearance = &track["track_appearance"];
+        match appearance_fingerprint.as_deref() {
+            Some(fingerprint) => {
+                appearance["policy"] == cpu_retrack::TRACK_APPEARANCE_POLICY
+                    && appearance["model_fingerprint"] == fingerprint
+                    && appearance["device"] == json!(request.post.reid_device)
+            }
+            None => appearance.is_null(),
+        }
+    };
     let reusable = if request.mode.allows_gpu_execution() {
         let reusable = find_reusable(
             app,
@@ -374,6 +387,8 @@ pub(super) async fn pipeline(
             && (v["primary_tracking"]["pose_ready"] != true
                 || v["pose_frame_progress"]["basis"] == "stable_crop_frames_v1")
             && v["automatic_identity"]["decision_policy"] == "track_photo_consensus_v1"
+            && reusable_tracking(&project, request, v)
+                .is_some_and(|track| appearance_is_current(&track))
             && v["analysis_id"].as_str().is_some_and(|fusion| {
                 v["cpu_runs"]["touches"]
                     .as_str()
@@ -454,7 +469,8 @@ pub(super) async fn pipeline(
     let mut cached_rallies = None;
     if request.mode.allows_gpu_execution() {
         if let Some(existing) = reusable.gpu {
-            cached_tracking = reusable_tracking(&project, request, &existing);
+            cached_tracking =
+                reusable_tracking(&project, request, &existing).filter(appearance_is_current);
             if request.mode == PipelineMode::Full {
                 if let Some(track) = &cached_tracking {
                     cached_touches =
@@ -875,9 +891,16 @@ pub(super) async fn pipeline(
         replay
     } else {
         tokio::task::block_in_place(|| {
-            cpu_retrack::process_with_cancel(app, &replay_request, cancel, refine_pose, |event| {
-                tracking_progress(path, status, request.mode, event)
-            })
+            cpu_retrack::process_with_cancel(
+                app,
+                &replay_request,
+                cancel,
+                refine_pose,
+                appearance_fingerprint
+                    .as_deref()
+                    .map(|fingerprint| (request.post.reid_device, fingerprint)),
+                |event| tracking_progress(path, status, request.mode, event),
+            )
         })
         .map_err(reason)?
     };
@@ -926,6 +949,7 @@ pub(super) async fn pipeline(
         "short_track_ids": replay["discarded_short_track_ids"],
         "track_ids": replay["provisional_track_count"],
         "refined_poses": replay["refined_pose_count"],
+        "appearance": replay["track_appearance"],
     });
     status["cpu_player_frame_coverage"] = json!({
         "processed_frames":replay["player_frames_processed"],
