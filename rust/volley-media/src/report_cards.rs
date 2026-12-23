@@ -89,29 +89,10 @@ pub fn deck(data: &Value, date: &str) -> Deck {
         if u > 0 {
             g.push(Card::new(&name, "Касания без категории", u));
         }
-        if let Some(r) = p["activity"].as_f64() {
-            let mut card = Card::new(
-                &name,
-                "Коэффициент касаний",
-                format!("{r:.4}×").replace('.', ","),
-            );
-            let d = ((r - 1.).abs() * 100.).round() as u64;
-            card.hint = if d == 0 {
-                "На уровне среднего".into()
-            } else {
-                format!(
-                    "На {d}% {} среднего",
-                    if r > 1. {
-                        "больше"
-                    } else {
-                        "меньше"
-                    }
-                )
-            };
-            g.push(card);
-        }
         if let Some(w) = p["won_rallies"].as_u64() {
-            g.push(Card::new(&name, "Победы в розыгрышах", w));
+            let mut card = Card::new(&name, "Победы в розыгрышах", w);
+            card.hint = format!("из них {} от касания игрока", count(&p["winning_touches"]));
+            g.push(card);
         }
         if let Some(m) = p["distance_m"].as_f64() {
             g.push(Card::new(
@@ -564,7 +545,7 @@ mod tests {
     fn sample() -> Deck {
         deck(
             &json!({"rally_candidates":24,"assigned_touch_candidates":63,"total_rally_duration_sec":230.5,"max_rally_duration_sec":23.3,"mean_rally_duration_sec":9.6,"max_rally_touches":17,"mean_rally_touches":4.5,
-        "players":[{"name":"Алексей","touches":21,"activity":0.6667,"distance_m":250.1,"won_rallies":11,"estimated_actions":{"attack":1,"block":0}},{"name":"Мария","touches":42,"activity":1.3333,"estimated_actions":{"block":1}}]}),
+        "players":[{"name":"Алексей","touches":21,"activity":0.6667,"distance_m":250.1,"won_rallies":11,"winning_touches":4,"estimated_actions":{"attack":1,"block":0}},{"name":"Мария","touches":42,"activity":1.3333,"estimated_actions":{"block":1}}]}),
             "13.12.2026",
         )
     }
@@ -573,8 +554,9 @@ mod tests {
         let d = sample();
         assert_eq!(d[2][1].label, "Атаки");
         assert_eq!(d[3][1].label, "Блоки");
-        assert_eq!(d[2][2].hint, "На 33% меньше среднего");
-        assert_eq!(d[3][2].hint, "На 33% больше среднего");
+        assert!(d.iter().flatten().all(|c| c.label != "Коэффициент касаний"));
+        assert_eq!(d[2][2].label, "Победы в розыгрышах");
+        assert_eq!(d[2][2].hint, "из них 4 от касания игрока");
         assert_eq!(
             schedule(&d, 253.).len(),
             d.iter().map(Vec::len).sum::<usize>()
