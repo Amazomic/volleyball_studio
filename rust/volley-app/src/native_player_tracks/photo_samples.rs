@@ -1,7 +1,7 @@
 use super::{Aggregate, PhotoSample, REID_PHOTOS_PER_TRACK};
 use std::collections::BTreeSet;
 
-pub(crate) fn crop_box(
+pub(super) fn crop_box(
     norm: [f64; 4],
     video_width: u32,
     video_height: u32,

@@ -188,7 +188,7 @@ fn weights(input: usize, output: usize) -> Vec<Vec<(usize, f32)>> {
         .collect()
 }
 
-pub(crate) fn rgb_crop_bgr(
+fn rgb_crop_bgr(
     rgb: &[u8],
     width: usize,
     height: usize,

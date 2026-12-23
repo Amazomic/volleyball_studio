@@ -649,7 +649,7 @@ fn frame_crops(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PoseFrame<'a> {
+enum PoseFrame<'a> {
     Host {
         pixels: &'a [u8],
         width: usize,
@@ -670,21 +670,6 @@ impl PoseFrame<'_> {
         }
     }
 
-    pub(super) fn appearance_tensor(self, bbox: [f64; 4]) -> Result<Option<Vec<f32>>, String> {
-        let (width, height) = self.dimensions();
-        let Ok(crop) = crate::native_player_tracks::crop_box(bbox, width as u32, height as u32)
-        else {
-            return Ok(None);
-        };
-        let bgr = match self {
-            Self::Host { pixels, .. } => {
-                crate::native_player_tracks::rgb_crop_bgr(pixels, width, height, crop)?
-            }
-            Self::Cuda { gpu, view, matrix } => gpu.reid_crop_bgr(view, crop, matrix)?,
-        };
-        volley_inference::reid_openvino::bgr24_to_nchw(&bgr).map(Some)
-    }
-
     fn capture_reid(
         self,
         cache: &crate::native_player_tracks::SharedReidCrops,
@@ -702,7 +687,7 @@ impl PoseFrame<'_> {
     }
 }
 
-pub(super) fn decode_pose_frames(
+fn decode_pose_frames(
     original: &Path,
     expected_frames: u64,
     range: Option<AnalysisRange>,

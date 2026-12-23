@@ -755,6 +755,9 @@ fn assign_roster_frame(
         .iter()
         .enumerate()
         .map(|(i, &o)| {
+            let claimed_by_fresh = costs[i].iter().enumerate().any(|(j, c)| {
+                c.is_some() && slots[j].frame.abs_diff(frame) <= 2
+            });
             slots
                 .iter()
                 .enumerate()
@@ -769,7 +772,11 @@ fn assign_roster_frame(
                                 && roster_fragment(owner.bbox, o.bbox)
                                 && volley_core::bbox_iou(slot.measured_bbox, o.bbox) < 0.5
                         });
-                    if result[i].is_some() || reserved[j] || occupied_fragment {
+                    if result[i].is_some()
+                        || reserved[j]
+                        || occupied_fragment
+                        || (claimed_by_fresh && slot.frame.abs_diff(frame) > 2)
+                    {
                         None
                     } else {
                         slot.score(o, frame).ok()
@@ -1220,6 +1227,27 @@ fn overlapping_players(frames: &[DirectFrame], at: usize) -> BTreeSet<usize> {
             let (left, right) = (a.bbox, b.bbox);
             let [aw, ah] = box_size(left);
             let [bw, bh] = box_size(right);
+            if a.score.max(b.score) >= 0.65
+                && a.score.min(b.score) >= 0.35
+                && left[2].min(right[2]) > left[0].max(right[0])
+                && left[3].min(right[3]) > left[1].max(right[1])
+                && (left[3] - right[3]).abs() > 0.22 * ah.max(bh)
+                && (at.saturating_sub(3)..frames.len().min(at + 4))
+                    .filter(|&frame| {
+                        frame != at
+                            && frames[frame].strong.iter().any(|o| {
+                                o.score >= 0.6
+                                    && [left, right]
+                                        .iter()
+                                        .any(|&bbox| volley_core::bbox_iou(o.bbox, bbox) >= 0.72)
+                            })
+                    })
+                    .nth(1)
+                    .is_some()
+            {
+                separate.extend([i, j]);
+                continue;
+            }
             if a.score.min(b.score) < 0.50
                 || left[2].min(right[2]) - left[0].max(right[0]) < 0.40 * aw.min(bw)
                 || left[3].min(right[3]) - left[1].max(right[1]) < 0.40 * ah.min(bh)
@@ -1829,18 +1857,24 @@ fn plan_grouped_roster(
                 {
                     continue;
                 }
-                if slots
-                    .iter()
-                    .filter(|s| s.frame.abs_diff(frame) <= s.max_gap_frames)
-                    .count()
-                    >= if calibrated { 128 } else { target }
-                {
-                    continue;
+                let mut missing = slots
+                    .iter_mut()
+                    .filter(|s| s.frame.abs_diff(frame) > s.max_gap_frames);
+                if let Some(slot) = missing.next() {
+                    if missing.next().is_none()
+                        && observation.score >= 0.6
+                        && volley_core::bbox_iou(slot.measured_bbox, observation.bbox) >= 0.5
+                        && row
+                            .strong
+                            .iter()
+                            .filter(|o| volley_core::bbox_iou(slot.measured_bbox, o.bbox) >= 0.5)
+                            .count()
+                            == 1
+                    {
+                        owners[i] = Some(slot.id);
+                        slot.update(observation, frame);
+                    }
                 }
-                let id = *next_id;
-                *next_id += 1;
-                slots.push(RosterSlot::new(observation, frame, id, config));
-                owners[i] = Some(id);
             }
             rejected.retain(|d| {
                 d["observation_index"]
@@ -1856,7 +1890,6 @@ fn plan_grouped_roster(
                 diagnostics[frame].push(record);
             }
             plan[frame] = owners;
-            slots.retain(|slot| slot.frame.abs_diff(frame) <= slot.max_gap_frames);
         }
     }
     for (i, owner) in plan[seed].iter().enumerate() {
@@ -3192,6 +3225,40 @@ mod tests {
     }
 
     #[test]
+    fn missing_roster_id_cannot_take_box_explained_by_fresh_trajectory() {
+        let config = TrackingOptions::default();
+        let missing = RosterObservation {
+            id: 1,
+            bbox: [0.52, 0.40, 0.57, 0.55],
+            score: 0.9,
+        };
+        let fresh = RosterObservation {
+            id: 2,
+            bbox: [0.50, 0.40, 0.55, 0.55],
+            score: 0.9,
+        };
+        let moved = RosterObservation {
+            id: 3,
+            bbox: [0.52, 0.40, 0.57, 0.55],
+            score: 0.9,
+        };
+        let previous = RosterObservation {
+            id: 4,
+            bbox: [0.50, 0.40, 0.55, 0.55],
+            score: 0.9,
+        };
+        let mut slots = [
+            RosterSlot::new(missing, 0, 1, config),
+            RosterSlot::new(fresh, 9, 2, config),
+        ];
+        let owners = assign_roster_frame(&[moved, previous], &mut slots, 10, &mut Vec::new());
+        assert_ne!(owners[0], Some(1), "missing ID stole a stable player's box");
+        assert_eq!(owners[1], Some(2));
+        assert_eq!(slots[0].frame, 0, "missing slot must stay untouched");
+        assert_eq!(slots[1].frame, 10);
+    }
+
+    #[test]
     fn rally_roster_keeps_adjacent_contained_width_change() {
         let narrow = RosterObservation {
             id: 1,
@@ -3545,6 +3612,54 @@ mod tests {
                 assert_eq!(assigned[2], None);
             }
         }
+    }
+
+    #[test]
+    fn rally_roster_protects_a_continuous_box_from_an_overlapping_partial_player() {
+        let visible = RosterObservation {
+            id: 1,
+            bbox: [0.53, 0.36, 0.59, 0.44],
+            score: 0.89,
+        };
+        let mut frames = (0..5)
+            .map(|_| DirectFrame {
+                strong: vec![visible],
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        frames[2].strong.push(RosterObservation {
+            id: 2,
+            bbox: [0.55, 0.36, 0.58, 0.39],
+            score: 0.46,
+        });
+        assert_eq!(overlapping_players(&frames, 2), BTreeSet::from([0, 1]));
+    }
+
+    #[test]
+    fn rally_roster_never_expands_after_a_long_exit_or_short_extra_detection() {
+        let court = CourtTransform::new([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]).unwrap();
+        let frames = (0..220)
+            .map(|frame| {
+                let player = |id, x| RosterObservation {
+                    id,
+                    bbox: [x, 0.3, x + 0.05, 0.55],
+                    score: 0.92,
+                };
+                let mut row = vec![player(1, 0.25)];
+                if !(35..185).contains(&frame) {
+                    row.push(player(2, 0.5));
+                }
+                if (12..19).contains(&frame) {
+                    row.push(player(3, 0.7));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let plan = fixture_direct_plan(&frames, Some(&court));
+        assert_eq!(plan[12][2], None);
+        assert!(plan[0][1].is_some());
+        assert_eq!(plan[0][1], plan[219][1]);
+        assert!(plan.iter().all(|row| row[0] == plan[0][0]));
     }
 
     #[test]
