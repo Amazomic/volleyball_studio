@@ -84,11 +84,7 @@ pub fn deck(data: &Value, date: &str) -> Deck {
             (0, 0) => (),
             (x, 0) => g.push(player_stat("Атаки", x)),
             (0, x) => g.push(player_stat("Блоки", x)),
-            (x, y) => g.push(Card::new(
-                &name,
-                "Атаки  /  Блоки",
-                format!("≈ {x} / ≈ {y}"),
-            )),
+            (x, y) => g.push(Card::new(&name, "Атаки  /  Блоки", format!("≈ {x} / {y}"))),
         }
         let u = count(&p["unclassified_touches"]);
         if u > 0 {
@@ -604,7 +600,7 @@ mod tests {
                 "МАРИЯ · Подачи — ≈ 5",
                 "МАРИЯ · Приёмы снизу — ≈ 10",
                 "МАРИЯ · Верхние передачи — ≈ 7",
-                "МАРИЯ · Атаки  /  Блоки — ≈ 12 / ≈ 2",
+                "МАРИЯ · Атаки  /  Блоки — ≈ 12 / 2",
                 "МАРИЯ · Тип касания не определён — ≈ 6",
                 "МАРИЯ · Победы в розыгрышах — ≈ 11",
                 "МАРИЯ · Дистанция на песке — ≈ 250 м",
@@ -612,7 +608,7 @@ mod tests {
         );
         let video = script(&d, 540, 960, 60.).0;
         assert!(video.contains("Тип касания не определён"));
-        assert!(video.contains("≈ 12 / ≈ 2"));
+        assert!(video.contains("≈ 12 / 2"));
         assert!(video.contains("из них ≈ 4 от касания игрока"));
     }
     #[test]
