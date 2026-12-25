@@ -14,7 +14,7 @@ pub(crate) struct InitialServeProposal {
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "serve_strike_position_v23";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "serve_strike_position_v24";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -483,25 +483,31 @@ pub(super) fn likely_server_by_position(
     candidates.next().is_none().then_some(candidate)
 }
 
-fn outermost_serve_track(
+fn first_serve_ball(
     frames: &[TouchFrame],
-    launch: u64,
-    court: &CourtTransform,
+    start: u64,
     min_score: f64,
-) -> Option<(u64, CourtSide)> {
-    use volley_core::court_geometry::COURT_LENGTH_M;
-    let ball = frames
+) -> Option<(u64, &TouchBall)> {
+    frames
         .iter()
-        .filter(|frame| {
-            (launch..launch.saturating_add(INITIAL_SERVE_SEARCH_FRAMES))
-                .contains(&frame.frame_index)
-        })
+        .skip_while(|f| f.frame_index < start)
+        .take_while(|f| f.frame_index < start.saturating_add(INITIAL_SERVE_SEARCH_FRAMES))
         .find_map(|frame| {
             frame
                 .selected_ball
                 .as_ref()
                 .filter(|ball| ball.passes_ball_score(min_score))
-        })?;
+                .map(|ball| (frame.frame_index, ball))
+        })
+}
+
+fn outermost_serve_track(
+    frames: &[TouchFrame],
+    launch: u64,
+    court: &CourtTransform,
+    ball: &TouchBall,
+) -> Option<(u64, CourtSide)> {
+    use volley_core::court_geometry::COURT_LENGTH_M;
     let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
     let [depth, _] = court.to_court([(x1 + x2) * 0.5, (y1 + y2) * 0.5])?;
     let side = if depth < 0.0 {
@@ -566,6 +572,19 @@ pub(super) fn detector_serve_proposal(
     let mut proposal = initial_serve_proposal(flight, strike, settings, court);
     proposal.rally_start_frame = start;
     proposal.trajectory_start_frame = Some(strike);
+    let opening = &frames[..frames.partition_point(|f| f.frame_index <= strike)];
+    let visible = |id| {
+        opening
+            .iter()
+            .any(|f| f.players.iter().any(|p| p.track_id == id))
+    };
+    if let Some(court) = court.filter(|_| proposal.provisional_track_id.is_none_or(visible)) {
+        let server = first_serve_ball(opening, start, settings.min_ball_score)
+            .and_then(|(at, ball)| outermost_serve_track(frames, at, court, ball))
+            .map(|(id, _)| id)
+            .filter(|&id| visible(id));
+        proposal.provisional_track_id = server.or(proposal.provisional_track_id);
+    }
     if proposal.provisional_track_id.is_none() {
         if let Some(frame) = flight.first().filter(|frame| frame.frame_index == strike) {
             let at_strike = visible_launch_players(
@@ -607,14 +626,7 @@ pub(crate) fn initial_serve_proposal(
     settings: TouchSettings,
     court: Option<&CourtTransform>,
 ) -> InitialServeProposal {
-    let first_ball = frames.iter().find(|frame| {
-        frame.frame_index >= rally_start
-            && frame.frame_index < rally_start.saturating_add(INITIAL_SERVE_SEARCH_FRAMES)
-            && frame
-                .selected_ball
-                .as_ref()
-                .is_some_and(|ball| ball.passes_ball_score(settings.min_ball_score))
-    });
+    let first_ball = first_serve_ball(frames, rally_start, settings.min_ball_score).map(|p| p.0);
     let opening = &frames[..frames.partition_point(|frame| {
         frame.frame_index < rally_start.saturating_add(INITIAL_SERVE_FLIGHT_FRAMES)
     })];
@@ -628,7 +640,7 @@ pub(crate) fn initial_serve_proposal(
     });
     let mut launch = match court {
         Some(_) => attribution.map(|(frame, _, _)| frame),
-        None => first_ball.map(|frame| frame.frame_index),
+        None => first_ball,
     };
     let mut candidate = if let Some(court) = court {
         attribution.and_then(|(first_motion, side, _)| {
@@ -674,17 +686,17 @@ pub(crate) fn initial_serve_proposal(
     if let Some(court) = court {
         if candidate.is_none() && origin.is_none() {
             if let Some(first) = first_ball {
-                if let Some((id, side)) = back_line_entry(opening, first.frame_index, court) {
+                if let Some((id, side)) = back_line_entry(opening, first, court) {
                     candidate = Some(id);
-                    launch = Some(first.frame_index);
-                    attribution = Some((first.frame_index, side, None));
+                    launch = Some(first);
+                    attribution = Some((first, side, None));
                 }
             }
         }
         if candidate.is_none() {
-            if let Some(at) = launch.or_else(|| first_ball.map(|frame| frame.frame_index)) {
-                if let Some((id, side)) =
-                    outermost_serve_track(frames, at, court, settings.min_ball_score)
+            if let Some(at) = launch.or(first_ball) {
+                if let Some((id, side)) = first_serve_ball(frames, at, settings.min_ball_score)
+                    .and_then(|(_, ball)| outermost_serve_track(frames, at, court, ball))
                 {
                     let crossing = attribution
                         .filter(|(frame, previous, _)| *frame == at && *previous == side)

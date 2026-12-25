@@ -715,6 +715,10 @@ fn side_camera_serve_uses_court_depth_not_image_height() {
             Some((0, CourtSide::Far))
         );
         assert_eq!(
+            detector_serve_proposal(&frames, (0, 0), settings, Some(&court)).provisional_track_id,
+            Some(7)
+        );
+        assert_eq!(
             initial_serve_proposal(&frames, 0, settings, Some(&court)).provisional_track_id,
             Some(7)
         );
@@ -2290,4 +2294,51 @@ fn outermost_serve_fallback_requires_back_zone_and_clear_lead() {
         initial_serve_proposal(&ambiguous, 0, settings, Some(&court)).provisional_track_id,
         None
     );
+}
+
+#[test]
+fn detector_serve_preserves_late_entry_despite_visible_opponent_near_baseline() {
+    let court = CourtTransform::new([[-0.2, 0.9], [-0.2, 0.1], [1.2, 0.1], [1.2, 0.9]]).unwrap();
+    let mut frames = serve_entry_fixture(100, 21);
+    for frame in &mut frames {
+        frame.players[0].bbox_xyxy_norm = [0.45, 0.03, 0.49, 0.13];
+        let offset = (frame.frame_index - 100) as f64;
+        let y = 0.47 - offset.min(7.) * 0.02;
+        frame.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [0.0, y - 0.005, 0.01, y + 0.005];
+    }
+    let serve =
+        detector_serve_proposal(&frames, (100, 100), TouchSettings::default(), Some(&court));
+    assert_eq!(serve.provisional_track_id, Some(42));
+    assert_eq!(serve.trajectory_start_frame, Some(100));
+}
+
+#[test]
+fn detector_serve_prefers_visible_server_at_trajectory_start_over_later_receiver() {
+    let court = outermost_serve_court();
+    let frames = (0..50)
+        .map(|frame_index| {
+            let players = outermost_serve_players(&[(7, 8.4, 0.), (8, 4., 1.), (9, -5., -1.)]);
+            let selected_ball = if frame_index < 25 {
+                tossed_serve_ball(frame_index)
+            } else {
+                let [a, b, c, d] = players[2].bbox_xyxy_norm;
+                let x = (a + c) * 0.5;
+                let y = b + 0.2 * (d - b);
+                Some(TouchBall {
+                    source_model: "vballnet".into(),
+                    score: 0.9,
+                    bbox_xyxy_norm: [x - 0.003, y - 0.003, x + 0.003, y + 0.003],
+                })
+            };
+            TouchFrame {
+                frame_index,
+                players,
+                selected_ball,
+            }
+        })
+        .collect::<Vec<_>>();
+    let serve = detector_serve_proposal(&frames, (0, 25), TouchSettings::default(), Some(&court));
+    assert_eq!(serve.provisional_track_id, Some(7));
+    assert_eq!(serve.trajectory_start_frame, Some(25));
+    assert!(!serve.identity_verified);
 }
