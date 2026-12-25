@@ -2140,3 +2140,154 @@ fn detector_serve_uses_clear_strike_position_when_estimated_origin_disagrees() {
     assert_eq!(serve.provisional_track_id, Some(7));
     assert!(!serve.identity_verified);
 }
+
+fn outermost_serve_court() -> CourtTransform {
+    let project = |[x, y, z]: [f64; 3]| {
+        let d = 1.0 + 0.05 * x;
+        [
+            (0.5 + 0.03 * x + 0.04 * y) / d,
+            (0.5 - 0.01 * x - 0.09 * z) / d,
+        ]
+    };
+    CourtTransform::new(
+        [
+            [-9., -4.5, 0.],
+            [9., -4.5, 0.],
+            [9., 4.5, 0.],
+            [-9., 4.5, 0.],
+        ]
+        .map(project),
+    )
+    .unwrap()
+    .with_net(Some([[0., -4.5, 2.43], [0., 4.5, 2.43]].map(project)))
+    .unwrap()
+}
+
+fn outermost_serve_players(roster: &[(u64, f64, f64)]) -> Vec<TouchPlayer> {
+    let project = |[x, y, z]: [f64; 3]| {
+        let d = 1.0 + 0.05 * x;
+        [
+            (0.5 + 0.03 * x + 0.04 * y) / d,
+            (0.5 - 0.01 * x - 0.09 * z) / d,
+        ]
+    };
+    roster
+        .iter()
+        .map(|&(track_id, x, y)| {
+            let [cx, bottom] = project([x, y, 0.]);
+            let top = project([x, y, 1.8])[1];
+            TouchPlayer {
+                track_id,
+                score: 0.9,
+                bbox_xyxy_norm: [cx - 0.01, top, cx + 0.01, bottom],
+                touch_probability: None,
+            }
+        })
+        .collect()
+}
+
+fn tossed_serve_ball(frame_index: u64) -> Option<TouchBall> {
+    let project = |[x, y, z]: [f64; 3]| {
+        let d = 1.0 + 0.05 * x;
+        [
+            (0.5 + 0.03 * x + 0.04 * y) / d,
+            (0.5 - 0.01 * x - 0.09 * z) / d,
+        ]
+    };
+    let t = frame_index as f64 / 30.;
+    let (x, z) = if t <= 0.15 {
+        (8.4 + 1.5 * t, 2.2 + 3.0 * t)
+    } else {
+        let s = t - 0.15;
+        (8.625 - 14.0 * s, 2.65 + 2.0 * s - 4.905 * s * s)
+    };
+    let [bx, by] = project([x, 1.2, z.max(0.0)]);
+    (by >= 0.0 && (0.0..=1.0).contains(&bx) && (0.0..=1.0).contains(&by)).then_some(TouchBall {
+        source_model: "vballnet".into(),
+        score: 0.9,
+        bbox_xyxy_norm: [bx - 0.003, by - 0.003, bx + 0.003, by + 0.003],
+    })
+}
+
+#[test]
+fn visible_tossed_serve_links_outermost_track_behind_baseline() {
+    let court = outermost_serve_court();
+    let frames = (0..40)
+        .map(|frame_index| TouchFrame {
+            frame_index,
+            players: outermost_serve_players(&[(7, 8.4, 0.), (8, 4., 1.), (9, -5., -1.)]),
+            selected_ball: tossed_serve_ball(frame_index),
+        })
+        .collect::<Vec<_>>();
+    let settings = TouchSettings::default();
+    assert_eq!(
+        serve_attribution_origin(&frames, 0, &court, settings.min_ball_score, None)
+            .map(|(_, side, _)| side),
+        Some(CourtSide::Near)
+    );
+    assert!(visible_launch_players(&frames, 0, settings.min_ball_score, |_| true).is_empty());
+    let proposal = initial_serve_proposal(&frames, 0, settings, Some(&court));
+    assert_eq!(proposal.provisional_track_id, Some(7));
+    assert_eq!(proposal.trajectory_start_frame, Some(3));
+    assert!(proposal.first_crossing_frame.is_some());
+    assert!(!proposal.identity_verified);
+}
+
+#[test]
+fn visible_serve_with_occluded_strike_links_outermost_track() {
+    let court = outermost_serve_court();
+    let frames = (0..50)
+        .map(|frame_index| {
+            let ball = if frame_index < 10 {
+                tossed_serve_ball(frame_index)
+            } else if frame_index >= 17 {
+                tossed_serve_ball(frame_index - 12)
+            } else {
+                None
+            };
+            TouchFrame {
+                frame_index,
+                players: outermost_serve_players(&[(7, 8.4, 0.), (8, 4., 1.), (9, -5., -1.)]),
+                selected_ball: ball,
+            }
+        })
+        .collect::<Vec<_>>();
+    let settings = TouchSettings::default();
+    let serve = detector_serve_proposal(&frames, (0, 10), settings, Some(&court));
+    assert_eq!(serve.provisional_track_id, Some(7));
+    assert_eq!(serve.trajectory_start_frame, Some(10));
+    assert!(!serve.identity_verified);
+}
+
+#[test]
+fn outermost_serve_fallback_requires_back_zone_and_clear_lead() {
+    let court = outermost_serve_court();
+    let settings = TouchSettings::default();
+    let inside = (0..40)
+        .map(|frame_index| TouchFrame {
+            frame_index,
+            players: outermost_serve_players(&[(7, 5.0, 0.), (8, 4., 1.), (9, -5., -1.)]),
+            selected_ball: tossed_serve_ball(frame_index),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        initial_serve_proposal(&inside, 0, settings, Some(&court)).provisional_track_id,
+        None
+    );
+    let ambiguous = (0..40)
+        .map(|frame_index| TouchFrame {
+            frame_index,
+            players: outermost_serve_players(&[
+                (7, 8.4, 0.),
+                (10, 8.2, -1.5),
+                (8, 4., 1.),
+                (9, -5., -1.),
+            ]),
+            selected_ball: tossed_serve_ball(frame_index),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        initial_serve_proposal(&ambiguous, 0, settings, Some(&court)).provisional_track_id,
+        None
+    );
+}
