@@ -31,7 +31,7 @@ pub fn deck(data: &Value, date: &str) -> Deck {
         Card::new(
             all,
             "Касания игроков",
-            count(&data["assigned_touch_candidates"]),
+            count(&data["report_assigned_touches"]),
         ),
     ];
     if let Some(sec) = data["total_rally_duration_sec"].as_f64() {
@@ -66,7 +66,7 @@ pub fn deck(data: &Value, date: &str) -> Deck {
             continue;
         }
         let player_stat = |label: &str, value: u64| Card::new(&name, label, format!("≈ {value}"));
-        let mut g = vec![player_stat("Всего касаний", count(&p["touches"]))];
+        let mut g = vec![player_stat("Всего касаний", count(&p["report_touches"]))];
         let a = &p["estimated_actions"];
         let serves = count(&p["initial_serve_candidates"]);
         if serves > 0 {
@@ -548,8 +548,8 @@ mod tests {
     use serde_json::json;
     fn sample() -> Deck {
         deck(
-            &json!({"rally_candidates":24,"assigned_touch_candidates":63,"total_rally_duration_sec":230.5,"max_rally_duration_sec":23.3,"mean_rally_duration_sec":9.6,"max_rally_touches":17,"mean_rally_touches":4.5,
-        "players":[{"name":"Алексей","touches":21,"activity":0.6667,"distance_m":250.1,"won_rallies":11,"winning_touches":4,"estimated_actions":{"attack":1,"block":0}},{"name":"Мария","touches":42,"activity":1.3333,"estimated_actions":{"block":1}}]}),
+            &json!({"rally_candidates":24,"report_assigned_touches":63,"total_rally_duration_sec":230.5,"max_rally_duration_sec":23.3,"mean_rally_duration_sec":9.6,"max_rally_touches":17,"mean_rally_touches":4.5,
+        "players":[{"name":"Алексей","report_touches":21,"activity":0.6667,"distance_m":250.1,"won_rallies":11,"winning_touches":4,"estimated_actions":{"attack":1,"block":0}},{"name":"Мария","report_touches":42,"activity":1.3333,"estimated_actions":{"block":1}}]}),
             "13.12.2026",
         )
     }
@@ -584,7 +584,7 @@ mod tests {
     fn player_statistics_show_estimates_in_preview_and_video() {
         let d = deck(
             &json!({"rally_candidates":24, "players":[{
-                "name":"Мария", "touches":42, "initial_serve_candidates":5,
+                "name":"Мария", "touches":37, "report_touches":42, "initial_serve_candidates":5,
                 "estimated_actions":{"dig":10,"overhead_pass":7,"attack":12,"block":2},
                 "unclassified_touches":6, "won_rallies":11, "winning_touches":4,
                 "distance_m":250.1

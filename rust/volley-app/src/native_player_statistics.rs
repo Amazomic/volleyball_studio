@@ -20,7 +20,7 @@ use std::{
 };
 const MAX_SOURCE: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_STATS: u64 = 8 * 1024 * 1024;
-const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v11-winning-touches";
+const REPORT_ALGORITHM: &str = "rally-roster-attributed-touches-v12-report-serves";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatsSource {
@@ -151,6 +151,31 @@ fn count_winning_touches(
     counts
 }
 
+fn additional_report_serves(
+    proposals: &[Value],
+    owners: &NativeReviewedOwners,
+    contacts: &[MontageContact],
+) -> BTreeMap<String, u64> {
+    let mut counted = contacts
+        .iter()
+        .map(|contact| (contact.frame, contact.track_id))
+        .collect::<BTreeSet<_>>();
+    let mut additional = BTreeMap::new();
+    for proposal in proposals {
+        let Some(player) = initial_serve_owner(proposal, owners) else {
+            continue;
+        };
+        let frame = proposal["trajectory_start_frame"]
+            .as_u64()
+            .or_else(|| proposal["rally_start_frame"].as_u64());
+        if let Some(key) = frame.zip(proposal["provisional_track_id"].as_u64()) {
+            if counted.insert(key) {
+                *additional.entry(player.clone()).or_default() += 1;
+            }
+        }
+    }
+    additional
+}
 fn count_initial_serves(
     proposals: &[Value],
     owners: &NativeReviewedOwners,
@@ -428,6 +453,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
     let mut initial_serve_candidates = 0u64;
     let mut unassigned_initial_serve_candidates = 0u64;
     let mut player_initial_serves = BTreeMap::<String, u64>::new();
+    let mut additional_serves = BTreeMap::<String, u64>::new();
     let mut player_won_rallies = BTreeMap::<String, u64>::new();
     let mut player_winning_touches = BTreeMap::<String, u64>::new();
     let mut player_distances_m = BTreeMap::<String, f64>::new();
@@ -513,6 +539,11 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             .and_then(|snapshot| snapshot.transform.as_ref());
         let subtotal = scan_native_contacts(&run, &replay, &owners, &windows, court)
             .map_err(storage::bad_request)?;
+        for (id, count) in
+            additional_report_serves(&serve_proposals, &owners, &subtotal.montage_contacts)
+        {
+            *additional_serves.entry(id).or_default() += count;
+        }
         for (&track, &distance) in &subtotal.track_distances_m {
             if let Some(player_id) = owners
                 .owners
@@ -613,6 +644,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
             let unclassified = touches.saturating_sub(actions.values().sum::<u64>());
             json!({
                 "player_id":id,"name":name,"touches":touches,"unclassified_touches":unclassified,
+                "report_touches":touches + additional_serves.get(id).copied().unwrap_or(0),
                 "initial_serve_candidates":player_initial_serves.get(id).copied().unwrap_or(0),
                 "won_rallies":player_won_rallies.get(id).copied().unwrap_or(0),
                 "winning_touches":player_winning_touches.get(id).copied().unwrap_or(0),
@@ -666,6 +698,7 @@ fn calculate(state: &AppState, request: &Request) -> Result<Value, ApiError> {
         "estimated_hits":predicted_counts.get("attack").copied().unwrap_or(0) + predicted_counts.get("serve").copied().unwrap_or(0),
         "total_touch_candidates":contacts,
         "assigned_touch_candidates":sum,
+        "report_assigned_touches":sum + additional_serves.values().sum::<u64>(),
         "unassigned_touch_candidates":unknown,
         "unverified_touch_proposals":unverified,
         "excluded_touch_proposals":excluded_proposals,
@@ -1058,6 +1091,27 @@ mod tests {
         assert_eq!(
             count_winning_touches(&rows, &owners),
             BTreeMap::from([("player1".to_owned(), 2)])
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_adds_only_serves_missing_from_the_players_contacts() {
+        let (root, _, _, owners) = fixture();
+        let contacts = [MontageContact {
+            frame: 20,
+            track_id: 7,
+            estimated_kind: None,
+        }];
+        let proposals = [
+            json!({"provisional_track_id":7,"trajectory_start_frame":20}),
+            json!({"provisional_track_id":7,"trajectory_start_frame":50}),
+            json!({"provisional_track_id":7,"trajectory_start_frame":50}),
+            json!({"provisional_track_id":null,"rally_start_frame":60}),
+        ];
+        assert_eq!(
+            additional_report_serves(&proposals, &owners, &contacts),
+            BTreeMap::from([("player1".to_owned(), 1)])
         );
         fs::remove_dir_all(root).unwrap();
     }

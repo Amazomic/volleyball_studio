@@ -56,16 +56,16 @@ const snapshot=(refreshed=false)=>({
     identity_revision:"absent",distance_court_revision:sha("9"),total_touch_candidates:8,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,
     unassigned_touch_candidates:refreshed?0:2
   }],
-  total_touch_candidates:8,assigned_touch_candidates:refreshed?8:6,
+  total_touch_candidates:8,assigned_touch_candidates:refreshed?8:6,report_assigned_touches:refreshed?9:6,
   rally_candidates:2,max_rally_touches:5,mean_rally_touches:4,max_rally_duration_sec:12.5,mean_rally_duration_sec:8.25,total_rally_duration_sec:16.5,initial_serve_candidates:2,unassigned_initial_serve_candidates:refreshed?0:1,mean_player_touches:refreshed?4:3,
   estimated_hits:refreshed?2:1,
   unassigned_touch_candidates:refreshed?0:2,
   players:[{
-    player_id:"p1",name:"Player One",touches:6,activity:1,distance_m:846.4,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,winning_touches:1,
+    player_id:"p1",name:"Player One",touches:6,report_touches:6,activity:1,distance_m:846.4,unclassified_touches:0,initial_serve_candidates:1,won_rallies:2,winning_touches:1,
     identity_source:"manually_reviewed_native_track_ids",
     estimated_actions:{attack:1,block:1,dig:1,serve:1,overhead_pass:2}
   },{
-    player_id:"p2",name:"Player Two",touches:refreshed?2:0,
+    player_id:"p2",name:"Player Two",touches:refreshed?2:0,report_touches:refreshed?3:0,
     activity:refreshed?0.8:0,distance_m:refreshed?123.2:null,unclassified_touches:refreshed?1:0,initial_serve_candidates:refreshed?1:0,won_rallies:refreshed?1:0,winning_touches:0,
     identity_source:"photo_auto_or_reviewed_native_track_ids",
     estimated_actions:refreshed?{block:1}:{}
@@ -207,14 +207,14 @@ assert.equal($("total").textContent,"6");
 await $("recalculate").dispatch("click");
 await flush();
 assert.equal(recalculations,1);
-assert.equal($("total").textContent,"8");
+assert.equal($("total").textContent,"9");
 assert.equal($("max-duration").textContent,"12.5 с");
 assert.equal($("mean-duration").textContent,"8.3 с");
 assert.equal($("total-duration").textContent,"0:17");
 assert.equal($("max-touches").textContent,"5");
 assert.equal($("mean-touches").textContent,"4.0");
 assert.doesNotMatch(content($("players")),/Без типа/);
-assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
+assert.match(content(find($("players").children[1],"report-player-touch-count")),/3/);
 assert.match(content(find($("players").children[1],"report-action-block")),/Блоки\s+1/);
 assert.deepEqual(find($("players").children[1],"report-action-unknown").children.map(n=>n.textContent),["Не определён","1"]);
 assert.match(content(find($("players").children[1],"report-action-serve")),/^\s*Подачи\s+1/);
@@ -227,13 +227,13 @@ assert.equal($("recalculate").disabled,false);
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.equal(loaded,3);
-assert.equal($("total").textContent,"8");
+assert.equal($("total").textContent,"9");
 classificationDisabled=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();
 assert.match(content(find($("players").children[0],"report-action-attack")),/Атаки\s+—/);
 assert.match(content(find($("players").children[0],"report-player-wins")),/Побед команды в розыгрышах\s+2\s+из них\s+1\s+от касания игрока/);
-assert.match(content(find($("players").children[1],"report-player-touch-count")),/2/);
+assert.match(content(find($("players").children[1],"report-player-touch-count")),/3/);
 invalidCounts=true;
 await callbacks.get("volley:tab-change")({detail:{tab:"report"}});
 await flush();

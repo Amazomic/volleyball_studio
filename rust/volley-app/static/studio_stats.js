@@ -98,7 +98,7 @@
     const identity=el("div","report-player-identity");
     const nameNode=el("h4","report-player-name",player.name);nameNode.setAttribute("translate","no");identity.append(nameNode);
     const touches=el("div","report-player-touch-count");
-    touches.append(el("strong","",player.touches),el("span","","Всего касаний"));
+    touches.append(el("strong","",player.report_touches),el("span","","Всего касаний"));
     header.append(identity,avatar,touches);
     const metrics=el("div","report-player-metrics");
     const actions=player.estimated_actions||{};
@@ -183,7 +183,9 @@
         !(p.activity===null||(typeof p.activity==="number"&&Number.isFinite(p.activity)&&p.activity>=0)))||
       data.players.reduce((sum,p)=>sum+p.touches,0)!==assigned)
       throw Error("Количество касаний не согласуется с проверенными источниками");
-    if(!data.players.every(p=>finiteCount(p.initial_serve_candidates))||
+    if(!data.players.every(p=>finiteCount(p.initial_serve_candidates)&&finiteCount(p.report_touches)&&
+        p.report_touches>=p.touches&&p.report_touches<=p.touches+p.initial_serve_candidates)||
+      data.players.reduce((sum,p)=>sum+p.report_touches,0)!==data.report_assigned_touches||
       perSourceServes!==data.initial_serve_candidates||
       perSourceUnknownServes!==data.unassigned_initial_serve_candidates||
       data.players.reduce((sum,p)=>sum+p.initial_serve_candidates,0)+data.unassigned_initial_serve_candidates!==data.initial_serve_candidates)
@@ -192,7 +194,7 @@
       throw Error("Некорректное количество игровых действий");
     // The public Report view shows only touches attributed to roster athletes;
     // unmatched source Track IDs remain internal diagnostics, never cards.
-    ui.total.textContent=String(assigned);
+    ui.total.textContent=String(data.report_assigned_touches);
     ui.rallies.textContent=String(data.rally_candidates);
     const maxDuration=data.max_rally_duration_sec,meanDuration=data.mean_rally_duration_sec,totalDuration=data.total_rally_duration_sec;
     if(data.rally_candidates===0
