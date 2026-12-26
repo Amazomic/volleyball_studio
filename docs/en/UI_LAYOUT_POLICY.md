@@ -24,7 +24,7 @@ The immutable [PV-001](../ANALYSIS_ALGORITHM_POLICY.md#pv-001-глобально
 - Verify direct navigation to `?view=players`, F5, switching away and back, switching the project or CPU result, and loading the list and photos. The layout must stay stable.
 - Verify at least 1440×900, 1920×1080, 800×900, and 480×812. At a fixed viewport size, the header, sidebar, and main container may shift by at most 2 px after data loads.
 - Run `node scripts/ci/test_studio_dom_ids.mjs`, `node scripts/ci/test_studio_viewport_layout.mjs`, and `node scripts/ci/test_volley_web_wasm.mjs`. See [testing](../TESTING.md) for the full local suite. Report if the browser test is unavailable and visual verification remains pending.
-- Preserve unrelated work in progress. Make local changes through SentinelX where possible and follow the integration procedure for the main development branch.
+- Preserve unrelated work in progress. Work in a separate local worktree under .studio/wt and follow the integration procedure for the main development branch.
 
 ## Player gallery ordering for unassigned IDs
 

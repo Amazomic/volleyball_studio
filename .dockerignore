@@ -68,3 +68,6 @@ benchmark_request.json
 **/*.mkv
 rust/volley-app/static/volley_web.wasm
 ov/
+/.studio/
+/.volleyball-studio/
+/.studio-runtime/

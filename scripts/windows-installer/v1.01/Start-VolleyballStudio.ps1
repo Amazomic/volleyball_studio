@@ -1,8 +1,16 @@
-param([switch]$NoBrowser,[string]$DataRoot,[ValidateSet("cuda","cpu")][string]$ProbeDevice="cuda")
+param([switch]$NoBrowser,[ValidateSet("cuda","cpu")][string]$ProbeDevice="cuda")
 $ErrorActionPreference='Stop'
+if($PSVersionTable.PSEdition -eq 'Desktop'){$env:PSModulePath="$PSHOME\Modules"}
 $root=$PSScriptRoot
 $exe=Join-Path $root 'volley-app.exe'
-if(!$DataRoot){$DataRoot=Join-Path $env:LOCALAPPDATA 'VolleyballStudio\v1.01\data'}
+$state=Join-Path $root '.volleyball-studio'
+$DataRoot=Join-Path $state 'data'
+foreach($dir in @($state,$DataRoot,(Join-Path $state 'tmp'))){
+ if(Test-Path -LiteralPath $dir){
+  $item=Get-Item -LiteralPath $dir -Force
+  if(!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Invalid application storage: $dir"}
+ }
+}
 Add-Type -AssemblyName System.Windows.Forms
 $mutex=New-Object Threading.Mutex($false,'Local\VolleyballStudio-v1.01-launch')
 $locked=$false
@@ -27,7 +35,11 @@ try{
  if(!$url){
   $port=8875..8895|Where-Object {$ports -notcontains $_}|Select-Object -First 1
   if(!$port){throw 'No available Studio port in 8875-8895.'}
-  New-Item -ItemType Directory -Force $DataRoot|Out-Null
+  $tmp=Join-Path $state 'tmp'
+  New-Item -ItemType Directory -Force -Path $DataRoot,$tmp|Out-Null
+  $env:TEMP=$tmp
+  $env:TMP=$tmp
+  $env:CUDA_CACHE_PATH=Join-Path $state 'cuda-cache'
   $env:VOLLEY_REPOSITORY_ROOT=$root
   $env:VOLLEY_DEV_UI_ROOT=$null
   $env:VOLLEY_RUST_DATA_ROOT=$DataRoot

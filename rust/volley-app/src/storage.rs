@@ -307,7 +307,31 @@ pub fn validate_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub fn writable_data_root(repository_root: &Path) -> Result<Option<PathBuf>, ApiError> {
+fn installed_data_root(root: &Path) -> Result<PathBuf, ApiError> {
+    let mut path = root.to_owned();
+    for name in [".volleyball-studio", "data"] {
+        path.push(name);
+        if let Err(error) = fs::create_dir(&path) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(internal(format!(
+                    "Cannot create local data directory: {error}"
+                )));
+            }
+        }
+        if !path.is_dir() || path.canonicalize().as_ref().ok() != Some(&path) {
+            return Err(internal("Local data directory is redirected"));
+        }
+    }
+    Ok(path)
+}
+
+pub fn writable_data_root(
+    repository_root: &Path,
+    installed: bool,
+) -> Result<Option<PathBuf>, ApiError> {
+    if installed {
+        return installed_data_root(repository_root).map(Some);
+    }
     let Some(requested) = std::env::var_os("VOLLEY_RUST_DATA_ROOT") else {
         return Ok(None);
     };
@@ -363,6 +387,30 @@ pub fn writable_data_root(repository_root: &Path) -> Result<Option<PathBuf>, Api
 #[cfg(test)]
 mod tests {
     use super::{project_id, video_name};
+    #[test]
+    fn installed_storage_is_local_and_preserves_existing_data() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("volley-installed-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let local = installed_data_root(&root).unwrap();
+        assert_eq!(local, root.join(".volleyball-studio").join("data"));
+        fs::write(local.join("project.json"), b"keep").unwrap();
+        assert_eq!(
+            fs::read(installed_data_root(&root).unwrap().join("project.json")).unwrap(),
+            b"keep"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn installed_storage_rejects_non_directory() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("volley-invalid-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(".volleyball-studio"), b"unrelated").unwrap();
+        assert!(installed_data_root(&root.canonicalize().unwrap()).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn project_identifiers_are_non_traversable() {
         assert!(project_id("1234abcdef01").is_ok());

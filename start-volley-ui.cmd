@@ -1,6 +1,7 @@
 @echo off
 setlocal
 set "ROOT=%~dp0"
+if exist "%~dp0.studio\deploy\scripts\start-volley-rust-dev.ps1" set "ROOT=%~dp0.studio\deploy\"
 rem Studio uses localhost port 8875 and never replaces other services.
 if "%~1"=="" goto open
 if /I "%~1"=="/daemon" goto daemon

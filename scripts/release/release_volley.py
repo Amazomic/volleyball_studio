@@ -351,8 +351,8 @@ def render_windows_templates(repo, dest, tag, main_size, main_expanded, main_has
         s = s.replace("AppVersion=1.01", "AppVersion=" + tag[1:])
         s = s.replace("VersionInfoProductTextVersion=1.01", "VersionInfoProductTextVersion=" + tag[1:])
         s = s.replace(f"VolleyballStudio-{tag}-launch", "VolleyballStudio-v1.01-launch")
-        s = s.replace(f"VolleyballStudio\\{tag}\\data", r"VolleyballStudio\v1.01\data")
         if name.endswith(".iss"):
+            s = s.replace(f"VolleyballStudio\\{tag}\\data", r"VolleyballStudio\v1.01\data")
             s = replace_once(s, r'#define MainHash "[0-9a-f]{64}"', f'#define MainHash "{main_hash}"')
             s = replace_once(s, r'#define CudaHash "[0-9a-f]{64}"', f'#define CudaHash "{cuda_hash}"')
             s = replace_once(s, r'ExternalSize: \d+; Hash: "\{#MainHash\}"',
@@ -483,8 +483,7 @@ def build_windows(repo, work, publish, previous, tag, sha, old_main, old_cuda, o
             elif n == "RELEASE-NOTES.md":
                 dst.writestr(n,notes)
             elif n == "run-studio.cmd":
-                dst.writestr(n,re.sub(rb"Volleyball Studio v[0-9]+\.[0-9]+ at",
-                                      f"Volleyball Studio {tag} at".encode(),src.read(n)))
+                dst.writestr(n,(repo/"scripts/windows-installer"/TEMPLATE/"run-studio.cmd").read_bytes())
             elif n == "setup-runtime.ps1":
                 s = re.sub(rb"v[0-9]+\.[0-9]+",tag.encode(),src.read(n))
                 dst.writestr(n,s)
@@ -670,8 +669,9 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         raise ValueError("A clean separate develop deployment clone is required")
     if work.exists():
         raise ValueError("Release work directory exists; preserve evidence and choose a new directory")
-    if repo==work or repo in work.parents or (cache and (repo==cache or repo in cache.parents)):
-        raise ValueError("Release work and verified dependency cache must be outside the source checkout")
+    for directory, name in ((work, "release-work"), (cache, "release-cache")):
+        if directory and (repo == directory or repo in directory.parents) and not directory.is_relative_to(repo / ".studio" / name):
+            raise ValueError("Use the designated .studio release directory inside the checkout")
     if git(repo,"diff","--name-only",base,develop,"--","models"):
         raise ValueError("Tracked models changed; update and verify dependency assets before release")
     check_live_idle()

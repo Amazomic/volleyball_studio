@@ -28,16 +28,16 @@ if(process.platform==="win32"){
       '& $env:TEST_OPEN'
     ].join("\n");
     const run=fail=>spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-EncodedCommand",Buffer.from(wrapper,"utf16le").toString("base64")],{
-      encoding:"utf8",windowsHide:true,env:{...process.env,VOLLEY_STUDIO_DEPLOY_ROOT:temp,TEST_TRACE:trace,TEST_OPEN:open,TEST_FAIL:fail?"1":"0"}
+      encoding:"utf8",windowsHide:true,env:{...process.env,VOLLEY_STUDIO_DEPLOY_ROOT:join(temp,"obsolete"),TEST_TRACE:trace,TEST_OPEN:open,TEST_FAIL:fail?"1":"0"}
     });
     let result=run(false);
     assert.equal(result.status,0,result.stderr);
-    assert.deepEqual(readFileSync(trace,"utf8").trim().split(/\r?\n/),["queue:"+temp+"|127.0.0.1:8875","browser:http://127.0.0.1:8875/studio"]);
+    assert.deepEqual(readFileSync(trace,"utf8").trim().split(/\r?\n/),["queue:"+join(temp,".studio","deploy")+"|127.0.0.1:8875","browser:http://127.0.0.1:8875/studio"]);
     writeFileSync(trace,"");
     result=run(true);
     assert.notEqual(result.status,0);
     assert.match(result.stderr,/test deployment failure/);
-    assert.deepEqual(readFileSync(trace,"utf8").trim().split(/\r?\n/),["queue:"+temp+"|127.0.0.1:8875"]);
+    assert.deepEqual(readFileSync(trace,"utf8").trim().split(/\r?\n/),["queue:"+join(temp,".studio","deploy")+"|127.0.0.1:8875"]);
   }finally{rmSync(temp,{recursive:true,force:true});}
 }
 console.log("PASS: desktop launcher opens browser only after successful queued deployment");

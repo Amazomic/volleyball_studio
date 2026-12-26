@@ -25,6 +25,10 @@ impl Drop for InstanceGuard {
 
 pub(crate) fn lock_path(repository: &Path) -> io::Result<PathBuf> {
     let root = repository.canonicalize()?;
+    #[cfg(windows)]
+    if is_portable_bundle(&root, &std::env::current_exe()?) {
+        return Ok(root.join(".volleyball-studio").join("instance.lock"));
+    }
     let hash = Sha256::digest(root.to_string_lossy().as_bytes());
     Ok(std::env::temp_dir().join(format!("volley-rust-instance-{hash:x}.lock")))
 }

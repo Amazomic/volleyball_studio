@@ -29,8 +29,6 @@ ArchiveExtraction=full
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
-SetupLogging=yes
-UninstallLogging=yes
 SetupMutex=VolleyballStudio.Windows.Install
 RestartApplications=no
 ExtraDiskSpaceRequired=2400000000
@@ -50,6 +48,12 @@ english.UninstallBlocked=Volleyball Studio could not be safely stopped. Close th
 russian.UninstallBlocked=Не удалось безопасно завершить установленную Volleyball Studio. Закройте её и повторите удаление. Файлы не удалены.
 english.MaintenanceBusy=Volleyball Studio Setup or another maintenance operation is running. Please retry after it finishes.
 russian.MaintenanceBusy=Выполняется установка или другое обслуживание Volleyball Studio. Повторите после завершения.
+english.DeleteStudioData=Uninstalling Volleyball Studio permanently deletes all projects, imported files, settings and caches stored in this installation. Continue?
+russian.DeleteStudioData=Все проекты, загруженные файлы, настройки и кэш в этой установке Volleyball Studio будут удалены безвозвратно. Продолжить?
+english.MoveLegacy=Move projects from the previous installation into the new installation folder? These local projects will be deleted when you uninstall Volleyball Studio.
+russian.MoveLegacy=Перенести проекты предыдущей версии в папку установки? При удалении Volleyball Studio эти локальные проекты будут удалены.
+english.MoveFailed=The old data remains in its original folder. Close Studio and move it manually before starting the new version.
+russian.MoveFailed=Данные остались в исходной папке. Закройте Studio и перенесите их вручную перед запуском новой версии.
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 [Files]
@@ -66,19 +70,10 @@ Name: "{autodesktop}\Volleyball Studio"; Filename: "{sys}\WindowsPowerShell\v1.0
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Start-VolleyballStudio.ps1"""; Description: "{cm:LaunchProgram,Volleyball Studio}"; Flags: postinstall nowait skipifsilent
 [UninstallDelete]
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.partial"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.chunk"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.http"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#MainName}.error"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.partial"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.chunk"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.http"
-Type: files; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01\{#CudaName}.error"
-Type: dirifempty; Name: "{localappdata}\VolleyballStudio\installer-cache\v1.01"
-Type: dirifempty; Name: "{localappdata}\VolleyballStudio\installer-cache"
+Type: filesandordirs; Name: "{app}\.volleyball-studio"
 Type: files; Name: "{app}\runtime\cuda\.verified-v1.01"
+Type: files; Name: "{app}\{#CudaName}"
+Type: files; Name: "{app}\{#CudaName}.partial"
 Type: dirifempty; Name: "{app}\runtime\cuda"
 Type: dirifempty; Name: "{app}\runtime\ort"
 Type: dirifempty; Name: "{app}\runtime\openvino"
@@ -91,6 +86,7 @@ Type: dirifempty; Name: "{app}"
 [Code]
 var
  LaunchLock: LongWord;
+ LegacyData: String;
 
 function CreateMutexW(Attributes: LongWord; InitialOwner: Boolean; Name: String): LongWord;
  external 'CreateMutexW@kernel32.dll stdcall';
@@ -131,7 +127,13 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
- if CurStep = ssPostInstall then ReleaseLaunchLock;
+ if CurStep = ssPostInstall then begin
+   if (LegacyData <> '') and (not WizardSilent) and (not DirExists(ExpandConstant('{app}\.volleyball-studio\data'))) then
+     if MsgBox(CustomMessage('MoveLegacy') + #13#10 + LegacyData, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+       if not RenameFile(LegacyData, ExpandConstant('{app}\.volleyball-studio\data')) then
+         MsgBox(CustomMessage('MoveFailed') + #13#10 + LegacyData, mbError, MB_OK);
+   ReleaseLaunchLock;
+ end;
 end;
 
 procedure DeinitializeSetup;
@@ -146,6 +148,8 @@ var
  Params, Failure: String;
 begin
  if CurUninstallStep <> usAppMutexCheck then exit;
+ if not UninstallSilent then
+   if MsgBox(CustomMessage('DeleteStudioData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
  if CheckForMutexes('VolleyballStudio.Windows.Install') or (not AcquireLaunchLock) then begin
    SuppressibleMsgBox(CustomMessage('MaintenanceBusy'), mbError, MB_OK, IDOK);
    Abort;
@@ -177,7 +181,7 @@ end;
 
 function CacheDirectory: String;
 begin
- Result := ExpandConstant('{localappdata}\VolleyballStudio\installer-cache\v1.01');
+ Result := ExpandConstant('{app}\.volleyball-studio\installer-cache\v1.01');
 end;
 
 function ArchivePath(Name: String): String;
@@ -207,10 +211,15 @@ begin
    Result := CustomMessage('UpgradeLaunching');
    exit;
  end;
+ LegacyData := '';
+ if FileExists(ExpandConstant('{app}\Start-VolleyballStudio.ps1')) and
+    (not DirExists(ExpandConstant('{app}\.volleyball-studio'))) and
+    DirExists(ExpandConstant('{localappdata}\VolleyballStudio\v1.01\data\projects')) then
+   LegacyData := ExpandConstant('{localappdata}\VolleyballStudio\v1.01\data');
  ExtractTemporaryFile('Get-InstallerPayload.ps1');
  Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
    ExpandConstant('{tmp}\Get-InstallerPayload.ps1') + '" -SourceDirectory "' +
-   ExpandConstant('{src}') + '" -CacheDirectory "' + CacheDirectory + '"';
+   ExpandConstant('{src}') + '" -CacheDirectory "' + CacheDirectory + '" -InstallDirectory "' + ExpandConstant('{app}') + '"';
  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
    Params, '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
    Result := 'Unable to start payload preparation.'

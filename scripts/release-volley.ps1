@@ -4,7 +4,7 @@ param(
     [string]$NotesFile,
     [string]$Compiler = $env:VOLLEY_RELEASE_ISCC,
     [string]$WorkDirectory,
-    [string]$DeploymentRoot = $env:VOLLEY_STUDIO_DEPLOY_ROOT,
+    [string]$DeploymentRoot,
     [string]$CacheDirectory,
     [switch]$Rehearse,
     [switch]$Plan,
@@ -16,7 +16,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $tag='v'+$Version.TrimStart('v')
 if(!$WorkDirectory){
-    $WorkDirectory=Join-Path $env:LOCALAPPDATA ("VolleyballStudio\release-work\"+$tag)
+    $WorkDirectory=Join-Path $root (".studio\release-work\"+$tag)
     if(!$Resume -and ((Test-Path -LiteralPath $WorkDirectory) -or (Test-Path -LiteralPath ($WorkDirectory+'.launch')))){
         $WorkDirectory+='-'+[Guid]::NewGuid().ToString('N').Substring(0,12)
     }
@@ -35,9 +35,9 @@ if(!$Compiler){
 $arguments=@((Join-Path $PSScriptRoot 'release\release_volley.py'),'--version',$tag,'--repo',$root,'--work',$WorkDirectory)
 if($NotesFile){$NotesFile=[IO.Path]::GetFullPath($NotesFile)}
 if($Compiler){$arguments+=@('--compiler',$Compiler)}
-if(!$DeploymentRoot){$DeploymentRoot=Join-Path $env:LOCALAPPDATA 'SentinelX\workspace\volley-native-deploy'}
+if(!$DeploymentRoot){$DeploymentRoot=Join-Path $root '.studio\deploy'}
 if($DeploymentRoot){$arguments+=@('--deployment-root',$DeploymentRoot)}
-if(!$CacheDirectory){$CacheDirectory=Join-Path $env:LOCALAPPDATA 'VolleyballStudio\release-cache'}
+if(!$CacheDirectory){$CacheDirectory=Join-Path $root '.studio\release-cache'}
 $arguments+=@('--cache',$CacheDirectory)
 if($Rehearse){$arguments+='--rehearse'}
 if($Plan){$arguments+='--plan'}

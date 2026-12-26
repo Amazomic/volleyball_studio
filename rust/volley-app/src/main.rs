@@ -512,23 +512,28 @@ async fn shutdown_signal(
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let root = match env::var_os("VOLLEY_REPOSITORY_ROOT") {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    let executable = env::current_exe()?;
+    let bundle = executable
+        .parent()
+        .filter(|dir| cfg!(windows) && runtime::is_portable_bundle(dir, &executable));
+    let root = match (bundle, env::var_os("VOLLEY_REPOSITORY_ROOT")) {
+        (Some(dir), _) => dir.to_path_buf(),
+        (_, Some(path)) => PathBuf::from(path),
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
     };
     let root = root.canonicalize()?;
     let packaged = env::var_os("VOLLEY_REPOSITORY_ROOT").is_none()
-        || env::current_exe()
-            .is_ok_and(|executable| runtime::is_portable_bundle(&root, &executable));
+        || runtime::is_portable_bundle(&root, &executable);
     runtime::require_develop_checkout(&root, packaged)?;
-    let _instance_guard = runtime::exclusive_instance(&root)?;
-    let isolated = storage::writable_data_root(&root).map_err(|(_, message)| {
-        io::Error::other(format!("Invalid project data root: {}", message.0))
-    })?;
+    let isolated =
+        storage::writable_data_root(&root, bundle.is_some()).map_err(|(_, message)| {
+            io::Error::other(format!("Invalid project data root: {}", message.0))
+        })?;
     let (data_root, writes_enabled) = match isolated {
         Some(root) => (root, true),
         None => (root.join("results"), false),
     };
+    let _instance_guard = runtime::exclusive_instance(&root)?;
     let addr: SocketAddr = env::var("VOLLEY_RUST_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8875".to_owned())
         .parse()?;

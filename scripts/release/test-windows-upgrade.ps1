@@ -13,14 +13,15 @@ if(Test-Path $TestRoot){throw 'TestRoot must not exist'}
 New-Item -ItemType Directory $TestRoot|Out-Null
 $TestRoot=(Resolve-Path $TestRoot).Path
 $target=Join-Path $TestRoot 'Installed Studio'
-$data=Join-Path $TestRoot 'data'
+$data=Join-Path $TestRoot 'legacy-fixture'
+$localData=Join-Path $target '.volleyball-studio\data'
 $markerHash=$null
 function Install-Version([string]$Path,[string]$Label){
     $p=Start-Process $Path -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LANG=english','/TASKS=desktopicon',('/DIR="'+$target+'"'),('/LOG="'+$TestRoot+'\'+$Label+'.log"')) -Wait -PassThru
     if($p.ExitCode){throw "$Label failed: $($p.ExitCode)"}
 }
 function Launch-Version([string]$Label){
-    $p=Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$target+'\Start-VolleyballStudio.ps1"'),'-NoBrowser','-ProbeDevice','cpu','-DataRoot',('"'+$data+'"')) -PassThru -RedirectStandardOutput "$TestRoot\$Label.out" -RedirectStandardError "$TestRoot\$Label.err"
+    $p=Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$target+'\Start-VolleyballStudio.ps1"'),'-NoBrowser','-ProbeDevice','cpu') -PassThru -RedirectStandardOutput "$TestRoot\$Label.out" -RedirectStandardError "$TestRoot\$Label.err"
     if(!$p.WaitForExit(240000)){throw 'Launch timed out'}
     if($p.ExitCode){throw (Get-Content "$TestRoot\$Label.err" -Raw)}
     $url=(Get-Content "$TestRoot\$Label.out" -Tail 1).Trim()
@@ -60,8 +61,11 @@ try{
     $base=Launch-Version 'new-launch'
     $s=Invoke-RestMethod "$base/internal/rewrite-status" -TimeoutSec 5
     if((Get-CimInstance Win32_Process -Filter "ProcessId=$($s.pid)").ExecutablePath -ne "$target\volley-app.exe"){throw 'Wrong new process'}
-    if(!(Test-Path "$data\.cpu-verified-$Version")){throw 'New CPU preflight missing'}
+    if(!(Test-Path "$localData\.cpu-verified-$Version")){throw 'New CPU preflight missing'}
     if((Invoke-WebRequest "$base/studio" -UseBasicParsing -TimeoutSec 5).StatusCode -ne 200){throw 'New Studio HTTP failed'}
+    Copy-Item -LiteralPath "$data\upgrade-sentinel.txt" -Destination $localData
+    Install-Version $Installer 'local-upgrade'
+    if((Get-FileHash "$localData\upgrade-sentinel.txt").Hash -ne $markerHash){throw 'Local data lost on upgrade'}
     'PASS previous release upgrade, guarded shutdown, new binary, preserved data and CPU model sessions'
 }finally{
     if(Test-Path "$target\unins000.exe"){

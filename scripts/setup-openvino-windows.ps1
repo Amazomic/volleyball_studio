@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$PythonExecutable="python",
-    [string]$NativeDepsRoot=(Join-Path $env:LOCALAPPDATA "VolleyballStudio\native-deps"),
+    [string]$NativeDepsRoot=(Join-Path (Split-Path -Parent $PSScriptRoot) '.studio\native-deps'),
     [string]$OpenvinoVersion="2025.4.0"
 )
 $ErrorActionPreference="Stop"

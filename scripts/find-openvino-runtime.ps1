@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$ExplicitLibrary="",
-    [string]$NativeDepsRoot=(Join-Path $env:LOCALAPPDATA "VolleyballStudio\native-deps"),
+    [string]$NativeDepsRoot=(Join-Path (Split-Path -Parent $PSScriptRoot) '.studio\native-deps'),
     [string]$PythonRoot=(Join-Path $env:LOCALAPPDATA "Programs\Python")
 )
 $ErrorActionPreference="Stop"

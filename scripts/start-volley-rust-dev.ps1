@@ -25,11 +25,12 @@ foreach($path in @($DataRoot,$OrtLibrary,$OpenvinoLibrary)){
 $repo=(Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $runtime=Join-Path $repo ".studio-runtime"
 $ownerPath=Join-Path $runtime "windows-owner.json"
-$data=if($DataRoot){$DataRoot}elseif($env:VOLLEY_STUDIO_DATA_ROOT){$env:VOLLEY_STUDIO_DATA_ROOT}else{Join-Path $env:LOCALAPPDATA "VolleyballStudio\data"}
+$storage=if($repo -like '*\.studio\deploy'){Split-Path -Parent $repo}else{Join-Path $repo '.studio'}
+$data=if($DataRoot){$DataRoot}elseif($env:VOLLEY_STUDIO_DATA_ROOT){$env:VOLLEY_STUDIO_DATA_ROOT}else{Join-Path $storage 'data'}
 $bindUrl="http://$Bind"
 $localOrt=Join-Path $runtime "ort\onnxruntime.dll"
 $ort=if($OrtLibrary){$OrtLibrary}elseif($env:ORT_DYLIB_PATH){$env:ORT_DYLIB_PATH}elseif(Test-Path -LiteralPath $localOrt -PathType Leaf){$localOrt}
-$openvino=& (Join-Path $PSScriptRoot "find-openvino-runtime.ps1") -ExplicitLibrary $OpenvinoLibrary
+$openvino=& (Join-Path $PSScriptRoot "find-openvino-runtime.ps1") -ExplicitLibrary $OpenvinoLibrary -NativeDepsRoot (Join-Path $storage 'native-deps')
 
 function Git-Value([string[]]$GitArgs) {
     $output=@(& git -C $repo @GitArgs 2>&1)
@@ -94,7 +95,12 @@ function Configure-Environment([bool]$embedded=$false) {
     if(-not $openvino){
         throw "Native OpenVINO C runtime missing. Run scripts/setup-openvino-windows.ps1 before starting Studio"
     }
+    $tmp=Join-Path $runtime 'tmp'
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     $settings=@{
+        TEMP=$tmp
+        TMP=$tmp
+        CUDA_CACHE_PATH=Join-Path $runtime 'cuda-cache'
         VOLLEY_RUST_BIND=$Bind
         VOLLEY_REPOSITORY_ROOT=$repo
         VOLLEY_DEV_UI_ROOT=if($embedded){$null}else{Join-Path $repo "rust\volley-app\static"}

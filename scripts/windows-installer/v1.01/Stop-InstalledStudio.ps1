@@ -1,9 +1,25 @@
 param([Parameter(Mandatory=$true)][string]$InstallDirectory,[switch]$Uninstall)
 $ErrorActionPreference='Stop'
+if($PSVersionTable.PSEdition -eq 'Desktop'){$env:PSModulePath="$PSHOME\Modules"}
 $root=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\')
 $exe=Join-Path $root 'volley-app.exe'
 $uninstallAncestors=@{}
 if($Uninstall){
+    $state=Join-Path $root '.volleyball-studio'
+    if(Test-Path -LiteralPath $state){
+        $owner=Join-Path $state '.owner'
+        if(((Get-Item -LiteralPath $state -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           !(Test-Path -LiteralPath $owner -PathType Leaf) -or
+           (Get-Content -LiteralPath $owner -Raw).Trim() -ne 'VolleyballStudio.Windows'){exit 21}
+        $pending=New-Object 'System.Collections.Generic.Stack[string]'
+        $pending.Push($state)
+        while($pending.Count){
+            foreach($item in (Get-ChildItem -LiteralPath $pending.Pop() -Force)){
+                if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){exit 21}
+                if($item.PSIsContainer){$pending.Push($item.FullName)}
+            }
+        }
+    }
     $child=Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
     for($depth=0;$child -and $depth -lt 12;$depth++){
         $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($child.ParentProcessId)"

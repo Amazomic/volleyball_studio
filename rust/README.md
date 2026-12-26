@@ -32,7 +32,7 @@ temporary, SHA-bound vectors are only visual suggestions, not identities.
 On native Windows, install the runtime once with
 `powershell -ExecutionPolicy Bypass -File scripts/setup-openvino-windows.ps1`
 from the repository root. The launcher discovers
-`%LOCALAPPDATA%\VolleyballStudio\native-deps\openvino\openvino\libs\openvino_c.dll`
+`.studio\native-deps\openvino\openvino\libs\openvino_c.dll`
 or a 64-bit Python OpenVINO installation. `-OpenvinoLibrary` and
 `VOLLEY_OPENVINO_C_LIB` override discovery; invalid paths fail at startup
 rather than silently disabling ReID.

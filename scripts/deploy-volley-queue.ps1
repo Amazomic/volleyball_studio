@@ -2,7 +2,7 @@
 param(
     [ValidateSet("Deploy","Probe","LauncherProbe")]
     [string]$Action="Deploy",
-    [string]$DeploymentRoot=$env:VOLLEY_STUDIO_DEPLOY_ROOT,
+    [string]$DeploymentRoot="",
     [ValidatePattern('^127\.0\.0\.1:[0-9]{4,5}$')]
     [string]$Bind="127.0.0.1:8875",
     [int]$RestartFromPid=0,
@@ -24,7 +24,8 @@ $ErrorActionPreference="Stop"
 Set-StrictMode -Version Latest
 
 if([string]::IsNullOrWhiteSpace($DeploymentRoot)){
-    $DeploymentRoot=Join-Path $PSScriptRoot ".."
+    $source=Split-Path -Parent $PSScriptRoot
+    $DeploymentRoot=if($source -like '*\.studio\deploy'){$source}else{Join-Path $source '.studio\deploy'}
 }
 $root=[System.IO.Path]::GetFullPath($DeploymentRoot).TrimEnd([char[]]@('\','/'))
 $bindUrl="http://$Bind"

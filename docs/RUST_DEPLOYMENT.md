@@ -10,7 +10,7 @@
 
 Download both formats from [GitHub Releases](https://github.com/Amazomic/volleyball_studio/releases/tag/v0.1.0-beta.1). Verify them against the attached `SHA256SUMS.txt`.
 
-- **Windows x64:** extract `Volleyball-Studio-v0.1.0-beta.1-windows-x64.zip`, open the extracted `Volleyball-Studio-v0.1.0-beta.1-windows-x64` folder and start `run-studio.cmd` (or run `volley-app.exe` with suitable environment variables). This is a **native Windows executable**, not a WSL launch; Rust and WSL are unnecessary for starting the prebuilt application. The default writable data root is `%LOCALAPPDATA%\VolleyballStudioBeta\data`.
+- **Windows x64:** extract `Volleyball-Studio-v0.1.0-beta.1-windows-x64.zip`, open the extracted `Volleyball-Studio-v0.1.0-beta.1-windows-x64` folder and start `run-studio.cmd` (or run `volley-app.exe` with suitable environment variables). This is a **native Windows executable**, not a WSL launch; Rust and WSL are unnecessary for starting the prebuilt application. New Windows packages store local state under .volleyball-studio inside the installation directory.
 - **Linux x86-64 / WSL2:** extract `Volleyball-Studio-v0.1.0-beta.1-linux-x86_64.tar.gz`, enter the extracted folder and run `bash run-studio.sh`. It is dynamically linked, built with **glibc 2.41** on Ubuntu 25.04 and may not run on older Linux releases. By default, the data root is `${XDG_DATA_HOME:-$HOME/.local/share}/volleyball-studio-beta`.
 - **Both:** open `http://127.0.0.1:8875/studio` in a browser. The `/studio/rust` compatibility URL redirects there. Do not expose the unauthenticated API outside localhost; a second instance cannot bind the same port. The beta archives include the Rust server, embedded HTML/JS/WASM, launch scripts, release notes and MIT license, **not** FFmpeg/FFprobe, model weights, ONNX Runtime, CUDA/cuDNN, OpenVINO or original video.
 - **External inference requirements:** supply compatible models and native runtimes separately; the UI starting successfully is **not** proof of successful GPU inference. An extracted beta archive is a standalone application root, not the full source repository/model distribution. For model-based work, provision the expected model locations and dependencies in the selected runtime environment. Do not open the only copy of production projects or overwrite existing results.
@@ -28,12 +28,12 @@ Download both formats from [GitHub Releases](https://github.com/Amazomic/volleyb
 После каждого push в `origin/develop` **вместо самостоятельного перезапуска** используйте одну команду (из любого отдельного task-worktree):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-volley-queue.ps1 -DeploymentRoot 'C:/Users/amazomic/AppData/Local/SentinelX/workspace/volley-native-deploy'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-volley-queue.ps1 -DeploymentRoot 'C:/Users/amazomic/Desktop/github/fast-volleyball-tracking-inference/.studio/deploy'
 ```
 
-`DeploymentRoot` — путь к выделенному чистому клону с веткой `develop`; его можно сохранить в `VOLLEY_STUDIO_DEPLOY_ROOT`. Одновременные вызовы сериализуются через OS mutex, берут только свежий `origin/develop` и пропускают сборку, если точный SHA уже обслуживается. Скрипт сначала собирает `/build`, затем при отсутствии активных задач использует штатные `/stop` и `/daemon` и сверяет SHA на `/studio`. При ошибке не останавливает неизвестные процессы. Прямой `/restart` остаётся аварийной ручной командой, не механизмом штатного завершения задач.
+`DeploymentRoot` — путь к выделенному чистому клону с веткой `develop`. Используйте .studio/deploy внутри основного репозитория. Одновременные вызовы сериализуются через OS mutex, берут только свежий `origin/develop` и пропускают сборку, если точный SHA уже обслуживается. Скрипт сначала собирает `/build`, затем при отсутствии активных задач использует штатные `/stop` и `/daemon` и сверяет SHA на `/studio`. При ошибке не останавливает неизвестные процессы. Прямой `/restart` остаётся аварийной ручной командой, не механизмом штатного завершения задач.
 
-Double-clicking `start-volley-ui.cmd` (without arguments) uses the configured `VOLLEY_STUDIO_DEPLOY_ROOT`, synchronizes and starts Studio through the deployment queue, and opens `http://127.0.0.1:8875/studio` in the default browser only after successful deployment. The console remains open on failure. Explicit maintenance arguments do not open the browser.
+Double-clicking `start-volley-ui.cmd` (without arguments) uses the local .studio/deploy clone, synchronizes and starts Studio through the deployment queue, and opens `http://127.0.0.1:8875/studio` in the default browser only after successful deployment. The console remains open on failure. Explicit maintenance arguments do not open the browser.
 
 The following `start-volley-ui.cmd` commands apply to a **repository checkout**, not a downloaded beta ZIP. Starting, detaching or restarting the source Studio is allowed only from an independent clean Git clone with checked-out `develop` at the exact `origin/develop` SHA. The Rust native entrypoint also enforces develop, origin/develop and clean tracked content plus staged changes for source checkouts, with platform-native Git validation, preventing direct-binary bypass. Standalone release archives without Git metadata remain supported. Feature branches, `master`, detached HEAD and outdated develop are rejected before a build or shutdown; `status`, `stop`, `doctor` and `check` remain available for diagnosis and safe recovery. A separate clone avoids disturbing an existing dirty `develop` worktree. The source launcher builds and runs a native Windows executable using an isolated Windows data root; data from the old WSL sandbox must be migrated and verified separately.
 
@@ -85,7 +85,7 @@ whose legacy owner record lacks the data directory, pass the verified
 existing directory as the queue's `-RuntimeDataRoot`. The queue leaves the
 running process untouched if it cannot verify a rollback target.
 
-Writable data defaults to `%LOCALAPPDATA%/VolleyballStudio/data` or
+Writable data defaults to `.studio/data` or
 `VOLLEY_STUDIO_DATA_ROOT`. `-DataRoot C:/absolute/path` selects a
 separate Windows data directory. Use `-ReadOnly` for disposable
 smoke tests only. Existing WSL data under

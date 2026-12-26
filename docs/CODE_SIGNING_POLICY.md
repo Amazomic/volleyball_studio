@@ -16,7 +16,7 @@ CUDA/cuDNN are proprietary components; the distribution also contains ONNX Runti
 
 ## Privacy and installation
 
-Studio performs match-video analysis locally. The installer does not upload match videos or analysis data. Installation may download named, checksum-pinned public release archives from GitHub; these requests are subject to [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). The installer presents the installation workflow, creates requested shortcuts and registers uninstall. User data is stored separately and preserved on uninstall.
+Studio performs match-video analysis locally. The installer does not upload match videos or analysis data. Installation may download named, checksum-pinned public release archives from GitHub; these requests are subject to [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). The installer presents the installation workflow, creates requested shortcuts and registers uninstall. The Windows installer stores projects under .volleyball-studio/data in the installation folder. Interactive removal warns before deleting local projects. Silent removal deletes the same private data. External originals and exports stay in place.
 
 ## Activation checklist
 

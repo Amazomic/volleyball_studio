@@ -1,15 +1,32 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$SourceDirectory,
-    [Parameter(Mandatory=$true)][string]$CacheDirectory
+    [Parameter(Mandatory=$true)][string]$CacheDirectory,
+    [string]$InstallDirectory
 )
 $ErrorActionPreference='Stop'
+if($PSVersionTable.PSEdition -eq 'Desktop'){$env:PSModulePath="$PSHOME\Modules"}
 $assets=@(
     @{Name='Volleyball-Studio-v1.01-setup-windows-x64.zip';Size=1135676397L;Hash='68b5c523159497f3ef15d1b05c78708c32438e5614efc2b485eded0268c03ffe'},
     @{Name='Volleyball-Studio-v1.01-cuda-x64.zip';Size=1061796581L;Hash='b213bbfe222d3d392150ea06ebd53e4803c5193c256689e3f8924e4da89856a2'}
 )
 $base='https://github.com/Amazomic/volleyball_studio/releases/download/v1.01/'
 $curl=Join-Path $env:SystemRoot 'System32\curl.exe'
+if($InstallDirectory){
+    $state=Join-Path $InstallDirectory '.volleyball-studio'
+    $owner=Join-Path $state '.owner'
+    if(Test-Path -LiteralPath $state){
+        if(((Get-Item -LiteralPath $state -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           !(Test-Path -LiteralPath $owner -PathType Leaf) -or
+           (Get-Content -LiteralPath $owner -Raw).Trim() -ne 'VolleyballStudio.Windows'){throw 'Unrecognized application storage'}
+    }else{
+        New-Item -ItemType Directory -Path $state -Force | Out-Null
+        Set-Content -LiteralPath $owner -Value 'VolleyballStudio.Windows' -Encoding ASCII
+    }
+    foreach($path in @((Join-Path $state 'installer-cache'),$CacheDirectory)){
+        if((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid installer cache'}
+    }
+}
 New-Item -ItemType Directory -Force $CacheDirectory | Out-Null
 function Test-Payload([string]$Path,$Asset) {
     if(!(Test-Path -LiteralPath $Path -PathType Leaf)){return $false}

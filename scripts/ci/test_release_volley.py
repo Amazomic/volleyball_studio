@@ -237,7 +237,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("/releases/download/v1.03/", helper)
             self.assertIn("a"*64, helper)
             self.assertIn("b"*64, iss)
-            self.assertIn(r"VolleyballStudio\v1.01\data", start)
+            self.assertIn(r"VolleyballStudio\v1.01\data", iss)
+            self.assertIn(".volleyball-studio", start)
+            self.assertIn("Join-Path $state 'data'", start)
+            self.assertIn(r"{app}\.volleyball-studio\installer-cache\v1.03", iss)
             for s in (iss,start):
                 self.assertIn("VolleyballStudio-v1.01-launch", s)
 

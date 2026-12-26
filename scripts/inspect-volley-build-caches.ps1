@@ -1,6 +1,6 @@
 param(
     [string]$RepositoryRoot = (Split-Path -Parent $PSScriptRoot),
-    [string]$Workspace = (Join-Path $env:LOCALAPPDATA 'SentinelX\workspace'),
+    [string]$Workspace = (Join-Path $RepositoryRoot '.studio'),
     [switch]$Deep
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,7 @@ if (Test-Path -LiteralPath $Workspace -PathType Container) {
     $dirs = Get-ChildItem -LiteralPath $Workspace -Directory -Force
     $candidates += @($dirs | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { $_.FullName; Join-Path $_.FullName 'rust\target'; Join-Path $_.FullName 'target' })
 }
-$liveRoot = if ($env:VOLLEY_STUDIO_DEPLOY_ROOT) { $env:VOLLEY_STUDIO_DEPLOY_ROOT } else { Join-Path $Workspace 'volley-native-deploy' }
+$liveRoot = Join-Path $Workspace 'deploy'
 $liveRoot = [IO.Path]::GetFullPath($liveRoot).TrimEnd('\') + '\'
 $results = @(foreach ($path in ($candidates | Sort-Object -Unique)) {
     if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
