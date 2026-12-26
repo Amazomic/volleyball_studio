@@ -526,7 +526,8 @@ pub fn attach(
         String::new()
     };
     let trail = (seconds - 0.4).max(0.);
-    args[graph+1].push_str(&format!(";{mapped}ass=filename='{path}'[stats];[{input}:v]scale={size}:{size},format=yuva420p,fade=in:d=0.35:alpha=1,fade=out:st={trail}:d=0.35:alpha=1[spin];[stats][spin]overlay={left}:{top}:shortest=1{enabled}[report]"));
+    let smooth_spin = "settb=1/120,setpts=N*4,fps=120,tmix=frames=4";
+    args[graph+1].push_str(&format!(";{mapped}ass=filename='{path}'[stats];[{input}:v]scale={size}:{size},format=yuva420p,{smooth_spin},fade=in:d=0.35:alpha=1,fade=out:st={trail}:d=0.35:alpha=1[spin];[stats][spin]overlay={left}:{top}:shortest=1{enabled}[report]"));
     args[graph + 3] = "[report]".into();
     args.splice(
         graph..graph,
@@ -611,6 +612,42 @@ mod tests {
         assert!(video.contains("≈ 12 / 2"));
         assert!(video.contains("из них ≈ 4 от касания игрока"));
     }
+    #[test]
+    fn report_ball_moves_every_frame_across_loop_at_60_fps() {
+        let dir = std::env::temp_dir().join(format!("volley spin {}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut args: Vec<String> = "-v error -f lavfi -i color=gray:s=540x960:r=60:d=4.2 -filter_complex [0:v]null[combined] -map [combined]"
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        attach(&mut args, &dir, &sample(), 540, 960, 65.).unwrap();
+        let graph = args.iter().position(|v| v == "-filter_complex").unwrap();
+        args[graph + 1]
+            .push_str(";[report]trim=start_frame=234,setpts=PTS-STARTPTS,crop=30:54:62:75[ball]");
+        args[graph + 3] = "[ball]".into();
+        let output = std::process::Command::new("ffmpeg")
+            .args(args)
+            .args(["-pix_fmt", "gray", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let frames = output.stdout.as_chunks::<{ 30 * 54 }>().0;
+        assert_eq!(frames.len(), 18);
+        for (i, pair) in frames.windows(2).enumerate() {
+            let change: usize = pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(a, b)| a.abs_diff(*b) as usize)
+                .sum();
+            assert!(change > 500, "frame {i} stalled ({change})");
+        }
+    }
+
     #[test]
     fn report_cards_render_with_ffmpeg() {
         let dir = std::env::temp_dir().join(format!("volley cards {}", std::process::id()));
