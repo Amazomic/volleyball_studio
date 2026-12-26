@@ -33,6 +33,87 @@ assert.match(text,/Invoke-Launcher "\/status"/);
 assert.match(text,/if\(\$local -eq \$published -and \(Get-LiveSha\) -eq \$published\)/);
 assert.ok(text.indexOf("if($local -eq $published") < text.indexOf("        Wait-For-Idle",text.indexOf("function Invoke-Deployment")),"Already-live SHA must skip before waiting for active jobs");
 if(process.platform==="win32"){
+  const temp=mkdtempSync(join(tmpdir(),"volley-deploy-rewind-"));
+  const origin=join(temp,"origin.git"),source=join(temp,"source"),deployment=join(temp,"deployment");
+  const git=(cwd,...args)=>{
+    const result=spawnSync("git",args,{cwd,encoding:"utf8",windowsHide:true});
+    assert.equal(result.status,0,result.stderr||String(result.error||""));
+    return result.stdout.trim();
+  };
+  const extract=name=>{
+    const start=text.indexOf("function "+name);
+    const end=text.indexOf("\nfunction ",start+1);
+    assert.ok(start>=0&&end>start,name);
+    return text.slice(start,end);
+  };
+  const probe=[
+    '$ErrorActionPreference="Stop"',
+    '$root=$env:VOLLEY_TEST_DEPLOY_ROOT',
+    extract("Git-Text("),extract("Confirm-Checkout {"),extract("Update-Checkout {"),
+    'Update-Checkout',
+  ].join("\n");
+  const sync=()=>spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(probe,"utf16le").toString("base64")],{
+    env:{...process.env,VOLLEY_TEST_DEPLOY_ROOT:deployment},encoding:"utf8",windowsHide:true
+  });
+  const expectSha=sha=>{
+    const result=sync();
+    assert.equal(result.status,0,result.stderr||String(result.error||""));
+    assert.equal(result.stdout.trim(),sha);
+    assert.equal(git(deployment,"rev-parse","HEAD"),sha);
+    assert.equal(git(deployment,"rev-parse","origin/develop"),sha);
+    assert.equal(git(deployment,"branch","--show-current"),"develop");
+  };
+  try{
+    git(temp,"init","--bare","-b","develop",origin);
+    git(temp,"init","-b","develop",source);
+    git(source,"config","user.name","Studio Test");
+    git(source,"config","user.email","studio-test@example.invalid");
+    git(source,"config","commit.gpgsign","false");
+    git(source,"remote","add","origin",origin);
+    writeFileSync(join(source,"start-volley-ui.cmd"),"@echo off\r\n");
+    git(source,"add","start-volley-ui.cmd");
+    git(source,"commit","-m","Published");
+    const published=git(source,"rev-parse","HEAD");
+    git(source,"push","origin","develop");
+    git(temp,"clone",origin,deployment);
+    writeFileSync(join(source,"candidate.txt"),"candidate");
+    git(source,"add","candidate.txt");
+    git(source,"commit","-m","Candidate");
+    const candidate=git(source,"rev-parse","HEAD");
+    git(source,"push","origin","develop");
+    expectSha(candidate);
+
+    writeFileSync(join(deployment,"runtime.txt"),"runtime");
+    git(source,"push","--force","origin",published+":refs/heads/develop");
+    expectSha(published);
+    assert.equal(existsSync(join(deployment,"candidate.txt")),false);
+    assert.equal(read(join(deployment,"runtime.txt"),"utf8"),"runtime");
+
+    git(source,"reset","--keep",published);
+    writeFileSync(join(source,"replacement.txt"),"replacement");
+    git(source,"add","replacement.txt");
+    git(source,"commit","-m","Replacement");
+    const replacement=git(source,"rev-parse","HEAD");
+    git(deployment,"checkout","-B","develop",candidate);
+    git(source,"push","origin","develop");
+    writeFileSync(join(deployment,"start-volley-ui.cmd"),"modified");
+    const dirty=sync();
+    assert.notEqual(dirty.status,0);
+    assert.match(dirty.stderr,/uncommitted tracked changes/);
+    assert.equal(read(join(deployment,"start-volley-ui.cmd"),"utf8"),"modified");
+    git(deployment,"restore","start-volley-ui.cmd");
+
+    writeFileSync(join(deployment,".git","info","exclude"),"replacement.txt\n");
+    writeFileSync(join(deployment,"replacement.txt"),"local");
+    const collision=sync();
+    assert.notEqual(collision.status,0);
+    assert.equal(git(deployment,"rev-parse","HEAD"),candidate);
+    assert.equal(read(join(deployment,"replacement.txt"),"utf8"),"local");
+    rmSync(join(deployment,"replacement.txt"));
+    expectSha(replacement);
+  }finally{rmSync(temp,{recursive:true,force:true});}
+}
+if(process.platform==="win32"){
   const launcher=readFileSync(join(root,"scripts","start-volley-rust-dev.ps1"),"utf8");
   const extract=(source,name)=>{
     const start=source.indexOf("function "+name+" {");

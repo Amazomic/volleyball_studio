@@ -75,10 +75,13 @@ function Confirm-Checkout {
 
 function Update-Checkout {
     Confirm-Checkout
-    [void](Git-Text @("fetch","--quiet","origin","develop"))
-    [void](Git-Text @("merge","--ff-only","--quiet","origin/develop"))
-    $sha=Git-Text @("rev-parse","HEAD")
+    [void](Git-Text @("fetch","--quiet","origin","+refs/heads/develop:refs/remotes/origin/develop"))
     $published=Git-Text @("rev-parse","refs/remotes/origin/develop")
+    $sha=Git-Text @("rev-parse","HEAD")
+    if($sha -ne $published){
+        [void](Git-Text @("checkout","--quiet","--no-overwrite-ignore","-B","develop",$published))
+        $sha=Git-Text @("rev-parse","HEAD")
+    }
     if($sha -ne $published){throw "Deployment develop does not match origin/develop"}
     return $sha
 }
