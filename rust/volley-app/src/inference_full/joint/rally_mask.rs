@@ -463,39 +463,29 @@ impl RallyMask {
         if len == 0 || len > 48 * 3600 * 30 {
             return Err("Rally mask video duration out of range".into());
         }
-        let mut points = vec![None; len];
-        let mut scores = vec![f32::NEG_INFINITY; len];
-        for sample in samples.iter().filter(|sample| sample.class_name == "ball") {
-            let Ok(frame) = usize::try_from(sample.frame_index) else {
-                continue;
-            };
-            if frame >= len || !sample.score.is_finite() || sample.score < scores[frame] {
-                continue;
-            }
-            let rect = sample.bbox_xyxy_norm;
-            if rect
-                .iter()
-                .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-                || rect[0] >= rect[2]
-                || rect[1] >= rect[3]
-            {
-                continue;
-            }
-            points[frame] = Some([
-                f64::from((rect[0] + rect[2]) * 0.5),
-                f64::from((rect[1] + rect[3]) * 0.5),
-            ]);
-            scores[frame] = sample.score;
-        }
-        let samples = points
-            .into_iter()
-            .zip(scores)
-            .enumerate()
-            .filter_map(|(frame, (point, confidence))| {
+        let samples = samples
+            .iter()
+            .filter(|sample| sample.class_name == "ball")
+            .filter_map(|sample| {
+                let frame = usize::try_from(sample.frame_index).ok()?;
+                let rect = sample.bbox_xyxy_norm;
+                if frame >= len
+                    || !sample.score.is_finite()
+                    || rect
+                        .iter()
+                        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                    || rect[0] >= rect[2]
+                    || rect[1] >= rect[3]
+                {
+                    return None;
+                }
                 Some(ScoredBallSample {
                     frame,
-                    point: point?,
-                    confidence,
+                    point: [
+                        f64::from((rect[0] + rect[2]) * 0.5),
+                        f64::from((rect[1] + rect[3]) * 0.5),
+                    ],
+                    confidence: sample.score,
                 })
             })
             .collect::<Vec<_>>();
@@ -1341,6 +1331,35 @@ mod tests {
         assert!(!motion.interpolated[8..=11].iter().any(|&v| v));
     }
 
+    #[test]
+    fn primary_stabilizer_passes_competing_ball_candidates_to_the_flight_model() {
+        let samples = (0..32)
+            .flat_map(|frame| {
+                let x = 0.25 + frame as f32 * 0.006;
+                let ball = RawDetection {
+                    frame_index: frame,
+                    class_name: "ball",
+                    score: 0.31,
+                    bbox_xyxy_norm: [x - 0.005, 0.40, x + 0.005, 0.42],
+                    query_index: None,
+                    touch_probability: None,
+                    head_point_norm: None,
+                };
+                let mut candidates = vec![ball];
+                if (10..=20).contains(&frame) {
+                    candidates.push(RawDetection {
+                        score: 0.95,
+                        bbox_xyxy_norm: [0.7, 0.6, 0.71, 0.61],
+                        ..candidates[0].clone()
+                    });
+                }
+                candidates
+            })
+            .collect::<Vec<_>>();
+        let m = RallyMask::stabilize(&samples, 32, Default::default()).unwrap();
+        assert_eq!(m.observed_frames, 32);
+        assert!(m.points.iter().all(|p| p.is_some_and(|p| p[0] < 0.5)));
+    }
     #[test]
     fn short_serve_and_ground_boundaries_require_three_gameplay_contacts() {
         let project = |[x, y, z]: [f64; 3]| {

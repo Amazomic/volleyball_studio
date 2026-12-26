@@ -496,7 +496,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v38";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v39";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -2370,10 +2370,17 @@ fn projected_flight_fit(
 fn fit_projected_quadratic(
     observations: impl Iterator<Item = (f64, [f64; 2])>,
 ) -> Option<[[f64; 2]; 3]> {
+    weighted_quadratic(observations.map(|(t, p)| (t, p, 1.0)))
+}
+
+fn weighted_quadratic(
+    observations: impl Iterator<Item = (f64, [f64; 2], f64)>,
+) -> Option<[[f64; 2]; 3]> {
     let mut system = [[0.0; 5]; 3];
-    for (t, p) in observations {
+    for (t, p, weight) in observations {
         let basis = [1.0, t, t * t];
         for (row, &v) in system.iter_mut().zip(&basis) {
+            let v = v * weight;
             for (slot, &b) in row[..3].iter_mut().zip(&basis) {
                 *slot += v * b;
             }
@@ -3019,6 +3026,8 @@ fn restore_supported_apex_gaps(
         }
     }
 }
+mod flight_estimation;
+
 pub fn stabilize_ball_motion(
     samples: &[ScoredBallSample],
     frames: usize,
@@ -3030,21 +3039,7 @@ pub fn stabilize_ball_motion(
     }
     let mut points = vec![None; frames];
     let mut scores = vec![f32::NEG_INFINITY; frames];
-    for sample in samples {
-        if sample.frame >= frames
-            || !sample.confidence.is_finite()
-            || sample
-                .point
-                .iter()
-                .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-        {
-            return Err("Invalid Ball Stabilizer sample");
-        }
-        if sample.confidence >= scores[sample.frame] {
-            points[sample.frame] = Some(sample.point);
-            scores[sample.frame] = sample.confidence;
-        }
-    }
+    let blended = flight_estimation::select_observations(samples, &mut points, &mut scores)?;
     let confidence_frames = points.iter().filter(|p| p.is_some()).count();
     let raw_points = points.clone();
     let mut rejected_frames = reject_preexisting_remote_ball(
@@ -3170,7 +3165,9 @@ pub fn stabilize_ball_motion(
         recover_supported_reception_gaps(&raw_points, &mut points, &scores, settings);
     restore_supported_apex_gaps(&raw_points, &mut points, settings);
     restore_interrupted_launch(&raw_points, &mut points, &scores, settings);
+
     let mut interpolated = interpolate_short_gaps_bounded(&mut points, settings.max_gap_frames);
+
     for (start, estimates) in weak_repairs {
         for (offset, point) in estimates.into_iter().enumerate() {
             points[start + offset] = Some(point);
@@ -3228,6 +3225,30 @@ pub fn stabilize_ball_motion(
         &gap_repairs,
         settings,
     ));
+    flight_refined_frames.extend(flight_estimation::refine_inferred_flights(
+        &raw_points,
+        &mut points,
+        &interpolated,
+        settings,
+    ));
+    let estimated = flight_estimation::recover_flights(&raw_points, &mut points, &scores, settings);
+    for &i in &estimated {
+        interpolated[i] = true;
+    }
+    flight_refined_frames.extend(flight_estimation::smooth_flights(
+        &raw_points,
+        &scores,
+        &mut points,
+        &mut interpolated,
+        settings,
+    ));
+    for i in blended {
+        if points[i].is_some() {
+            interpolated[i] = true;
+            flight_refined_frames.push(i);
+        }
+    }
+    flight_refined_frames.extend(estimated);
     flight_refined_frames.extend(gap_repairs);
     flight_refined_frames.sort_unstable();
     flight_refined_frames.dedup();
@@ -4202,6 +4223,168 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearby_candidates_contribute_without_counting_a_fitted_point_as_observed() {
+        let mut samples = (0..23)
+            .map(|frame| ScoredBallSample {
+                frame,
+                point: [0.3 + 0.006 * frame as f64, 0.4],
+                confidence: 0.6,
+            })
+            .collect::<Vec<_>>();
+        samples[11].point[1] = 0.405;
+        samples.push(ScoredBallSample {
+            frame: 11,
+            point: [0.366, 0.395],
+            confidence: 0.3,
+        });
+        let m = stabilize_ball_motion(&samples, 23, Default::default()).unwrap();
+        let y = m.points[11].unwrap()[1];
+        assert!((0.4..0.403).contains(&y));
+        assert!(m.interpolated[11]);
+        assert_eq!(m.confidence_frames, 23);
+        assert_eq!(m.observed_frames, 22);
+    }
+
+    #[test]
+    fn coherent_apex_pair_bends_a_flattened_estimate_between_fixed_endpoints() {
+        let mut points = (0..=12)
+            .map(|i| {
+                let t = i as f64 - 6.0;
+                Some([0.45, 0.35 + 0.0002 * t * t])
+            })
+            .collect::<Vec<_>>();
+        let mut raw = points.clone();
+        raw[5] = Some([0.44, 0.342]);
+        raw[6] = Some([0.441, 0.342]);
+        let synthetic = (0..=12).map(|i| i > 0 && i < 12).collect::<Vec<_>>();
+        let changed = flight_estimation::refine_inferred_flights(
+            &raw,
+            &mut points,
+            &synthetic,
+            Default::default(),
+        );
+        assert_eq!(changed.len(), 11);
+        assert_eq!(points[0], raw[0]);
+        assert_eq!(points[12], raw[12]);
+        assert!((0.342..0.348).contains(&points[6].unwrap()[1]));
+    }
+
+    #[test]
+    fn uninterrupted_competition_prefers_moving_flight_to_static_clutter() {
+        let samples = (0..35)
+            .flat_map(|frame| {
+                let t = frame as f64 - 17.0;
+                [
+                    ScoredBallSample {
+                        frame,
+                        point: [0.5 + 0.009 * t, 0.2 + 0.0004 * t * t],
+                        confidence: 0.23,
+                    },
+                    ScoredBallSample {
+                        frame,
+                        point: [0.85, 0.76],
+                        confidence: 0.91,
+                    },
+                ]
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, 35, Default::default()).unwrap();
+        assert_eq!(m.observed_frames, 35);
+        assert!(m.points.iter().all(|p| p.is_some_and(|p| p[1] < 0.4)));
+    }
+    #[test]
+    fn small_free_flight_errors_are_smoothed_without_flattening_the_arc() {
+        let flight = |frame: usize| {
+            let t = frame as f64 - 20.0;
+            [0.35 + 0.006 * t, 0.28 + t * t * 0.00036]
+        };
+        let samples = (0..41)
+            .map(|frame| {
+                let [x, y] = flight(frame);
+                ScoredBallSample {
+                    frame,
+                    point: [x, y + if frame % 2 == 0 { 0.0025 } else { -0.0025 }],
+                    confidence: 0.6,
+                }
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, 41, Default::default()).unwrap();
+        let error = (9..=31)
+            .map(|i| (m.points[i].unwrap()[1] - flight(i)[1]).abs())
+            .sum::<f64>()
+            / 23.0;
+        assert!(error < 0.001, "{error}");
+        assert!(m.points[20].unwrap()[1] < m.points[10].unwrap()[1] - 0.03);
+    }
+
+    #[test]
+    fn trajectory_support_beats_a_stronger_competing_detection() {
+        let flight = |frame: usize| {
+            let t = frame as f64 - 18.0;
+            [0.42 + t * 0.008, 0.29 + t * t * 0.00055]
+        };
+        let mut samples = (0..37)
+            .map(|frame| ScoredBallSample {
+                frame,
+                point: flight(frame),
+                confidence: if (12..=23).contains(&frame) {
+                    0.14
+                } else {
+                    0.7
+                },
+            })
+            .collect::<Vec<_>>();
+        samples.extend((12..=23).map(|frame| ScoredBallSample {
+            frame,
+            point: [0.77, 0.64],
+            confidence: 0.92,
+        }));
+        for _ in 0..2 {
+            let result = stabilize_ball_motion(&samples, 37, Default::default()).unwrap();
+            assert_eq!(result.confidence_frames, 37);
+            for i in 12..=23 {
+                assert_eq!(result.points[i], Some(flight(i)));
+                assert!(!result.interpolated[i]);
+            }
+            samples.reverse();
+        }
+    }
+
+    #[test]
+    fn weak_arc_with_scattered_clutter_keeps_the_turn() {
+        let flight = |i: usize| {
+            let t = i as f64 - 30.0;
+            if i <= 46 {
+                [0.48 + t * 0.003, 0.32 + t * t * 0.00032]
+            } else {
+                [0.528 + (t - 16.0) * 0.008, 0.40192 - (t - 16.0) * 0.006]
+            }
+        };
+        let samples = (0..70)
+            .map(|frame| ScoredBallSample {
+                frame,
+                point: match frame {
+                    16..=21 | 23..=33 | 42 => [0.82, 0.75],
+                    _ => flight(frame),
+                },
+                confidence: if (16..=46).contains(&frame) {
+                    0.16
+                } else {
+                    0.65
+                },
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, 70, Default::default()).unwrap();
+        for i in 16..=46 {
+            let p = m.points[i].expect("continuous flight");
+            let q = flight(i);
+            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 0.012, "{i} {p:?}");
+        }
+        assert!(m.interpolated[25]);
+        assert!(!m.interpolated[36]);
+    }
 
     #[test]
     fn reception_over_interrupted_launch_rejects_both_replaced_samples() {
