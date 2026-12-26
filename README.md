@@ -1,32 +1,45 @@
 # Volleyball Studio
 
-**AI-powered volleyball match analysis and highlight editing.**
+**Local AI-powered volleyball match analysis and highlight editing.**
 
-Import a match video. Studio tracks the ball and players, detects touches and rallies, and lets you review the game or create highlight videos from the original recording.
+[Русский](README.ru.md) · [English docs](docs/en/README.md) · [Документация на русском](docs/ru/README.md) · [Setup](docs/RUST_DEPLOYMENT.md)
 
-[Русский](README.ru.md) · [Documentation](docs/README.md) · [Installation](docs/RUST_DEPLOYMENT.md)
+## About
 
-[![Actual Volleyball Studio preview with ball trajectory, player skeletons and court markings](docs/images/studio-preview.png)](docs/images/studio-preview.png)
+Volleyball Studio breaks a match recording into rallies and marks each detected touch. Open a rally to see who received the serve, where the set went and how the attack ended. Use the same analysis to build a single player’s highlight reel or recap the whole match.
 
-![15-second annotated rally](docs/images/studio-demo.gif)
+Studio runs on your computer and opens in a browser. It saves the analysis in your project and cuts highlights from the original footage, leaving the source files untouched.
 
-[Full-quality MP4](docs/images/studio-demo.mp4?raw=true)
+## Match review
 
-## From match video to highlights
+<img align="right" width="270" src="docs/images/studio-demo.gif" alt="Rally with touch labels, team-colored player boxes, poses and ball trajectory">
 
-- **Analyze:** ball trajectory, player tracking, body poses, court and net, touches and rally boundaries.
-- **Review:** navigate rallies, verify touch types and player identities, inspect statistics.
-- **Edit:** select rallies and individual player moments, assemble clips and export video.
+**Project and court.** Add one or more recordings, select a time range and mark the court boundaries and net. Reopen a saved analysis version at any time.
 
-## Analysis pipeline
+**Ball and players.** Follow the ball’s path, see player bounding boxes and body poses, and distinguish the two sides of the net by color. Toggle each overlay independently.
 
-![Current two-phase analysis pipeline in Volleyball Studio](docs/images/studio-analysis.png)
+**Rallies and touches.** Jump to a rally on the timeline, loop it or step through it frame by frame. Filter serves, receptions, overhead passes, attacks and blocks. Sort rallies by duration or touch count and mark favorites.
 
-GPU detection uses VBallNet V4c, RF-DETR Medium and RTMPose-M Body7. Ball stabilization, rally and touch detection, tracking and touch attribution turn observations into reviewable game events. ReID suggests player identities for confirmation.
+**Roster and statistics.** ReID suggests matches between player tracks and roster photos. Confirm identities before reviewing an individual player’s actions. Open the report for the score and match statistics.
 
-The application runs locally on Rust with a browser interface. The screenshots and video show an actual analysis in the current Studio, not a mockup. AI results may require human review.
+**3D ball flight.** Explore the experimental reconstruction from above, from the side or in a rotatable 3D view. Check uncertain touches and automatic estimates against the footage.
 
-**[Full documentation →](docs/README.md)**
+[Watch the rally in MP4 · 23.3 s](docs/images/studio-demo.mp4?raw=true) · [Attack frame](docs/images/studio-preview.png)
 
+<br clear="both">
 
-[Code signing policy](docs/CODE_SIGNING_POLICY.md) (SignPath application not yet submitted).
+## Highlight editing
+
+- **Quick Reel.** Add footage and music. Studio finds rallies and assembles a video automatically.
+- **Highlights from saved analysis.** Pick favorites, top attacks, long rallies or one player’s touches. For example, collect every block by that player and include a few seconds around each contact.
+- **Manual editing.** Set clip boundaries and order in Creative mode, add music and preview the selection before export. Keep the original aspect ratio or choose vertical 9:16 with ball tracking.
+
+| [Analysis pipeline](docs/en/RUST_ARCHITECTURE.md) | [Player reel settings](docs/VOLLEY_STUDIO_UI.md) |
+| --- | --- |
+| [![Two phases of analysis](docs/images/studio-analysis-en.png)](docs/images/studio-analysis-en.png) | [![Player, touch, format and audio controls](docs/images/studio-montage-en.png)](docs/images/studio-montage-en.png) |
+
+## How analysis works
+
+Studio is written in Rust. VBallNet V4c locates the ball, RF-DETR Medium detects players and RTMPose-M Body7 estimates their poses. Studio stabilizes the ball path, identifies rally boundaries and attributes touches to players. With compatible settings, you can rerun post-processing without repeating GPU inference.
+
+[Interface guide](docs/VOLLEY_STUDIO_UI.md) · [Demo media](docs/en/images/README.md) · [Code signing policy](docs/CODE_SIGNING_POLICY.md)

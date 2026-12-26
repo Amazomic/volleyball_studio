@@ -224,7 +224,7 @@
   const KEY="volley.rust.ui.preferences.v1";
   const KEYS={tab:0,locale:1,theme:2,density:3,reduced_motion:4};
   const textNodes=new WeakMap();
-  const localizedAttributes=new WeakMap();
+  const localizedAttributesState=new WeakMap();
   const safeStorage={
     read(){
       try{
@@ -240,8 +240,12 @@
     }
   };
   let wasm=null,words=[],translation=new Map(),reverse=new Map(),observer=null;
+  let forwardMatcher=null,reverseMatcher=null;
   let scheduled=false,suspend=false,initialized=false;
   const pendingRoots=new Set();
+  const localizedAttributes=["aria-label","aria-description","aria-valuetext","aria-roledescription","title","placeholder","alt"];
+  const localizedAttributeSelector=localizedAttributes.map(name=>"["+name+"]").join(",")+
+    ',input[type="button"],input[type="submit"],input[type="reset"]';
   const output={
     tabs,ready:null,
     get engine(){if(!wasm)throw Error("Rust/WASM module is not ready");return wasm;},
@@ -278,15 +282,7 @@
       if(!len||len>512||ptr+len>wasm.memory.buffer.byteLength)return "";
       return new TextDecoder().decode(new Uint8Array(wasm.memory.buffer,ptr,len));
     },
-    translate(value){
-      const string=String(value),trimmed=string.trim();
-      if(!trimmed)return string;
-      const replacement=(this.get("locale")===1?translation:reverse).get(trimmed);
-      if(!replacement)return string;
-      const front=string.match(/^\s*/u)?.[0]||"";
-      const end=string.match(/\s*$/u)?.[0]||"";
-      return front+replacement+end;
-    },
+    translate(value){return translateString(value);},
     isReady:()=>initialized
   };
   window.VolleyballUi=output;
@@ -301,43 +297,68 @@
     if(old&&raw===old.rendered)return old.original;
     return raw;
   }
+  function escapeRegExp(value){return value.replace(/[.*+?^$()|[\]\\{}]/g,"\\$&");}
+  function buildMatcher(map){
+    const wordCharacter=/[\p{L}\p{N}_]/u;
+    const keys=[...map.keys()].filter(key=>key.length>=3||key==="из").sort((a,b)=>b.length-a.length);
+    if(!keys.length)return null;
+    const parts=keys.map(key=>{
+      const left=wordCharacter.test(key[0])?"(?<![\\p{L}\\p{N}_])":"";
+      const last=key[key.length-1];
+      const right=wordCharacter.test(last)?"(?![\\p{L}\\p{N}_])":"";
+      return left+escapeRegExp(key)+right;
+    });
+    return new RegExp(parts.join("|"),"gu");
+  }
+  function translateString(value){
+    const string=String(value),trimmed=string.trim();
+    if(!trimmed)return string;
+    const locale=wasm?output.get("locale"):0;
+    const map=locale===1?translation:reverse;
+    const matcher=locale===1?forwardMatcher:reverseMatcher;
+    const exact=map.get(trimmed);
+    if(exact!==undefined){
+      const front=string.match(/^\s*/u)?.[0]||"";
+      const end=string.match(/\s*$/u)?.[0]||"";
+      return front+exact+end;
+    }
+    if(!matcher)return string;
+    matcher.lastIndex=0;
+    return string.replace(matcher,match=>map.get(match)??match);
+  }
   function updateText(node){
+    for(let parent=node.parentElement;parent;parent=parent.parentElement){
+      if(parent.getAttribute("translate")==="no")return;
+    }
     const raw=sourceFor(node);
-    if(!raw||!raw.trim())return;
-    const trimmed=raw.trim();
-    const decorated=trimmed.match(/^(?:(?:↻|↗|‹|›)\s*|\d+[.]\s+)(.+)$/u);
-    const phrase=translation.has(trimmed)?trimmed:decorated?.[1];
-    if(!phrase||!translation.has(phrase))return;
-    // Preserve the original Russian text across language changes, even
-    // when the browser script rewrites a dynamic status message.
-    const offset=raw.indexOf(phrase);
-    const before=raw.slice(0,offset),after=raw.slice(offset+phrase.length);
-    const outputText=output.get("locale")===1?translation.get(phrase):phrase;
-    const rendered=before+outputText+after;
+    if(raw===null||raw===undefined||!String(raw).trim())return;
+    const rendered=translateString(raw);
     textNodes.set(node,{original:raw,rendered});
     if(node.nodeValue!==rendered)node.nodeValue=rendered;
   }
   function updateAttribute(node,name){
     const raw=node.getAttribute(name);
     if(raw===null)return;
-    const previous=localizedAttributes.get(node)||{};
+    const previous=localizedAttributesState.get(node)||{};
     const base=raw===previous[name]?.rendered?previous[name].original:raw;
-    const result=(output.get("locale")===1?translation:reverse).get(base)||base;
+    const result=translateString(base);
     previous[name]={original:base,rendered:result};
-    localizedAttributes.set(node,previous);
+    localizedAttributesState.set(node,previous);
     if(raw!==result)node.setAttribute(name,result);
+  }
+  function updateElementAttributes(node){
+    for(const attribute of localizedAttributes)updateAttribute(node,attribute);
+    const inputType=String(node.type||node.getAttribute("type")||"").toLowerCase();
+    if(node.tagName==="INPUT"&&["button","submit","reset"].includes(inputType))
+      updateAttribute(node,"value");
   }
   function walk(root){
     if(!root||!initialized)return;
     const tag=root.nodeType===1?root.tagName.toLowerCase():"";
-    if(["script","style","code","pre","textarea","option"].includes(tag)&&
-        !["option"].includes(tag))return;
+    if(["script","style","code","pre"].includes(tag))return;
     if(root.nodeType===3){updateText(root);return;}
     if(root.nodeType!==1&&root.nodeType!==9&&root.nodeType!==11)return;
-    if(root.nodeType===1){
-      for(const attribute of ["aria-label","title","placeholder"])
-        updateAttribute(root,attribute);
-    }
+    if(root.nodeType===1)updateElementAttributes(root);
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{
       acceptNode(node){
         const parent=node.parentElement;
@@ -348,10 +369,8 @@
     });
     while(walker.nextNode())updateText(walker.currentNode);
     if(root.querySelectorAll){
-      for(const element of root.querySelectorAll("[aria-label],[title],[placeholder]")){
-        for(const attribute of ["aria-label","title","placeholder"])
-          updateAttribute(element,attribute);
-      }
+      for(const element of root.querySelectorAll(localizedAttributeSelector))
+        updateElementAttributes(element);
     }
   }
   function queueTranslation(root=document.body){
@@ -391,18 +410,21 @@
   }
   function buildWordMaps(){
     const count=wasm.volley_ui_text_count();
-    if(count<80||count>1024)throw Error("Unexpected UI translation catalogue");
+    if(count<80||count>2048)throw Error("Unexpected UI translation catalogue");
     const previous=wasm.volley_ui_get(KEYS.locale);
     for(let i=0;i<count;i++){
       wasm.volley_ui_set(KEYS.locale,0);
-      const ru=output.text(i);
+      const ru=output.text(i).trim();
       wasm.volley_ui_set(KEYS.locale,1);
-      const en=output.text(i);
+      const en=output.text(i).trim();
       if(!ru||!en||translation.has(ru))
         throw Error("Duplicate or invalid UI translation "+i);
       words.push([ru,en]);translation.set(ru,en);
-      if(!reverse.has(en))reverse.set(en,ru);
+      if(reverse.has(en))throw Error("Ambiguous reverse UI translation "+i);
+      reverse.set(en,ru);
     }
+    forwardMatcher=buildMatcher(translation);
+    reverseMatcher=buildMatcher(reverse);
     wasm.volley_ui_set(KEYS.locale,previous);
   }
   async function boot(){
@@ -433,16 +455,18 @@
     }
     initialized=true;
     observer=new MutationObserver(records=>{
-      if(suspend||output.get("locale")!==1)return;
+      if(suspend)return;
       for(const record of records){
-        if(record.type==="characterData")queueTranslation(record.target);
+        if(record.type==="characterData"||record.type==="attributes")queueTranslation(record.target);
         else if(record.type==="childList"){
           for(const added of record.addedNodes){
-            if(added.nodeType===1||added.nodeType===3)queueTranslation(added);
+            if(added.nodeType===1||added.nodeType===3||added.nodeType===11)queueTranslation(added);
           }
         }
       }
-    });    observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+    });
+    observer.observe(document.body,{subtree:true,childList:true,characterData:true,
+      attributes:true,attributeFilter:[...localizedAttributes,"value"]});
     apply();
     if(languageToggle){
       languageToggle.addEventListener("click",()=>output.set("locale",output.get("locale")===1?0:1));

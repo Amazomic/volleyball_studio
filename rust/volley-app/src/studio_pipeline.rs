@@ -50,6 +50,7 @@ pub use history::{clear_history, history};
 mod progress;
 use progress::*;
 mod primary_scope;
+pub(crate) use primary_scope::load_primary_rally_scope;
 use primary_scope::*;
 mod lineage;
 pub(crate) use lineage::unfinished_pipeline_videos;
@@ -156,7 +157,11 @@ impl Default for PostProfile {
                 require_pose: true,
                 ..TouchSettings::default()
             },
-            rallies: RallySettings::default(),
+            rallies: RallySettings {
+                min_touch_candidates: inference_full::PrimaryRallySettings::default()
+                    .min_touch_candidates,
+                ..Default::default()
+            },
             pose_classification: true,
             auto_assign_threshold_percent: default_auto_assign_threshold_percent(),
             reid_device: Default::default(),
@@ -289,6 +294,7 @@ struct VideoProfileWire {
 
 fn decode_start_profile(gpu: Value, post: Value) -> Result<VideoAnalysisProfile, String> {
     let (mut gpu, mut post) = decode_profiles(gpu, post)?;
+    gpu.primary_rallies.min_touch_candidates = post.rallies.min_touch_candidates;
     gpu.primary_rallies.max_without_touch_frames = post.rallies.max_without_touch_frames;
     gpu.primary_rallies.validate()?;
     post.ball_stabilizer.validate().map_err(str::to_owned)?;
@@ -601,14 +607,17 @@ fn cached_stage_results(source: &Value, full: bool) -> Value {
             "ball"
                 | "ball_stabilizer"
                 | "rallies"
+                | "serve_detector"
+                | "net_detector"
+                | "sand_detector"
+                | "under_net_detector"
+                | "ball_hold_detector"
                 | "touch_detector"
                 | "players"
-                | "boxes"
-                | "pose"
         ) || (full
             && matches!(
                 id,
-                "tracking" | "touches" | "rally_score" | "publish" | "identity"
+                "boxes" | "pose" | "tracking" | "touches" | "rally_score" | "publish" | "identity"
             ))
     };
     if let Some(inherited) = source["cached_stage_results"].as_object() {
@@ -627,10 +636,12 @@ fn cached_stage_results(source: &Value, full: bool) -> Value {
             }
         }
     }
-    for id in ["boxes", "pose"] {
-        let block = &source["rally_stage_progress"][id];
-        if block["state"] == "complete" {
-            results[id] = block.clone();
+    if full {
+        for id in ["boxes", "pose"] {
+            let block = &source["rally_stage_progress"][id];
+            if block["state"] == "complete" {
+                results[id] = block.clone();
+            }
         }
     }
     results
@@ -642,6 +653,7 @@ fn cache_stage_results_preserve_metrics_without_cpu_results_for_gpu_reuse() {
         "stages":[
             {"id":"ball","finished_ms":100,"frames_processed":120,"frames_total":120},
             {"id":"players","finished_ms":200,"frames_processed":50,"frames_total":50},
+            {"id":"boxes","finished_ms":250},
             {"id":"tracking","finished_ms":300,"frames_processed":80,"frames_total":80},
             {"id":"identity","started_ms":400}
         ],
@@ -650,11 +662,14 @@ fn cache_stage_results_preserve_metrics_without_cpu_results_for_gpu_reuse() {
     });
     let gpu = cached_stage_results(&source, false);
     assert_eq!(gpu["ball"]["frames_processed"], 120);
-    assert_eq!(gpu["pose"]["sampled_frames"], 20);
+    assert!(gpu["pose"].is_null());
+    assert!(gpu["boxes"].is_null());
     assert_eq!(gpu["rallies"]["finished_ms"], 50);
     assert!(gpu["tracking"].is_null());
     let full = cached_stage_results(&source, true);
     assert_eq!(full["tracking"]["frames_total"], 80);
+    assert_eq!(full["pose"]["sampled_frames"], 20);
+    assert_eq!(full["boxes"]["finished_ms"], 250);
     assert!(full["identity"].is_null());
 }
 
@@ -789,18 +804,19 @@ async fn isolated_project_rally_pipeline_benchmark() {
         repository_root,
         data_root: data_root.clone(),
         writes_enabled: true,
-        montage: crate::montage::MontageManager::new(),
-        preparation: crate::preparation::PreparationManager::new(),
-        preview_limit: tokio::sync::Semaphore::new(1),
-        touch_limit: tokio::sync::Semaphore::new(1),
-        continuity_limit: tokio::sync::Semaphore::new(1),
-        reid_limit: tokio::sync::Semaphore::new(1),
-        identity_limit: tokio::sync::Semaphore::new(1),
-        statistics_limit: tokio::sync::Semaphore::new(1),
-        marks_limit: tokio::sync::Semaphore::new(1),
-        quick_reel: crate::quick_reel::QuickReelManager::new(),
-        inference_limit: tokio::sync::Semaphore::new(1),
-        full_inference: crate::inference_full::FullInferenceManager::new(),
+        analysis_write_lease: None,
+        montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+        preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+        preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+        inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     });
     let started = std::time::Instant::now();
     let Json(queued) = start(State(state), HeaderMap::new(), Json(request))

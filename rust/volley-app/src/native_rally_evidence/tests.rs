@@ -169,7 +169,7 @@ fn unlinked_ball_trajectory_touch_remains_a_valid_unknown_candidate() {
     }))
     .unwrap();
     assert!(event.valid(700, 1920, 1080));
-    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    let result = finalize_touch(&event, true, None).unwrap();
     assert!(!result.attributed);
     assert!(result.kind.is_none());
 
@@ -192,18 +192,14 @@ fn unlinked_ball_trajectory_touch_remains_a_valid_unknown_candidate() {
     }))
     .unwrap();
     assert!(event.valid(700, 1920, 1080));
-    let result = finalize_touch(&event, true, None, &mut BTreeMap::new()).unwrap();
+    let result = finalize_touch(&event, true, None).unwrap();
     assert!(result.attributed);
     assert!(!result.pose_supported);
     assert!(result.kind.is_none());
-}
-
-#[cfg(test)]
-#[test]
-fn second_strike_by_same_player_is_not_a_duplicate_when_time_separated() {
-    assert!(adjacent_same_track(Some((3, 100)), 3, 104));
-    assert!(!adjacent_same_track(Some((3, 100)), 3, 130));
-    assert!(!adjacent_same_track(Some((3, 100)), 4, 103));
+    let mut next = event;
+    next.frame_index += 1;
+    next.motion_frame_index += 1;
+    assert!(finalize_touch(&next, true, None).unwrap().attributed);
 }
 #[cfg(test)]
 #[test]
@@ -296,35 +292,23 @@ fn pose_and_motion_are_required_to_name_a_touch() {
             "method":"contact_geometry_v1","depth_ratio":-0.1,"posture_ratio":0.4}
     });
     let mut event: NativeMotion = serde_json::from_value(row.clone()).unwrap();
-    let mut last = BTreeMap::new();
-    let result = finalize_touch(&event, true, None, &mut last).unwrap();
+    let result = finalize_touch(&event, true, None).unwrap();
     assert!(result.attributed && result.pose_supported);
     assert!(result.kind.is_none());
     event.action_prediction.as_mut().unwrap().method =
         volley_core::action_prediction::PredictionMethod::PoseKeypointsMotionV1;
     assert_eq!(
-        finalize_touch(&event, true, None, &mut BTreeMap::new())
-            .unwrap()
-            .kind,
+        finalize_touch(&event, true, None).unwrap().kind,
         Some(ActionKind::Attack)
     );
     event.action_prediction.as_mut().unwrap().method =
         volley_core::action_prediction::PredictionMethod::CourtGeometryV1;
-    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
-        .unwrap()
-        .kind
-        .is_none());
+    assert!(finalize_touch(&event, true, None).unwrap().kind.is_none());
     event.action_prediction.as_mut().unwrap().method =
         volley_core::action_prediction::PredictionMethod::PoseKeypointsV1;
-    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
-        .unwrap()
-        .kind
-        .is_none());
+    assert!(finalize_touch(&event, true, None).unwrap().kind.is_none());
     event.action_prediction.as_mut().unwrap().kind = ActionKind::LowTouch;
-    assert!(finalize_touch(&event, true, None, &mut BTreeMap::new())
-        .unwrap()
-        .kind
-        .is_none());
+    assert!(finalize_touch(&event, true, None).unwrap().kind.is_none());
 }
 
 fn fixture() -> (ValidatedRun, PathBuf) {
@@ -523,6 +507,35 @@ fn predicted_action_does_not_bypass_source_track_or_score_validation() {
     assert!(!event.valid(run.frames, run.width, run.height));
     fs::remove_dir_all(root).expect("remove test fixture");
 }
+#[test]
+fn rejected_primary_rally_keeps_raw_evidence_out_of_final_timeline() {
+    let (mut run, root) = fixture();
+    let mut bytes = Vec::new();
+    for line in fs::read_to_string(&run.rally_file).unwrap().lines().skip(1) {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        row["method"] = json!("primary_gpu_rally_mask_v1");
+        serde_json::to_writer(&mut bytes, &row).unwrap();
+        bytes.push(b'\n');
+    }
+    fs::write(&run.rally_file, &bytes).unwrap();
+    run.rally_sha = format!("{:x}", Sha256::digest(&bytes));
+    run.expected_rallies = 2;
+    let preliminary = serde_json::to_vec(&json!({"initial_serve_proposals":[
+        {"rally_start_frame":30,"trajectory_start_frame":30,"provisional_track_id":42,
+        "kind":"serve","identity_verified":false,"source":"rally_trajectory_start_v1"}
+    ]}))
+    .unwrap();
+    fs::write(root.join("preliminary_rallies.json"), &preliminary).unwrap();
+    fs::write(root.join("manifest.json"),serde_json::to_vec(&json!({
+        "initial_serve_proposal_count":1,"preliminary_rally_sha256":format!("{:x}",Sha256::digest(&preliminary))
+    })).unwrap()).unwrap();
+    let timeline = generate(&run, Choice::Timeline).unwrap().value;
+    assert_eq!(timeline["serve_proposals"], json!([]));
+    assert_eq!(timeline["raw_touch_candidates"], 6);
+    assert_eq!(timeline["touch_frames"], json!([115, 145, 330, 370]));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn timeline_exposes_initial_serves_without_adding_physical_contacts() {
     let (run, root) = fixture();

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn published_touch_settings(
+pub(crate) fn published_touch_settings(
     requested: Option<TouchSettings>,
 ) -> Result<TouchSettings, String> {
     let mut settings = requested.unwrap_or_default().validate()?;
@@ -88,17 +88,7 @@ fn process_with_ball_scope_and_rally_settings_report(
     }
     let settings = published_touch_settings(req.settings).map_err(storage::bad_request)?;
     let rally_settings = rally_settings.validate().map_err(storage::bad_request)?;
-    // Fail before creating run artifacts if no trained checkpoint exists.
-    // Model bytes never replace or mutate saved VBallNet inference evidence.
-    let mut tcn = if settings.algorithm == TouchAlgorithm::TrajectoryTcn {
-        Some(
-            TrajectoryTcn::load(&state.repository_root.join("models").join(MODEL_FILENAME))
-                .map_err(storage::bad_request)?,
-        )
-    } else {
-        None
-    };
-    let tcn_sha = tcn.as_ref().map(|network| network.sha256().to_owned());
+
     let _guard = project_guard::write_guard(state, &req.project_id)?;
     let project = projects::existing_project(state, &req.project_id)?;
     if !project["videos"]
@@ -165,6 +155,23 @@ fn process_with_ball_scope_and_rally_settings_report(
         .as_u64()
         .filter(|n| *n > 0 && *n <= 48 * 3600 * 30)
         .ok_or_else(|| storage::bad_request("Invalid CPU tracked frame count"))?;
+    let saved_scope =
+        if primary_scope.is_none() && manifest["player_frame_scope_ball_job_id"].is_string() {
+            let status = json!({
+                "gpu_jobs":{"ball":manifest["player_frame_scope_ball_job_id"]},
+                "gpu_rally_mask_sha256":manifest["player_frame_scope_sha256"],
+                "original_source":manifest["original_source"],
+                "analysis_range":manifest["analysis_range"]
+            });
+            Some(
+                crate::studio_pipeline::load_primary_rally_scope(state, &req.project_id, &status)
+                    .map_err(storage::bad_request)?
+                    .0,
+            )
+        } else {
+            None
+        };
+    let primary_scope = primary_scope.or(saved_scope.as_ref());
     let primary_intervals = primary_scope
         .map(|scope| align_primary_intervals(&scope.intervals, scope.source_frames, frames))
         .transpose()
@@ -223,6 +230,20 @@ fn process_with_ball_scope_and_rally_settings_report(
             ));
         }
     }
+    let saved_ground = saved_scope
+        .as_ref()
+        .map(|scope| {
+            ground_stage::prepare_touch_detection(
+                state,
+                req,
+                stabilized,
+                scope,
+                cancel.unwrap_or(&local_cancel),
+            )
+        })
+        .transpose()
+        .map_err(storage::bad_request)?;
+    let ground = ground.or(saved_ground.as_ref());
     let fusion_id = manifest["source_fusion_id"]
         .as_str()
         .filter(|id| opaque_id(id))
@@ -311,6 +332,7 @@ fn process_with_ball_scope_and_rally_settings_report(
             StabilizedReplay {
                 motion,
                 source_sha256: sha.clone(),
+                algorithm_version: stabilized.algorithm_version.clone(),
                 settings: stabilized.settings,
                 artifact_id: stabilized.artifact_id.clone(),
                 trajectory_sha256: file_sha,
@@ -331,7 +353,6 @@ fn process_with_ball_scope_and_rally_settings_report(
             }
         }
         let (digest, events, raw) = detect_stream_with_pose(
-            tcn.as_mut(),
             &source,
             &part,
             &sha,
@@ -400,11 +421,9 @@ fn process_with_ball_scope_and_rally_settings_report(
             "method":match settings.algorithm {
                 TouchAlgorithm::PoseMotion => "vballnet_trajectory_body_contact_v12",
                 TouchAlgorithm::Legacy => "vballnet_gravity_player_geometry_pose_contact_v11",
-                TouchAlgorithm::TrajectoryTcn => "vballnet_volley3d_tcn_v1",
                 TouchAlgorithm::BallTrajectory => "vballnet_touch_detector_v10",
             },
-            "tcn_model_sha256":tcn_sha,
-            "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
+            "trajectory_detector_version":ground.map(|stage| stage.trajectory_detector_version.as_str()).unwrap_or(volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION),
             "pose_classification_requested":pose_requested,
             "human_training_example_count":training_examples.len(),
             "human_training_touch_sha256":training_sha,
@@ -443,7 +462,9 @@ fn process_with_ball_scope_and_rally_settings_report(
         record["initial_serve_attribution_version"] = json!(INITIAL_SERVE_ATTRIBUTION_VERSION);
         record["touch_side_attribution_version"] =
             json!(court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION);
-        record["ground_detector_version"] = json!(volley_core::motion::GROUND_DETECTOR_VERSION);
+        record["ground_detector_version"] = ground
+            .map(|stage| stage.summary["version"].clone())
+            .unwrap_or_else(|| json!(volley_core::motion::GROUND_DETECTOR_VERSION));
         record["terminal_net_return_version"] =
             json!(volley_core::motion::TERMINAL_NET_RETURN_VERSION);
         record["ground_contact_count"] = json!(ground_contacts.as_array().map_or(0, Vec::len));

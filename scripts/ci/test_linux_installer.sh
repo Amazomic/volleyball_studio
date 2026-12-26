@@ -4,6 +4,7 @@ out="$1"
 cache_source="$2"
 version="$3"
 previous_deb="${4:-}"
+device="${VOLLEY_INSTALLER_PROBE:-cuda}"
 deb="$out/volleyboll_studio_${version}_online_installer.deb"
 [[ -s "$deb" ]]
 [[ "$(id -u)" == 0 ]] || { echo "Run inside a disposable Linux test container" >&2;exit 1; }
@@ -21,7 +22,7 @@ for file in "$cache_source"/wheels/*.whl "$cache_source/Volleyball-Studio-$versi
   esac
 done
 chown -R volley-smoke:volley-smoke "$home"
-as_user(){ runuser -u volley-smoke -- env HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" "$@"; }
+as_user(){ runuser -u volley-smoke -- env VOLLEY_INSTALLER_PROBE="$device" HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" "$@"; }
 http(){ curl --noproxy '*' -fsS --max-time 180 "$@"; }
 json_post(){ local url="$1";shift;http -H 'Content-Type: application/json' --data "$1" "$url"; }
 base_data="$home/.local/share/volleyball-studio"
@@ -55,10 +56,10 @@ EOF
   for _ in {1..50};do [[ -s "$home/browser-url" ]] && break;sleep .1;done
   [[ "$(cat "$home/browser-url")" == "$url" ]]
   ! DISPLAY=:99 xwininfo -root -tree | grep -q '"Volleyball Studio"'
-  grep -q 'Checking NVIDIA CUDA' /tmp/volley-first-progress
+  if [[ "$device" == cpu ]];then grep -q 'Checking CPU' /tmp/volley-first-progress;else grep -q 'Checking NVIDIA CUDA' /tmp/volley-first-progress;fi
   grep -q 'Downloading:.*MiB' "$base_data/launcher.log"
   grep -q 'Extracting verified files:.*100% of required files' "$base_data/launcher.log"
-  echo "PASS real progress closes, download MiB and percentages logged, CUDA stage shown, browser handoff occurs after preparation"
+  echo "PASS real progress closes, download MiB and percentages logged, $device stage shown, browser handoff occurs after preparation"
 else
   url="$(as_user /usr/bin/volleyball-studio --no-browser)"
 fi
@@ -69,25 +70,26 @@ grep -q '/studio/lifecycle.js' /tmp/volley-studio.html
 http "$base/studio/selection.wasm" > /tmp/volley-studio.wasm
 [[ "$(od -An -tx1 -N4 /tmp/volley-studio.wasm|tr -d ' \n')" == 0061736d ]]
 release="$(find "$base_data/releases" -mindepth 1 -maxdepth 1 -type d | head -1)"
-[[ -f "$release/app/.cuda-verified" ]]
+[[ -f "$release/app/.$device-verified" ]]
+if [[ "$device" == cpu ]];then [[ ! -f "$release/app/.cuda-verified" ]];fi
 pid="$(http "$base/internal/rewrite-status"|jq -er .pid)"
 [[ "$(as_user readlink "/proc/$pid/exe")" == "$release/app/volley-app" ]]
 [[ "$(as_user /usr/bin/volleyball-studio --no-browser)" == "$url" ]]
 [[ "$(http "$base/internal/rewrite-status"|jq -er .pid)" == "$pid" ]]
 [[ -s "$cache/Volleyball-Studio-$version-models.zip" ]]
 [[ -z "$(find "$cache" -maxdepth 1 -name '*.partial' -print -quit)" ]]
-if [[ -n "$previous_deb" ]];then echo "PASS DEB first launch, pinned local candidate model archive, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance";else echo "PASS DEB first launch, actual GitHub model download, resumed NVIDIA wheel, CUDA preflight, embedded WASM, single instance";fi
+if [[ -n "$previous_deb" ]];then echo "PASS DEB first launch, pinned local candidate model archive, resumed NVIDIA wheel, $device preflight, embedded WASM, single instance";else echo "PASS DEB first launch, actual GitHub model download, resumed NVIDIA wheel, $device preflight, embedded WASM, single instance";fi
 source="$base_data/data/uploads/project_sources/fixture.mp4"
 mkdir -p "$(dirname "$source")"
 chown -R volley-smoke:volley-smoke "$base_data/data"
 as_user "$release/tools/bin/ffmpeg" -hide_banner -loglevel error -nostdin -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 6 -c:v libx264 -pix_fmt yuv420p -c:a aac "$source"
 hash="$(sha256sum "$source"|cut -d' ' -f1)"
-project="$(json_post "$base/api/project-create" '{"name":"Linux installer GPU smoke","videos":["fixture.mp4"]}'|jq -er .project.id)"
+project="$(json_post "$base/api/project-create" '{"name":"Linux installer inference smoke","videos":["fixture.mp4"]}'|jq -er .project.id)"
 for model in ball players;do
-  result="$(json_post "$base/api/inference/native/clip-preview" "$(jq -nc --arg project "$project" --arg model "$model" '{project_id:$project,video:"fixture.mp4",first_frame:0,model:$model,device:"cuda"}')")"
+  result="$(json_post "$base/api/inference/native/clip-preview" "$(jq -nc --arg project "$project" --arg model "$model" --arg device "$device" '{project_id:$project,video:"fixture.mp4",first_frame:0,model:$model,device:$device}')")"
   echo "$result" >"/tmp/linux-inference-$model.json"
   jq -e '.inferred_frames==9' <<<"$result" >/dev/null
-  echo "PASS Linux CUDA $model, nine actual inferred frames"
+  echo "PASS Linux $device $model, nine actual inferred frames"
 done
 job="$(json_post "$base/api/montage/native/start" "$(jq -nc --arg project "$project" '{project_id:$project,clips:[{video:"fixture.mp4",start_frame:0,end_frame:89,analysis_offset_sec:0}],encoder:"cpu",layout:"vertical"}')")"
 job="$(jq -er .job_id <<<"$job")"
@@ -119,7 +121,7 @@ dpkg-query -W -f='${Status}\n' volleyball-studio|grep -qx 'install ok installed'
 url="$(as_user /usr/bin/volleyball-studio --no-browser)"
 base="${url%/studio}"
 http "$url" >/dev/null
-[[ -f "$release/app/.cuda-verified" ]]
+[[ -f "$release/app/.$device-verified" ]]
 [[ "$(sha256sum "$source"|cut -d' ' -f1)" == "$hash" ]]
 close_tab
 dpkg -r volleyball-studio

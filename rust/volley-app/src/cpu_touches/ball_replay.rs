@@ -32,6 +32,7 @@ impl CanonicalBallFrame {
 
 pub(crate) struct StabilizedReplay {
     pub source_sha256: String,
+    pub algorithm_version: String,
     pub motion: volley_core::ball_interpolation::StabilizedBallMotion,
     pub settings: volley_core::ball_interpolation::BallStabilizerSettings,
     pub artifact_id: String,
@@ -46,7 +47,7 @@ impl StabilizedReplay {
     pub(crate) fn summary(&self) -> Value {
         json!({
             "schema":"volley-ball-stabilizer/1",
-            "version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+            "version":self.algorithm_version,
             "source_replay_sha256":self.source_sha256,
             "source_replay_id":self.replay_id,
             "settings":self.settings,
@@ -61,6 +62,13 @@ impl StabilizedReplay {
             "continuity":self.continuity
         })
     }
+}
+
+fn ball_trajectory_version_supported(version: &str) -> bool {
+    version
+        .strip_prefix("ball_stabilizer_v")
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v > 0)
 }
 
 pub(crate) fn verified_ball_trajectory(
@@ -84,40 +92,7 @@ pub(crate) fn verified_ball_trajectory(
         .as_str()
         .ok_or("Missing Ball Stabilizer version")?;
     if summary["schema"] != "volley-ball-stabilizer/1"
-        || !matches!(
-            version,
-            "ball_stabilizer_v1"
-                | "ball_stabilizer_v2"
-                | "ball_stabilizer_v3"
-                | "ball_stabilizer_v4"
-                | "ball_stabilizer_v5"
-                | "ball_stabilizer_v6"
-                | "ball_stabilizer_v7"
-                | "ball_stabilizer_v8"
-                | "ball_stabilizer_v9"
-                | "ball_stabilizer_v10"
-                | "ball_stabilizer_v11"
-                | "ball_stabilizer_v12"
-                | "ball_stabilizer_v13"
-                | "ball_stabilizer_v14"
-                | "ball_stabilizer_v15"
-                | "ball_stabilizer_v16"
-                | "ball_stabilizer_v17"
-                | "ball_stabilizer_v18"
-                | "ball_stabilizer_v19"
-                | "ball_stabilizer_v20"
-                | "ball_stabilizer_v21"
-                | "ball_stabilizer_v22"
-                | "ball_stabilizer_v23"
-                | "ball_stabilizer_v24"
-                | "ball_stabilizer_v25"
-                | "ball_stabilizer_v26"
-                | "ball_stabilizer_v27"
-                | "ball_stabilizer_v28"
-                | "ball_stabilizer_v29"
-                | "ball_stabilizer_v30"
-                | "ball_stabilizer_v31"
-        )
+        || !ball_trajectory_version_supported(version)
         || summary["source_replay_id"] != replay_id
         || summary["source_replay_sha256"] != replay_sha256
         || summary["trajectory_file"] != BALL_TRAJECTORY_FILE
@@ -142,11 +117,8 @@ pub(crate) fn verified_ball_trajectory(
         || manifest["source_replay_id"] != replay_id
         || manifest["source_replay_sha256"] != replay_sha256
         || manifest["frames"].as_u64() != Some(frames)
-        || (if version == "ball_stabilizer_v1" {
-            !manifest["algorithm_version"].is_null()
-        } else {
-            manifest["algorithm_version"] != version
-        })
+        || (manifest["algorithm_version"] != version
+            && !(version == "ball_stabilizer_v1" && manifest["algorithm_version"].is_null()))
         || manifest["settings"] != summary["settings"]
         || manifest["file"] != BALL_TRAJECTORY_FILE
         || manifest["sha256"] != expected_sha
@@ -260,6 +232,7 @@ pub(super) fn persist_stabilized_replay(
     project: &Path,
     source: (&str, &str, &str),
     sha: &str,
+    algorithm_version: &str,
     settings: volley_core::ball_interpolation::BallStabilizerSettings,
     motion: &volley_core::ball_interpolation::StabilizedBallMotion,
     cancel: &AtomicBool,
@@ -275,7 +248,7 @@ pub(super) fn persist_stabilized_replay(
         let checksum = write_ball_trajectory(&folder, motion, cancel)?;
         let manifest = json!({
             "schema":BALL_TRAJECTORY_SCHEMA,
-            "algorithm_version":volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+            "algorithm_version":algorithm_version,
             "state":"complete",
             "project_id":project_id,"video":video,"artifact_id":artifact_id,
             "source_replay_id":replay_id,"source_replay_sha256":sha,
@@ -330,15 +303,18 @@ pub(crate) fn load_primary_ball_trajectory(
     (
         volley_core::ball_interpolation::StabilizedBallMotion,
         volley_core::ball_interpolation::BallStabilizerSettings,
+        String,
     ),
     String,
 > {
     let (folder, evidence) = verified_primary_ball_mask(project, replay)?
         .ok_or("Missing canonical Ball Stabilizer source; run the first analysis phase again")?;
     let source = &evidence["mask"]["ball_stabilizer"];
-    if source["algorithm"] != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION {
-        return Err("Ball Stabilizer version changed; run the first analysis phase again".into());
-    }
+    let algorithm_version = source["algorithm"]
+        .as_str()
+        .filter(|version| ball_trajectory_version_supported(version))
+        .ok_or("Missing or invalid primary Ball Stabilizer algorithm metadata")?
+        .to_owned();
     let file_sha = source["trajectory_sha256"]
         .as_str()
         .filter(|sha| volley_core::contracts::sha256(sha))
@@ -380,7 +356,7 @@ pub(crate) fn load_primary_ball_trajectory(
         .filter(|(point, interpolated)| point.is_some() && !**interpolated)
         .count();
     motion.confidence_frames = motion.observed_frames + motion.rejected_frames.len();
-    Ok((motion, settings))
+    Ok((motion, settings, algorithm_version))
 }
 
 pub(crate) fn load_primary_replay(
@@ -450,7 +426,8 @@ pub(crate) fn load_primary_replay(
             })
         })
         .transpose()?;
-    let (computed, settings) = load_primary_ball_trajectory(&project, &manifest, frames)?;
+    let (computed, settings, algorithm_version) =
+        load_primary_ball_trajectory(&project, &manifest, frames)?;
     let continuity = scope
         .as_ref()
         .map(|(intervals, _)| computed.rally_continuity(intervals, settings))
@@ -459,6 +436,7 @@ pub(crate) fn load_primary_replay(
         &project,
         (project_id, video, replay_id),
         &sha,
+        &algorithm_version,
         settings,
         &computed,
         cancel,
@@ -476,6 +454,7 @@ pub(crate) fn load_primary_replay(
     )?;
     Ok(StabilizedReplay {
         source_sha256: sha,
+        algorithm_version,
         motion,
         settings,
         artifact_id,

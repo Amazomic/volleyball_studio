@@ -75,22 +75,24 @@ use axum::{
 };
 use std::{env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc};
 
+#[derive(Clone)]
 struct AppState {
     repository_root: PathBuf,
     data_root: PathBuf,
     writes_enabled: bool,
-    montage: montage::MontageManager,
-    preparation: preparation::PreparationManager,
-    preview_limit: tokio::sync::Semaphore,
-    touch_limit: tokio::sync::Semaphore,
-    continuity_limit: tokio::sync::Semaphore,
-    reid_limit: tokio::sync::Semaphore,
-    identity_limit: tokio::sync::Semaphore,
-    statistics_limit: tokio::sync::Semaphore,
-    marks_limit: tokio::sync::Semaphore,
-    quick_reel: quick_reel::QuickReelManager,
-    inference_limit: tokio::sync::Semaphore,
-    full_inference: inference_full::FullInferenceManager,
+    analysis_write_lease: Option<Arc<project_guard::ProjectWriteLease>>,
+    montage: Arc<montage::MontageManager>,
+    preparation: Arc<preparation::PreparationManager>,
+    preview_limit: Arc<tokio::sync::Semaphore>,
+    touch_limit: Arc<tokio::sync::Semaphore>,
+    continuity_limit: Arc<tokio::sync::Semaphore>,
+    reid_limit: Arc<tokio::sync::Semaphore>,
+    identity_limit: Arc<tokio::sync::Semaphore>,
+    statistics_limit: Arc<tokio::sync::Semaphore>,
+    marks_limit: Arc<tokio::sync::Semaphore>,
+    quick_reel: Arc<quick_reel::QuickReelManager>,
+    inference_limit: Arc<tokio::sync::Semaphore>,
+    full_inference: Arc<inference_full::FullInferenceManager>,
 }
 
 #[cfg(test)]
@@ -544,18 +546,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         repository_root: root,
         data_root,
         writes_enabled,
-        montage: montage::MontageManager::new(),
-        preparation: preparation::PreparationManager::new(),
-        preview_limit: tokio::sync::Semaphore::new(2),
-        touch_limit: tokio::sync::Semaphore::new(1),
-        continuity_limit: tokio::sync::Semaphore::new(1),
-        reid_limit: tokio::sync::Semaphore::new(1),
-        identity_limit: tokio::sync::Semaphore::new(1),
-        statistics_limit: tokio::sync::Semaphore::new(1),
-        marks_limit: tokio::sync::Semaphore::new(1),
-        quick_reel: quick_reel::QuickReelManager::new(),
-        inference_limit: tokio::sync::Semaphore::new(1),
-        full_inference: inference_full::FullInferenceManager::new(),
+        analysis_write_lease: None,
+        montage: std::sync::Arc::new(montage::MontageManager::new()),
+        preparation: std::sync::Arc::new(preparation::PreparationManager::new()),
+        preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+        touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        quick_reel: std::sync::Arc::new(quick_reel::QuickReelManager::new()),
+        inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        full_inference: std::sync::Arc::new(inference_full::FullInferenceManager::new()),
     });
     analysis_management::recover_projects(&state).map_err(|(_, message)| {
         io::Error::other(format!("Analysis recovery failed: {}", message.0))

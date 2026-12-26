@@ -4,15 +4,224 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "calibrated_opening_serve_flight_v6";
+pub const SERVE_FLIGHT_VERSION: &str = "opening_strike_v9";
 const NET_HEIGHT_M: f64 = 2.43;
 const MIN_ARC_NET_SPAN_RATIO: f64 = 0.6;
+
+const QUIET_FRAMES: u64 = 5 * 30;
+
+pub fn serve_candidates(
+    trajectory: &StabilizedBallMotion,
+    breaks: &[u64],
+    calibrated: &[u64],
+    detector: Option<&ServeFlightDetector>,
+    stationary: &[(u64, u64)],
+) -> Vec<u64> {
+    let points = &trajectory.points;
+    let active = breaks
+        .iter()
+        .copied()
+        .filter(|&frame| {
+            let i = frame as usize;
+            let Some(&Some([x, y])) = points.get(i) else {
+                return false;
+            };
+            if detector.is_some_and(|court| {
+                points[i.saturating_sub(15)..(i + 16).min(points.len())]
+                    .iter()
+                    .flatten()
+                    .all(|p| p[1] > court.net_top)
+            }) {
+                return false;
+            }
+            let distance = |p: [f64; 2]| (p[0] - x).hypot(p[1] - y);
+            let incoming = points[..i]
+                .iter()
+                .rev()
+                .take(15)
+                .map_while(|p| *p)
+                .map(distance)
+                .fold(0.0, f64::max);
+            let outgoing = points[i + 1..]
+                .iter()
+                .take(15)
+                .map_while(|p| *p)
+                .map(distance)
+                .fold(0.0, f64::max);
+            incoming.min(outgoing) >= 0.04 && incoming.max(outgoing) >= 0.1
+        })
+        .collect::<Vec<_>>();
+    let quiet = |frame: u64| {
+        let before = active.partition_point(|&f| f < frame);
+        before == 0 || frame - active[before - 1] > QUIET_FRAMES
+    };
+    let mut launches = Vec::new();
+    for &launch in calibrated {
+        let i = active.partition_point(|&f| f < launch.saturating_sub(3));
+        let frame = active
+            .get(i)
+            .copied()
+            .filter(|&f| f <= launch)
+            .unwrap_or(launch);
+        if quiet(frame)
+            && launches
+                .last()
+                .is_none_or(|&last| frame - last > QUIET_FRAMES)
+        {
+            launches.push(frame);
+        }
+    }
+    let mut extra = Vec::new();
+    let mut previous_motion = None;
+    for (i, &point) in points.iter().enumerate() {
+        let Some([x, y]) = point else { continue };
+        let frame = i as u64;
+        if previous_motion.is_some_and(|last| frame - last <= 45) {
+            if i >= 6 && points[i - 6].is_some_and(|p| (p[0] - x).hypot(p[1] - y) >= 0.04) {
+                previous_motion = Some(frame);
+            }
+            continue;
+        }
+        let idle = stationary.partition_point(|&(_, end)| end < frame);
+        if stationary
+            .get(idle)
+            .is_some_and(|&(start, _)| start <= frame)
+        {
+            continue;
+        }
+        let mut apex = y;
+        let flight = points[i..]
+            .iter()
+            .take(46)
+            .map_while(|p| *p)
+            .enumerate()
+            .any(|(dt, p)| {
+                apex = apex.min(p[1]);
+                dt >= 14
+                    && detector.is_none_or(|court| apex <= court.net_top)
+                    && (p[0] - x).hypot(p[1] - y) >= 0.22
+                    && (p[1] - y).abs() >= 0.04
+            });
+        if !flight {
+            continue;
+        }
+        previous_motion = Some(frame);
+        let next = launches.partition_point(|&launch| launch < frame.saturating_sub(QUIET_FRAMES));
+        if quiet(frame)
+            && launches
+                .get(next)
+                .is_none_or(|&launch| launch > frame + QUIET_FRAMES)
+            && extra.last().is_none_or(|&last| frame - last > QUIET_FRAMES)
+        {
+            extra.push(frame);
+        }
+    }
+    launches.extend(extra);
+    launches.sort_unstable();
+    launches
+}
 
 pub struct ServeFlightDetector {
     projection: [[f64; 4]; 3],
     min_arc_length: f64,
+    net_top: f64,
 }
 
+struct Flight {
+    launch: u64,
+    finish: u64,
+    side: CourtSide,
+    crossing: u64,
+}
+
+#[derive(Default)]
+pub struct OpeningFlights {
+    regular: Vec<Flight>,
+    high: Vec<(usize, Flight)>,
+}
+
+impl OpeningFlights {
+    pub fn select(&self, start: u64, end: u64, earliest: u64) -> Option<(u64, CourtSide, u64)> {
+        let first = start.saturating_sub(150).max(earliest);
+        let last = start.saturating_add(45).min(end.saturating_sub(24));
+        let regular = self.regular.iter().find(|f| {
+            f.launch >= first
+                && f.launch <= last
+                && (f.launch - first).is_multiple_of(3)
+                && f.finish <= end
+        });
+        let high = self.high.iter().find(|(exit, f)| {
+            f.launch >= first
+                && f.launch <= last
+                && f.finish <= end
+                && regular.is_none_or(|r| f.launch < r.launch && (*exit as u64) < r.launch + 28)
+        });
+        let flight = high.map(|(_, f)| f).or(regular)?;
+        Some((flight.launch, flight.side, flight.crossing))
+    }
+}
+
+pub fn preceding_side_exit_contact(
+    trajectory: &StabilizedBallMotion,
+    launch: u64,
+    earliest: u64,
+    touch_frames: &[u64],
+    max_gap: u64,
+) -> Option<u64> {
+    let points = &trajectory.points;
+    let launch = usize::try_from(launch).ok()?;
+    let earliest = usize::try_from(earliest).ok()?;
+    let entry = (launch.saturating_sub(12).max(earliest)..=launch)
+        .rev()
+        .find(|&frame| {
+            frame >= 5
+                && points.get(frame).is_some_and(Option::is_some)
+                && points[frame - 5..frame].iter().all(Option::is_none)
+        })?;
+    let exit = points
+        .get(earliest..entry)?
+        .iter()
+        .rposition(Option::is_some)?
+        + earliest;
+    let missing = entry - exit - 1;
+    if missing as u64 >= max_gap.min(90) {
+        return None;
+    }
+    let a = points[exit]?;
+    let b = points[entry]?;
+    let distance = |p: [f64; 2]| if a[0] < 0.5 { p[0] } else { 1.0 - p[0] };
+    if distance(a) > 0.05 || distance(b) > 0.05 {
+        return None;
+    }
+    let approaching = points[exit.saturating_sub(10).max(earliest)..exit]
+        .iter()
+        .flatten()
+        .any(|&p| distance(p) - distance(a) >= 0.05);
+    let returning = points
+        .get(entry + 1..=(entry + 10).min(points.len() - 1))?
+        .iter()
+        .flatten()
+        .any(|&p| distance(p) - distance(b) >= 0.05);
+    if !approaching || !returning {
+        return None;
+    }
+    let contact_index = touch_frames.partition_point(|&frame| frame <= exit as u64);
+    let contact = *touch_frames.get(contact_index.checked_sub(1)?)?;
+    if contact < earliest as u64 || !(6..=60).contains(&(exit as u64 - contact)) {
+        return None;
+    }
+    let flight = points.get(contact as usize..=exit)?;
+    if flight.first().is_none_or(Option::is_none)
+        || flight
+            .windows(5)
+            .any(|window| window.iter().all(Option::is_none))
+        || flight.iter().flatten().count() * 2 < flight.len()
+        || distance(flight[0]?) - distance(a) < 0.10
+    {
+        return None;
+    }
+    Some(contact)
+}
 impl ServeFlightDetector {
     pub fn new(court: &CourtTransform) -> Option<Self> {
         let projection = court.flight_projection(NET_HEIGHT_M)?;
@@ -21,6 +230,7 @@ impl ServeFlightDetector {
         Some(Self {
             projection,
             min_arc_length,
+            net_top: a[1].max(b[1]),
         })
     }
 
@@ -68,50 +278,41 @@ impl ServeFlightDetector {
         interval: (u64, u64),
         earliest: u64,
     ) -> Option<(u64, CourtSide, u64)> {
+        self.opening_candidates(trajectory, interval)
+            .select(interval.0, interval.1, earliest)
+    }
+
+    pub fn opening_candidates(
+        &self,
+        trajectory: &StabilizedBallMotion,
+        interval: (u64, u64),
+    ) -> OpeningFlights {
         let (start, end) = interval;
+        let mut flights = OpeningFlights::default();
         if start > end || end >= trajectory.points.len() as u64 {
-            return None;
+            return flights;
         }
-        let first = start.saturating_sub(150).max(earliest);
+        let first = start.saturating_sub(150);
         let last = start.saturating_add(45).min(end.saturating_sub(24));
-        if first > last {
-            return None;
-        }
-        let mut regular = None;
-        'regular: for launch in (first..=last).step_by(3) {
+        for launch in first..=last {
             for span in [24, 30, 36, 45, 54, 63] {
                 if launch + span <= end {
                     if let Some((side, crossing)) = self.flight_origin(
                         &trajectory.points[launch as usize..=(launch + span) as usize],
                         None,
                     ) {
-                        regular = Some((launch, side, launch + crossing));
-                        break 'regular;
+                        flights.regular.push(Flight {
+                            launch,
+                            finish: launch + span,
+                            side,
+                            crossing: launch + crossing,
+                        });
+                        break;
                     }
                 }
             }
         }
-        let high_last = regular.map_or(last, |(launch, _, _)| launch.saturating_sub(1));
-        if regular.is_none_or(|(launch, _, _)| launch > first) {
-            if let Some(high) = self.supports_high_flight(
-                trajectory,
-                first as usize,
-                high_last as usize,
-                end as usize,
-            ) {
-                return Some(high);
-            }
-        }
-        regular
-    }
-
-    fn supports_high_flight(
-        &self,
-        trajectory: &StabilizedBallMotion,
-        first: usize,
-        last: usize,
-        end: usize,
-    ) -> Option<(u64, CourtSide, u64)> {
+        let (first, last, end) = (first as usize, last as usize, end as usize);
         let points = &trajectory.points;
         let observed = |frame: usize| points[frame];
         for exit in first.saturating_add(8)..=last.saturating_add(28).min(end) {
@@ -149,13 +350,22 @@ impl ServeFlightDetector {
                             &points[launch..=finish],
                             Some((exit + 1 - launch, entry - launch)),
                         ) {
-                            return Some((launch as u64, side, launch as u64 + crossing));
+                            flights.high.push((
+                                exit,
+                                Flight {
+                                    launch: launch as u64,
+                                    finish: finish as u64,
+                                    side,
+                                    crossing: launch as u64 + crossing,
+                                },
+                            ));
+                            break;
                         }
                     }
                 }
             }
         }
-        None
+        flights
     }
 
     fn flight_origin(
@@ -264,6 +474,46 @@ impl ServeFlightDetector {
 mod tests {
     use super::*;
 
+    #[test]
+    fn serve_requires_more_than_five_seconds_after_a_moving_contact() {
+        let mut motion = trajectory([9., 0., 2.], [-12., 0., 5.]);
+        motion.points = vec![None; 240];
+        for i in 0..=30 {
+            motion.points[i] = Some([0.3 + i as f64 * 0.008, 0.5]);
+        }
+        for start in [165, 166] {
+            motion.points[165..].fill(None);
+            for i in 0..30 {
+                motion.points[start + i] = Some([0.9 - i as f64 * 0.02, 0.32 - i as f64 * 0.006]);
+            }
+            let expected = if start == 165 { vec![] } else { vec![166] };
+            assert_eq!(serve_candidates(&motion, &[15], &[], None, &[]), expected);
+            assert_eq!(
+                serve_candidates(&motion, &[15], &[start as u64], None, &[]),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn long_flights_are_counted_once_before_rally_filtering() {
+        let mut motion = trajectory([9., 0., 2.], [-12., 0., 5.]);
+        motion.points = vec![None; 500];
+        for start in [10, 70, 230, 430] {
+            for i in 0..25 {
+                motion.points[start + i] = Some([0.9 - i as f64 * 0.02, 0.28 - i as f64 * 0.006]);
+            }
+        }
+        motion.points[430..455].fill(Some([0.4, 0.3]));
+        assert_eq!(serve_candidates(&motion, &[], &[], None, &[]), [10, 230]);
+        assert_eq!(
+            serve_candidates(&motion, &[], &[12, 14], None, &[]),
+            [12, 230]
+        );
+        motion.points.iter_mut().flatten().for_each(|p| p[1] += 0.6);
+        assert!(serve_candidates(&motion, &[], &[], Some(&detector()), &[]).is_empty());
+    }
+
     fn project([x, y, z]: [f64; 3]) -> [f64; 2] {
         let depth = 1.0 + 0.05 * x;
         [
@@ -308,6 +558,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn side_exit_recovers_short_opening_contact_only_with_matching_return() {
+        let mut points = vec![None; 180];
+        for (frame, point) in points.iter_mut().enumerate().take(35).skip(5) {
+            *point = Some([
+                0.60 - (frame - 5) as f64 * 0.02,
+                0.50 - (frame - 5) as f64 * 0.008,
+            ]);
+        }
+        for (frame, point) in points.iter_mut().enumerate().take(130).skip(71) {
+            *point = Some([0.004 + (frame - 71) as f64 * 0.01, 0.30]);
+        }
+        let mut motion = trajectory([-9.0, 0.0, 2.2], [12.0, 1.0, 5.5]);
+        motion.points = points;
+        assert_eq!(
+            preceding_side_exit_contact(&motion, 71, 0, &[12], 90),
+            Some(12)
+        );
+        assert_eq!(
+            preceding_side_exit_contact(&motion, 71, 13, &[12], 90),
+            None
+        );
+        assert_eq!(preceding_side_exit_contact(&motion, 71, 0, &[], 90), None);
+        assert_eq!(preceding_side_exit_contact(&motion, 71, 0, &[12], 36), None);
+        for point in motion.points[71..130].iter_mut().flatten() {
+            point[0] = 1.0 - point[0];
+        }
+        assert_eq!(preceding_side_exit_contact(&motion, 71, 0, &[12], 90), None);
+    }
     #[test]
     fn opening_flight_crosses_net_from_both_service_zones() {
         let detector = detector();

@@ -37,7 +37,8 @@ const card=(left,portrait)=>({dataset:{trackCardKey:"single:7"},
   getBoundingClientRect:()=>({left,top:0}),querySelectorAll:()=>[portrait],
   animate:frames=>motions.push(frames)});
 let current=[card(100,oldPortrait)];
-const animationContext={ui:{list:{querySelectorAll:()=>current}},galleryItems:{querySelectorAll:()=>[]},
+const scrollPane={scrollTop:420};
+const animationContext={ui:{list:{querySelectorAll:()=>current,closest:()=>scrollPane}},galleryItems:{querySelectorAll:()=>[]},
   document:{body:{dataset:{}}},window:{matchMedia:()=>({matches:false})}};
 runInNewContext(source.slice(animationStart,animationEnd)+"\nthis.animateTrackCards=animateTrackCards;",animationContext);
 animationContext.animateTrackCards(()=>{current=[card(50,newPortrait)];});
@@ -45,6 +46,7 @@ assert.equal(reused,oldPortrait,"existing loaded photo stays in the card");
 assert.equal(motions.length,1);
 assert.equal(motions[0][0].transform,"translate(50px, 0px)");
 animationContext.document.body.dataset.uiMotion="reduce";
-animationContext.animateTrackCards(()=>{current=[card(25,newPortrait)];});
+animationContext.animateTrackCards(()=>{current=[card(25,newPortrait)];scrollPane.scrollTop=0;});
+assert.equal(scrollPane.scrollTop,420,"Reduced motion still preserves scroll position");
 assert.equal(motions.length,1,"reduced motion disables card animation");
 console.log("Assignment refresh keeps cards visible and animates the update: OK");

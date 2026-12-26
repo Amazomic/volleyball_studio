@@ -581,6 +581,7 @@ pub(super) fn finalize_contact_type(
             refine_observed_pose_motion(poses, event.frame_index, id, &evidence, &geometry);
     }
 }
+#[expect(clippy::too_many_arguments)]
 pub(super) fn resolve_motion_attribution(
     event: &PhysicalTouchCandidate,
     frames: &[TouchFrame],
@@ -589,16 +590,35 @@ pub(super) fn resolve_motion_attribution(
     settings: TouchSettings,
     eligible: &[u64],
     court: Option<&CourtTransform>,
+    prior: Option<(u64, CourtSide)>,
 ) -> PhysicalTouchCandidate {
     let mut resolved = event.clone();
-    let Some(track) = volley_core::touch_pipeline::resolve_touch_player(
-        event,
-        frames,
-        poses,
-        dimensions,
-        settings,
-        Some(eligible),
-    ) else {
+    let constrained = court.and_then(|calibration| {
+        court_touch::incoming_attribution_tracks(
+            event,
+            frames,
+            calibration,
+            eligible,
+            dimensions,
+            settings,
+            prior,
+        )
+    });
+    let resolve = |ids: &[u64]| {
+        volley_core::touch_pipeline::resolve_touch_player(
+            event,
+            frames,
+            poses,
+            dimensions,
+            settings,
+            Some(ids),
+        )
+    };
+    let Some(track) = constrained
+        .as_deref()
+        .and_then(resolve)
+        .or_else(|| resolve(eligible))
+    else {
         return resolved;
     };
     if event.provisional_track_id == Some(track) {

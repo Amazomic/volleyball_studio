@@ -107,7 +107,7 @@ try{
   const selectorSource=source.slice(source.indexOf("  const spatialView="),source.indexOf("  const overlayWindowStart="));
   const drawStart=source.indexOf("  const drawOverlay=");
   const drawHead=source.slice(drawStart,source.indexOf("    const point=ball=>",drawStart))+"};";
-  await evaluate(`(()=>{const canvas=document.querySelector("#studio-video-overlay"),selector=document.querySelector("#studio-spatial-view");
+  await evaluate(`(()=>{const uiText=value=>String(value);const canvas=document.querySelector("#studio-video-overlay"),selector=document.querySelector("#studio-overlay-spatial");
     const overlay={canvas,spatialMode:selector,raw:false,source:{},flags:{players:true,trajectory:true,court:true},cache:new Map(),presentedTime:1};
     const s={project:"p",video:"v",run:"r",videoKey:"p:v",analysisOffset:0};
     const ui={video:{src:"fixture",seeking:true,readyState:1,currentTime:1.1,videoWidth:1920,videoHeight:1080,requestVideoFrameCallback(){}}};
@@ -122,7 +122,7 @@ try{
     const drawCourtPreview=({ctx})=>{cameraPaints++;ctx.fillStyle=overlay.presentedTime===1?"#ff0000":"#00ff00";ctx.fillRect(0,0,20,20);};
     `+selectorSource+contextSource+drawHead+`
     window.fixtureCameraSeek=()=>{
-      selector.value="camera";overlay.cache.set("key",record);
+      selector.ariaSelected="false";overlay.cache.set("key",record);
       const pixel=()=>Array.from(canvas.getContext("2d").getImageData(5,5,1,1).data);
       const render=(seeking,readyState,presentedTime)=>{Object.assign(ui.video,{seeking,readyState});overlay.presentedTime=presentedTime;drawOverlay();return pixel();};
       const before=render(false,2,1);
@@ -134,8 +134,8 @@ try{
       const changedRun=render(true,1,null);
       s.run="r";
       render(false,2,1);
-      selector.value="top";drawOverlay();
-      selector.value="camera";
+      selector.ariaSelected="true";drawOverlay();
+      selector.ariaSelected="false";
       const changedProjection=render(true,1,null);
       render(false,2,1);
       s.videoKey="p:other";
@@ -143,7 +143,7 @@ try{
       s.videoKey="p:v";overlay.presentedTime=1;
       return {before,pending,seeked,after,reverse,changedRun,changedProjection,changedVideo};
     };
-    window.fixtureProjectionSeek=(mode,hasRecord,seeking=true,stale=false)=>{overlayLabels.key=playerLabelKey("p",stale?"old":"r","v",record.replay_sha256);labelRequests=0;passedName=null;selector.value=mode;overlay.cache.clear();if(hasRecord)overlay.cache.set("key",record);
+    window.fixtureProjectionSeek=(mode,hasRecord,seeking=true,stale=false)=>{overlayLabels.key=playerLabelKey("p",stale?"old":"r","v",record.replay_sha256);labelRequests=0;passedName=null;selector.ariaSelected=String(mode==="3d");overlay.cache.clear();if(hasRecord)overlay.cache.set("key",record);
       ui.video.seeking=seeking;ui.video.readyState=seeking?1:2;overlay.presentedTime=1;
       painted=[];cameraPaints=0;drawOverlay();
       const video=document.querySelector("#studio-video"),style=getComputedStyle(video),r=video.getBoundingClientRect();
@@ -156,10 +156,29 @@ try{
   assert.deepEqual(seekPixels.after,[0,255,0,255],"Replace overlay on next presented frame");
   assert.deepEqual(seekPixels.reverse,seekPixels.after,"Keep overlay on backward seek");
   for(const key of ["changedRun","changedProjection","changedVideo"])assert.deepEqual(seekPixels[key],[0,0,0,0],"Clear stale overlay: "+key);
+  const orbitSource=source.slice(source.indexOf("  const bindSpatialOrbit="),source.indexOf("  bindSpatialOrbit(ui.video"));
+  await evaluate(`(()=>{const video=document.createElement("video"),overlay={spatialMode:{ariaSelected:"true"},raw:false};
+    let clicks=0,draws=0;
+    ${orbitSource}
+    bindSpatialOrbit(video,()=>draws++);
+    video.addEventListener("click",()=>clicks++);
+    window.orbitGesture=(mode,x,y)=>{
+      overlay.spatialMode.ariaSelected=String(mode==="3d");
+      const send=(type,a,b)=>video.dispatchEvent(new PointerEvent(type,{pointerId:7,clientX:a,clientY:b,button:0}));
+      send("pointerdown",0,0);send("pointermove",x,y);send("pointerup",x,y);video.click();
+      return {clicks,draws,orbit:overlay.orbit};
+    };
+  })()`);
+  const dragged=await evaluate('orbitGesture("3d",100,500)');
+  assert.equal(dragged.clicks,0);
+  assert.equal(dragged.draws,1);
+  assert.ok(dragged.orbit.pitch>0&&dragged.orbit.pitch<Math.PI/2);
+  assert.equal((await evaluate('orbitGesture("3d",1,1)')).clicks,1);
+  for(const mode of ["camera"])assert.deepEqual((await evaluate('orbitGesture("'+mode+'",80,40)')).orbit,dragged.orbit);
   const camera=await evaluate('fixtureProjectionSeek("camera",true)');
   assert.equal(camera.opacity,"1");
   assert.deepEqual(camera.painted,[]);
-  for(const mode of ["top","side","3d"]){
+  for(const mode of ["3d"]){
     for(const cached of [true,false]){
       const result=await evaluate("fixtureProjectionSeek("+JSON.stringify(mode)+","+cached+")");
       assert.equal(result.opacity,"0",mode+" must hide the source even with a cleared canvas");
@@ -178,9 +197,9 @@ try{
   }
   assert.equal((await evaluate('fixtureProjectionSeek("camera",true)')).opacity,"1");
   console.log("Projection seek: source hidden while decoding or loading, timeline frame selected, camera restored: PASS");
-  await evaluate("(()=>{const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-spatial-view\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.value=mode;const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
-  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
-    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null)=>{overlay.spatialMode.value=mode;overlay.flags.trajectory=enabled;
+  await evaluate("(()=>{const uiText=value=>String(value);const overlay={canvas:document.querySelector(\"#studio-video-overlay\"),spatialMode:document.querySelector(\"#studio-overlay-spatial\"),flags:{court:true,players:true,trajectory:true}};"+spatialDraw+"window.drawFixtureSpatial=(mode)=>{overlay.spatialMode.ariaSelected=String(mode===\"3d\");const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext(\"2d\");if(mode===\"camera\"){ctx.clearRect(0,0,c.width,c.height);return;}drawSpatialPreview({ctx},{spatial_reconstruction:{state:\"complete\",court_length_m:18,court_width_m:9,vertical_calibrated:true,net_height_m:2.1,net_check:\"consistent\"},frames:[{frame:30,spatial:{ball_xyz_m:[1,0.3,6],players:[{id:42,floor_xy_m:[0,0]}]}}]},30);}})()");
+  await evaluate(`(()=>{const uiText=value=>String(value);const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-overlay-spatial"),flags:{court:true,players:true,trajectory:true}};`+spatialDraw+`
+    window.fixtureTrail=(mode,enabled,missing,lastPoint=[12,0,2],source=null,orbit=null)=>{overlay.orbit=orbit;overlay.spatialMode.ariaSelected=String(mode==="3d");overlay.flags.trajectory=enabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
       let links=0,dashed=0,labels=[],position=null,markers=0;
       const stroke=ctx.stroke.bind(ctx),text=ctx.fillText.bind(ctx),arc=ctx.arc.bind(ctx);
@@ -194,8 +213,10 @@ try{
       delete ctx.stroke;delete ctx.fillText;delete ctx.arc;
       return {links,dashed,labels,position,markers};
     };})()`);
-  for(const mode of ["top","side","3d"]){
+  for(const mode of ["3d"]){
     const shown=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false)");
+    const rotated=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,null,"+JSON.stringify(dragged.orbit)+")");
+    assert.notDeepEqual(rotated.position,shown.position);
     const candidate=await evaluate("fixtureTrail("+JSON.stringify(mode)+",true,false,undefined,'ball_3d_flight')");
     assert.equal(candidate.markers,1);
     assert.ok(candidate.labels.some(label=>label.includes("возможное касание")));
@@ -207,16 +228,16 @@ try{
     assert.ok(!missing.labels.includes("2D · камера"),"Uncertain height never exposes the camera in a projection");
     assert.ok(missing.labels.includes("Мяч: недостаточно данных для оценки высоты"));
   }
-  const farLeft=await evaluate('fixtureTrail("top",true,false,[10,-3,1])');
-  const farRight=await evaluate('fixtureTrail("top",true,false,[10,3,1])');
-  const nearLeft=await evaluate('fixtureTrail("top",true,false,[-10,-3,1])');
-  assert.ok(farLeft.position[0]<farRight.position[0],"Camera-left remains left in the overhead view");
+  const overheadPoint=(x,y)=>evaluate(`fixtureTrail("3d",true,false,[${x},${y},1],null,{yaw:Math.PI/2,pitch:1.45})`);
+  const farLeft=await overheadPoint(10,-3);
+  const farRight=await overheadPoint(10,3);
+  const nearLeft=await overheadPoint(-10,-3);
+  assert.ok(farLeft.position[0]<farRight.position[0],"Camera-left remains left when rotating 3D overhead");
   assert.ok(farLeft.position[1]<nearLeft.position[1],"Far service zone remains above the near service zone");
-  console.log("Spatial trajectory: gap/jump separation, interpolation styling, visibility and projection-only missing-data display: PASS");
 
-  await evaluate(`(()=>{const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-spatial-view"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
+  await evaluate(`(()=>{const uiText=value=>String(value);const overlay={canvas:document.querySelector("#studio-video-overlay"),spatialMode:document.querySelector("#studio-overlay-spatial"),flags:{court:false,players:true,pose:true,trajectory:false}};`+spatialDraw+`
     window.fixtureBody=(mode,kind,enabled=true,poseEnabled=true,interpolated=false,linked=false,conflict=false,far=false,crossed=false,missing=false,unknown=false,touch=false)=>{
-      overlay.spatialMode.value=mode;overlay.flags.players=enabled;overlay.flags.pose=poseEnabled;
+      overlay.spatialMode.ariaSelected=String(mode==="3d");overlay.flags.players=enabled;overlay.flags.pose=poseEnabled;
       const c=overlay.canvas;c.width=c.clientWidth;c.height=c.clientHeight;const ctx=c.getContext("2d");
       let lines=0,dots=[],labels=[],paint=[];
       const color=unknown?"#b8c2ce":far?"#ff626e":"#71acff";
@@ -235,10 +256,7 @@ try{
       delete ctx.stroke;delete ctx.arc;delete ctx.fillText;delete ctx.fill;
       return {lines,dots,labels,paint};
     };})()`);
-  const topBody=await evaluate('fixtureBody("top","pose")');
-  assert.equal(topBody.lines,0,"Overhead still uses a floor dot");
-  assert.equal(topBody.dots.length,1);
-  for(const mode of ["side","3d"]){
+  for(const mode of ["3d"]){
     const generic=await evaluate("fixtureBody("+JSON.stringify(mode)+',"schematic")');
     const pose=await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose")');
     assert.ok(generic.lines>=4 && generic.dots.length>=1,"Missing pose must render a figure, not just a dot");
@@ -248,7 +266,7 @@ try{
     const disabledPose=await evaluate("fixtureBody("+JSON.stringify(mode)+',"pose",true,false)');
     assert.equal(disabledPose.lines,generic.lines,"Pose visibility toggle selects schematic figure");
   }
-  for(const mode of ["top","side","3d"])for(const kind of ["pose","schematic"])for(const far of [false,true]){
+  for(const mode of ["3d"])for(const kind of ["pose","schematic"])for(const far of [false,true]){
     const query=(interpolated,linked,conflict)=>"fixtureBody("+JSON.stringify(mode)+","+JSON.stringify(kind)+",true,true,"+[interpolated,linked,conflict,far].join(",")+")";
     const measured=await evaluate(query(false,false,false));
     const inferred=await evaluate(query(true,true,false));
@@ -270,17 +288,17 @@ try{
   const keyboardEnd=source.indexOf('  ui.video.addEventListener("keydown"',keyboardStart);
   const keyboard=source.slice(keyboardStart,keyboardEnd);
   await evaluate(`(()=>{const s={project:"p",video:"v",videoKey:"p:v",current:"a",generation:1,seekAt:100};const ui={video:{readyState:2,currentTime:100,paused:true,pause(){this.paused=true;}},list:document.querySelector("#studio-rallies")};const overlay={presentedTime:null};const timeline={data:null},training={active:false};const previewIsVisible=()=>true,timelineDuration=()=>200,alignActiveRally=()=>{};window.fixtureKeyActions=[];const toggleVideoPlayback=()=>fixtureKeyActions.push("space");const seekTimeline=(t)=>{fixtureKeyActions.push(t>ui.video.currentTime?"right":"left");s.seekAt=t;ui.video.currentTime=t;};window.VolleyballUi={engine:{volley_preview_seek_step:(t,d)=>t+d*.1,volley_preview_seek_hold_delta:()=>0}};window.resetFixtureKeys=()=>{fixtureKeyActions.length=0;s.current="a";ui.list.innerHTML='<article class="rally-card" data-rally-id="a"></article><article class="rally-card" data-rally-id="b"></article>';for(const c of ui.list.children)c.addEventListener("click",()=>{s.current=c.dataset.rallyId;fixtureKeyActions.push(s.current);});};`+keyboard+"})()");
-  for(const mode of ["camera","top","side","3d"]){
-    await evaluate("resetFixtureKeys();document.querySelector('#studio-spatial-view').value="+JSON.stringify(mode)+";document.querySelector('#studio-spatial-view').focus()");
+  for(const mode of ["processed","raw","spatial"]){
+    await evaluate(`resetFixtureKeys();document.querySelector("#studio-overlay-${mode}").focus()`);
     for(const [key,code,vk] of [[" ","Space",32],["ArrowRight","ArrowRight",39],["ArrowLeft","ArrowLeft",37],["ArrowDown","ArrowDown",40],["ArrowUp","ArrowUp",38]]){
       await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode:vk});
       await call("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode:vk});
     }
-    const result=await evaluate("({actions:fixtureKeyActions,mode:document.querySelector('#studio-spatial-view').value})");
+    const result=await evaluate("({actions:fixtureKeyActions,mode:document.activeElement.id})");
     assert.deepEqual(result.actions,["space","right","left","b","a"],mode+" keyboard focus");
-    assert.equal(result.mode,mode,"Keyboard never changes the spatial selection");
+    assert.equal(result.mode,"studio-overlay-"+mode,"Keyboard keeps focus on the overlay tab");
   }
-  console.log("Preview keyboard: real browser focus on spatial selector in all four views: PASS");
+  console.log("Preview keyboard: real browser focus on all three preview tabs: PASS");
   const measure=()=>Object.fromEntries([".viewer-layout",".viewer-panel",".viewer-head",".video-wrap",".video-timeline",".rallies-panel"].map(s=>{const {x,y,width,height}=document.querySelector("#studio-preview-view "+s).getBoundingClientRect();return [s,[x,y,width,height]];}));
   const snapshot=()=>evaluate("("+measure+")()");
   const changes=[];
@@ -297,10 +315,10 @@ try{
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
     await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-manual-key").hidden=true;`);
 
-    const toolbar=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width};};const actions=q('#studio-overlay-actions');actions.classList.remove('hidden');const result={filters:box('.video-overlay-filters'),actions:box('#studio-overlay-actions'),spatial:box('.spatial-view-control'),modes:box('.video-overlay-modes'),video:box('#studio-preview-view .video-wrap')};actions.classList.add('hidden');return result;})()`);
+    const toolbar=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width};};const actions=q('#studio-overlay-actions');actions.classList.remove('hidden');const result={filters:box('.video-overlay-filters'),actions:box('#studio-overlay-actions'),modes:box('.video-overlay-modes'),video:box('#studio-preview-view .video-wrap')};actions.classList.add('hidden');return result;})()`);
     const precedingBottom=Math.max(toolbar.filters.bottom,toolbar.modes.bottom);
     assert.ok(toolbar.actions.top>=toolbar.filters.bottom-1&&toolbar.actions.top-precedingBottom<=10,`Touch filters must follow the display filters without a blank row at ${width}: ${JSON.stringify(toolbar)}`);
-    if(toolbar.video.width>1000){assert.ok(Math.abs(toolbar.actions.top-toolbar.spatial.top)<=1,"Touch filters and spatial selector share the second row at "+width);assert.ok(toolbar.actions.right<=toolbar.spatial.left,"Overlay columns do not overlap at "+width);}
+    assert.ok(toolbar.modes.right<=toolbar.video.right&&toolbar.modes.left>=toolbar.video.left,"All three modes fit the video at "+width);
     const compact=await evaluate(`(()=>{const card=document.querySelector(".rally-card");const rows=getComputedStyle(card).gridTemplateRows.split(" ").length;const height=card.getBoundingClientRect().height;const note=document.createElement("div");note.className="rally-card-techniques";note.textContent="Touch events";card.insertBefore(note,card.querySelector(".rally-card-teams"));card.style.gridTemplateAreas='"head" "foot" "types" "teams" "progress"';const extra=card.getBoundingClientRect().height-height;const expected=note.getBoundingClientRect().height+parseFloat(getComputedStyle(card).rowGap);note.remove();card.style.removeProperty("grid-template-areas");return {rows,extra,expected};})()`);
     assert.equal(compact.rows,4,"No reserved breakdown row at "+width);
     assert.ok(compact.extra>0&&Math.abs(compact.extra-compact.expected)<=1,"Card shrinks by the removed row and gap at "+width);
@@ -319,7 +337,7 @@ try{
       compare(hoverBefore,await snapshot(),width+" active/focus");
     }
     const before=await snapshot();
-    for(const mode of ["top","side","3d","camera"]){
+    for(const mode of ["3d","camera"]){
       await evaluate("drawFixtureSpatial("+JSON.stringify(mode)+")");
       compare(before,await snapshot(),width+" spatial "+mode);
     }
@@ -378,37 +396,65 @@ try{
     part("const make=","const api="),
     part("const pipelineStages=","const pipelineId="),
     part("const pipelineEdges=","const graphLinkState="),
+    'const graphLinkState=condition=>condition==="no_pose"?"disabled":condition==="pose"?"optional":"available";',
+    part("const paintGraphEdges=",'$("analysis-flow-feedback")'),
     part("const graphHoverDescriptions=","let graphMoved="),
-    part("const graphLabel=","const graphRoutes="),
+    part("const graphLabel=","const graphSvg="),
     part("const graphSvg=","const pipelineStageActivity="),
-    'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");createPipelineGraph(document.querySelector("#analysis-flow-diagram"),{});'
+    'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");const diagram=document.querySelector("#analysis-flow-diagram");createPipelineGraph(diagram,{});window.drawTestGraph=()=>{diagram.querySelector("[data-stage-id=tracking]").classList.add("is-active");paintGraphEdges(diagram,{},["tracking"]);drawGraphEdges(diagram);};'
   ].join("\n");
   await evaluate("(()=>{"+graphFixture+"})()");
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
-    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-cards").getBoundingClientRect();return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left,gridRight:g.right,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
-    assert.equal(result.length,14);
+    await evaluate("window.drawTestGraph()");
+    const buttons=await evaluate(`(()=>["gpu","cpu","full"].map(phase=>{const b=document.getElementById("analysis-flow-"+phase+"-start"),r=b.getBoundingClientRect(),h=b.parentElement.getBoundingClientRect();return {phase,owner:b.closest(".analysis-flow-phase")?.dataset.phase??"toolbar",visible:r.width>0&&r.height>0,aligned:Math.abs(r.right-h.right)<1,unique:document.querySelectorAll("#"+b.id).length===1}}))()`);
+    assert.deepEqual(buttons,["gpu","cpu","full"].map(phase=>({phase,owner:phase==="full"?"toolbar":phase,visible:true,aligned:true,unique:true})),width+" phase start button placement");
+    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
+    assert.equal(result.length,19);
+    assert.deepEqual(result.filter(n=>n.phase==="cpu").map(n=>n.id),["tracking","touches","rally_score","publish","identity","spatial_reconstruction"]);
+    const handoff=await evaluate(`(()=>{const arrow=document.querySelector('[data-edge-source="pose"][data-edge-target="tracking"]');return [arrow.getTotalLength()>0,getComputedStyle(arrow).visibility,arrow.classList.contains("is-active"),matchMedia("(prefers-reduced-motion: reduce)").matches||getComputedStyle(arrow).animationName==="analysis-flow-pulse"]})()`);
+    assert.deepEqual(handoff,[true,"visible",true,true],width+" Finalize arrow");
+    const group=await evaluate(`(()=>{const group=document.querySelector("#analysis-flow-diagram .analysis-flow-rally"),r=group.getBoundingClientRect();return [...group.querySelectorAll(".analysis-flow-node")].map(n=>{const b=n.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom?n.dataset.stageId:null})})()`);
+    assert.deepEqual(group,["serve_detector","touch_detector","net_detector","sand_detector","under_net_detector","ball_hold_detector"]);
+    assert.deepEqual(result.slice(3,11).map(n=>n.id),[...group,"rallies","players"]);
+    const misplaced=await evaluate(`[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")].filter(node=>{
+      const icon=node.querySelector(".analysis-flow-node-icon").getBoundingClientRect();
+      const title=node.querySelector(".analysis-flow-node-title").getBoundingClientRect();
+      if(!node.closest(".analysis-flow-rally"))return icon.bottom>title.top;
+      return icon.left<title.right||Math.abs(icon.top+icon.height/2-title.top-title.height/2)>1||icon.right>node.getBoundingClientRect().right;
+    }).map(node=>node.dataset.stageId)`);
+    assert.deepEqual(misplaced,[],width+" stage icon placement");
+    const primary=result.filter(n=>n.phase==="gpu");
+    const rally=primary.find(n=>n.id==="rallies");
+    const children=primary.filter(n=>group.includes(n.id));
+    assert.ok(children.every(n=>n.y+n.h<rally.y));
+    assert.ok(Math.abs((children[0].x+children.at(-1).right)/2-rally.x-rally.w/2)<1);
+    if(width>=1100){
+      assert.equal(new Set(primary.map(n=>n.y)).size,2,"Two primary rows at "+width);
+      assert.equal(primary.filter(n=>n.y===rally.y).length,7);
+    }
+    assert.ok(await evaluate(`[...document.querySelectorAll(".analysis-flow-rally .analysis-flow-node-stats")].filter(n=>n.getBoundingClientRect().height>0).length===6`));
     assert.deepEqual(result.slice(0,3).map(n=>n.id),["video","ball","ball_stabilizer"]);
     assert.equal(result.find(n=>n.id==="spatial_reconstruction").phase,"cpu");
     assert.ok(result[0].w>0&&result[0].h>0);
     for(const n of result){
-      assert.ok(Math.abs(n.h-result[0].h)<=1,width+" different stage height "+JSON.stringify(n));
+      assert.ok(Math.abs(n.h-(group.includes(n.id)?68:112))<=1,width+" incorrect stage height "+JSON.stringify(n));
       assert.ok(n.inside,width+" clipped title "+n.id);
     }
     for(const phase of ["gpu","cpu"]){
       const cards=result.filter(n=>n.phase===phase);
       const rows=Map.groupBy(cards,n=>n.y);
       for(const row of rows.values()){
-        assert.ok(row.every(n=>Math.abs(n.w-cards[0].w)<=1),width+" different widths within "+phase);
+        assert.ok(row.every(n=>Math.abs(n.w-row[0].w)<=1),width+" different widths within row of "+phase);
         assert.ok(Math.abs(Math.min(...row.map(n=>n.x))-row[0].gridLeft)<=1,width+" empty left columns "+phase);
         assert.ok(Math.abs(Math.max(...row.map(n=>n.right))-row[0].gridRight)<=1,width+" empty right columns "+phase);
         assert.ok(row.every((n,i)=>!i||(phase==="gpu"?row[i-1].x<n.x:row[i-1].x>n.x)),width+" stage order "+phase);
       }
     }
   }
-  console.log("Analysis stage geometry: equal widths within each phase, full rows, equal heights and second-phase Spatial Reconstruction across five viewports: PASS");
+  console.log("Analysis stage geometry: equal widths within each row, full rows, compact rally stages and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
-  await evaluate(`document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
+  await evaluate(`document.querySelector("#studio-nav-analysis").classList.add("active");document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
   for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     for(const density of ["comfortable","compact"]){

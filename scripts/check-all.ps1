@@ -5,11 +5,27 @@
 # GPU/media-dependent stage84 scripts and WSL lifecycle shells are separate
 # and must be reported explicitly when skipped (see docs/TESTING.md).
 param(
-    [switch]$SkipRustTests
+    [switch]$SkipRustTests,
+    [switch]$ReleaseCpu,
+    [switch]$ReportProgress
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $failures = @()
+
+$gpuGates = @(
+    "test_rust_parity_84.mjs",
+    "test_rust_benchmark_84.mjs",
+    "benchmark_rust_parity_84.mjs",
+    "audit_python_baseline_84.mjs",
+    "test_rust_real_media_84.mjs"
+)
+$gates = Get-ChildItem (Join-Path $root "scripts/ci") -Filter "*.mjs" |
+    Where-Object { $gpuGates -notcontains $_.Name } |
+    Sort-Object Name
+$gateTotal = $gates.Count + 4
+if (-not $SkipRustTests) { $gateTotal++ }
+$gateCompleted = 0
 
 function Invoke-Gate {
     param([string]$Name, [scriptblock]$Body)
@@ -18,6 +34,10 @@ function Invoke-Gate {
     if ($LASTEXITCODE -ne 0) {
         $script:failures += $Name
         Write-Host "FAIL: $Name (exit $LASTEXITCODE)"
+    }
+    $script:gateCompleted++
+    if ($ReportProgress) {
+        Write-Host "RELEASE_GATE_PROGRESS $script:gateCompleted/$gateTotal Gates processed: $Name"
     }
 }
 
@@ -45,7 +65,22 @@ try {
             & $dependency -version | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Required media test dependency failed: $dependency" }
         }
-        Invoke-Gate "cargo test" { cargo test --workspace --offline --locked }
+        $testArgs=@()
+        if($ReleaseCpu){
+            $testArgs+=@('--')
+            foreach($test in @(
+                'gpu_preprocess::tests::cuda_p016_rotation_preserves_expected_luma_in_device_memory',
+                'gpu_preprocess::tests::cuda_nv12_preprocessing_runs_on_device',
+                'gpu_preprocess::tests::cuda_nv16_p216_and_yuv444_convert_to_nv12_without_host_pixels',
+                'gpu_preprocess::ffmpeg_parity_tests::gpu_person_and_ball_resizes_match_ffmpeg_reference',
+                'nvdec::tests::ffmpeg_compressed_demuxer_keeps_original_pixels_in_nvdec_vram',
+                'nvdec::tests::nvdec_yields_original_nv12_vram_surfaces_without_host_rgb'
+            )){
+                Write-Host "NOT TESTED (GPU hardware, develop only): $test"
+                $testArgs+=@('--skip',$test)
+            }
+        }
+        Invoke-Gate "cargo test" { cargo test --workspace --offline --locked @testArgs }
     }
 } finally {
     Pop-Location
@@ -53,16 +88,6 @@ try {
 
 # Stage84 parity/benchmark/real-media gates need GPU, ffmpeg media and the
 # frozen Python baseline; they are intentionally not part of this gate.
-$gpuGates = @(
-    "test_rust_parity_84.mjs",
-    "test_rust_benchmark_84.mjs",
-    "benchmark_rust_parity_84.mjs",
-    "audit_python_baseline_84.mjs",
-    "test_rust_real_media_84.mjs"
-)
-$gates = Get-ChildItem (Join-Path $root "scripts/ci") -Filter "*.mjs" |
-    Where-Object { $gpuGates -notcontains $_.Name } |
-    Sort-Object Name
 foreach ($gate in $gates) {
     $gateArgs = @()
     if ($gate.Name -eq "check_rust_ownership.mjs") {

@@ -29,9 +29,11 @@ assert.match(trajectoryModes,/id="studio-debug-trajectory-legend"[^>]*hidden/);
 assert.match(css,/\.trajectory-raw\{background:#47e2ff\}/);
 assert.match(css,/\.trajectory-stabilized\{background:#f1bd51\}/);
 assert.match(css,/#studio-preview-view:not\(\.training-workspace\) #studio-debug-stabilizer-compare\{display:none\}/);
-assert.match(js,/\["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24","ball_stabilizer_v25","ball_stabilizer_v26","ball_stabilizer_v27","ball_stabilizer_v28","ball_stabilizer_v29","ball_stabilizer_v30","ball_stabilizer_v31"\]\.includes\(stats\?\.version\)/,
+assert.match(js,/\["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24","ball_stabilizer_v25","ball_stabilizer_v26","ball_stabilizer_v27","ball_stabilizer_v28","ball_stabilizer_v29","ball_stabilizer_v30","ball_stabilizer_v31","ball_stabilizer_v32","ball_stabilizer_v33","ball_stabilizer_v34","ball_stabilizer_v35","ball_stabilizer_v36","ball_stabilizer_v37"\]\.includes\(stats\?\.version\)/,
   "Debug comparison must read historical V3/V4/V5 results alongside V6/V7/V8/V9/V10");
 assert.match(html,/id="studio-overlay-processed"[^>]*role="tab"/);
+assert.match(html,/id="studio-overlay-processed"[^>]*>Обработанные<\/button>\s*<button[^>]*id="studio-overlay-raw"[^>]*>Сырые<\/button>\s*<button[^>]*id="studio-overlay-spatial"[^>]*role="tab"[^>]*>Реконструкция<\/button>/);
+assert.doesNotMatch(html,/studio-spatial-view/);
 assert.match(html,/id="studio-overlay-raw"[^>]*role="tab"/);
 assert.match(html,/id="studio-raw-people-visible"/);
 const start=js.indexOf("  const selectedFusion=video=>");
@@ -73,7 +75,7 @@ const overlay={
   fetching:new Set(),failed:new Map()
 };
 const timeline={data:{project_id:"p",rally_run_id:"r",video:"v",total_frames:300}};
-const scope={s,ui,window:previewWasmWindow(),overlay,overlayLabels,timeline,setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout(){},
+const scope={uiText:value=>String(value),s,ui,window:previewWasmWindow(),overlay,overlayLabels,timeline,setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout(){},
   playerLabelKey:(project,run,video,sha)=>[project,run,video,sha].join(":"),
   requestOverlayLabels:()=>{},
   overlayContext:()=>({ctx,x:0,y:0,width:100,height:100}),
@@ -233,7 +235,7 @@ const rawControls={classList:{
 }};
 const tab=()=>({attributes:{},closest:()=>controls,addEventListener(name,fn){this[name]=fn;},setAttribute(name,value){this.attributes[name]=value;}});
 const trainingMode={active:false,panel:{classList:{add(){}}}};
-const initOverlay={mode:tab(),rawMode:tab(),stabilizerMode:tab(),
+const initOverlay={mode:tab(),rawMode:tab(),spatialMode:tab(),stabilizerMode:tab(),
   debugTrajectorySwitch:controls,debugTrajectoryLegend:controls,debugBefore:tab(),debugAfter:tab(),
   rawControls,actionControls:controls,canvas:{closest:()=>controls},
   rawBall:input,rawVballVisible:input,rawPeopleVisible:input,
@@ -262,6 +264,18 @@ assert.equal(initOverlay.rawMode.attributes["aria-selected"],"true");
 initOverlay.mode.click();
 assert.equal(initOverlay.raw,false);
 assert.equal(initOverlay.mode.attributes["aria-selected"],"true");
+for(const from of [initOverlay.mode,initOverlay.rawMode]){
+  from.click();
+  initOverlay.spatialMode.click();
+  assert.equal(initOverlay.raw,false);
+  assert.equal(initOverlay.spatialMode.ariaSelected,"true");
+  assert.equal(initOverlay.mode.attributes["aria-selected"],"false");
+  assert.equal(initOverlay.rawMode.attributes["aria-selected"],"false");
+  from.click();
+  assert.equal(initOverlay.spatialMode.ariaSelected,"false");
+  assert.equal(from.attributes["aria-selected"],"true");
+}
+initOverlay.mode.click();
 initOverlay.stabilizerMode.click();
 assert.notEqual(initOverlay.stabilizerView,true,
   "The normal preview must not enter Ball Stabilizer comparison");
@@ -447,6 +461,37 @@ const labelResponse=(name,run="r",sha=labelSha)=>({
   names:{"1":name}
 });
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+{
+  const cache=new Map([["p:cpu:r:v:0",{}]]);
+  const pending=new Map();
+  const view={raw:false,flags:{},spatialMode:{ariaSelected:"true"},cache,controllers:new Map(),fetching:new Set(),failed:new Map()};
+  const api={overlay:view,s:{project:"p",video:"v",run:"r"},timeline:{data:null},AbortController,
+    fps:()=>30,url:(_,args)=>args.start_frame,request:n=>new Promise(resolve=>pending.set(n,resolve)),
+    drawOverlay(){},overlayMessage(){}};
+  runInNewContext(js.slice(start,js.indexOf("  const cpuTouchStyle=",start))+
+    "\nthis.load=n=>requestOverlayWindow('p','r','v',n);this.at=n=>cachedOverlayForFrame('p','r','v',n);",api);
+  const respond=async(n,version,revision="court")=>{
+    pending.get(n)({schema:"volley-native-preview-overlay/1",project_id:"p",rally_run_id:"r",video:"v",
+      fps:30,width:1080,height:1920,start_frame:n,end_frame:n+180,replay_sha256:"a".repeat(64),
+      ball_policy:"vballnet_only_short_gap_interpolation_v1",
+      spatial_reconstruction:{version,calibration_revision:revision,state:"complete"},
+      frames:Array.from({length:180},(_,i)=>({frame:n+i,ball:null,ball_origin:null,ball_interpolated:false}))});
+    await flush();
+  };
+  api.load(5700);await respond(5700,"old");
+  assert.equal(api.at(5849).start_frame,5700);
+  api.load(5610);api.load(5790);await respond(5790,"new");
+  assert.equal(api.at(5849).start_frame,5790);
+  assert.equal(api.at(5760),null,"Never fall back to a different flight model");
+  await respond(5610,"old");
+  assert.equal(api.at(5700),null,"Late old request cannot revive an obsolete trajectory");
+  api.load(5700);await respond(5700,"new");
+  assert.equal(api.at(5760).start_frame,5700);
+  assert.equal(api.at(5900).start_frame,5790);
+  api.load(5880);await respond(5880,"new","recalibrated");
+  assert.equal(api.at(5849),null);
+  assert.ok(cache.has("p:cpu:r:v:0"));
+}
 labelsApi.requestOverlayLabels("p","r","v",labelSha);
 labelsApi.requestOverlayLabels("p","r","v",labelSha);
 assert.equal(labelResponses.length,1,"Name lookup must be deduplicated");

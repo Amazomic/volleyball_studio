@@ -31,7 +31,7 @@ function element(tag,cls="",text=""){
       add:x=>classes.add(x),contains:x=>classes.has(x),
       toggle:(x,force)=>{if(force)classes.add(x);else classes.delete(x);}
     },
-    setAttribute(k,v){this[k]=v;},getAttribute(k){return this[k]??"";},
+    setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];},getAttribute(k){return this[k]??"";},
     append(...nodes){this.children.push(...nodes);},
     addEventListener(k,fn){(this.handlers[k]??=[]).push(fn);},
     click:async function(){for(const fn of this.handlers.click||[])await fn();}
@@ -50,7 +50,7 @@ ui.run.options=[{value:"",textContent:"Choose"},{value:runA,textContent:"Current
   {value:runB,textContent:"Other CPU"}].map(row=>({...row,remove(){this.removed=true;}}));
 ui.run.value=runA;
 const calls=[],posts=[];
-const pickerCtx={s:state,ui,make:element,wipe:x=>{x.children=[];},
+const pickerCtx={uiText:String,s:state,ui,make:element,wipe:x=>{x.children=[];},
   document:{addEventListener(){}},window:{confirm:()=>{throw Error("No delete confirmation allowed");},prompt:()=> "New name"},
   post:async(path,body)=>posts.push({path,body}),
   invalidateCatalog(){},message(){},failed:e=>{throw e;},
@@ -189,8 +189,8 @@ assert.equal(analysis.disabled,true,"No primary analyses must disable the select
 assert.equal(cpu.disabled,true,"No primary analysis means no CPU snapshots");
 
 // A populated primary selector must not allow a user to clear it to blank.
-const optionContext={
-  make:(tag,cls,label)=>({tag,value:"",textContent:label}),
+const optionContext={ui,
+  make:element,
   wipe:select=>{select.children=[];}
 };
 runInNewContext(slice("  const options=(select,rows","  // The linked source chain")+

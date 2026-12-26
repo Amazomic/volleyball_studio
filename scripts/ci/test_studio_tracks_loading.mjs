@@ -83,4 +83,16 @@ assert.equal(requests,5,"failed requests can be retried");
 pending[4].resolve(cpu(run.value));
 await retried;
 assert.equal(pages,4);
+for(const selection of ["","f".repeat(32)]){
+  run.value=selection;
+  const before=pages;
+  const empty=context.loadVideos();
+  pending.at(-1).resolve({runs:[]});
+  await empty;
+  assert.equal(notes.at(-1).error,false,"missing CPU snapshot is not an error");
+  assert.equal(notes.at(-1).message,"","missing CPU snapshot has no notification");
+  assert.equal(pages,before,"no Track IDs are loaded without a source");
+  assert.equal(state.replay,"");
+  assert.equal(state.loadingKey,null);
+}
 console.log("Track CPU source selection races, refresh, and recovery: OK");

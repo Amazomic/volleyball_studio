@@ -6,11 +6,13 @@ pub(crate) mod ground_detector;
 mod touch_detector;
 pub use ground_detector::{
     classify_ground_contact, classify_ground_contact_with_context,
-    classify_ground_contact_with_observed, classify_net_deflection, rolling_ground_contacts,
-    terminal_ground_contacts, terminal_ground_contacts_with_context, terminal_loss_ground_contacts,
-    terminal_net_contact_with_floor, terminal_net_contact_without_floor,
-    terminal_net_return_contacts, GroundContact, NetContact, GROUND_DETECTOR_VERSION,
-    TERMINAL_NET_RETURN_VERSION,
+    classify_ground_contact_with_observed, classify_net_deflection, classify_net_tape_deflection,
+    consecutive_floor_rebounds, rolling_ground_contacts, rolling_ground_contacts_at,
+    terminal_ground_contacts, terminal_ground_contacts_with_context,
+    terminal_ground_contacts_with_context_at, terminal_loss_ground_contacts,
+    terminal_loss_ground_contacts_at, terminal_net_contact_with_floor,
+    terminal_net_contact_without_floor, terminal_net_return_contacts, GroundContact, NetContact,
+    GROUND_DETECTOR_VERSION, TERMINAL_NET_RETURN_VERSION,
 };
 pub use touch_detector::{
     downward_to_upward_breaks, trajectory_breaks, trajectory_breaks_configured,

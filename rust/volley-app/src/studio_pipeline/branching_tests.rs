@@ -34,7 +34,6 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     // The historic fixture contains no RTMPose run, so its GPU profile
     // must explicitly disable the newly introduced pose stage.
     request.gpu.pose_enabled = false;
-    request.post.touches.algorithm = TouchAlgorithm::Legacy;
     let sha = "a".repeat(64);
     for (model, id) in [("ball", &gpu_ball), ("players", &gpu_players)] {
         emit(
@@ -70,6 +69,11 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             "player_sampling_period_frames":request.gpu.pose_stride
         }),
     );
+    let mut tracking_settings = request.post.tracking;
+    tracking_settings.min_track_observations = cpu_retrack::confirmation_threshold(
+        tracking_settings.min_track_observations,
+        Some(request.gpu.pose_stride as u64),
+    );
     emit(
         &project_dir,
         "native_cpu_replays",
@@ -78,8 +82,12 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         &json!({
             "schema":"volley-native-cpu-tracking/1","state":"provisional_tracklets_rebuilt","replay_id":replay,
             "project_id":request.project_id,"video":request.video,
-            "source_fusion_id":analysis,"ball_selection_policy":"vballnet_only_v1",
-             "interpolated_positions_version":cpu_retrack::PLAYER_INTERPOLATION_VERSION,
+            "source_fusion_id":analysis,"source_fusion_sha256":sha,"ball_selection_policy":"vballnet_only_v1",
+            "settings":tracking_settings,
+            "interpolate_players":true,"interpolate_pose":true,
+            "player_frame_scope_version":"primary_gpu_selected_intervals_v1",
+            "player_frame_scope_ball_job_id":gpu_ball,"player_frame_scope_sha256":sha,
+            "interpolated_positions_version":cpu_retrack::PLAYER_INTERPOLATION_VERSION,
             "track_association_version":cpu_retrack::TRACK_ASSOCIATION_VERSION,"sha256":sha
         }),
     );
@@ -105,9 +113,11 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         &json!({
             "schema":"volley-native-cpu-touch-proposals/1","state":"motion_gated_touch_proposals","touch_id":touch,
             "project_id":request.project_id,"video":request.video,
-            "source_replay_id":replay,"method":"vballnet_gravity_player_geometry_pose_contact_v11","sha256":sha,
-            "body_trajectory_intersection_required":true,
-            "settings":{"require_pose":true},
+            "source_replay_id":replay,"method":"vballnet_touch_detector_v10","sha256":sha,
+            "body_trajectory_intersection_required":false,
+            "settings":cpu_touches::published_touch_settings(Some(request.post.touches)).unwrap(),
+            "pose_classification_requested":true,
+            "human_training_touch_sha256":format!("{:x}", Sha256::digest(b"[]")),
             "source_replay_sha256":sha,
             "ball_stabilizer":{
                 "schema":"volley-ball-stabilizer/1",
@@ -143,15 +153,17 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             "schema":"volley-native-cpu-rally-proposals/1","state":"provisional_rally_segments","rally_run_id":rally,
             "court_contact_context_version":"not_computed_primary_gpu_v1",
             "ground_boundary_version":volley_core::motion::GROUND_DETECTOR_VERSION,
-            "materialization_version":"primary_gpu_intervals_direct_v3",
+            "materialization_version":"primary_detector_contacts_v6",
             "rally_score_version":volley_core::rally_score::RALLY_SCORE_VERSION,
+            "settings":request.post.rallies,
             "team_side_version":volley_core::court_geometry::TEAM_SIDE_VERSION,
             "preliminary_rally_scope_version":"primary_gpu_rally_mask_v1",
             "preliminary_rally_scope_applied":false,
             "primary_ball_job_id":gpu_ball,"primary_rally_mask_sha256":sha,
             "ball_tracking_policy":crate::cpu_retrack::ball_track::LOCAL_POLICY,
             "project_id":request.project_id,"video":request.video,
-            "source_replay_id":replay,"source_touch_id":touch,"sha256":sha,
+            "source_replay_id":replay,"source_replay_sha256":sha,
+            "source_touch_id":touch,"source_touch_sha256":sha,"sha256":sha,
             "leading_ball_rally_starts":[],"leading_ball_min_score":0.28
         }),
     );
@@ -176,6 +188,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             "under_net_version":volley_core::rally_reconstruction::under_net::UNDER_NET_VERSION,
             "gameplay_contact_filter_version":crate::inference_full::GAMEPLAY_CONTACT_FILTER_VERSION,
             "ground_boundary_version":"ground_ends_rally_v10",
+            "minimum_gameplay_contacts":request.gpu.primary_rallies.min_touch_candidates,
             "max_without_touch_frames":request.gpu.primary_rallies.max_without_touch_frames,
             "ground_detector":{"version":volley_core::motion::GROUND_DETECTOR_VERSION,"sha256":sha},
             "trajectory_detector_version":volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION,
@@ -211,18 +224,19 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         repository_root: base.clone(),
         data_root: base.clone(),
         writes_enabled: false,
-        montage: crate::montage::MontageManager::new(),
-        preparation: crate::preparation::PreparationManager::new(),
-        preview_limit: tokio::sync::Semaphore::new(1),
-        touch_limit: tokio::sync::Semaphore::new(1),
-        continuity_limit: tokio::sync::Semaphore::new(1),
-        reid_limit: tokio::sync::Semaphore::new(1),
-        identity_limit: tokio::sync::Semaphore::new(1),
-        statistics_limit: tokio::sync::Semaphore::new(1),
-        marks_limit: tokio::sync::Semaphore::new(1),
-        quick_reel: crate::quick_reel::QuickReelManager::new(),
-        inference_limit: tokio::sync::Semaphore::new(1),
-        full_inference: crate::inference_full::FullInferenceManager::new(),
+        analysis_write_lease: None,
+        montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+        preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+        preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+        inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     };
     let matching = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
     assert!(
@@ -230,6 +244,34 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         "unchanged settings must reuse both versions"
     );
     assert!(matching.gpu.is_some());
+    let replay_manifest = project_dir
+        .join("native_cpu_replays")
+        .join(&replay)
+        .join("manifest.json");
+    let current_track = storage::read_json(&replay_manifest).unwrap().unwrap();
+    let mut previous_track = current_track.clone();
+    previous_track["track_association_version"] = json!("direct_rally_roster_v40");
+    storage::write_json_atomic(&replay_manifest, &previous_track).unwrap();
+    let old_roster = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    assert!(old_roster.gpu.is_some());
+    assert!(old_roster.full.is_none());
+    assert!(reusable_tracking(&project_dir, &request, &saved).is_none());
+    storage::write_json_atomic(&replay_manifest, &current_track).unwrap();
+
+    let rally_manifest = project_dir
+        .join("native_cpu_rallies")
+        .join(&rally)
+        .join("manifest.json");
+    let current_rallies = storage::read_json(&rally_manifest).unwrap().unwrap();
+    let mut previous_rallies = current_rallies.clone();
+    previous_rallies["rally_score_version"] = json!("old_rally_score");
+    storage::write_json_atomic(&rally_manifest, &previous_rallies).unwrap();
+    let track = reusable_tracking(&project_dir, &request, &saved).unwrap();
+    let touches = reusable_touches(&project_dir, &request, &saved, &track).unwrap();
+    assert!(reusable_rallies(&project_dir, &request, &saved, &track, &touches).is_none());
+    assert!(!cpu_lineage_valid(&project_dir, &request, &saved));
+    storage::write_json_atomic(&rally_manifest, &current_rallies).unwrap();
+
     let names = project_dir.join("native_analysis_names.json");
     let queue = "a".repeat(32);
     let older_id = "b".repeat(32);
@@ -274,6 +316,33 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     assert!(new_pipeline.gpu.is_none() && new_pipeline.full.is_none());
     assert!(compatible_version(&saved, &request, &identity));
 
+    let mut rally_blocks = saved.clone();
+    rally_blocks["rally_block_pipeline"] = json!(true);
+    rally_blocks["profile"]["gpu"]["pose_enabled"] = json!(true);
+    rally_blocks["pose_pipeline_policy"] = json!(cpu_retrack::POSE_REFINEMENT_POLICY);
+    request.gpu.pose_enabled = true;
+    storage::write_json_atomic(&directory.join("status.json"), &rally_blocks).unwrap();
+    request.post.tracking.min_track_observations += 1;
+    let changed_roster = find_reusable(&state, &request, &identity, &"2".repeat(32), true);
+    assert!(
+        changed_roster.gpu.is_some(),
+        "Rally Roster settings do not affect raw detections"
+    );
+    assert!(
+        changed_roster.full.is_none(),
+        "Tracking and its consumers must rerun"
+    );
+    assert!(reusable_tracking(&project_dir, &request, &rally_blocks).is_none());
+    rally_blocks["pose_pipeline_policy"] = json!("old_rtmpose_crop_policy");
+    assert!(gpu_lineage_valid(
+        &project_dir,
+        &request,
+        &identity,
+        &rally_blocks
+    ));
+    request.post.tracking.min_track_observations -= 1;
+    request.gpu.pose_enabled = false;
+
     let mut failed_pose = saved.clone();
     failed_pose["status"] = json!("failed");
     failed_pose["pipeline_complete"] = json!(false);
@@ -312,13 +381,68 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             .is_some()
     );
     assert!(selected_gpu(&state, &request, &identity, &analysis).is_ok());
+    let mut previous = saved.clone();
+    previous["gpu_rally_mask"]["serve_flight_version"] =
+        json!("calibrated_opening_serve_flight_v6");
+    previous["gpu_rally_mask"]["ball_stabilizer"]["algorithm"] = json!("ball_stabilizer_v30");
+    previous["gpu_rally_mask"]["trajectory_detector_version"] =
+        json!("piecewise_ballistic_motion_v25");
+    previous["gpu_rally_mask"]["ground_detector"]["version"] = json!("court_ball_roll_v21");
+    previous["gpu_rally_mask"]["source_frame_count"] = json!(600);
+    previous["gpu_rally_mask"]["selected_frames"] = json!(300);
+    previous["gpu_rally_mask"]["rally_intervals"] = json!([[12, 161], [320, 469]]);
+    let mask_path = project_dir
+        .join("native_gpu_runs")
+        .join(&gpu_ball)
+        .join("rally_mask.json");
+    let bytes = serde_json::to_vec(&json!({
+        "schema":"volley-primary-rally-mask-evidence/1",
+        "ball_job_id":gpu_ball, "original_source":null,"analysis_range":null,
+        "selected_frames":300,"mask":previous["gpu_rally_mask"]
+    }))
+    .unwrap();
+    fs::write(&mask_path, &bytes).unwrap();
+    previous["gpu_rally_mask_sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+    storage::write_json_atomic(&directory.join("status.json"), &previous).unwrap();
+    assert!(!gpu_lineage_valid(
+        &project_dir,
+        &request,
+        &identity,
+        &previous
+    ));
+    assert!(
+        find_reusable(&state, &request, &identity, &"2".repeat(32), false)
+            .gpu
+            .is_none()
+    );
+    let mut post = request.clone();
+    post.mode = PipelineMode::Post;
+    post.source_analysis_id = Some(analysis.clone());
+    let selected = selected_gpu(&state, &post, &identity, &analysis).unwrap();
+    assert_eq!(
+        selected["id"], run_id,
+        "post-only must resolve the actual saved phase, not the standalone fallback"
+    );
+    let (scope, mask) = load_primary_rally_scope(&state, &request.project_id, &selected).unwrap();
+    assert_eq!(scope.intervals, vec![(12, 161), (320, 469)]);
+    assert_eq!(mask, previous["gpu_rally_mask"]);
+    assert_eq!(
+        scope.sha256,
+        previous["gpu_rally_mask_sha256"].as_str().unwrap()
+    );
+    assert_eq!(fs::read(&mask_path).unwrap(), bytes);
+    let mut corrupted = selected.clone();
+    corrupted["gpu_rally_mask_sha256"] = json!("b".repeat(64));
+    assert!(load_primary_rally_scope(&state, &request.project_id, &corrupted).is_err());
+    fs::remove_file(mask_path).unwrap();
+    storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     for (players, pose) in [(false, true), (true, false), (false, false)] {
         request.post.interpolate_players = players;
         request.post.interpolate_pose = pose;
         let changed = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
         assert!(changed.full.is_none());
         assert!(changed.gpu.is_some());
-        assert!(!cpu_lineage_valid(&project_dir, &request, &saved, None));
+        assert!(!cpu_lineage_valid(&project_dir, &request, &saved));
     }
     request.post.interpolate_players = true;
     request.post.interpolate_pose = true;
@@ -332,14 +456,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         changed.gpu.is_none(),
         "changing the primary trajectory invalidates dependent player detections"
     );
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     request.post.ball_stabilizer = Default::default();
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     let mut legacy = saved.clone();
     legacy["gpu_model_stack"] = json!("vballnet_rtmdet_rtmpose_tiled_coco17_v3");
     assert!(!compatible_version(&legacy, &request, &identity));
     assert!(gpu_lineage_valid(&project_dir, &request, &identity, &saved));
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     for version in [
         "ball_stabilizer_v1",
         "ball_stabilizer_v2",
@@ -350,7 +474,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         let mut old_version = saved.clone();
         old_version["ball_stabilizer"]["version"] = json!(version);
         assert!(
-            !cpu_lineage_valid(&project_dir, &request, &old_version, None),
+            !cpu_lineage_valid(&project_dir, &request, &old_version),
             "Previous Ball Stabilizer algorithm must invalidate CPU reuse"
         );
     }
@@ -364,11 +488,11 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     previous_trajectory["algorithm_version"] = json!("ball_stabilizer_v1");
     storage::write_json_atomic(&trajectory_manifest, &previous_trajectory).unwrap();
     assert!(
-        !cpu_lineage_valid(&project_dir, &request, &saved, None),
+        !cpu_lineage_valid(&project_dir, &request, &saved),
         "An old saved trajectory must invalidate CPU reuse"
     );
     storage::write_json_atomic(&trajectory_manifest, &current_trajectory).unwrap();
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
     let touch_manifest = project_dir
         .join("native_cpu_touch_runs")
         .join(&touch)
@@ -381,7 +505,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             json!("piecewise_ballistic_motion_v8"),
         ),
         ("initial_serve_attribution_version", Value::Null),
-        ("body_trajectory_intersection_required", json!(false)),
+        ("body_trajectory_intersection_required", json!(true)),
         (
             "automatic_action_prediction_method",
             json!("pose_keypoints_motion_v1_or_unknown_touch"),
@@ -395,7 +519,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         incompatible[field] = old_value;
         storage::write_json_atomic(&touch_manifest, &incompatible).unwrap();
         assert!(
-            !cpu_lineage_valid(&project_dir, &request, &saved, None),
+            !cpu_lineage_valid(&project_dir, &request, &saved),
             "Old CPU evidence must not be reused after pose policy changes: {field}"
         );
         let reusable = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
@@ -403,18 +527,23 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         assert!(reusable.gpu.is_some());
     }
     storage::write_json_atomic(&touch_manifest, &original_touch).unwrap();
-    assert!(cpu_lineage_valid(&project_dir, &request, &saved, None));
-    request.post.touches.algorithm = TouchAlgorithm::PoseMotion;
-    let obsolete_pose = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
-    assert!(
-        obsolete_pose.full.is_none(),
-        "PoseMotion v1 must not be reused after the body-contact gate is upgraded"
-    );
-    assert!(
-        obsolete_pose.gpu.is_some(),
-        "The existing GPU source is still reusable"
-    );
-    request.post.touches.algorithm = TouchAlgorithm::Legacy;
+    assert!(cpu_lineage_valid(&project_dir, &request, &saved));
+    assert!(touch_inputs_current(
+        &state,
+        &project_dir,
+        &request,
+        &analysis,
+        &original_touch
+    ));
+    let mut stale_training = original_touch.clone();
+    stale_training["human_training_touch_sha256"] = json!("c".repeat(64));
+    assert!(!touch_inputs_current(
+        &state,
+        &project_dir,
+        &request,
+        &analysis,
+        &stale_training
+    ));
 
     // Reconstructing touches differently reuses the same GPU analysis.
     request.post.touches.threshold = 0.61;
@@ -425,6 +554,9 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         "CPU change must reuse the GPU fusion"
     );
     assert!(compatible_version(&saved, &request, &identity));
+    let track = reusable_tracking(&project_dir, &request, &saved).unwrap();
+    assert_eq!(track["replay_id"], replay);
+    assert!(reusable_touches(&project_dir, &request, &saved, &track).is_none());
 
     let mut full_scan_fallback = saved.clone();
     full_scan_fallback["gpu_rally_mask"]["fallback_reason"] =
@@ -469,7 +601,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     ));
     tampered = saved.clone();
     tampered["cpu_runs"]["tracking"] = json!("8".repeat(32));
-    assert!(!cpu_lineage_valid(&project_dir, &request, &tampered, None));
+    assert!(!cpu_lineage_valid(&project_dir, &request, &tampered));
     // Diagnostics persist the exact native arguments and process argv.
     let logfile = directory.join("status.json");
     log_native(

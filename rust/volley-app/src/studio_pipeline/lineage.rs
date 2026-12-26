@@ -39,16 +39,34 @@ pub(super) fn shared_pose_source(pose: &Value) -> bool {
         Some("gpu_resident_nvdec_primary_v1" | "shared_primary_native_rgb_v2")
     )
 }
-pub(super) fn primary_mask_current(mask: &Value) -> bool {
+pub(super) fn primary_mask_readable(mask: &Value) -> bool {
     mask["schema"] == "volley-primary-rally-mask/1"
         && mask["fallback_reason"].is_null()
         && mask["rally_intervals"].is_array()
-        && mask["movement_filter_version"]
-            == crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION
+        && crate::cpu_retrack::ball_track::movement_filter_supported(
+            mask["movement_filter_version"].as_str(),
+        )
         && mask["min_rally_seconds"] == 5.0
         && mask["ball_stabilizer"]["algorithm"]
-            == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
         && valid_sha(&mask["ball_stabilizer"]["trajectory_sha256"])
+        && mask["ground_detector"]["version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+        && valid_sha(&mask["ground_detector"]["sha256"])
+        && mask["trajectory_detector_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+        && valid_sha(&mask["touch_detector_sha256"])
+}
+
+pub(super) fn primary_mask_current(mask: &Value) -> bool {
+    primary_mask_readable(mask)
+        && mask["movement_filter_version"]
+            == crate::cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION
+        && mask["ball_stabilizer"]["algorithm"]
+            == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
         && mask["serve_flight_version"]
             == volley_core::rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION
         && mask["ball_hold_version"]
@@ -59,10 +77,8 @@ pub(super) fn primary_mask_current(mask: &Value) -> bool {
             == crate::inference_full::GAMEPLAY_CONTACT_FILTER_VERSION
         && mask["ground_boundary_version"] == "ground_ends_rally_v10"
         && mask["ground_detector"]["version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && valid_sha(&mask["ground_detector"]["sha256"])
         && mask["trajectory_detector_version"]
             == volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
-        && valid_sha(&mask["touch_detector_sha256"])
 }
 
 pub(super) fn gpu_lineage_valid(
@@ -78,7 +94,11 @@ pub(super) fn gpu_lineage_valid(
         return false;
     };
     let mask = &saved["gpu_rally_mask"];
-    if !primary_mask_current(mask) {
+    if !(if request.mode == PipelineMode::Post {
+        primary_mask_readable(mask)
+    } else {
+        primary_mask_current(mask)
+    }) {
         return false;
     }
     if request.mode.allows_gpu_execution()
@@ -88,6 +108,8 @@ pub(super) fn gpu_lineage_valid(
             || mask["stationary_ball_ms"] != json!(request.gpu.primary_rallies.stationary_ball_ms)
             || mask["padding_before_ms"] != json!(request.gpu.primary_rallies.padding_before_ms)
             || mask["padding_after_ms"] != json!(request.gpu.primary_rallies.padding_after_ms)
+            || mask["minimum_gameplay_contacts"]
+                != json!(request.gpu.primary_rallies.min_touch_candidates)
             || mask["max_without_touch_frames"]
                 != json!(request.gpu.primary_rallies.max_without_touch_frames)
             || mask["ball_stabilizer"]["settings"] != json!(request.post.ball_stabilizer))
@@ -139,7 +161,9 @@ pub(super) fn gpu_lineage_valid(
             return false;
         }
     }
-    if request.gpu.pose_enabled
+    if request.mode.allows_gpu_execution()
+        && request.gpu.pose_enabled
+        && saved["rally_block_pipeline"] != true
         && saved["pose_pipeline_policy"] != cpu_retrack::POSE_REFINEMENT_POLICY
     {
         let Some(pose_id) = saved["gpu_jobs"]["pose"].as_str().filter(|id| valid_id(id)) else {
@@ -193,67 +217,86 @@ pub(super) fn gpu_lineage_valid(
     }
     true
 }
-pub(super) fn cpu_lineage_valid(
+pub(super) fn reusable_tracking(
     project: &Path,
     request: &StartRequest,
     saved: &Value,
-    tcn_sha: Option<&str>,
-) -> bool {
-    let (Some(fusion), Some(replay), Some(touch), Some(rally)) = (
-        saved["analysis_id"].as_str().filter(|id| valid_id(id)),
-        saved["cpu_runs"]["tracking"]
-            .as_str()
-            .filter(|id| valid_id(id)),
-        saved["cpu_runs"]["touches"]
-            .as_str()
-            .filter(|id| valid_id(id)),
-        saved["postprocessing_id"]
-            .as_str()
-            .filter(|id| valid_id(id)),
-    ) else {
-        return false;
-    };
-    if saved["cpu_runs"]["rallies"] != rally {
-        return false;
-    }
-    let Some(track) = saved_stage(
+) -> Option<Value> {
+    let fusion = saved["analysis_id"].as_str()?;
+    let replay = saved["primary_tracking"]["replay_id"]
+        .as_str()
+        .or_else(|| saved["cpu_runs"]["tracking"].as_str())?;
+    let fusion_manifest = saved_stage(project, "native_gpu_fusions", fusion, "frames.jsonl")?;
+    let track = saved_stage(
         project,
         "native_cpu_replays",
         replay,
         "tracked_frames.jsonl",
-    ) else {
-        return false;
-    };
-    let Some(touches) = saved_stage(
+    )?;
+    let mut settings = request.post.tracking;
+    settings.min_track_observations = cpu_retrack::confirmation_threshold(
+        settings.min_track_observations,
+        fusion_manifest["player_sampling_period_frames"].as_u64(),
+    );
+    let pose_ready = track["pose_refinement_policy"] == cpu_retrack::POSE_REFINEMENT_POLICY;
+    (track["schema"] == "volley-native-cpu-tracking/1"
+        && track["state"] == "provisional_tracklets_rebuilt"
+        && track["replay_id"] == replay
+        && track["project_id"] == request.project_id
+        && track["video"] == request.video
+        && track["original_source"] == saved["original_source"]
+        && track["analysis_range"] == json!(request.analysis_range)
+        && track["source_fusion_id"] == fusion
+        && track["source_fusion_sha256"] == fusion_manifest["sha256"]
+        && track["court_revision"] == saved["court_revision"]
+        && track["player_frame_scope_version"] == "primary_gpu_selected_intervals_v1"
+        && track["player_frame_scope_ball_job_id"] == saved["gpu_jobs"]["ball"]
+        && valid_sha(&saved["gpu_rally_mask_sha256"])
+        && track["player_frame_scope_sha256"] == saved["gpu_rally_mask_sha256"]
+        && track["ball_selection_policy"] == "vballnet_only_v1"
+        && track["track_association_version"] == cpu_retrack::TRACK_ASSOCIATION_VERSION
+        && track["settings"] == json!(settings)
+        && track["interpolate_players"] == request.post.interpolate_players
+        && track["interpolate_pose"] == request.post.interpolate_pose
+        && track["interpolated_positions_version"]
+            == if request.post.interpolate_players {
+                cpu_retrack::PLAYER_INTERPOLATION_VERSION
+            } else {
+                "disabled_v1"
+            }
+        && pose_ready == request.gpu.pose_enabled
+        && (!pose_ready
+            || (track["refined_pose_model_sha256"] == volley_inference::pose::MODEL_SHA256
+                && track["pose_sampling"]
+                    == cpu_retrack::pose_sampling_contract(
+                        request.post.ball_stabilizer,
+                        request.gpu.pose_sampling(),
+                    ))))
+    .then_some(track)
+}
+
+pub(super) fn reusable_touches(
+    project: &Path,
+    request: &StartRequest,
+    saved: &Value,
+    track: &Value,
+) -> Option<Value> {
+    let replay = track["replay_id"].as_str()?;
+    let touch = saved["cpu_runs"]["touches"].as_str()?;
+    let touches = saved_stage(
         project,
         "native_cpu_touch_runs",
         touch,
         "touch_candidates.jsonl",
-    ) else {
-        return false;
-    };
-    let Some(rallies) = saved_stage(
-        project,
-        "native_cpu_rallies",
-        rally,
-        "rally_candidates.jsonl",
-    ) else {
-        return false;
-    };
-    let Some(artifact_id) = touches["ball_stabilizer"]["artifact_id"]
-        .as_str()
-        .filter(|id| valid_id(id))
-    else {
-        return false;
-    };
-    let Some(trajectory) = saved_stage(
+    )?;
+    let settings = cpu_touches::published_touch_settings(Some(request.post.touches)).ok()?;
+    let artifact_id = touches["ball_stabilizer"]["artifact_id"].as_str()?;
+    let trajectory = saved_stage(
         project,
         "native_cpu_ball_stabilizer",
         artifact_id,
         "trajectory.jsonl",
-    ) else {
-        return false;
-    };
+    )?;
     if trajectory["schema"] != "volley-native-stabilized-ball-trajectory/1"
         || trajectory["algorithm_version"]
             != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
@@ -267,48 +310,33 @@ pub(super) fn cpu_lineage_valid(
         || trajectory["frames"] != touches["ball_stabilizer"]["frames"]
         || touches["ball_stabilizer"]["trajectory_file"] != "trajectory.jsonl"
     {
-        return false;
+        return None;
     }
 
-    track["schema"] == "volley-native-cpu-tracking/1"
-        && track["state"] == "provisional_tracklets_rebuilt"
-        && track["interpolated_positions_version"] == (if request.post.interpolate_players {
-            cpu_retrack::PLAYER_INTERPOLATION_VERSION
-        } else {
-            "disabled_v1"
-        })
-        // A saved replay from the disabled legacy tracker must never be
-        // silently reused when ByteTrack is now the default.
-        && track["track_association_version"] == cpu_retrack::TRACK_ASSOCIATION_VERSION
-        && track["court_revision"] == saved["court_revision"]
-        && (!request.gpu.pose_enabled
-            || (track["pose_refinement_policy"] == cpu_retrack::POSE_REFINEMENT_POLICY
-                && track["pose_sampling"] == cpu_retrack::pose_sampling_contract(request.post.ball_stabilizer, request.gpu.pose_sampling())))
-        && track["replay_id"] == replay
-        && track["interpolate_pose"].as_bool().unwrap_or(true) == request.post.interpolate_pose
-        && track["source_fusion_id"] == fusion
-        && track["ball_selection_policy"] == "vballnet_only_v1"
-        && track["project_id"] == request.project_id
-        && track["video"] == request.video
+    (touches["source_replay_sha256"] == track["sha256"]
         && touches["schema"] == "volley-native-cpu-touch-proposals/1"
         && touches["state"] == "motion_gated_touch_proposals"
-        && touches["body_trajectory_intersection_required"] == true
-        && touches["settings"]["require_pose"] == true
+        && touches["settings"] == json!(settings)
+        && touches["body_trajectory_intersection_required"] == settings.require_pose
+        && touches["method"] == "vballnet_touch_detector_v10"
         && touches["automatic_action_prediction_method"]
-            == volley_core::pose_classification::ACTION_PREDICTION_POLICY_VERSION
+            == if touches["pose_classification_requested"] == true {
+                volley_core::pose_classification::ACTION_PREDICTION_POLICY_VERSION
+            } else {
+                "unknown_touch_no_pose"
+            }
         && touches["preliminary_rally_scope_version"] == "primary_gpu_rally_mask_v1"
         && touches["primary_ball_job_id"] == saved["gpu_jobs"]["ball"]
         && touches["primary_rally_mask_sha256"] == saved["gpu_rally_mask_sha256"]
         && touches["preliminary_rally_settings"] == json!(request.post.rallies)
-        && touches["preliminary_rally_scope_applied"].as_bool().is_some()
-        && rallies["preliminary_rally_scope_version"] == "primary_gpu_rally_mask_v1"
-        && rallies["primary_ball_job_id"] == touches["primary_ball_job_id"]
-        && rallies["primary_rally_mask_sha256"] == touches["primary_rally_mask_sha256"]
-        && rallies["preliminary_rally_scope_applied"] == touches["preliminary_rally_scope_applied"]
+        && touches["preliminary_rally_scope_applied"]
+            .as_bool()
+            .is_some()
         && touches["touch_id"] == touch
         && touches["source_replay_id"] == replay
         && touches["ball_stabilizer"]["schema"] == "volley-ball-stabilizer/1"
-        && touches["ball_stabilizer"]["version"] == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+        && touches["ball_stabilizer"]["version"]
+            == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
         && touches["ball_stabilizer"]["settings"]
             == if saved["gpu_rally_mask"]["ball_stabilizer"]["trajectory_sha256"].is_string() {
                 saved["gpu_rally_mask"]["ball_stabilizer"]["settings"].clone()
@@ -320,39 +348,99 @@ pub(super) fn cpu_lineage_valid(
         && touches["project_id"] == request.project_id
         && touches["video"] == request.video
         && touches["court_revision"] == saved["court_revision"]
-        // The new strict body/ball intersection must never reuse a saved
-        // PoseMotion v1 run just because its sliders happen to match.
-        && (match request.post.touches.algorithm {
-            TouchAlgorithm::PoseMotion => touches["method"] == "vballnet_trajectory_body_contact_v12",
-            TouchAlgorithm::Legacy => touches["method"] == "vballnet_gravity_player_geometry_pose_contact_v11",
-            TouchAlgorithm::TrajectoryTcn => tcn_sha.is_some()
-                && touches["method"] == "vballnet_volley3d_tcn_v1"
-                && touches["tcn_model_sha256"] == serde_json::json!(tcn_sha),
-            TouchAlgorithm::BallTrajectory => touches["method"] == "vballnet_touch_detector_v10",
-        })
+        && touches["initial_serve_attribution_version"]
+            == crate::cpu_touches::INITIAL_SERVE_ATTRIBUTION_VERSION
+        && touches["touch_side_attribution_version"]
+            == crate::court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION
+        && touches["trajectory_detector_version"]
+            == volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
+        && touches["ground_detector_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
+        && touches["terminal_net_return_version"]
+            == volley_core::motion::TERMINAL_NET_RETURN_VERSION
+        && touches["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
+        && touches["leading_ball_rally_starts"] == json!([]))
+    .then_some(touches)
+}
+
+pub(super) fn touch_inputs_current(
+    app: &AppState,
+    project: &Path,
+    request: &StartRequest,
+    fusion: &str,
+    touches: &Value,
+) -> bool {
+    let Ok(examples) = crate::training_samples::touch_examples(app) else {
+        return false;
+    };
+    let Ok(bytes) = serde_json::to_vec(&examples) else {
+        return false;
+    };
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    if touches["human_training_touch_sha256"] != digest {
+        return false;
+    }
+    let Ok(pose) = crate::native_preview_pose::source_info(project, fusion) else {
+        return false;
+    };
+    let pose_requested = request.post.pose_classification || pose.is_some();
+    touches["pose_classification_requested"] == pose_requested
+        && touches["pose_source"]
+            == json!(pose
+                .map(|(id, sha, stride)| json!({"pose_run_id":id,"sha256":sha,"stride":stride})))
+}
+
+pub(super) fn reusable_rallies(
+    project: &Path,
+    request: &StartRequest,
+    saved: &Value,
+    track: &Value,
+    touches: &Value,
+) -> Option<Value> {
+    let replay = track["replay_id"].as_str()?;
+    let touch = touches["touch_id"].as_str()?;
+    let rally = saved["postprocessing_id"].as_str()?;
+    let rallies = saved_stage(
+        project,
+        "native_cpu_rallies",
+        rally,
+        "rally_candidates.jsonl",
+    )?;
+    (saved["cpu_runs"]["rallies"] == rally
+        && rallies["preliminary_rally_scope_version"] == "primary_gpu_rally_mask_v1"
+        && rallies["primary_ball_job_id"] == touches["primary_ball_job_id"]
+        && rallies["primary_rally_mask_sha256"] == touches["primary_rally_mask_sha256"]
+        && rallies["preliminary_rally_scope_applied"] == touches["preliminary_rally_scope_applied"]
         && rallies["schema"] == "volley-native-cpu-rally-proposals/1"
         && rallies["state"] == "provisional_rally_segments"
         && rallies["court_contact_context_version"] == "not_computed_primary_gpu_v1"
-        && touches["initial_serve_attribution_version"] == crate::cpu_touches::INITIAL_SERVE_ATTRIBUTION_VERSION
-        && touches["touch_side_attribution_version"] == crate::court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION
-        && touches["trajectory_detector_version"] == volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
-        && touches["ground_detector_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && touches["terminal_net_return_version"] == volley_core::motion::TERMINAL_NET_RETURN_VERSION
         && rallies["ground_boundary_version"] == volley_core::motion::GROUND_DETECTOR_VERSION
-        && rallies["materialization_version"] == "primary_gpu_intervals_direct_v3"
+        && rallies["materialization_version"] == "primary_detector_contacts_v6"
         && rallies["rally_score_version"] == volley_core::rally_score::RALLY_SCORE_VERSION
         && rallies["team_side_version"] == volley_core::court_geometry::TEAM_SIDE_VERSION
-        && touches["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
         && rallies["ball_tracking_policy"] == crate::cpu_retrack::ball_track::LOCAL_POLICY
-        && touches["leading_ball_rally_starts"] == json!([])
         && touches["leading_ball_rally_starts"] == rallies["leading_ball_rally_starts"]
         && touches["leading_ball_min_score"] == rallies["leading_ball_min_score"]
         && rallies["rally_run_id"] == rally
         && rallies["source_replay_id"] == replay
+        && rallies["source_replay_sha256"] == track["sha256"]
         && rallies["source_touch_id"] == touch
+        && rallies["source_touch_sha256"] == touches["sha256"]
         && rallies["court_revision"] == touches["court_revision"]
         && rallies["project_id"] == request.project_id
         && rallies["video"] == request.video
+        && rallies["settings"] == json!(request.post.rallies))
+    .then_some(rallies)
+}
+
+pub(super) fn cpu_lineage_valid(project: &Path, request: &StartRequest, saved: &Value) -> bool {
+    let Some(track) = reusable_tracking(project, request, saved) else {
+        return false;
+    };
+    let Some(touches) = reusable_touches(project, request, saved, &track) else {
+        return false;
+    };
+    saved["cpu_runs"]["tracking"] == track["replay_id"]
+        && reusable_rallies(project, request, saved, &track, &touches).is_some()
 }
 // Changing the original-video 30 FPS source and detector-to-pose alignment
 // together must invalidate both earlier GPU evidence versions.
@@ -399,6 +487,9 @@ fn deleted_launch(names: &Value, id: &str, saved: &Value) -> bool {
         || saved["queue_id"]
             .as_str()
             .is_some_and(|queue| names[format!("hidden_launch:{queue}")] == true)
+        || saved["source_launch_id"]
+            .as_str()
+            .is_some_and(|parent| names[format!("hidden_launch:{parent}")] == true)
 }
 
 fn latest_deleted_video_start(
@@ -472,19 +563,6 @@ pub(super) fn find_reusable(
     rally_blocks: bool,
 ) -> ExistingVersions {
     let mut matches = ExistingVersions::default();
-    // A newly trained or replaced TCN must never reuse a cached CPU Touch run
-    // produced by different weights, even if all sliders are identical.
-    let tcn_sha = if request.post.touches.algorithm == TouchAlgorithm::TrajectoryTcn {
-        volley_inference::trajectory_tcn::checkpoint_sha256(
-            &state
-                .repository_root
-                .join("models")
-                .join(volley_inference::trajectory_tcn::MODEL_FILENAME),
-        )
-        .ok()
-    } else {
-        None
-    };
     let Ok(root) = folder(state, &request.project_id, false) else {
         return matches;
     };
@@ -538,21 +616,6 @@ pub(super) fn find_reusable(
             continue;
         }
         let complete_gpu = gpu_lineage_valid(&project, request, identity, &saved);
-        if rally_blocks
-            && (!complete_gpu
-                || saved["status"] != "complete"
-                || !decode_profiles(
-                    saved["profile"]["gpu"].clone(),
-                    saved["profile"]["post"].clone(),
-                )
-                .is_ok_and(|(_, post)| {
-                    json!(post.tracking) == json!(request.post.tracking)
-                        && post.interpolate_players == request.post.interpolate_players
-                        && json!(post.ball_stabilizer) == json!(request.post.ball_stabilizer)
-                }))
-        {
-            continue;
-        }
         let recoverable_pose = request.gpu.pose_enabled
             && saved["gpu_jobs"]["pose"].is_null()
             && matches!(
@@ -581,7 +644,7 @@ pub(super) fn find_reusable(
             )
             .is_ok_and(|(_, post)| json!(post) == json!(request.post))
             && saved["court_revision"] == json!(court_revision)
-            && cpu_lineage_valid(&project, request, &saved, tcn_sha.as_deref())
+            && cpu_lineage_valid(&project, request, &saved)
         {
             matches.gpu = Some(saved.clone());
             matches.full = Some(saved);

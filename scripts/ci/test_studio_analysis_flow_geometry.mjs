@@ -26,6 +26,9 @@ for(const selector of [".analysis-flow-node-title",".analysis-flow-node-stats"])
 assert.match(css,/@container \(max-width:330px\)\{\.analysis-flow-phase\[data-phase\] \.analysis-flow-cards\{grid-template-columns:minmax\(0,1fr\)/);
 assert.doesNotMatch(css,/\.analysis-flow-diagram\{[^}]*min-width:950px/);
 assert.match(flow,/phases\.get\(row\)\.append\(cell\)/);
+assert.match(flow,/const phaseStarts=new Map\(\["gpu","cpu"\]\.map\(phase=>\[phase,\$\("analysis-flow-"\+phase\+"-start"\)\]\)\);\s*clear\(target\)/,"Preserve the original phase controls when building the graph");
+assert.match(flow,/header\.append\(title,phaseStarts\.get\(phase\)\)/,"Each phase header owns its original start control");
+assert.match(rule(".analysis-flow-phase-header button"),/margin-left:auto/,"Phase controls align right even on narrow layouts");
 assert.match(rule('.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards'),/direction:rtl/);
 assert.match(rule('.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cell'),/direction:ltr/);
 
@@ -36,9 +39,9 @@ const route=vm.runInNewContext(flow.slice(start,end)+"graphRoutes;");
 const definition=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,flow.indexOf(begin)));
 const stages=vm.runInNewContext(definition("const pipelineStages=","const pipelineNames=")+"pipelineStages;");
 for(const [phase,row] of [["gpu",1],["cpu",2]]){
-  const stageCount=stages.filter(stage=>stage[3]===row).length;
+  const stageCount=stages.filter(stage=>stage[3]===row&&!stage[0].endsWith("_detector")).length;
   assert.ok(rule('.analysis-flow-phase[data-phase="'+phase+'"] .analysis-flow-cards').includes("grid-template-columns:repeat("+stageCount+",minmax(0,1fr))"),phase+" fills available width");
-  assert.match(css,new RegExp('@container \\(max-width:1070px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+stageCount/2+',minmax\\(0,1fr\\)\\)'));
+  assert.match(css,new RegExp('@container \\(max-width:'+(phase==='gpu'?710:1070)+'px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+3+',minmax\\(0,1fr\\)\\)'));
 }
 const links=vm.runInNewContext(definition("const pipelineEdges=","const graphLinkState=")+"pipelineEdges;");
 assert.ok(links.some(([from,to,condition])=>from==="touch_detector"&&to==="touches"&&!condition),"Touch Attribution must directly consume Touch Detector candidates");
@@ -57,7 +60,7 @@ const checkRoute=(from,to,expected)=>{
 checkRoute("a","b",[[120,68],[130,68],[130,80],[140,80]]);
 checkRoute("tracking","touches",[[220,266],[200,266]]);
 checkRoute("pose","tracking",[[360,68],[370,68],[370,266],[360,266]]);
-for(const [columns,gpuColumns,cpuColumns] of [[8,8,6],[4,4,3],[2,2,2],[1,1,1]]){
+for(const [columns,gpuColumns,cpuColumns] of [[11,11,6],[7,7,6],[8,8,6],[5,5,3],[4,4,3],[3,3,3],[2,2,2],[1,1,1]]){
   const width=columns*140+64;
   const boxes=new Map();
   let top=66;
@@ -106,8 +109,9 @@ const draw=vm.runInNewContext(
   definition("const pipelineStages=","const pipelineNames=")+
   definition("const graphRoutes=","const graphSvg=")+"drawGraphEdges;");
 const mockNodes=stages.map(([id,,,phase],index)=>{
-  const col=phase===1?index:17-index;
-  const left=20+col*120,top=phase===1?20:220;
+  const child=id.endsWith("_detector");
+  const col=phase===2?18-index:child?index-2.5:index>8?index-6:index;
+  const left=20+col*120,top=phase===2?320:child?20:170;
   return {dataset:{stageId:id},getBoundingClientRect:()=>({left,right:left+100,top,bottom:top+76})};
 });
 const mockEdges=links.map(([edgeSource,edgeTarget,condition])=>({
@@ -119,17 +123,18 @@ const mockEdges=links.map(([edgeSource,edgeTarget,condition])=>({
 const mockSvg={querySelectorAll:()=>mockEdges,setAttribute:()=>{}};
 const mockTarget={dataset:{},clientWidth:1120,clientHeight:340,
   getBoundingClientRect:()=>({left:0,top:0}),
-  querySelector:()=>mockSvg,querySelectorAll:()=>mockNodes};
+  querySelector:selector=>selector===".analysis-flow-rally"?{getBoundingClientRect:()=>({bottom:138})}:mockSvg,querySelectorAll:()=>mockNodes};
 const phaseOf=id=>stages.find(stage=>stage[0]===id)[3];
 const handoffs=()=>mockEdges.filter(edge=>edge.d&&phaseOf(edge.dataset.edgeSource)!==phaseOf(edge.dataset.edgeTarget));
 draw(mockTarget);
+assert.equal(mockEdges.find(e=>e.dataset.edgeSource==="ball_hold_detector"&&e.dataset.edgeTarget==="rallies").d,"M430 138 V170");
 assert.equal(handoffs().length,1);
 assert.equal(handoffs()[0].dataset.edgeSource,"pose");
 mockEdges.find(edge=>edge.dataset.edgeSource==="pose"&&edge.dataset.edgeTarget==="tracking").dataset.state="disabled";
 draw(mockTarget);
 assert.equal(handoffs().length,1);
 assert.equal(handoffs()[0].dataset.edgeSource,"boxes");
-const consecutive=(from,to)=>stages.findIndex(stage=>stage[0]===to)===stages.findIndex(stage=>stage[0]===from)+1;
+const consecutive=(from,to)=>from==="ball_stabilizer"?to==="rallies":stages.findIndex(stage=>stage[0]===to)===stages.findIndex(stage=>stage[0]===from)+1;
 for(const edge of mockEdges)edge.classList={contains:()=>false,toggle(name,value){this[name]=value;}};
 for(const poseEnabled of [true,false]){
   mockEdges.find(edge=>edge.dataset.edgeSource==="pose"&&edge.dataset.edgeTarget==="tracking").dataset.state=poseEnabled?"available":"disabled";

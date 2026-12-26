@@ -495,6 +495,8 @@ struct RosterSlot {
     max_gap_frames: usize,
     bbox: [f64; 4],
     measured_bbox: [f64; 4],
+    measured_score: f64,
+    velocity: Option<[f64; 2]>,
     config: TrackingOptions,
 }
 
@@ -507,19 +509,41 @@ impl RosterSlot {
             max_gap_frames: config.max_gap_frames as usize,
             bbox: observation.bbox,
             measured_bbox: observation.bbox,
+            measured_score: observation.score,
+            velocity: None,
             config,
         }
+    }
+
+    fn association_boxes(&self, frame: usize) -> [[f64; 4]; 2] {
+        let gap = self.frame.abs_diff(frame);
+        let [vx, vy] = self.velocity.filter(|_| gap <= 2).unwrap_or_default();
+        let delta = if frame < self.frame {
+            -(gap as f64)
+        } else {
+            gap as f64
+        };
+        let translate = |[x1, y1, x2, y2]: [f64; 4]| {
+            [
+                x1 + vx * delta,
+                y1 + vy * delta,
+                x2 + vx * delta,
+                y2 + vy * delta,
+            ]
+        };
+        [translate(self.measured_bbox), translate(self.bbox)]
     }
 
     fn continuation_cost(&self, observation: RosterObservation, frame: usize) -> Option<f64> {
         if self.frame.abs_diff(frame) > 2 {
             return None;
         }
+        let [measured, full] = self.association_boxes(frame);
         let b = observation.bbox;
-        Self::continuation_box_cost(self.measured_bbox, b)
-            .or_else(|| Self::continuation_box_cost(self.bbox, b))
+        Self::continuation_box_cost(measured, b)
+            .or_else(|| Self::continuation_box_cost(full, b))
             .or_else(|| {
-                let overlap = volley_core::bbox_iou(self.measured_bbox, b);
+                let overlap = volley_core::bbox_iou(measured, b);
                 (overlap >= 0.5).then_some(1.0 - overlap)
             })
     }
@@ -546,8 +570,9 @@ impl RosterSlot {
         if gap > self.max_gap_frames {
             return Err("player_gap_exceeds_limit");
         }
-        let measured = self.score_box(self.measured_bbox, observation, gap);
-        let full = self.score_box(self.bbox, observation, gap);
+        let [measured, full] = self.association_boxes(frame);
+        let measured = self.score_box(measured, observation, gap);
+        let full = self.score_box(full, observation, gap);
         match (measured, full) {
             (Ok(a), Ok(b)) => Ok(a.max(b)),
             (Ok(score), _) | (_, Ok(score)) => Ok(score),
@@ -636,8 +661,28 @@ impl RosterSlot {
                 previous[3] + dy,
             ];
         }
+        let gap = self.frame.abs_diff(frame);
+        let high_score = volley_core::tracker::bytetrack::HIGH_DETECTION_SCORE;
+        self.velocity = if (1..=2).contains(&gap)
+            && self.measured_score >= high_score
+            && observation.score >= high_score
+            && Self::continuation_box_cost(self.measured_bbox, observation.bbox).is_some()
+        {
+            let delta = if frame < self.frame {
+                -(gap as f64)
+            } else {
+                gap as f64
+            };
+            Some([
+                (box_center_x(observation.bbox) - box_center_x(self.measured_bbox)) / delta,
+                (observation.bbox[3] - self.measured_bbox[3]) / delta,
+            ])
+        } else {
+            None
+        };
         self.bbox = bbox;
         self.measured_bbox = observation.bbox;
+        self.measured_score = observation.score;
         self.frame = frame;
         self.source_id = observation.id;
     }
@@ -710,6 +755,10 @@ fn assign_roster_frame(
         .iter()
         .enumerate()
         .map(|(i, &o)| {
+            let claimed_by_fresh = costs[i]
+                .iter()
+                .enumerate()
+                .any(|(j, c)| c.is_some() && slots[j].frame.abs_diff(frame) <= 2);
             slots
                 .iter()
                 .enumerate()
@@ -724,7 +773,11 @@ fn assign_roster_frame(
                                 && roster_fragment(owner.bbox, o.bbox)
                                 && volley_core::bbox_iou(slot.measured_bbox, o.bbox) < 0.5
                         });
-                    if result[i].is_some() || reserved[j] || occupied_fragment {
+                    if result[i].is_some()
+                        || reserved[j]
+                        || occupied_fragment
+                        || (claimed_by_fresh && slot.frame.abs_diff(frame) > 2)
+                    {
                         None
                     } else {
                         slot.score(o, frame).ok()
@@ -757,26 +810,29 @@ fn assign_roster_frame(
             scores[index].fill(None);
         }
     }
-    for (index, slot) in volley_core::tracker::assign_track_scores(&scores)
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(slot) = slot {
-            result[index] = Some(slots[slot].id);
-            matched.push((index, slot));
+    let assignments = volley_core::tracker::assign_track_scores(&scores);
+    if let Some(config) = slots.first().map(|slot| slot.config) {
+        for (i, &first) in assignments.iter().enumerate() {
+            let Some(first) = first else { continue };
+            for (j, &second) in assignments.iter().enumerate().skip(i + 1) {
+                let Some(second) = second else { continue };
+                if let [Some(a), Some(b), Some(swapped_a), Some(swapped_b)] = [
+                    scores[i][first],
+                    scores[j][second],
+                    scores[i][second],
+                    scores[j][first],
+                ] {
+                    if (a + b) - (swapped_a + swapped_b) < config.ambiguity_margin {
+                        ambiguous.extend([i, j]);
+                    }
+                }
+            }
         }
     }
-    for (index, o) in observations.iter().enumerate() {
-        if result[index].is_some() {
-            continue;
-        }
-        let mut compatible = matched
-            .iter()
-            .filter(|&&(i, _)| roster_fragment(observations[i].bbox, o.bbox));
-        if let Some(&(_, slot)) = compatible.next() {
-            if compatible.next().is_none() {
-                result[index] = Some(slots[slot].id);
-            }
+    for (index, slot) in assignments.into_iter().enumerate() {
+        if let Some(slot) = slot.filter(|_| !ambiguous.contains(&index)) {
+            result[index] = Some(slots[slot].id);
+            matched.push((index, slot));
         }
     }
     for (index, observation) in observations.iter().enumerate() {
@@ -821,20 +877,7 @@ fn assign_roster_frame(
         }));
     }
     for (index, slot) in matched {
-        let mut observation = observations[index];
-        for (i, &owner) in result.iter().enumerate() {
-            if i != index && owner == Some(slots[slot].id) {
-                let b = observations[i].bbox;
-                let a = observation.bbox;
-                observation.bbox = [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ];
-            }
-        }
-        slots[slot].update(observation, frame);
+        slots[slot].update(observations[index], frame);
     }
     result
 }
@@ -1177,6 +1220,66 @@ fn independent_roster_observation(row: &DirectFrame, index: usize) -> bool {
 
 type GroupedRoster = (Vec<DirectFrame>, Vec<Vec<usize>>, Vec<Vec<usize>>);
 
+fn overlapping_players(frames: &[DirectFrame], at: usize) -> BTreeSet<usize> {
+    let mut separate = BTreeSet::new();
+    let row = &frames[at].strong;
+    for (i, a) in row.iter().enumerate() {
+        for (j, b) in row.iter().enumerate().skip(i + 1) {
+            let (left, right) = (a.bbox, b.bbox);
+            let [aw, ah] = box_size(left);
+            let [bw, bh] = box_size(right);
+            if a.score.max(b.score) >= 0.65
+                && a.score.min(b.score) >= 0.35
+                && left[2].min(right[2]) > left[0].max(right[0])
+                && left[3].min(right[3]) > left[1].max(right[1])
+                && (left[3] - right[3]).abs() > 0.22 * ah.max(bh)
+                && (at.saturating_sub(3)..frames.len().min(at + 4))
+                    .filter(|&frame| {
+                        frame != at
+                            && frames[frame].strong.iter().any(|o| {
+                                o.score >= 0.6
+                                    && [left, right]
+                                        .iter()
+                                        .any(|&bbox| volley_core::bbox_iou(o.bbox, bbox) >= 0.72)
+                            })
+                    })
+                    .nth(1)
+                    .is_some()
+            {
+                separate.extend([i, j]);
+                continue;
+            }
+            if a.score.min(b.score) < 0.50
+                || left[2].min(right[2]) - left[0].max(right[0]) < 0.40 * aw.min(bw)
+                || left[3].min(right[3]) - left[1].max(right[1]) < 0.40 * ah.min(bh)
+                || box_coverage(left, right).max(box_coverage(right, left)) >= 0.85
+            {
+                continue;
+            }
+            let supported = (at.saturating_sub(3)..frames.len().min(at + 4))
+                .filter(|&frame| {
+                    if frame == at {
+                        return false;
+                    }
+                    let closest = |bbox| {
+                        frames[frame].strong.iter()
+                            .filter(|o| o.score >= 0.50)
+                            .map(|o| (o.id, volley_core::bbox_iou(o.bbox, bbox)))
+                            .filter(|&(_, iou)| iou >= 0.60)
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                    };
+                    matches!((closest(left), closest(right)), (Some((a, _)), Some((b, _))) if a != b)
+                })
+                .nth(1)
+                .is_some();
+            if supported {
+                separate.extend([i, j]);
+            }
+        }
+    }
+    separate
+}
+
 fn group_rally_fragments(
     frames: &[DirectFrame],
     eligible: &[Vec<usize>],
@@ -1192,11 +1295,15 @@ fn group_rally_fragments(
             return Err("cancelled".into());
         }
         let observations = row.strong.iter().chain(&row.weak).collect::<Vec<_>>();
+        let separate = overlapping_players(frames, at);
         let mut partners = vec![Vec::<(usize, [f64; 4])>::new(); observations.len()];
         for (i, a) in observations.iter().enumerate() {
             for (j, b) in observations.iter().enumerate().skip(i + 1) {
                 if i >= row.strong.len() {
                     break;
+                }
+                if separate.contains(&i) || separate.contains(&j) {
+                    continue;
                 }
                 if let Some(full) = supported_fragment(frames, at, a.bbox, b.bbox, limit) {
                     partners[i].push((j, full));
@@ -1706,19 +1813,7 @@ fn plan_grouped_roster(
         initial.push(RosterSlot::new(frames[seed].strong[i], seed, id, config));
         plan[seed][i] = Some(id);
     }
-    for (i, observation) in frames[seed].strong.iter().enumerate() {
-        if plan[seed][i].is_some() {
-            continue;
-        }
-        let mut compatible = initial
-            .iter()
-            .filter(|slot| roster_fragment(observation.bbox, slot.bbox));
-        if let Some(slot) = compatible.next() {
-            if compatible.next().is_none() {
-                plan[seed][i] = Some(slot.id);
-            }
-        }
-    }
+
     for direction in [false, true] {
         let mut slots = initial.clone();
         let indices: Box<dyn Iterator<Item = usize>> = if direction {
@@ -1763,18 +1858,24 @@ fn plan_grouped_roster(
                 {
                     continue;
                 }
-                if slots
-                    .iter()
-                    .filter(|s| s.frame.abs_diff(frame) <= s.max_gap_frames)
-                    .count()
-                    >= if calibrated { 128 } else { target }
-                {
-                    continue;
+                let mut missing = slots
+                    .iter_mut()
+                    .filter(|s| s.frame.abs_diff(frame) > s.max_gap_frames);
+                if let Some(slot) = missing.next() {
+                    if missing.next().is_none()
+                        && observation.score >= 0.6
+                        && volley_core::bbox_iou(slot.measured_bbox, observation.bbox) >= 0.5
+                        && row
+                            .strong
+                            .iter()
+                            .filter(|o| volley_core::bbox_iou(slot.measured_bbox, o.bbox) >= 0.5)
+                            .count()
+                            == 1
+                    {
+                        owners[i] = Some(slot.id);
+                        slot.update(observation, frame);
+                    }
                 }
-                let id = *next_id;
-                *next_id += 1;
-                slots.push(RosterSlot::new(observation, frame, id, config));
-                owners[i] = Some(id);
             }
             rejected.retain(|d| {
                 d["observation_index"]
@@ -1790,7 +1891,6 @@ fn plan_grouped_roster(
                 diagnostics[frame].push(record);
             }
             plan[frame] = owners;
-            slots.retain(|slot| slot.frame.abs_diff(frame) <= slot.max_gap_frames);
         }
     }
     for (i, owner) in plan[seed].iter().enumerate() {
@@ -2989,6 +3089,95 @@ mod tests {
     }
 
     #[test]
+    fn rally_roster_preserves_ids_when_two_players_cross() {
+        let config = TrackingOptions::default();
+        let observation = |id, x: f64| RosterObservation {
+            id,
+            bbox: [x, 0.30, x + 0.05, 0.42],
+            score: 0.9,
+        };
+        for reverse in [false, true] {
+            let frame = |step| if reverse { 100 - step } else { step };
+            let mut slots = [
+                RosterSlot::new(observation(1, 0.400), frame(0), 1, config),
+                RosterSlot::new(observation(2, 0.475), frame(0), 2, config),
+            ];
+            for step in 1..=4 {
+                let left = observation(10 + step as u64, 0.400 + step as f64 * 0.015);
+                let right = observation(20 + step as u64, 0.475 - step as f64 * 0.017);
+                let mut diagnostics = Vec::new();
+                assert_eq!(
+                    assign_roster_frame(&[right, left], &mut slots, frame(step), &mut diagnostics),
+                    vec![Some(2), Some(1)],
+                    "step={step}, reverse={reverse}: {diagnostics:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rally_roster_waits_for_clear_observations_after_ambiguous_pair() {
+        let config = TrackingOptions::default();
+        let a = RosterObservation {
+            id: 1,
+            bbox: [0.36, 0.31, 0.41, 0.42],
+            score: 0.9,
+        };
+        let b = RosterObservation {
+            id: 2,
+            bbox: [0.418, 0.32, 0.468, 0.43],
+            score: 0.9,
+        };
+        let crossing = [
+            RosterObservation {
+                id: 3,
+                bbox: [0.386, 0.315, 0.442, 0.382],
+                score: 0.88,
+            },
+            RosterObservation {
+                id: 4,
+                bbox: [0.393, 0.391, 0.435, 0.445],
+                score: 0.85,
+            },
+        ];
+        for (start, overlap, reappear) in [(0, 10, 11), (20, 10, 9)] {
+            let mut slots = [
+                RosterSlot::new(a, start, 1, config),
+                RosterSlot::new(b, start, 2, config),
+            ];
+            assert_eq!(
+                assign_roster_frame(&crossing, &mut slots, overlap, &mut Vec::new()),
+                vec![None, None]
+            );
+            assert_eq!(
+                assign_roster_frame(&[b, a], &mut slots, reappear, &mut Vec::new()),
+                vec![Some(2), Some(1)]
+            );
+        }
+    }
+
+    #[test]
+    fn rally_roster_does_not_add_unsupported_fragment_to_matched_box() {
+        let config = TrackingOptions::default();
+        let a = RosterObservation {
+            id: 1,
+            bbox: [0.36, 0.31, 0.41, 0.42],
+            score: 0.9,
+        };
+        let neighbor = RosterObservation {
+            id: 2,
+            bbox: [0.365, 0.369, 0.419, 0.418],
+            score: 0.85,
+        };
+        let mut slots = [RosterSlot::new(a, 0, 1, config)];
+        assert_eq!(
+            assign_roster_frame(&[a, neighbor], &mut slots, 1, &mut Vec::new()),
+            vec![Some(1), None]
+        );
+        assert_eq!(slots[0].measured_bbox, a.bbox);
+    }
+
+    #[test]
     fn rally_roster_recovers_after_observation_gap() {
         let config = TrackingOptions::default();
         let a = RosterObservation {
@@ -3034,6 +3223,40 @@ mod tests {
         assert_eq!(owners[0], Some(1));
         assert_ne!(owners[1], Some(2));
         assert_eq!(slots[1].frame, 3);
+    }
+
+    #[test]
+    fn missing_roster_id_cannot_take_box_explained_by_fresh_trajectory() {
+        let config = TrackingOptions::default();
+        let missing = RosterObservation {
+            id: 1,
+            bbox: [0.52, 0.40, 0.57, 0.55],
+            score: 0.9,
+        };
+        let fresh = RosterObservation {
+            id: 2,
+            bbox: [0.50, 0.40, 0.55, 0.55],
+            score: 0.9,
+        };
+        let moved = RosterObservation {
+            id: 3,
+            bbox: [0.52, 0.40, 0.57, 0.55],
+            score: 0.9,
+        };
+        let previous = RosterObservation {
+            id: 4,
+            bbox: [0.50, 0.40, 0.55, 0.55],
+            score: 0.9,
+        };
+        let mut slots = [
+            RosterSlot::new(missing, 0, 1, config),
+            RosterSlot::new(fresh, 9, 2, config),
+        ];
+        let owners = assign_roster_frame(&[moved, previous], &mut slots, 10, &mut Vec::new());
+        assert_ne!(owners[0], Some(1), "missing ID stole a stable player's box");
+        assert_eq!(owners[1], Some(2));
+        assert_eq!(slots[0].frame, 0, "missing slot must stay untouched");
+        assert_eq!(slots[1].frame, 10);
     }
 
     #[test]
@@ -3196,6 +3419,29 @@ mod tests {
         )
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn rally_roster_keeps_two_overlapping_players_through_a_shared_silhouette() {
+        let observation = |id, bbox, score| RosterObservation { id, bbox, score };
+        let mut frames = vec![vec![observation(1, [0.37, 0.32, 0.43, 0.42], 0.88)]; 12];
+        for step in 0..34 {
+            let x = 0.37 - 0.004 * f64::from(step);
+            let mut row = vec![
+                observation(1, [x, 0.348, x + 0.064, 0.422], 0.88),
+                observation(2, [0.372, 0.325, 0.409, 0.389], 0.81),
+            ];
+            if step == 6 {
+                row.push(observation(3, [0.377, 0.363, 0.406, 0.420], 0.39));
+            }
+            frames.push(row);
+        }
+        let plan = fixture_direct_plan(&frames, None);
+        let last = plan.last().unwrap();
+        assert!(last[0].is_some() && last[1].is_some() && last[0] != last[1]);
+        for (frame, row) in plan.iter().enumerate().skip(12) {
+            assert_eq!(row[..2], last[..2], "frame {frame}");
+        }
     }
 
     #[test]
@@ -3367,6 +3613,54 @@ mod tests {
                 assert_eq!(assigned[2], None);
             }
         }
+    }
+
+    #[test]
+    fn rally_roster_protects_a_continuous_box_from_an_overlapping_partial_player() {
+        let visible = RosterObservation {
+            id: 1,
+            bbox: [0.53, 0.36, 0.59, 0.44],
+            score: 0.89,
+        };
+        let mut frames = (0..5)
+            .map(|_| DirectFrame {
+                strong: vec![visible],
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        frames[2].strong.push(RosterObservation {
+            id: 2,
+            bbox: [0.55, 0.36, 0.58, 0.39],
+            score: 0.46,
+        });
+        assert_eq!(overlapping_players(&frames, 2), BTreeSet::from([0, 1]));
+    }
+
+    #[test]
+    fn rally_roster_never_expands_after_a_long_exit_or_short_extra_detection() {
+        let court = CourtTransform::new([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]).unwrap();
+        let frames = (0..220)
+            .map(|frame| {
+                let player = |id, x| RosterObservation {
+                    id,
+                    bbox: [x, 0.3, x + 0.05, 0.55],
+                    score: 0.92,
+                };
+                let mut row = vec![player(1, 0.25)];
+                if !(35..185).contains(&frame) {
+                    row.push(player(2, 0.5));
+                }
+                if (12..19).contains(&frame) {
+                    row.push(player(3, 0.7));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let plan = fixture_direct_plan(&frames, Some(&court));
+        assert_eq!(plan[12][2], None);
+        assert!(plan[0][1].is_some());
+        assert_eq!(plan[0][1], plan[219][1]);
+        assert!(plan.iter().all(|row| row[0] == plan[0][0]));
     }
 
     #[test]

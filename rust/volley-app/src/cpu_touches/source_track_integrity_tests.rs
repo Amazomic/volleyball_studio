@@ -1057,9 +1057,109 @@ fn td002_single_source_track_is_bound_even_without_pose_or_action_type() {
         TouchSettings::default(),
         &[17],
         None,
+        None,
     );
     assert_eq!(resolved.provisional_track_id, Some(17));
     assert!(resolved.action_prediction.is_none());
     assert!(!resolved.body_contact_supported);
     assert_eq!(resolved.frame_index, event.frame_index);
+}
+
+#[test]
+fn td002_net_crossing_resolves_opposite_side_overlap_without_changing_touch() {
+    let court = CourtTransform::new([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]])
+        .unwrap()
+        .with_net(Some([[0.5, 0.05], [0.5, 0.65]]))
+        .unwrap();
+    let mut frames = (0..=19)
+        .map(|index| {
+            let x = 0.32 + index as f64 * 0.006;
+            TouchFrame {
+                frame_index: index,
+                players: vec![
+                    TouchPlayer {
+                        track_id: 17,
+                        score: 0.9,
+                        touch_probability: None,
+                        bbox_xyxy_norm: [0.32, 0.25, 0.56, 0.75],
+                    },
+                    TouchPlayer {
+                        track_id: 20,
+                        score: 0.9,
+                        touch_probability: None,
+                        bbox_xyxy_norm: [0.40, 0.25, 0.72, 0.75],
+                    },
+                ],
+                selected_ball: Some(TouchBall {
+                    source_model: "ball_stabilizer".into(),
+                    score: 0.9,
+                    bbox_xyxy_norm: [x - 0.005, 0.4, x + 0.005, 0.41],
+                }),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut event = occluded_launch(19);
+    event.provisional_track_id = Some(20);
+    event.ball_occluded_at_contact = false;
+    event.inferred_body_reach_supported = false;
+    event.ball_x_px = 434.0;
+    event.ball_y_px = 405.0;
+    let resolve = |event: &PhysicalTouchCandidate, frames: &[TouchFrame], calibration| {
+        resolve_motion_attribution(
+            event,
+            frames,
+            &[],
+            (1000, 1000),
+            TouchSettings::default(),
+            &[17, 20],
+            calibration,
+            None,
+        )
+    };
+    let mut distant = frames.clone();
+    for row in &mut distant {
+        row.players[0].bbox_xyxy_norm = [0.28, 0.25, 0.49, 0.75];
+    }
+    assert_eq!(
+        resolve(&event, &distant, Some(&court)).provisional_track_id,
+        Some(20)
+    );
+    let mut separated = frames.clone();
+    for row in &mut separated {
+        row.players[0].bbox_xyxy_norm = [0.39, 0.25, 0.49, 0.75];
+        row.players[1].bbox_xyxy_norm = [0.51, 0.25, 0.61, 0.75];
+    }
+    assert_eq!(
+        resolve(&event, &separated, Some(&court)).provisional_track_id,
+        Some(20)
+    );
+    let same = resolve(&event, &frames, Some(&court));
+    assert_eq!(same.provisional_track_id, Some(17));
+    assert_eq!(same.frame_index, event.frame_index);
+    assert_eq!(same.ball_x_px, event.ball_x_px);
+    assert_eq!(same.ball_y_px, event.ball_y_px);
+    assert_eq!(
+        resolve(&event, &frames, None).provisional_track_id,
+        Some(20)
+    );
+    for row in &mut frames {
+        let x = 0.32 + row.frame_index as f64 * 0.015;
+        row.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [x - 0.005, 0.4, x + 0.005, 0.41];
+    }
+    event.ball_x_px = 605.0;
+    event.provisional_track_id = Some(17);
+    assert_eq!(
+        resolve(&event, &frames, Some(&court)).provisional_track_id,
+        Some(20)
+    );
+    for row in &mut frames {
+        let x = 0.32 + row.frame_index as f64 * (0.18 / 19.0);
+        row.selected_ball.as_mut().unwrap().bbox_xyxy_norm = [x - 0.005, 0.4, x + 0.005, 0.41];
+    }
+    event.ball_x_px = 500.0;
+    event.provisional_track_id = Some(20);
+    assert_eq!(
+        resolve(&event, &frames, Some(&court)).provisional_track_id,
+        Some(20)
+    );
 }

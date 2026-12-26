@@ -1,8 +1,8 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v22";
-pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v5";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v26";
+pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v6";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundContact {
@@ -15,6 +15,127 @@ pub struct GroundContact {
 pub struct NetContact {
     pub frame: u64,
     pub position: [f64; 2],
+}
+
+pub fn consecutive_floor_rebounds(
+    points: &[Option<[f64; 2]>],
+    court: &CourtTransform,
+    first: usize,
+    second: usize,
+) -> Option<[GroundContact; 2]> {
+    let flight_frames = second.checked_sub(first)?;
+    if !(20..=42).contains(&flight_frames) {
+        return None;
+    }
+    let start = first.checked_sub(12)?;
+    let end = second.checked_add(14)?;
+    let samples = points.get(start..=end)?;
+    if samples.iter().flatten().count() * 5 < samples.len() * 4
+        || samples.windows(3).any(|w| w.iter().all(Option::is_none))
+    {
+        return None;
+    }
+    let before = points[start]?;
+    let first_peak = points[first]?;
+    let rising = points[first + 8]?;
+    let descending = points[second - 8]?;
+    let second_peak = points[second]?;
+    let settled = points[second + 4]?;
+    let tail = points[end]?;
+    let approach = first_peak[1] - before[1];
+    let rise = first_peak[1] - rising[1];
+    let second_approach = second_peak[1] - descending[1];
+    let lateral_direction = (first_peak[0] - before[0]).signum();
+    if approach < 0.035
+        || rise < 0.022
+        || second_approach < 0.012
+        || second_approach * 12.0 > approach * 8.0 * 0.85
+        || (first_peak[0] - before[0]).abs() < 0.012
+        || lateral_direction * (rising[0] - first_peak[0]) < 0.005
+        || lateral_direction * (second_peak[0] - rising[0]) < 0.012
+        || second_peak[1] - settled[1] < 0.008
+        || second_peak[1] - settled[1] > rise * 0.65
+        || (tail[0] - settled[0]).hypot(tail[1] - settled[1]) > 0.017
+        || points[second + 4..=end]
+            .iter()
+            .flatten()
+            .any(|p| (p[0] - settled[0]).hypot(p[1] - settled[1]) > 0.019)
+    {
+        return None;
+    }
+    let flight = &points[first..=second];
+    let apex = flight[6..flight.len() - 6]
+        .iter()
+        .flatten()
+        .map(|p| p[1])
+        .reduce(f64::min)?;
+    if second_peak[1] - apex < 0.020
+        || flight
+            .iter()
+            .flatten()
+            .any(|p| p[1] > first_peak[1] + 0.006)
+        || flight
+            .windows(2)
+            .any(|w| matches!(w, [Some(a), Some(b)] if lateral_direction * (b[0] - a[0]) < -0.009))
+    {
+        return None;
+    }
+    let contact = |frame, position| {
+        let [x, y] = court.to_court(position)?;
+        let boundary = (x.abs() - crate::court_geometry::COURT_LENGTH_M / 2.0)
+            .max(y.abs() - crate::court_geometry::COURT_WIDTH_M / 2.0);
+        if !(-1.5..=1.5).contains(&boundary) {
+            return None;
+        }
+        Some(GroundContact {
+            frame: frame as u64,
+            position,
+            landing: court.tentative_landing(position)?.to_owned(),
+        })
+    };
+    Some([contact(first, first_peak)?, contact(second, second_peak)?])
+}
+
+pub fn classify_net_tape_deflection(
+    observed: &[BallObservation],
+    impact: &TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+) -> Option<NetContact> {
+    let frame = u64::try_from(impact.frame).ok()?;
+    let scale = f64::from(width.max(height));
+    let motion = impact.motion;
+    if width == 0
+        || height == 0
+        || ![
+            motion.speed_before,
+            motion.speed_after,
+            motion.residual,
+            impact.fit_error,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        || motion.speed_before < scale * 0.002
+        || motion.speed_after > motion.speed_before * 0.85
+        || motion.residual < scale * 0.006
+        || impact.fit_error > scale * 0.006
+    {
+        return None;
+    }
+    let position = [
+        impact.position[0] / f64::from(width),
+        impact.position[1] / f64::from(height),
+    ];
+    let mut samples = [None; 9];
+    for p in observed {
+        let offset = p.frame.saturating_sub(impact.frame).saturating_add(4);
+        if (0..9).contains(&offset) {
+            samples[offset as usize] = Some([p.x / f64::from(width), p.y / f64::from(height)]);
+        }
+    }
+    samples[4] = Some(position);
+    glancing_tape_impulse(&samples, court, 4).then_some(NetContact { frame, position })
 }
 
 pub fn classify_net_deflection(
@@ -38,9 +159,9 @@ pub fn classify_net_deflection(
         ]
         .iter()
         .all(|v| v.is_finite())
-        || motion.angle < 55.0
+        || motion.angle < 0.0
         || motion.speed_before < scale * 0.002
-        || motion.speed_after > motion.speed_before * 0.75
+        || motion.speed_after > motion.speed_before * 0.85
         || motion.residual < scale * 0.0025
         || impact.fit_error > scale * 0.006
     {
@@ -54,6 +175,13 @@ pub fn classify_net_deflection(
         return None;
     }
     let [a, b, d, c] = court.zones()?.net_surface?;
+    if let Some(contact) = classify_net_tape_deflection(observed, impact, court, width, height) {
+        return Some(contact);
+    }
+
+    if motion.angle < 55.0 || motion.speed_after > motion.speed_before * 0.75 {
+        return None;
+    }
     let [x, y] = position;
     let mut inside = false;
     let polygon = [a, b, d, c];
@@ -86,6 +214,23 @@ pub fn classify_net_deflection(
         || after.first()?.frame - impact.frame > 8
     {
         return None;
+    }
+    let tape = [b[0] - a[0], b[1] - a[1]];
+    let tape_length = tape[0].hypot(tape[1]);
+    if tape_length > 1e-6 {
+        let toward_floor =
+            (tape[0] * (c[1] + d[1] - 2.0 * a[1]) - tape[1] * (c[0] + d[0] - 2.0 * a[0])).signum();
+        let depth_velocity = |first: &BallObservation, last: &BallObservation| {
+            let dx = (last.x - first.x) / f64::from(width);
+            let dy = (last.y - first.y) / f64::from(height);
+            toward_floor * (tape[0] * dy - tape[1] * dx)
+                / (tape_length * (last.frame - first.frame) as f64)
+        };
+        let incoming = depth_velocity(before[before.len().saturating_sub(4)], before.last()?);
+        let outgoing = depth_velocity(after.first()?, after[after.len().min(4) - 1]);
+        if incoming >= 0.001 && outgoing <= -0.001 {
+            return None;
+        }
     }
     Some(NetContact { frame, position })
 }
@@ -490,7 +635,9 @@ pub fn classify_ground_contact_with_context(
     {
         return None;
     }
-    if airborne_contact_supported(observed, impact.frame, court, width, height) {
+    if classify_net_deflection(observed, impact, court, width, height).is_some()
+        || airborne_contact_supported(observed, impact.frame, court, width, height)
+    {
         return None;
     }
     if let Some(contact) = calibrated_boundary_rebound(
@@ -1103,6 +1250,16 @@ pub fn terminal_loss_ground_contacts(
     height: u32,
     rally_end_frame: u64,
 ) -> Vec<GroundContact> {
+    terminal_loss_ground_contacts_at(observed, court, width, height, rally_end_frame, |_| true)
+}
+pub fn terminal_loss_ground_contacts_at(
+    observed: &[BallObservation],
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    rally_end_frame: u64,
+    detected: impl Fn(i64) -> bool,
+) -> Vec<GroundContact> {
     if width == 0
         || height == 0
         || observed
@@ -1128,23 +1285,26 @@ pub fn terminal_loss_ground_contacts(
             }
             let first = observed.partition_point(|p| p.frame < last.frame - 2);
             let stop = observed.partition_point(|p| p.frame <= last.frame);
-            let (impact, x, y, position) = observed[first..stop].iter().find_map(|p| {
-                let fits =
-                    consistent_contact_fits(observed, p.frame, true, &projection, dimensions)?;
-                if !fits
-                    .iter()
-                    .all(|f| (-0.25..=0.40).contains(&f[2]) && f[5] < -2.0)
-                {
-                    return None;
-                }
-                let [x, y, ..] = fits[1];
-                let position = court.floor_to_image([x, y])?;
-                let measured = [p.x / dimensions[0], p.y / dimensions[1]];
-                ((position[0] - measured[0]).hypot(position[1] - measured[1]) <= 0.05
-                    && x.abs() <= 12.0
-                    && y.abs() <= 7.5)
-                    .then_some((p.frame, x, y, position))
-            })?;
+            let (impact, x, y, position) = observed[first..stop]
+                .iter()
+                .filter(|p| detected(p.frame))
+                .find_map(|p| {
+                    let fits =
+                        consistent_contact_fits(observed, p.frame, true, &projection, dimensions)?;
+                    if !fits
+                        .iter()
+                        .all(|f| (-0.25..=0.40).contains(&f[2]) && f[5] < -2.0)
+                    {
+                        return None;
+                    }
+                    let [x, y, ..] = fits[1];
+                    let position = court.floor_to_image([x, y])?;
+                    let measured = [p.x / dimensions[0], p.y / dimensions[1]];
+                    ((position[0] - measured[0]).hypot(position[1] - measured[1]) <= 0.05
+                        && x.abs() <= 12.0
+                        && y.abs() <= 7.5)
+                        .then_some((p.frame, x, y, position))
+                })?;
             let distance = (x.abs() - crate::court_geometry::COURT_LENGTH_M / 2.0)
                 .max(y.abs() - crate::court_geometry::COURT_WIDTH_M / 2.0);
             let landing = if distance.abs() <= 0.25 {
@@ -1367,6 +1527,16 @@ pub fn rolling_ground_contacts(
     height: u32,
     rally_end_frame: u64,
 ) -> Vec<GroundContact> {
+    rolling_ground_contacts_at(points, court, width, height, rally_end_frame, |_| true)
+}
+pub fn rolling_ground_contacts_at(
+    points: &[BallObservation],
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    rally_end_frame: u64,
+    detected: impl Fn(i64) -> bool,
+) -> Vec<GroundContact> {
     if width == 0
         || height == 0
         || points.windows(2).any(|p| p[0].frame >= p[1].frame)
@@ -1378,6 +1548,9 @@ pub fn rolling_ground_contacts(
     }
     let mut contacts: Vec<GroundContact> = Vec::new();
     for split in 5..points.len().saturating_sub(4) {
+        if !detected(points[split - 1].frame) {
+            continue;
+        }
         let before = &points[split - 5..split];
         let left = before[4];
         let right = points[split];
@@ -1450,6 +1623,25 @@ pub fn terminal_ground_contacts_with_context(
     rally_end_frame: u64,
     observation_end_frame: u64,
 ) -> Vec<GroundContact> {
+    terminal_ground_contacts_with_context_at(
+        points,
+        court,
+        width,
+        height,
+        rally_end_frame,
+        observation_end_frame,
+        |_| true,
+    )
+}
+pub fn terminal_ground_contacts_with_context_at(
+    points: &[BallObservation],
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    rally_end_frame: u64,
+    observation_end_frame: u64,
+    detected: impl Fn(i64) -> bool,
+) -> Vec<GroundContact> {
     if width == 0
         || height == 0
         || points.windows(2).any(|p| p[0].frame >= p[1].frame)
@@ -1461,6 +1653,9 @@ pub fn terminal_ground_contacts_with_context(
     }
     let mut contacts: Vec<GroundContact> = Vec::new();
     for split in 5..points.len() {
+        if !detected(points[split - 1].frame) {
+            continue;
+        }
         if let Some(contact) = calibrated_boundary_rebound(
             points,
             points[split - 1].frame,
@@ -2011,6 +2206,86 @@ mod tests {
     }
 
     #[test]
+    fn tape_glancing_impact_is_detected_before_surface_classification() {
+        let court = CourtTransform::new([[-0.45, 0.99], [0.26, 0.35], [0.67, 0.35], [1.35, 0.97]])
+            .unwrap()
+            .with_net(Some([[0.03, 0.36], [0.87, 0.35]]))
+            .unwrap();
+        let coords = [
+            (850., 1640.),
+            (870., 1600.),
+            (890., 1560.),
+            (915., 1520.),
+            (940., 1480.),
+            (970., 1440.),
+            (1010., 1400.),
+            (1040., 1360.),
+            (1070., 1450.),
+            (1100., 1446.),
+            (1128., 1443.),
+            (1154., 1440.),
+            (1178., 1438.),
+            (1200., 1437.),
+            (1220., 1437.),
+            (1238., 1438.),
+            (1254., 1440.),
+            (1268., 1443.),
+            (1280., 1447.),
+        ];
+        let observed = coords
+            .iter()
+            .enumerate()
+            .map(|(frame, &(x, y))| BallObservation {
+                frame: frame as i64,
+                x,
+                y,
+            })
+            .collect::<Vec<_>>();
+        let breaks = super::super::trajectory_direction_breaks(
+            &observed,
+            super::super::DirectionBreakConfig::default(),
+        );
+        let impact = breaks
+            .iter()
+            .find(|e| e.frame.abs_diff(7) <= 1)
+            .expect("short ascending impact");
+        assert_eq!(impact.frame, 7);
+        assert!(classify_net_tape_deflection(&observed, impact, &court, 2160, 3840).is_some());
+        assert!(classify_net_deflection(&observed, impact, &court, 2160, 3840).is_some());
+        let mut shifted = observed.clone();
+        for p in &mut shifted {
+            p.y -= 200.0;
+        }
+        let mut above = impact.clone();
+        above.position[1] -= 200.0;
+        assert!(classify_net_tape_deflection(&shifted, &above, &court, 2160, 3840).is_none());
+        let smooth = (0..19)
+            .map(|frame| {
+                let t = frame as f64 - 7.0;
+                BallObservation {
+                    frame,
+                    x: 1040.0 + 30.0 * t,
+                    y: 1360.0 + 3.0 * t * t,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(super::super::trajectory_direction_breaks(
+            &smooth,
+            super::super::DirectionBreakConfig::default()
+        )
+        .is_empty());
+        assert!(classify_ground_contact_with_context(
+            &observed,
+            &observed,
+            impact,
+            &court,
+            2160,
+            3840,
+            (18, 18)
+        )
+        .is_none());
+    }
+    #[test]
     fn net_deflection_requires_measured_motion_away_from_floor() {
         let court = CourtTransform::new([[0.05, 0.99], [0.33, 0.28], [0.62, 0.28], [0.92, 0.99]])
             .unwrap()
@@ -2045,6 +2320,13 @@ mod tests {
                 .frame,
             10
         );
+        let upward_reversal = observed.map(|mut point| {
+            if point.frame > impact.frame {
+                point.y = 2.0 * impact.position[1] - point.y;
+            }
+            point
+        });
+        assert!(classify_net_deflection(&upward_reversal, &impact, &court, 3840, 2160).is_none());
         assert!(classify_net_deflection(&observed[..2], &impact, &court, 3840, 2160).is_none());
         impact.motion.angle = 12.0;
         assert!(classify_net_deflection(&observed, &impact, &court, 3840, 2160).is_none());

@@ -25,7 +25,290 @@ pub(crate) fn filter_on_court(frames: &[TouchFrame], court: &CourtTransform) -> 
         .collect()
 }
 
-pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "block_opponent_side_v11_td002_motion";
+pub(crate) const TOUCH_SIDE_ATTRIBUTION_VERSION: &str = "incoming_flight_side_v13_td002_occlusion";
+
+fn projected_half_test(
+    court: &CourtTransform,
+    side: CourtSide,
+    clearance_m: f64,
+) -> Option<impl Fn([f64; 2]) -> bool> {
+    let zones = court.zones()?;
+    let [a, b, _, _] = zones.net_surface?;
+    let own_x = match side {
+        CourtSide::Near => -4.5,
+        CourtSide::Far => 4.5,
+    };
+    let own = court.floor_to_image([own_x, 0.0])?;
+    let other = court.floor_to_image([-own_x, 0.0])?;
+    let lines = [zones.ground_divider, [a, b]];
+    let signed_distance = |[a, b]: [[f64; 2]; 2], p: [f64; 2]| {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / dx.hypot(dy)
+    };
+    Some(move |point| {
+        lines.iter().all(|&line| {
+            let sign = signed_distance(line, own);
+            let opposite = signed_distance(line, other);
+            let margin = 0.005_f64.max(sign.abs() * clearance_m / 4.5);
+            sign.abs() > 0.005
+                && opposite * sign < 0.0
+                && signed_distance(line, point) * sign.signum() > margin
+        })
+    })
+}
+
+fn incoming_ball_side(
+    frames: &[TouchFrame],
+    at: u64,
+    court: &CourtTransform,
+    prior: Option<(u64, CourtSide)>,
+) -> Option<CourtSide> {
+    const NET_REACH_CLEARANCE_M: f64 = 0.75;
+    let first = frames.partition_point(|f| f.frame_index < at.saturating_sub(32));
+    let last = frames.partition_point(|f| f.frame_index <= at);
+    let incoming = frames.get(first..last)?;
+    let last_row = incoming.last().filter(|row| row.frame_index == at)?;
+    last_row
+        .selected_ball
+        .as_ref()
+        .filter(|b| b.is_trajectory_point())?;
+    if court.spatial_projection().is_some() {
+        let observations = incoming
+            .iter()
+            .filter_map(|row| {
+                let b = row
+                    .selected_ball
+                    .as_ref()
+                    .filter(|b| b.is_trajectory_point())?;
+                let [x1, y1, x2, y2] = b.bbox_xyxy_norm;
+                Some(volley_core::motion::BallObservation {
+                    frame: i64::try_from(row.frame_index).ok()?,
+                    x: (x1 + x2) * 0.5,
+                    y: (y1 + y2) * 0.5,
+                })
+            })
+            .collect::<Vec<_>>();
+        if let Some([x, _, z]) = volley_core::ball_flight::estimate_spatial_position(
+            court,
+            &observations,
+            i64::try_from(at).ok()?,
+        ) {
+            let clearance = if court
+                .estimated_net_height()
+                .is_some_and(|height| z + 0.30 < height)
+            {
+                NET_REACH_CLEARANCE_M
+            } else {
+                volley_core::court_geometry::BLOCK_NEAR_NET_M
+            };
+            return (x.abs() > clearance).then_some(if x < 0.0 {
+                CourtSide::Near
+            } else {
+                CourtSide::Far
+            });
+        }
+    }
+    let recent = incoming.get(incoming.len().checked_sub(3)?..)?;
+    if recent[0].frame_index.checked_add(2) != Some(at)
+        || recent[1].frame_index.checked_add(1) != Some(at)
+    {
+        return None;
+    }
+    [CourtSide::Near, CourtSide::Far]
+        .into_iter()
+        .find(|&side| {
+            let Some(on_side) = projected_half_test(court, side, NET_REACH_CLEARANCE_M) else {
+                return false;
+            };
+            recent.iter().all(|row| {
+                row.selected_ball
+                    .as_ref()
+                    .filter(|b| b.is_trajectory_point())
+                    .is_some_and(|ball| {
+                        let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
+                        [[x1, y1], [x1, y2], [x2, y1], [x2, y2]]
+                            .into_iter()
+                            .all(&on_side)
+                    })
+            })
+        })
+        .or_else(|| {
+            prior
+                .filter(|(first, _)| flight_stayed_below_net(frames, *first, at, court))
+                .map(|(_, side)| side)
+        })
+}
+
+fn flight_stayed_below_net(
+    frames: &[TouchFrame],
+    first: u64,
+    at: u64,
+    court: &CourtTransform,
+) -> bool {
+    let Some(zones) = court.zones() else {
+        return false;
+    };
+    let Some([a, b, _, _]) = zones.net_surface else {
+        return false;
+    };
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let length = dx.hypot(dy);
+    if length <= 0.01 || first >= at {
+        return false;
+    }
+    let distance = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+    let [c, d] = zones.ground_divider;
+    let ground = distance([(c[0] + d[0]) * 0.5, (c[1] + d[1]) * 0.5]);
+    if ground.abs() <= 0.02 {
+        return false;
+    }
+    let lo = frames.partition_point(|f| f.frame_index < first);
+    let hi = frames.partition_point(|f| f.frame_index <= at);
+    let incoming = &frames[lo..hi];
+    incoming.len() as u64 == at - first + 1
+        && incoming.iter().enumerate().all(|(offset, row)| {
+            if row.frame_index != first + offset as u64 {
+                return false;
+            }
+            row.selected_ball
+                .as_ref()
+                .filter(|b| b.is_trajectory_point())
+                .is_some_and(|ball| {
+                    let [x1, y1, x2, y2] = ball.bbox_xyxy_norm;
+                    let p = [(x1 + x2) * 0.5, (y1 + y2) * 0.5];
+                    let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (length * length);
+                    (0.0..=1.0).contains(&along) && distance(p) * ground.signum() > 0.002
+                })
+        })
+}
+
+pub(crate) fn incoming_attribution_tracks(
+    event: &PhysicalTouchCandidate,
+    frames: &[TouchFrame],
+    court: &CourtTransform,
+    eligible: &[u64],
+    dimensions: (u32, u32),
+    settings: volley_core::touch_pipeline::TouchSettings,
+    prior: Option<(u64, CourtSide)>,
+) -> Option<Vec<u64>> {
+    if !event.physical_motion_supported || event.ball_occluded_at_contact || eligible.len() < 2 {
+        return None;
+    }
+    court.zones()?.net_surface?;
+    let row = frames.get(frames.partition_point(|f| f.frame_index < event.frame_index))?;
+    if row.frame_index != event.frame_index {
+        return None;
+    }
+    let (w, h) = (f64::from(dimensions.0), f64::from(dimensions.1));
+    let nearby = row
+        .players
+        .iter()
+        .filter(|p| {
+            if !eligible.contains(&p.track_id) {
+                return false;
+            }
+            let [x1, y1, x2, y2] = p.bbox_xyxy_norm;
+            let height = (y2 - y1) * h;
+            let dx = (x1 * w - event.ball_x_px)
+                .max(event.ball_x_px - x2 * w)
+                .max(0.0);
+            let dy = (y1 * h - event.ball_y_px)
+                .max(event.ball_y_px - y2 * h)
+                .max(0.0);
+            height >= 26.0 && dx.hypot(dy) <= height * settings.max_reach_ratio
+        })
+        .collect::<Vec<_>>();
+    if nearby.len() < 2 {
+        return None;
+    }
+    let mut votes = BTreeMap::<u64, TeamSideVotes>::new();
+    for frame in frames {
+        for player in &frame.players {
+            if nearby.iter().any(|p| p.track_id == player.track_id) {
+                votes
+                    .entry(player.track_id)
+                    .or_default()
+                    .observe(court, player.bbox_xyxy_norm);
+            }
+        }
+    }
+    let side_of = |id: u64| votes.get(&id).and_then(TeamSideVotes::side);
+    let recent_start =
+        frames.partition_point(|f| f.frame_index < event.frame_index.saturating_sub(32));
+    let recent_end = frames.partition_point(|f| f.frame_index <= event.frame_index);
+    let recent = &frames[recent_start..recent_end];
+    let near_net = |id: u64, side: CourtSide| {
+        let on_side = |bbox| {
+            court
+                .player_evidence(bbox)
+                .is_some_and(|c| c.near_net && c.side == side)
+        };
+        if row
+            .players
+            .iter()
+            .any(|p| p.track_id == id && on_side(p.bbox_xyxy_norm))
+        {
+            return true;
+        }
+        let mut observed = 0;
+        let mut close = 0;
+        for player in recent
+            .iter()
+            .filter_map(|f| f.players.iter().find(|p| p.track_id == id))
+        {
+            observed += 1;
+            close += usize::from(on_side(player.bbox_xyxy_norm));
+        }
+        close >= 3 && close * 3 >= observed
+    };
+    let mut competing = std::collections::BTreeSet::new();
+    for (i, a) in nearby.iter().enumerate() {
+        for b in &nearby[i + 1..] {
+            if event
+                .provisional_track_id
+                .is_some_and(|id| id != a.track_id && id != b.track_id)
+            {
+                continue;
+            }
+            if side_of(a.track_id)
+                .zip(side_of(b.track_id))
+                .is_some_and(|(x, y)| x != y && near_net(a.track_id, x) && near_net(b.track_id, y))
+                && volley_core::touch_pipeline::attribution_boxes_overlap(
+                    a.bbox_xyxy_norm,
+                    b.bbox_xyxy_norm,
+                )
+            {
+                competing.insert(a.track_id);
+                competing.insert(b.track_id);
+            }
+        }
+    }
+    if competing.is_empty() {
+        return None;
+    }
+    let calibrated = court.spatial_projection().is_none().then(|| {
+        court
+            .clone()
+            .with_camera_dimensions([dimensions.0, dimensions.1])
+    });
+    let side = incoming_ball_side(
+        frames,
+        event.frame_index,
+        calibrated.as_ref().unwrap_or(court),
+        prior,
+    )?;
+    Some(
+        eligible
+            .iter()
+            .copied()
+            .filter(|id| {
+                !competing.contains(id) || side_of(*id).is_none_or(|candidate| candidate == side)
+            })
+            .collect(),
+    )
+}
 
 pub(crate) fn pre_crossing_tracks(
     events: &[PhysicalTouchCandidate],
@@ -35,12 +318,6 @@ pub(crate) fn pre_crossing_tracks(
     server: u64,
 ) -> BTreeMap<u64, Vec<u64>> {
     let mut result = BTreeMap::new();
-    let Some(zones) = court.zones() else {
-        return result;
-    };
-    let Some([a, b, _, _]) = zones.net_surface else {
-        return result;
-    };
     let mut votes = BTreeMap::<u64, TeamSideVotes>::new();
     for frame in frames {
         for player in &frame.players {
@@ -53,30 +330,8 @@ pub(crate) fn pre_crossing_tracks(
     let Some(side) = votes.get(&server).and_then(TeamSideVotes::side) else {
         return result;
     };
-    let (own_x, other_x) = match side {
-        CourtSide::Near => (-4.5, 4.5),
-        CourtSide::Far => (4.5, -4.5),
-    };
-    let (Some(own), Some(other)) = (
-        court.floor_to_image([own_x, 0.0]),
-        court.floor_to_image([other_x, 0.0]),
-    ) else {
+    let Some(on_own_side) = projected_half_test(court, side, 0.0) else {
         return result;
-    };
-    let signed_distance = |[a, b]: [[f64; 2]; 2], p: [f64; 2]| {
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / dx.hypot(dy)
-    };
-    let lines = [zones.ground_divider, [a, b]];
-    let on_own_side = |point| {
-        lines.iter().all(|&line| {
-            let sign = signed_distance(line, own);
-            let opposite = signed_distance(line, other);
-            sign.abs() > 0.005
-                && opposite * sign < 0.0
-                && signed_distance(line, point) * sign.signum() > 0.005
-        })
     };
     for event in events {
         if event.frame_index <= launch.saturating_add(2)
@@ -102,7 +357,7 @@ pub(crate) fn pre_crossing_tracks(
             if frame.frame_index.saturating_sub(previous.unwrap_or(launch)) > 4
                 || ![[x1, y1], [x1, y2], [x2, y1], [x2, y2]]
                     .into_iter()
-                    .all(on_own_side)
+                    .all(&on_own_side)
             {
                 valid = false;
                 break;
@@ -936,6 +1191,137 @@ mod tests {
             inferred_body_reach_supported: false,
             athlete_identity_verified: false,
         }
+    }
+
+    #[test]
+    fn incoming_spatial_flight_distinguishes_crossing_and_net_reach() {
+        let project = |[x, y, z]: [f64; 3]| {
+            let c = 0.84_f64.sqrt();
+            let depth = 22.0 + c * x - 0.4 * z;
+            [
+                0.5 + 1.2 * y / (depth * (16.0 / 9.0)),
+                0.5 + 1.2 * (-0.4 * x - c * z) / depth,
+            ]
+        };
+        let court = CourtTransform::new(
+            [
+                [-9.0, -4.5, 0.0],
+                [9.0, -4.5, 0.0],
+                [9.0, 4.5, 0.0],
+                [-9.0, 4.5, 0.0],
+            ]
+            .map(project),
+        )
+        .unwrap()
+        .with_net(Some([[0.0, -4.5, 2.43], [0.0, 4.5, 2.43]].map(project)))
+        .unwrap()
+        .with_camera_dimensions([1920, 1080]);
+        let flight = |end_x: f64, vx: f64, end_z: f64| {
+            (0..=30)
+                .map(|index| {
+                    let t = (index as f64 - 30.0) / 30.0;
+                    let [x, y] =
+                        project([end_x + vx * t, 0.3 + t, end_z - 4.0 * t - 4.905 * t * t]);
+                    let mut row = frame(index, 0.5, true);
+                    row.selected_ball.as_mut().unwrap().bbox_xyxy_norm =
+                        [x - 0.003, y - 0.003, x + 0.003, y + 0.003];
+                    row
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            incoming_ball_side(
+                &flight(-2.0, 2.0, 2.0),
+                30,
+                &court,
+                Some((0, CourtSide::Far))
+            ),
+            Some(CourtSide::Near)
+        );
+        assert_eq!(
+            incoming_ball_side(
+                &flight(2.0, 4.0, 2.0),
+                30,
+                &court,
+                Some((0, CourtSide::Near))
+            ),
+            Some(CourtSide::Far)
+        );
+        assert_eq!(
+            incoming_ball_side(
+                &flight(-0.2, 2.0, 2.8),
+                30,
+                &court,
+                Some((0, CourtSide::Near))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn td002_occluded_net_overlap_uses_previous_side_only_without_crossing() {
+        use volley_core::touch_pipeline::{TouchPlayer, TouchSettings};
+        let court = CourtTransform::new([[0.10, 0.90], [0.20, 0.32], [0.80, 0.32], [0.90, 0.90]])
+            .unwrap()
+            .with_net(Some([[0.15, 0.27], [0.85, 0.27]]))
+            .unwrap();
+        let bbox = |x: f64| {
+            let [u, v] = court.floor_to_image([x, 0.0]).unwrap();
+            [u - 0.06, 0.28, u + 0.06, v]
+        };
+        let mut frames = (0..20)
+            .map(|index| {
+                let mut row = frame(index, 0.5, true);
+                let (near, far) = if index < 12 { (-1.0, 0.6) } else { (-2.0, 3.5) };
+                row.players = [(3, near), (4, far)]
+                    .into_iter()
+                    .map(|(track_id, x)| TouchPlayer {
+                        track_id,
+                        bbox_xyxy_norm: bbox(x),
+                        score: 0.9,
+                        touch_probability: None,
+                    })
+                    .collect();
+                let y = 0.40 - 0.04 * index as f64 / 19.0;
+                let ball = row.selected_ball.as_mut().unwrap();
+                ball.source_model = "ball_stabilizer".into();
+                ball.bbox_xyxy_norm = [0.495, y - 0.005, 0.505, y + 0.005];
+                row
+            })
+            .collect::<Vec<_>>();
+        let mut hit = event(19);
+        hit.provisional_track_id = Some(4);
+        hit.ball_x_px = 500.0;
+        hit.ball_y_px = 360.0;
+        let select = |frames: &[TouchFrame], prior| {
+            incoming_attribution_tracks(
+                &hit,
+                frames,
+                &court,
+                &[3, 4],
+                (1000, 1000),
+                TouchSettings::default(),
+                prior,
+            )
+        };
+        let prior = Some((0, CourtSide::Near));
+        assert_eq!(select(&frames, prior), Some(vec![3]));
+        assert_eq!(select(&frames, None), None);
+        let mut distant = frames.clone();
+        for row in &mut distant {
+            row.players[0].bbox_xyxy_norm = bbox(-2.0);
+        }
+        assert_eq!(select(&distant, prior), None);
+        let mut separated = frames.clone();
+        let p = &mut separated[19].players[1];
+        p.bbox_xyxy_norm[0] += 0.16;
+        p.bbox_xyxy_norm[2] += 0.16;
+        assert_eq!(select(&separated, prior), None);
+        let ball = frames[8].selected_ball.take();
+        assert_eq!(select(&frames, prior), None);
+        frames[8].selected_ball = ball;
+        frames[8].selected_ball.as_mut().unwrap().bbox_xyxy_norm = [0.495, 0.24, 0.505, 0.25];
+        assert_eq!(select(&frames, prior), None);
     }
 
     #[test]

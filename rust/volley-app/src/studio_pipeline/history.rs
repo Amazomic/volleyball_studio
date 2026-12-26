@@ -240,6 +240,7 @@ pub(super) fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         "stage_id":status["stage_id"],"analysis_id":status["analysis_id"],
         "gpu_jobs":status["gpu_jobs"],"cpu_runs":status["cpu_runs"],
         "primary_tracking":status["primary_tracking"],
+        "rally_event_counts":status["gpu_rally_mask"]["rally_events"]["counts"],
         "gpu_rally_count":status["gpu_rally_mask"]["merged"].as_array().map(Vec::len),
         "touch_detector_count":status["touch_detector_count"],
         "touch_attribution_count":status["touch_attribution_count"],
@@ -493,7 +494,8 @@ pub(crate) fn project_launches(project_root: &Path, project: &str) -> Result<Vec
             "id":id,"created_at":created_at,"members":members,
             "source_launch_id":head["source_launch_id"],
             "display_name":names[format!("launch:{id}")],
-            "hidden":names[format!("hidden_launch:{id}")] == true,
+            "hidden":names[format!("hidden_launch:{id}")] == true
+                || head["source_launch_id"].as_str().is_some_and(|parent| names[format!("hidden_launch:{parent}")] == true),
             "post_hidden":names[format!("hidden_post:{id}")] == true
         }));
     }

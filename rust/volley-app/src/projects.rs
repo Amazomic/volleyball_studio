@@ -609,6 +609,7 @@ fn update_record(state: &AppState, request: Value) -> Result<Value, ApiError> {
         .ok_or_else(|| storage::bad_request("Укажите идентификатор проекта"))?
         .to_owned();
     storage::project_id(&id)?;
+    let _guard = crate::project_guard::write_guard(state, &id)?;
     with_registry_lock(state, || {
         let mut projects = load_projects(state)?;
         let index = projects
@@ -1027,18 +1028,19 @@ mod tests {
             repository_root: root.join("original"),
             data_root: root.join("sandbox"),
             writes_enabled: true,
-            montage: crate::montage::MontageManager::new(),
-            preparation: crate::preparation::PreparationManager::new(),
-            preview_limit: tokio::sync::Semaphore::new(1),
-            touch_limit: tokio::sync::Semaphore::new(1),
-            continuity_limit: tokio::sync::Semaphore::new(1),
-            reid_limit: tokio::sync::Semaphore::new(1),
-            identity_limit: tokio::sync::Semaphore::new(1),
-            statistics_limit: tokio::sync::Semaphore::new(1),
-            marks_limit: tokio::sync::Semaphore::new(1),
-            quick_reel: crate::quick_reel::QuickReelManager::new(),
-            inference_limit: tokio::sync::Semaphore::new(1),
-            full_inference: crate::inference_full::FullInferenceManager::new(),
+            analysis_write_lease: None,
+            montage: std::sync::Arc::new(crate::montage::MontageManager::new()),
+            preparation: std::sync::Arc::new(crate::preparation::PreparationManager::new()),
+            preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            quick_reel: std::sync::Arc::new(crate::quick_reel::QuickReelManager::new()),
+            inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
         };
         let id = "123456abcdef";
         let video = "shared.mp4";
@@ -1089,8 +1091,14 @@ mod tests {
     #[test]
     fn delete_project_preserves_other_data() {
         let root = std::env::temp_dir().join(format!("volley-delete-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join("123456abcdef")).unwrap();
-        std::fs::create_dir_all(root.join("other")).unwrap();
+        for folder in [
+            "native_gpu_fusions",
+            "native_cpu_rallies",
+            "native_cpu_ball_stabilizer",
+        ] {
+            std::fs::create_dir_all(root.join("123456abcdef").join(folder)).unwrap();
+            std::fs::create_dir_all(root.join("other").join(folder)).unwrap();
+        }
         crate::storage::write_json_atomic(
             &root.join("projects.json"),
             &serde_json::json!({"schema":1,"projects":[{"id":"123456abcdef"},{"id":"other"}]}),
@@ -1103,7 +1111,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(data["projects"].as_array().unwrap().len(), 1);
-        std::fs::remove_dir_all(staged).unwrap();
+        std::fs::remove_dir_all(&staged).unwrap();
+        assert!(!staged.exists());
+        assert!(root.join("other/native_cpu_rallies").is_dir());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

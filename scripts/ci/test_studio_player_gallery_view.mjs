@@ -11,7 +11,7 @@ const make=(tag,klass,text)=>({tag,klass,text,children:[],events:{},append(...it
   }});
 const sidebar=make("div");
 const events=[];
-const context={state:{players:[{id:"a",name:"Анна",saved_photo_count:3}],projectMemberIds:new Set(["a"]),trackCovers:new Map(),playerTrackCounts:{a:2}},
+const context={uiText:String,state:{players:[{id:"a",name:"Анна",saved_photo_count:3}],projectMemberIds:new Set(["a"]),trackCovers:new Map(),playerTrackCounts:{a:2}},
   $:()=>sidebar,make,clear:element=>{element.children=[];},URLSearchParams,projectId:()=>"project",
   window:{dispatchEvent:event=>events.push(event),confirm:()=>true},
   CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail;}}};

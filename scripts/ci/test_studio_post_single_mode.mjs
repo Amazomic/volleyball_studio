@@ -51,8 +51,6 @@ const env={
 runInNewContext(tabs.slice(a,b)+"\nthis.profile=postProfile;",env);
 const profile=env.profile();
 assert.equal(profile.touches.algorithm,"ball_trajectory");
-assert.doesNotMatch(panel,/id="studio-post-tcn-experimental"/,
-  "Alternate touch detectors must be absent from the active UI");
 env.$=id=>({checked:true,value:"1",id});
 assert.equal(env.profile().touches.algorithm,"ball_trajectory",
   "Unrelated toggles cannot replace Touch Detector");

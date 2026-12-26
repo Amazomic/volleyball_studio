@@ -5,8 +5,7 @@ mod ball_continuity;
 mod geometry;
 mod player_gap;
 mod pose_motion;
-mod trajectory_tcn;
-pub use attribution::resolve_touch_player;
+pub use attribution::{attribution_boxes_overlap, resolve_touch_player};
 pub use ball_continuity::{
     exclude_ball_teleports, flag_ball_teleports, flag_local_ball_artifacts,
     repair_accepted_vballnet_trajectory, repair_vballnet_trajectory,
@@ -21,13 +20,12 @@ pub use pose_motion::{
     refine_observed_overhead_motion, refine_observed_pose_motion, refine_occluded_touch, PoseFrame,
     PosePlayer,
 };
-pub use trajectory_tcn::{evaluate_tcn_peaks, trajectory_features};
 
 /// Maximum time between a real observed VBallNet anchor and a predicted
 /// impact inside the bounded (at most ten-frame) missing-ball island.
 /// Occluded impacts retain observed flight anchors and a same-frame tracked player.
 pub const MAX_OBSERVED_TOUCH_OFFSET_FRAMES: u64 = 9;
-pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v26";
+pub const TRAJECTORY_DETECTOR_VERSION: &str = "piecewise_ballistic_motion_v32";
 pub const INTERPOLATED_BALL_SOURCE: &str = "ball_stabilizer_interpolated";
 pub const STABILIZED_BALL_SOURCE: &str = "ball_stabilizer";
 
@@ -98,7 +96,6 @@ pub enum TouchAlgorithm {
     #[default]
     Legacy,
     PoseMotion,
-    TrajectoryTcn,
     BallTrajectory,
 }
 impl Default for TouchSettings {
@@ -343,36 +340,44 @@ pub fn detect_ball_trajectory_touches(
         {
             continue;
         }
-        let strength = (impact.motion.angle / 170.0).clamp(0.0, 1.0);
-        let fit_confidence = 1.0 / (1.0 + impact.fit_error / 6.0);
-        let probability = (0.50 + 0.45 * strength * fit_confidence).min(0.95);
-        if probability < settings.threshold {
-            continue;
+        let candidate = trajectory_touch_candidate(impact, missing_ball);
+        if candidate.probability >= settings.threshold {
+            events.push(candidate);
         }
-        events.push(PhysicalTouchCandidate {
-            frame_index: frame,
-            provisional_track_id: None,
-            probability,
-            ball_x_px: impact.position[0],
-            ball_y_px: impact.position[1],
-            motion_frame_index: impact.motion.motion_frame as u64,
-            direction_change_deg: impact.motion.angle,
-            speed_before_px_frame: impact.motion.speed_before,
-            speed_after_px_frame: impact.motion.speed_after,
-            velocity_residual_px_frame: impact.motion.residual,
-            technique: "unknown_touch",
-            action_prediction: None,
-            court: None,
-            physical_motion_supported: true,
-            body_contact_supported: false,
-            contact_landmark: None,
-            contact_pose_sample_frame: None,
-            ball_occluded_at_contact: missing_ball,
-            inferred_body_reach_supported: false,
-            athlete_identity_verified: false,
-        });
     }
     Ok(events)
+}
+
+pub fn trajectory_touch_candidate(
+    impact: &crate::motion::TrajectoryBreak,
+    missing_ball: bool,
+) -> PhysicalTouchCandidate {
+    let frame = impact.frame as u64;
+    let strength = (impact.motion.angle / 170.0).clamp(0.0, 1.0);
+    let fit_confidence = 1.0 / (1.0 + impact.fit_error / 6.0);
+    let probability = (0.50 + 0.45 * strength * fit_confidence).min(0.95);
+    PhysicalTouchCandidate {
+        frame_index: frame,
+        provisional_track_id: None,
+        probability,
+        ball_x_px: impact.position[0],
+        ball_y_px: impact.position[1],
+        motion_frame_index: impact.motion.motion_frame as u64,
+        direction_change_deg: impact.motion.angle,
+        speed_before_px_frame: impact.motion.speed_before,
+        speed_after_px_frame: impact.motion.speed_after,
+        velocity_residual_px_frame: impact.motion.residual,
+        technique: "unknown_touch",
+        action_prediction: None,
+        court: None,
+        physical_motion_supported: true,
+        body_contact_supported: false,
+        contact_landmark: None,
+        contact_pose_sample_frame: None,
+        ball_occluded_at_contact: missing_ball,
+        inferred_body_reach_supported: false,
+        athlete_identity_verified: false,
+    }
 }
 
 pub fn attach_touch_source_evidence(

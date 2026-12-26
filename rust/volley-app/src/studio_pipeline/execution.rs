@@ -290,6 +290,7 @@ pub(super) async fn pipeline(
         "info",
         "Проверка GPU/CPU профилей, подготовленного видео и подписанных идентификаторов источника",
     )?;
+    let project = projects::project_root(app).join(&request.project_id);
     let reusable = if request.mode.allows_gpu_execution() {
         let reusable = find_reusable(
             app,
@@ -298,7 +299,12 @@ pub(super) async fn pipeline(
             current_id,
             rally_pipeline_enabled(request),
         );
-        let matches = |saved: &Value| saved["original_source"] == original_source;
+        let matches = |saved: &Value| {
+            saved["original_source"] == original_source
+                && load_primary_rally_scope(app, &request.project_id, saved).is_ok_and(
+                    |(_, mask)| mask == saved["gpu_rally_mask"] && primary_mask_current(&mask),
+                )
+        };
         ExistingVersions {
             full: reusable.full.filter(|saved| matches(saved)),
             gpu: reusable.gpu.filter(|saved| matches(saved)),
@@ -336,6 +342,7 @@ pub(super) async fn pipeline(
                 return Err("Для пересчёта нужны позы RTMPose, измеренные по стабильным рамкам. Выполните первую фазу анализа.".into());
             }
         }
+        status["gpu_rally_mask_sha256"] = json!(primary.sha256);
         status["analysis_id"] = source["analysis_id"].clone();
         status["analysis_range"] = source["analysis_range"].clone();
         status["gpu_jobs"] = source["gpu_jobs"].clone();
@@ -367,6 +374,22 @@ pub(super) async fn pipeline(
             && (v["primary_tracking"]["pose_ready"] != true
                 || v["pose_frame_progress"]["basis"] == "stable_crop_frames_v1")
             && v["automatic_identity"]["decision_policy"] == "track_photo_consensus_v1"
+            && reusable_tracking(&project, request, v).is_some()
+            && v["analysis_id"].as_str().is_some_and(|fusion| {
+                v["cpu_runs"]["touches"]
+                    .as_str()
+                    .and_then(|id| {
+                        saved_stage(
+                            &project,
+                            "native_cpu_touch_runs",
+                            id,
+                            "touch_candidates.jsonl",
+                        )
+                    })
+                    .is_some_and(|touches| {
+                        touch_inputs_current(app, &project, request, fusion, &touches)
+                    })
+            })
             && v["cpu_runs"]["tracking"]
                 .as_str()
                 .and_then(|replay| {
@@ -427,32 +450,71 @@ pub(super) async fn pipeline(
         }
         return Ok(());
     }
+    let mut cached_tracking = None;
+    let mut cached_touches = None;
+    let mut cached_rallies = None;
     if request.mode.allows_gpu_execution() {
         if let Some(existing) = reusable.gpu {
+            cached_tracking = reusable_tracking(&project, request, &existing);
+            if request.mode == PipelineMode::Full {
+                if let Some(track) = &cached_tracking {
+                    cached_touches =
+                        reusable_touches(&project, request, &existing, track).filter(|touches| {
+                            existing["analysis_id"].as_str().is_some_and(|fusion| {
+                                touch_inputs_current(app, &project, request, fusion, touches)
+                            })
+                        });
+                    if let Some(touches) = &cached_touches {
+                        cached_rallies =
+                            reusable_rallies(&project, request, &existing, track, touches);
+                    }
+                }
+            }
             status["analysis_id"] = existing["analysis_id"].clone();
             status["gpu_jobs"] = existing["gpu_jobs"].clone();
-            status["shared_pose"] = existing["shared_pose"].clone();
-            status["pose_frame_progress"] = existing["pose_frame_progress"].clone();
             status["gpu_rally_mask"] = existing["gpu_rally_mask"].clone();
             copy_rally_touch_count(status, &existing);
             status["analysis_frames_processed"] = json!(pipeline_frames_processed(&existing));
             status["gpu_rally_mask_sha256"] = existing["gpu_rally_mask_sha256"].clone();
             status["gpu_reused"] = json!(true);
             status["cached_stage_results"] = cached_stage_results(&existing, false);
+            let metrics = cached_stage_results(&existing, true);
+            for (hit, stages) in [
+                (
+                    cached_tracking.is_some(),
+                    &["boxes", "pose", "tracking"][..],
+                ),
+                (cached_touches.is_some(), &["touches"][..]),
+                (cached_rallies.is_some(), &["rally_score", "publish"][..]),
+            ] {
+                if hit {
+                    for &stage in stages {
+                        if !metrics[stage].is_null() {
+                            status["cached_stage_results"][stage] = metrics[stage].clone();
+                        }
+                    }
+                }
+            }
+            if cached_tracking.is_some() {
+                status["pose_frame_progress"] = existing["pose_frame_progress"].clone();
+            }
+            if cached_touches.is_some() {
+                status["touch_attribution_count"] = existing["touch_attribution_count"].clone();
+            }
             status["reused_from_id"] = existing["id"].clone();
             log_event(
                 path,
                 "Повторное использование GPU",
                 "info",
                 &format!(
-                    "GPU источник из запуска {} сохранён; запускаются только новые стадии CPU",
+                    "Сохранённые VBallNet, маска розыгрышей и детекции игроков выбраны из запуска {}",
                     existing["id"].as_str().unwrap_or("?")
                 ),
             )?;
             progress(
                 path,
                 status,
-                "Сохранённый GPU-анализ найден · новая CPU-постобработка",
+                "Сохранённые детекции и розыгрыши найдены",
                 82.0,
             )?;
         } else {
@@ -598,6 +660,15 @@ pub(super) async fn pipeline(
                                         turn.finish_detector();
                                     }
                                 }
+                                Some(inference_full::JointProgressData::RallyStage(stage)) => {
+                                    return progress_with_frames(
+                                        path,
+                                        status,
+                                        stage,
+                                        8.0 + 72.0 * fraction,
+                                        None,
+                                    );
+                                }
                                 Some(inference_full::JointProgressData::TouchCount(count)) => {
                                     set_rally_touch_count(status, count);
                                     return save(path, status);
@@ -606,10 +677,6 @@ pub(super) async fn pipeline(
                             }
                             let label = if fraction == 0.399999 {
                                 "ball_stabilizer"
-                            } else if fraction == 0.3999995 {
-                                "Rally Detector"
-                            } else if fraction == 0.39999975 {
-                                "Touch Detector"
                             } else if fraction < 0.4 {
                                 "GPU · VBallNet: траектория мяча и розыгрыши"
                             } else {
@@ -749,21 +816,23 @@ pub(super) async fn pipeline(
         json!({"ball_job_id":primary.ball_job_id,"sha256":primary.sha256});
     save(path, status)?;
     let fusion_id = require_id(status, "analysis_id")?;
-    log_native(
-        path,
-        "Track ID",
-        "cpu_retrack::process",
-        json!({"project_id":request.project_id,"video":request.video,"fusion_id":fusion_id,"settings":request.post.tracking}),
-    )?;
-    let refine_pose = (request.mode.allows_gpu_execution() && request.gpu.pose_enabled).then_some(
-        cpu_retrack::PoseRefinement {
+    if cached_tracking.is_none() {
+        log_native(
+            path,
+            "Track ID",
+            "cpu_retrack::process",
+            json!({"project_id":request.project_id,"video":request.video,"fusion_id":fusion_id,"settings":request.post.tracking}),
+        )?;
+    }
+    let pose_enabled = request.mode.allows_gpu_execution() && request.gpu.pose_enabled;
+    let refine_pose =
+        (pose_enabled && cached_tracking.is_none()).then_some(cpu_retrack::PoseRefinement {
             threads: request.gpu.cpu_threads,
             memory_mb: request.gpu.gpu_memory_limit_mb,
             ball_stabilizer: request.post.ball_stabilizer,
             sampling: request.gpu.pose_sampling(),
             early: early_poses,
-        },
-    );
+        });
     let pose_permit = if let Some(refinement) = &refine_pose {
         let plan =
             preparation::plan_for(app, &request.project_id, &request.video).map_err(reason)?;
@@ -786,6 +855,8 @@ pub(super) async fn pipeline(
     };
     if request.mode == PipelineMode::Post {
         progress(path, status, "CPU · Track ID", 86.0)?;
+    } else if status["gpu_reused"] == true && cached_tracking.is_none() {
+        progress(path, status, "CPU · Связывание рамок игроков", 86.0)?;
     }
     let replay_request = cpu_retrack::ReplayRequest {
         project_id: request.project_id.clone(),
@@ -795,12 +866,22 @@ pub(super) async fn pipeline(
         interpolate_pose: request.post.interpolate_pose,
         interpolate_players: request.post.interpolate_players,
     };
-    let replay = tokio::task::block_in_place(|| {
-        cpu_retrack::process_with_cancel(app, &replay_request, cancel, refine_pose, |event| {
-            tracking_progress(path, status, request.mode, event)
+    let replay = if let Some(replay) = cached_tracking {
+        log_event(
+            path,
+            "Track ID",
+            "success",
+            "Сохранённые треки использованы повторно",
+        )?;
+        replay
+    } else {
+        tokio::task::block_in_place(|| {
+            cpu_retrack::process_with_cancel(app, &replay_request, cancel, refine_pose, |event| {
+                tracking_progress(path, status, request.mode, event)
+            })
         })
-    })
-    .map_err(reason)?;
+        .map_err(reason)?
+    };
     drop(pose_permit);
     let replay_id = require_id(&replay, "replay_id")?;
     if replay["court_revision"] != status["court_revision"] {
@@ -885,10 +966,188 @@ pub(super) async fn pipeline(
     let replay_sha = replay["sha256"]
         .as_str()
         .ok_or("У треков отсутствует SHA-256")?;
+    let stabilized = if cached_rallies.is_none() {
+        Some(tokio::task::block_in_place(|| {
+            cpu_touches::load_primary_replay(
+                app,
+                &request.project_id,
+                &request.video,
+                &replay_id,
+                cancel,
+            )
+        })?)
+    } else {
+        None
+    };
+    let touches = if let Some(touches) = cached_touches {
+        status["ball_stabilizer"] = touches["ball_stabilizer"].clone();
+        status["ground_detector"] = touches["ground_detector"].clone();
+        log_event(
+            path,
+            "Touch Attribution",
+            "success",
+            "Сохранённая атрибуция использована повторно",
+        )?;
+        touches
+    } else {
+        let stabilized = stabilized
+            .as_ref()
+            .ok_or("Missing primary ball trajectory")?;
+        status["ball_stabilizer"] = stabilized.summary();
+        save(path, status)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let touch_request = cpu_touches::TouchRequest {
+            project_id: request.project_id.clone(),
+            video: request.video.clone(),
+            replay_id: replay_id.clone(),
+            settings: Some(request.post.touches),
+            pose_classification: request.post.pose_classification,
+        };
+        status["touch_attribution_count"] = json!(0);
+        progress(path, status, "Touch Attribution", 91.0)?;
+        let ground = tokio::task::block_in_place(|| {
+            cpu_touches::ground_stage::prepare_touch_detection(
+                app,
+                &touch_request,
+                stabilized,
+                &primary,
+                cancel,
+            )
+        })?;
+        if ground.summary["court_revision"] != status["court_revision"] {
+            return Err("Court calibration changed during Ground Detector".into());
+        }
+        status["ground_detector"] = ground.summary.clone();
+        if status["touch_detector_count"].is_null() {
+            let count = cpu_touches::confirmed_rally_touch_count(
+                &status["gpu_rally_mask"],
+                ground.breaks.iter().map(|impact| impact.frame),
+            )?;
+            set_rally_touch_count(status, count);
+        }
+        save(path, status)?;
+        log_event(
+            path,
+            "Touch Attribution",
+            "success",
+            &format!(
+                "Изломы траектории: {}; кандидаты пола в розыгрышах: {}",
+                ground.breaks.len(),
+                ground.summary["scoped_candidate_count"]
+            ),
+        )?;
+        progress(path, status, "Touch Attribution", 91.5)?;
+        log_native(
+            path,
+            "Touch Attribution",
+            "cpu_touches::attribute_primary_with_progress_cancel",
+            json!({"project_id":request.project_id,"video":request.video,"replay_id":replay_id,"settings":request.post.touches,"primary_ball_job_id":primary.ball_job_id}),
+        )?;
+        tokio::task::block_in_place(|| {
+            cpu_touches::attribute_primary_with_progress_cancel(
+                app,
+                &touch_request,
+                request.post.rallies,
+                &primary,
+                stabilized,
+                &ground,
+                &mut |done, total, classified| {
+                    status["touch_attribution_count"] = json!(classified);
+                    progress_with_frames(
+                        path,
+                        status,
+                        "Touch Attribution",
+                        91.5 + 3.5 * done as f64 / total.max(1) as f64,
+                        Some((done, total)),
+                    )
+                },
+                cancel,
+            )
+        })
+        .map_err(reason)?
+    };
+    let touch_id = require_id(&touches, "touch_id")?;
+    if touches["court_revision"] != status["court_revision"] {
+        return Err("Court calibration changed during CPU processing".into());
+    }
+    status["cpu_runs"]["touches"] = json!(touch_id);
+    save(path, status)?;
+    log_event(
+        path,
+        "Touch Attribution",
+        "success",
+        &format!("Track ID и типы касаний сохранены: touch_id={touch_id}"),
+    )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+
+    let rallies = if let Some(rallies) = cached_rallies {
+        status["rally_score_count"] = rallies["rally_score_count"].clone();
+        log_event(
+            path,
+            "Rally Score",
+            "success",
+            "Сохранённые очки и розыгрыши использованы повторно",
+        )?;
+        rallies
+    } else {
+        let stabilized = stabilized
+            .as_ref()
+            .ok_or("Missing primary ball trajectory")?;
+        progress(path, status, "Rally Score", 95.0)?;
+        log_native(
+            path,
+            "Rally Score",
+            "cpu_rallies::score_then_publish_primary",
+            json!({"project_id":request.project_id,"video":request.video,"primary_ball_job_id":primary.ball_job_id,"touch_id":touch_id}),
+        )?;
+        tokio::task::block_in_place(|| {
+            cpu_rallies::score_then_publish_primary(
+                app,
+                &cpu_rallies::RallyRequest {
+                    project_id: request.project_id.clone(),
+                    video: request.video.clone(),
+                    replay_id: replay_id.clone(),
+                    touch_id,
+                    settings: Some(request.post.rallies),
+                },
+                cancel,
+                stabilized,
+                &mut |count| {
+                    status["rally_score_count"] = json!(count);
+                    log_event(
+                        path,
+                        "Rally Score",
+                        "success",
+                        &format!("Определено очков: {count}"),
+                    )?;
+                    progress(path, status, "Публикация розыгрышей", 97.0)
+                },
+            )
+        })
+        .map_err(reason)?
+    };
+    let rally_id = require_id(&rallies, "rally_run_id")?;
+    status["cpu_runs"]["rallies"] = json!(rally_id);
+    status["postprocessing_id"] = json!(rally_id);
+    status["rallies_published"] = rallies["rally_candidates"].clone();
+    save(path, status)?;
+    log_event(
+        path,
+        "Первичные розыгрыши",
+        "success",
+        &format!("Розыгрыши VBallNet доступны в предпросмотре: rally_run_id={rally_id}"),
+    )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
     let reid_permit = if !status["queue_id"].is_null()
         && request.post.reid_device != volley_inference::reid_openvino::ReidDevice::Cpu
     {
-        progress(path, status, "Ожидание очереди ReID", 90.0)?;
+        progress(path, status, "Ожидание очереди ReID", 97.0)?;
         Some(if let Some(queues) = &turn.independent {
             queues.reid(cancel).await?
         } else {
@@ -901,7 +1160,7 @@ pub(super) async fn pipeline(
         path,
         status,
         "Постобработка · автоматическая привязка игроков",
-        90.0,
+        97.0,
     )?;
     let refresh_id = Uuid::new_v4().simple().to_string();
     let mut headers = HeaderMap::new();
@@ -914,8 +1173,8 @@ pub(super) async fn pipeline(
         video: request.video.clone(),
         replay_id: replay_id.clone(),
         expected_source_sha256: replay_sha.to_owned(),
-        rally_run_id: None,
-        primary_scope: Some(primary.clone()),
+        rally_run_id: Some(rally_id.clone()),
+        primary_scope: None,
         action: "postprocess_auto_assign".into(),
         track_ids: Vec::new(),
         expected_revision: None,
@@ -954,159 +1213,9 @@ pub(super) async fn pipeline(
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
-    let stabilized = tokio::task::block_in_place(|| {
-        cpu_touches::load_primary_replay(
-            app,
-            &request.project_id,
-            &request.video,
-            &replay_id,
-            cancel,
-        )
-    })?;
-    status["ball_stabilizer"] = stabilized.summary();
-    save(path, status)?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
-    let touch_request = cpu_touches::TouchRequest {
-        project_id: request.project_id.clone(),
-        video: request.video.clone(),
-        replay_id: replay_id.clone(),
-        settings: Some(request.post.touches),
-        pose_classification: request.post.pose_classification,
-    };
-    status["touch_attribution_count"] = json!(0);
-    progress(path, status, "Touch Attribution", 91.0)?;
-    let ground = tokio::task::block_in_place(|| {
-        cpu_touches::ground_stage::prepare_touch_detection(
-            app,
-            &touch_request,
-            &stabilized,
-            &primary,
-            cancel,
-        )
-    })?;
-    if ground.summary["court_revision"] != status["court_revision"] {
-        return Err("Court calibration changed during Ground Detector".into());
-    }
-    status["ground_detector"] = ground.summary.clone();
-    if status["touch_detector_count"].is_null() {
-        let count = cpu_touches::confirmed_rally_touch_count(
-            &status["gpu_rally_mask"],
-            ground.breaks.iter().map(|impact| impact.frame),
-        )?;
-        set_rally_touch_count(status, count);
-    }
-    save(path, status)?;
-    log_event(
-        path,
-        "Touch Attribution",
-        "success",
-        &format!(
-            "Изломы траектории: {}; кандидаты пола в розыгрышах: {}",
-            ground.breaks.len(),
-            ground.summary["scoped_candidate_count"]
-        ),
-    )?;
-    progress(path, status, "Touch Attribution", 91.5)?;
-    log_native(
-        path,
-        "Touch Attribution",
-        "cpu_touches::attribute_primary_with_progress_cancel",
-        json!({"project_id":request.project_id,"video":request.video,"replay_id":replay_id,"settings":request.post.touches,"primary_ball_job_id":primary.ball_job_id}),
-    )?;
-    let touches = tokio::task::block_in_place(|| {
-        cpu_touches::attribute_primary_with_progress_cancel(
-            app,
-            &touch_request,
-            request.post.rallies,
-            &primary,
-            &stabilized,
-            &ground,
-            &mut |done, total, classified| {
-                status["touch_attribution_count"] = json!(classified);
-                progress_with_frames(
-                    path,
-                    status,
-                    "Touch Attribution",
-                    91.5 + 3.5 * done as f64 / total.max(1) as f64,
-                    Some((done, total)),
-                )
-            },
-            cancel,
-        )
-    })
-    .map_err(reason)?;
-    let touch_id = require_id(&touches, "touch_id")?;
-    if touches["court_revision"] != status["court_revision"] {
-        return Err("Court calibration changed during CPU processing".into());
-    }
-    status["cpu_runs"]["touches"] = json!(touch_id);
-    save(path, status)?;
-    log_event(
-        path,
-        "Touch Attribution",
-        "success",
-        &format!("Track ID и типы касаний сохранены: touch_id={touch_id}"),
-    )?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
-
-    progress(path, status, "Rally Score", 95.0)?;
-    log_native(
-        path,
-        "Rally Score",
-        "cpu_rallies::score_then_publish_primary",
-        json!({"project_id":request.project_id,"video":request.video,"primary_ball_job_id":primary.ball_job_id,"touch_id":touch_id}),
-    )?;
-    let rallies = tokio::task::block_in_place(|| {
-        cpu_rallies::score_then_publish_primary(
-            app,
-            &cpu_rallies::RallyRequest {
-                project_id: request.project_id.clone(),
-                video: request.video.clone(),
-                replay_id: replay_id.clone(),
-                touch_id,
-                settings: Some(request.post.rallies),
-            },
-            cancel,
-            &stabilized,
-            &mut |count| {
-                status["rally_score_count"] = json!(count);
-                log_event(
-                    path,
-                    "Rally Score",
-                    "success",
-                    &format!("Определено очков: {count}"),
-                )?;
-                progress(path, status, "Публикация розыгрышей", 97.0)
-            },
-        )
-    })
-    .map_err(reason)?;
-    let rally_id = require_id(&rallies, "rally_run_id")?;
-    status["cpu_runs"]["rallies"] = json!(rally_id);
-    status["postprocessing_id"] = json!(rally_id);
-    status["rallies_published"] = rallies["rally_candidates"].clone();
-    save(path, status)?;
-    log_event(
-        path,
-        "Первичные розыгрыши",
-        "success",
-        &format!("Розыгрыши VBallNet доступны в предпросмотре: rally_run_id={rally_id}"),
-    )?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("cancelled".into());
-    }
     let identity_result = comparison.and_then(|comparison| {
         tokio::task::block_in_place(|| {
-            crate::native_player_tracks::commit_primary_reid(
-                app,
-                reid_request,
-                rally_id.clone(),
-                &comparison,
-            )
+            crate::native_player_tracks::commit_primary_reid(app, reid_request, &comparison)
         })
     });
     let identities = match identity_result {

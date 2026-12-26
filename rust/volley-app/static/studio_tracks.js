@@ -28,6 +28,7 @@
     assignmentQueue:Promise.resolve(),assignmentPending:new Set(),bindingHold:false,
     bindingNeedsRefresh:false,bindingEpoch:0
   };
+  const uiText=value=>window.VolleyballUi?.translate?.(value)??String(value);
   const node=(tag,klass,text)=>{
     const n=document.createElement(tag);if(klass)n.className=klass;
     if(text!==undefined)n.textContent=String(text);
@@ -332,8 +333,7 @@
       const row=selected?runs.find(item=>item.rally_run_id===selected):
         [...runs].sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0))[0];
       if(!row){
-        note(selected?"В этой постобработке нет Track ID.":
-          "В проекте пока нет сохранённой CPU-версии для просмотра игроков.",true);
+        note("");
         return;
       }
       state.video=row.video;state.replay=row.source_replay_id;
@@ -372,12 +372,15 @@
     }}));
   };
   const animateTrackCards=update=>{
+    const scrollPane=ui.list.closest(".content");
+    const scrollTop=scrollPane?.scrollTop;
     const cards=()=>[...ui.list.querySelectorAll("[data-track-card-key]"),
       ...galleryItems.querySelectorAll("[data-track-card-key]")];
     const previous=new Map(cards().map(card=>[card.dataset.trackCardKey,{
       card,rect:card.getBoundingClientRect(),portraits:[...card.querySelectorAll(".track-portrait")]
     }]));
     update();
+    if(scrollPane)scrollPane.scrollTop=scrollTop;
     const current=cards();
     const motion=document.body.dataset.uiMotion!=="reduce"&&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -575,13 +578,13 @@
   const visibleUnassigned=ids=>window.VolleyStudioChain.call(7,{kind:"visible",ids,
     unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]});
   const visibleUnassignedCount=()=>visibleUnassigned().length;
-  const sortBySimilarity=(items,idsOf)=>{
+  const sortBySimilarity=(items,idsOf,sizeFirst=false)=>{
     if(!items.length)return items;
     const cards=items.map(item=>{
       const ids=idsOf(item);
       return {id:Number(ids[0]),track_ids:ids,score:playerCandidates(ids)[0]?.score??-1};
     });
-    const order=window.VolleyStudioChain.call(7,{kind:"order",cards,deferred:state.deferredIds});
+    const order=window.VolleyStudioChain.call(7,{kind:"order",cards,deferred:state.deferredIds,sizeFirst});
     const sorted=order.map(index=>items[index]);
     for(let i=0;i<sorted.length;i++)items[i]=sorted[i];
     return items;
@@ -1044,7 +1047,7 @@
       const missing=state.libraryPlayers.filter(p=>!state.projectPlayerIds.has(p.id));
       if(!missing.length)picker.append(node("span","","Все игроки библиотеки уже в проекте."));
       for(const player of missing){
-        const choice=node("button","",player.name);choice.type="button";
+        const choice=node("button","",player.name);choice.type="button";choice.setAttribute("translate","no");
         choice.addEventListener("click",async()=>{
           choice.disabled=true;
           if(await attachPlayers([player.id])){closePicker();}
@@ -1054,7 +1057,7 @@
       }
       const create=node("button","","Создать игрока");create.type="button";
       create.addEventListener("click",async()=>{
-        const name=window.prompt("Имя нового игрока");
+        const name=window.prompt(uiText("Имя нового игрока"));
         if(name===null||!name.trim())return;
         create.disabled=true;
         try{
@@ -1118,7 +1121,7 @@
         await loadLibraryRoster();
         window.dispatchEvent(new Event("volley:player-library-updated"));
         window.dispatchEvent(new Event("volley:player-photo-saved"));
-        window.alert("Импортировано игроков: "+result.imported+". Новых: "+result.added+".");
+        window.alert(uiText("Импортировано игроков:")+" "+result.imported+". "+uiText("Новых:")+" "+result.added+".");
       }catch(error){note("Ошибка импорта игроков: "+error.message,true);}
       finally{transferBusy(false);}
     });
@@ -1214,7 +1217,7 @@
     resetLinks.addEventListener("click",async()=>{
       if(!state.project||state.busy||state.rosterBusy)return;
       const project=state.project;
-      if(!window.confirm("Сбросить все привязки Track ID к игрокам в проекте? Игроки и фотографии сохранятся."))return;
+      if(!window.confirm(uiText("Сбросить все привязки Track ID к игрокам в проекте? Игроки и фотографии сохранятся.")))return;
       resetLinks.disabled=true;
       state.busy=true;unlock();
       try{
@@ -1321,7 +1324,7 @@
         const remove=node("button","secondary","Удалить фото");remove.type="button";
         remove.disabled=!album.writable;
         remove.addEventListener("click",async()=>{
-          if(!window.confirm("Удалить эту фотографию из альбома игрока?"))return;
+          if(!window.confirm(uiText("Удалить эту фотографию из альбома игрока?")))return;
           remove.disabled=true;
           try{
             await post("/api/players/native/references",{project_id:project,player_id:player,
@@ -1418,7 +1421,7 @@
     }
     const visibleGroups=state.groups.length?window.VolleyStudioChain.call(7,{kind:"groups",groups:state.groups,
       unassigned:[...state.unassignedIds],pending:[...state.assignmentPending]}):[];
-    sortBySimilarity(visibleGroups,group=>group.ids);
+    sortBySimilarity(visibleGroups,group=>group.ids,true);
     if(state.groups.length&&!visibleGroups.length&&state.groupLoaded)
       cards.push(node("div","empty-state","Нет групп с непривязанными Track ID."));
     for(const group of visibleGroups.slice(0,state.groupShown)){

@@ -1,4 +1,4 @@
-param([switch]$NoBrowser,[string]$DataRoot)
+param([switch]$NoBrowser,[string]$DataRoot,[ValidateSet("cuda","cpu")][string]$ProbeDevice="cuda")
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $exe=Join-Path $root 'volley-app.exe'
@@ -48,15 +48,16 @@ try{
   }
   if(!$url){throw 'Studio failed to start.'}
  }
- $marker=Join-Path $DataRoot '.cuda-verified-v1.01'
+ $marker=Join-Path $DataRoot ".$ProbeDevice-verified-v1.01"
  if(!(Test-Path $marker)){
   try{
-   $gpu=Invoke-RestMethod "$url/api/inference/native/preflight" -Method Post -ContentType 'application/json' -Body '{"probe_runtime":true,"device":"cuda"}' -TimeoutSec 180
-   if(!$gpu.model_checks_passed -or @($gpu.runtime_sessions).Count -lt 2 -or @($gpu.runtime_sessions|Where-Object {!$_.session_opened}).Count){throw ($gpu.runtime_sessions|ConvertTo-Json -Compress -Depth 6)}
-   Set-Content $marker 'CUDA model sessions verified' -Encoding ASCII
+   $body=@{probe_runtime=$true;device=$ProbeDevice}|ConvertTo-Json -Compress
+   $probe=Invoke-RestMethod "$url/api/inference/native/preflight" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 180
+   if($probe.device -ne $ProbeDevice -or !$probe.model_checks_passed -or @($probe.runtime_sessions).Count -lt 2 -or @($probe.runtime_sessions|Where-Object {!$_.session_opened}).Count){throw ($probe.runtime_sessions|ConvertTo-Json -Compress -Depth 6)}
+   Set-Content $marker "$ProbeDevice model sessions verified" -Encoding ASCII
   }catch{
    if($NoBrowser){throw}
-   [void][Windows.Forms.MessageBox]::Show("GPU verification failed. Install or update the compatible NVIDIA driver. Details: $_",'Volleyball Studio','OK','Warning')
+   [void][Windows.Forms.MessageBox]::Show("$ProbeDevice verification failed. Check the runtime and drivers. Details: $_",'Volleyball Studio','OK','Warning')
   }
  }
  if(!$NoBrowser){Start-Process "$url/studio"}

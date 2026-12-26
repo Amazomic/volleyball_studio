@@ -23,18 +23,19 @@ impl TestServer {
             repository_root: root.join("original"),
             data_root: root.join("sandbox"),
             writes_enabled,
-            montage: montage::MontageManager::new(),
-            preparation: preparation::PreparationManager::new(),
-            preview_limit: tokio::sync::Semaphore::new(1),
-            touch_limit: tokio::sync::Semaphore::new(1),
-            continuity_limit: tokio::sync::Semaphore::new(1),
-            reid_limit: tokio::sync::Semaphore::new(1),
-            identity_limit: tokio::sync::Semaphore::new(1),
-            statistics_limit: tokio::sync::Semaphore::new(1),
-            marks_limit: tokio::sync::Semaphore::new(1),
-            quick_reel: quick_reel::QuickReelManager::new(),
-            inference_limit: tokio::sync::Semaphore::new(1),
-            full_inference: inference_full::FullInferenceManager::new(),
+            analysis_write_lease: None,
+            montage: std::sync::Arc::new(montage::MontageManager::new()),
+            preparation: std::sync::Arc::new(preparation::PreparationManager::new()),
+            preview_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            touch_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            continuity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            reid_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            identity_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            statistics_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            marks_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            quick_reel: std::sync::Arc::new(quick_reel::QuickReelManager::new()),
+            inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            full_inference: std::sync::Arc::new(inference_full::FullInferenceManager::new()),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -180,6 +181,51 @@ async fn projects_api_returns_empty_list_on_fresh_root() {
     assert_eq!(code, 200);
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["projects"], serde_json::json!([]));
+    server.close().await;
+}
+
+#[tokio::test]
+async fn analysis_project_lease_is_shared_only_by_its_workers() {
+    let server = TestServer::spawn(true).await;
+    let project = "123456abcdef";
+    let other = "abcdef123456";
+    server.seed_project(project);
+    let scoped = project_guard::analysis_scope(&server.state, project).unwrap();
+    assert!(Arc::ptr_eq(
+        &server.state.inference_limit,
+        &scoped.inference_limit
+    ));
+    let first = project_guard::write_guard(&scoped, project).unwrap();
+    let worker = scoped.clone();
+    let second = tokio::task::spawn_blocking(move || {
+        project_guard::write_guard_for_postprocessing(&worker, project).unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(project_guard::write_guard(&scoped, other).is_err());
+    assert!(project_guard::analysis_scope(&scoped, project).is_err());
+    assert!(project_guard::write_guard(&server.state, other).is_ok());
+    drop(first);
+    drop(second);
+    let (code, _) = server.request("GET", "/api/projects", None).await;
+    assert_eq!(code, 200);
+    let body = format!(r#"{{"id":"{project}","name":"Changed"}}"#);
+    let (code, _) = server
+        .request("POST", "/api/project-update", Some(&body))
+        .await;
+    assert_eq!(code, 409);
+    let body = format!(r#"{{"project_id":"{project}","clips":[]}}"#);
+    let (code, _) = server
+        .request("POST", "/api/montage/native/start", Some(&body))
+        .await;
+    assert_eq!(code, 409);
+    assert!(project_guard::write_guard(&server.state, project).is_err());
+    let last_worker = scoped.clone();
+    drop(scoped);
+    assert!(project_guard::write_guard(&server.state, project).is_err());
+    drop(last_worker);
+    assert!(project_guard::write_guard(&server.state, project).is_ok());
     server.close().await;
 }
 

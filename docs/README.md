@@ -1,5 +1,7 @@
 # Документация Volleyball Studio
 
+[На русском](ru/README.md) · [English](en/README.md)
+
 Единственное действующее приложение — Rust workspace `rust/Cargo.toml`. План разработки: 85/85; миграция завершена (решение владельца 27.11.2026); качество анализа и production readiness оцениваются отдельно.
 
 ## Пользователю
@@ -21,7 +23,6 @@
 - [Метаданные розыгрышей](RALLY_METADATA.md)
 - [Связь проекта и версий анализа](RUST_HEADER_CHAIN.md)
 - [Разметка касаний и дообучение](TOUCH_ANNOTATION_DATASET.md)
-- [Дополнительная модель TCN](VOLLEY3D_TCN_INTEGRATION.md)
 - [Оценка качества](quality/README.md)
 
 ## Разработчику и агентам

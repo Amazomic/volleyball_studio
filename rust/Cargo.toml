@@ -6,6 +6,7 @@ members = [
     "volley-app",
     "volley-inference",
     "volley-web",
+    "volley-model-tools",
 ]
 default-members = ["volley-app"]
 

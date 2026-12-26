@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Installer,
-    [Parameter(Mandatory=$true)][string]$TestRoot
+    [Parameter(Mandatory=$true)][string]$TestRoot,
+    [switch]$Cpu
 )
 $ErrorActionPreference='Stop'
 $Installer=(Resolve-Path -LiteralPath $Installer).Path
@@ -17,6 +18,7 @@ $TestRoot=(Resolve-Path $TestRoot).Path
 $target=Join-Path $TestRoot 'Installed Studio'
 $data=Join-Path $TestRoot 'data'
 $exe=Join-Path $target 'volley-app.exe'
+$device=if($Cpu){'cpu'}else{'cuda'}
 $serverId=$null
 $baseUrl=$null
 $installed=$false
@@ -47,7 +49,7 @@ try {
     }
     function Invoke-Launcher {
         param([string]$Label)
-        $p=Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$target+'\Start-VolleyballStudio.ps1"'),'-NoBrowser','-DataRoot',('"'+$data+'"')) -PassThru -RedirectStandardOutput "$TestRoot\$Label.out" -RedirectStandardError "$TestRoot\$Label.err"
+        $p=Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$target+'\Start-VolleyballStudio.ps1"'),'-NoBrowser','-ProbeDevice',$device,'-DataRoot',('"'+$data+'"')) -PassThru -RedirectStandardOutput "$TestRoot\$Label.out" -RedirectStandardError "$TestRoot\$Label.err"
         if(!$p.WaitForExit(240000)){throw 'Launcher timed out'}
         if($p.ExitCode){throw ("Launcher failed: "+(Get-Content "$TestRoot\$Label.err" -Raw))}
         $url=(Get-Content "$TestRoot\$Label.out" -Tail 1).Trim()
@@ -59,12 +61,13 @@ try {
     $owner=Get-CimInstance Win32_Process -Filter "ProcessId=$($status.pid)"
     if($owner.ExecutablePath -ne $exe){throw 'Not the installed process'}
     $serverId=$status.pid
-    if(!(Test-Path "$data\.cuda-verified-v1.01")){throw 'CUDA check did not pass'}
+    if(!(Test-Path "$data\.$device-verified-v1.01")){throw "$device check did not pass"}
+    if($Cpu -and (Test-Path "$data\.cuda-verified-v1.01")){throw 'Unexpected CUDA receipt'}
     if((Invoke-WebRequest "$baseUrl/studio" -UseBasicParsing -TimeoutSec 10).StatusCode -ne 200){throw 'Studio page unavailable'}
     if((Invoke-Launcher -Label 'second') -ne $baseUrl){throw 'Second launch changed the URL'}
     $second=Invoke-RestMethod "$baseUrl/internal/rewrite-status" -TimeoutSec 5
     if($second.pid -ne $serverId){throw 'Second launch created a different process'}
-    Write-Output 'PASS: installer, desktop/Start shortcuts, CUDA model sessions, HTTP 200, second launch reuses process'
+    Write-Output "PASS: installer, desktop/Start shortcuts, $device model sessions, HTTP 200, second launch reuses process"
 }finally{
     if($serverId -and $baseUrl){
         $status=Invoke-RestMethod "$baseUrl/internal/rewrite-status" -TimeoutSec 5
@@ -83,7 +86,7 @@ try {
         if(Test-Path (Join-Path $env:LOCALAPPDATA 'VolleyballStudio\installer-cache\v1.01')){throw 'Uninstaller left its download cache'}
         Start-Sleep -Seconds 2
         if((Test-Path $reg) -or (Test-Path $target) -or @($links|Where-Object {Test-Path $_}).Count){throw 'Uninstaller did not remove installed app and shortcuts'}
-        if($serverId -and !(Test-Path "$data\.cuda-verified-v1.01")){throw 'Uninstaller removed user data'}
+        if($serverId -and !(Test-Path "$data\.$device-verified-v1.01")){throw 'Uninstaller removed user data'}
         Write-Output 'PASS: uninstall stops running Studio and removes application directory, shortcuts and cache; preserves separate user data'
     }
 }

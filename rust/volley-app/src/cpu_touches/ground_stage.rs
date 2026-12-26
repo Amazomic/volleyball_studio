@@ -3,10 +3,77 @@ use super::*;
 pub(crate) const FILE: &str = "ground_detector.json";
 const LIMIT: usize = 30_000;
 
+#[derive(Deserialize)]
+struct DetectorInterval {
+    start: u64,
+    end: u64,
+    serve_candidate: Option<u64>,
+    player_candidates: Vec<u64>,
+    sand: Vec<u64>,
+    net: Vec<u64>,
+}
+
+#[derive(Default)]
+struct DetectorContacts {
+    players: BTreeSet<u64>,
+    serves: BTreeMap<u64, u64>,
+    sand: BTreeSet<u64>,
+    net: BTreeSet<u64>,
+}
+
+fn detector_contacts(mask: &Value, intervals: &[(u64, u64)]) -> Result<DetectorContacts, String> {
+    let events = &mask["rally_events"];
+    if events["schema"] != "volley-primary-rally-events/1" {
+        return Err("Missing Rally Detector contact list".into());
+    }
+    let rows: Vec<DetectorInterval> = serde_json::from_value(events["intervals"].clone())
+        .map_err(|_| "Invalid Rally Detector contacts")?;
+    if rows.len() != intervals.len() {
+        return Err("Rally Detector interval count mismatch".into());
+    }
+    let mut contacts = DetectorContacts::default();
+    for (row, &(start, end)) in rows.into_iter().zip(intervals) {
+        let inside =
+            |frame| start <= frame && frame <= end && row.start <= frame && frame <= row.end;
+        if row.start < start || row.start > row.end || row.start > end {
+            return Err("Rally Detector boundaries mismatch".into());
+        }
+        if let Some(frame) = row.serve_candidate {
+            if !inside(frame) || contacts.serves.insert(start, frame).is_some() {
+                return Err("Invalid Rally Detector serve".into());
+            }
+        }
+        for (frames, set) in [
+            (row.sand, &mut contacts.sand),
+            (row.net, &mut contacts.net),
+            (row.player_candidates, &mut contacts.players),
+        ] {
+            for frame in frames {
+                if !inside(frame) || !set.insert(frame) {
+                    return Err("Invalid or duplicate Rally Detector contact".into());
+                }
+            }
+        }
+    }
+    if !contacts.players.is_disjoint(&contacts.sand)
+        || !contacts.players.is_disjoint(&contacts.net)
+        || contacts
+            .serves
+            .values()
+            .any(|at| contacts.players.contains(at))
+    {
+        return Err("Conflicting Rally Detector player contact".into());
+    }
+    Ok(contacts)
+}
+
 pub(crate) struct PrimaryTouchDetection {
+    pub(super) serves: BTreeMap<u64, u64>,
+    pub(super) net: Vec<volley_core::motion::NetContact>,
     pub(crate) breaks: Vec<volley_core::motion::TrajectoryBreak>,
     pub(crate) contacts: Vec<volley_core::motion::GroundContact>,
     pub(crate) summary: Value,
+    pub(crate) trajectory_detector_version: String,
 }
 
 pub(crate) fn candidates(
@@ -21,6 +88,9 @@ pub(crate) fn candidates(
     let Some(court) = court else {
         return Ok(Vec::new());
     };
+    if impacts.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut result = Vec::new();
     for impact in impacts {
         if cancel.load(Ordering::Acquire) {
@@ -51,6 +121,13 @@ pub(crate) fn candidates(
         if cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
+        let from = impacts.partition_point(|b| b.frame < start as i64);
+        let to = impacts.partition_point(|b| b.frame <= end as i64);
+        if from >= to {
+            continue;
+        }
+        let impacts = &impacts[from..to];
+        let detected = |frame: i64| impacts.binary_search_by_key(&frame, |b| b.frame).is_ok();
         let first = (start as usize).saturating_sub(12).min(motion.points.len());
         let last = (end as usize).saturating_add(31).min(motion.points.len());
         let points = motion.points[first..last]
@@ -66,13 +143,14 @@ pub(crate) fn candidates(
                 })
             })
             .collect::<Vec<_>>();
-        let terminal = volley_core::motion::terminal_ground_contacts_with_context(
+        let terminal = volley_core::motion::terminal_ground_contacts_with_context_at(
             &points,
             court,
             width,
             height,
             end,
             last.saturating_sub(1) as u64,
+            detected,
         )
         .into_iter()
         .filter(|contact| {
@@ -93,16 +171,30 @@ pub(crate) fn candidates(
                 && (frame + 1..=frame + 3).any(available);
             (direct || bracketed) && (frame + 1..=frame + 14).filter(|&i| available(i)).count() >= 2
         });
-        for contact in
-            volley_core::motion::rolling_ground_contacts(&points, court, width, height, end)
-                .into_iter()
-                .chain(terminal)
-                .chain(volley_core::motion::terminal_loss_ground_contacts(
-                    &points, court, width, height, end,
-                ))
-        {
+        for mut contact in volley_core::motion::rolling_ground_contacts_at(
+            &points, court, width, height, end, detected,
+        )
+        .into_iter()
+        .chain(terminal)
+        .chain(volley_core::motion::terminal_loss_ground_contacts_at(
+            &points, court, width, height, end, detected,
+        )) {
             if !(start..=end).contains(&contact.frame) {
                 continue;
+            }
+            if let Err(index) = impacts.binary_search_by_key(&(contact.frame as i64), |b| b.frame) {
+                let Some(impact) = index
+                    .checked_sub(1)
+                    .and_then(|i| impacts.get(i))
+                    .filter(|b| {
+                        b.frame >= start as i64
+                            && b.frame + 1 == contact.frame as i64
+                            && motion.points[contact.frame as usize].is_none()
+                    })
+                else {
+                    continue;
+                };
+                contact.frame = impact.frame as u64;
             }
             if result.len() >= LIMIT {
                 return Err("Ground candidate limit exceeded".into());
@@ -114,6 +206,37 @@ pub(crate) fn candidates(
             {
                 used_frames.insert(contact.frame);
                 result.push(contact);
+            }
+        }
+        for pair in impacts.windows(2) {
+            let first = pair[0].frame as usize;
+            let second = pair[1].frame as usize;
+            let Some(rebounds) = volley_core::motion::consecutive_floor_rebounds(
+                &motion.points,
+                court,
+                first,
+                second,
+            ) else {
+                continue;
+            };
+            if pair
+                .iter()
+                .any(|impact| net_contact(motion, impact, court, width, height).is_some())
+            {
+                continue;
+            }
+            for contact in rebounds {
+                if used_frames
+                    .range(contact.frame.saturating_sub(6)..=contact.frame.saturating_add(6))
+                    .next()
+                    .is_none()
+                {
+                    if result.len() >= LIMIT {
+                        return Err("Ground candidate limit exceeded".into());
+                    }
+                    used_frames.insert(contact.frame);
+                    result.push(contact);
+                }
             }
         }
     }
@@ -168,6 +291,47 @@ pub(crate) fn net_contact(
     width: u32,
     height: u32,
 ) -> Option<volley_core::motion::NetContact> {
+    classify_net_contact(
+        motion,
+        impact,
+        court,
+        width,
+        height,
+        volley_core::motion::classify_net_deflection,
+    )
+}
+
+pub(crate) fn net_tape_contact(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    impact: &volley_core::motion::TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+) -> Option<volley_core::motion::NetContact> {
+    classify_net_contact(
+        motion,
+        impact,
+        court,
+        width,
+        height,
+        volley_core::motion::classify_net_tape_deflection,
+    )
+}
+
+fn classify_net_contact(
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    impact: &volley_core::motion::TrajectoryBreak,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    classify: impl FnOnce(
+        &[volley_core::motion::BallObservation],
+        &volley_core::motion::TrajectoryBreak,
+        &CourtTransform,
+        u32,
+        u32,
+    ) -> Option<volley_core::motion::NetContact>,
+) -> Option<volley_core::motion::NetContact> {
     let frame = usize::try_from(impact.frame).ok()?;
     let observed = (frame.saturating_sub(10)
         ..=frame
@@ -182,7 +346,7 @@ pub(crate) fn net_contact(
             })
         })
         .collect::<Vec<_>>();
-    volley_core::motion::classify_net_deflection(&observed, impact, court, width, height)
+    classify(&observed, impact, court, width, height)
 }
 
 pub(crate) fn reconcile_terminal_net_returns(
@@ -190,6 +354,7 @@ pub(crate) fn reconcile_terminal_net_returns(
     court: &CourtTransform,
     intervals: &[(u64, u64)],
     touches: &[u64],
+    detected: impl Fn(u64) -> bool,
     ground: &mut Vec<volley_core::motion::GroundContact>,
     net: &mut Vec<volley_core::motion::NetContact>,
 ) -> Result<(), String> {
@@ -272,8 +437,8 @@ pub(crate) fn reconcile_terminal_net_returns(
     if ground.len() + net.len() + additional_ground.len() + additional_net.len() > LIMIT {
         return Err("Surface contact count exceeds limit".into());
     }
-    ground.extend(additional_ground);
-    net.extend(additional_net);
+    ground.extend(additional_ground.into_iter().filter(|c| detected(c.frame)));
+    net.extend(additional_net.into_iter().filter(|c| detected(c.frame)));
     ground.sort_unstable_by_key(|contact| contact.frame);
     net.sort_unstable_by_key(|contact| contact.frame);
     Ok(())
@@ -287,9 +452,29 @@ pub(crate) fn publish(
     frames: u64,
     court: Option<&video_edits::CourtSnapshot>,
 ) -> Result<Value, String> {
+    publish_versioned(
+        folder,
+        contacts,
+        trajectory_sha,
+        dimensions,
+        frames,
+        court,
+        volley_core::motion::GROUND_DETECTOR_VERSION,
+    )
+}
+
+fn publish_versioned(
+    folder: &Path,
+    contacts: &[volley_core::motion::GroundContact],
+    trajectory_sha: &str,
+    dimensions: (u32, u32),
+    frames: u64,
+    court: Option<&video_edits::CourtSnapshot>,
+    version: &str,
+) -> Result<Value, String> {
     let mut summary = json!({
         "schema":"volley-ground-detector/1",
-        "version":volley_core::motion::GROUND_DETECTOR_VERSION,
+        "version":version,
         "source_trajectory_sha256":trajectory_sha,
         "court_revision":court.map(|c| c.revision.as_str()),
         "calibrated":court.is_some_and(|c| c.transform.is_some()),
@@ -372,20 +557,20 @@ pub(crate) fn prepare_touch_detection(
         dim.height,
         stabilized.frames,
     )?;
-    breaks.retain(|impact| {
-        impact.frame >= 0
-            && impact.frame < stabilized.frames as i64
-            && impact
-                .before_frames
-                .iter()
-                .chain(&impact.after_frames)
-                .all(|&f| f >= 0 && f < stabilized.frames as i64)
-    });
     let primary = &mask["mask"]["ground_detector"];
     let revision = json!(court.as_ref().map(|c| c.revision.as_str()));
-    let reusable = mask["mask"]["ball_stabilizer"]["algorithm"]
-        == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
-        && primary["version"] == volley_core::motion::GROUND_DETECTOR_VERSION
+    let version = primary["version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or("Missing saved Ground Detector version")?;
+    let trajectory_detector_version = mask["mask"]["trajectory_detector_version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or("Missing saved Touch Detector version")?
+        .to_owned();
+    let reusable = primary["schema"] == "volley-ground-detector/1"
+        && primary["file"] == FILE
+        && mask["mask"]["ball_stabilizer"]["algorithm"] == stabilized.algorithm_version
         && primary["court_revision"] == revision
         && primary["source_trajectory_sha256"]
             == mask["mask"]["ball_stabilizer"]["trajectory_sha256"]
@@ -397,7 +582,7 @@ pub(crate) fn prepare_touch_detection(
         align_primary_intervals(&scope.intervals, scope.source_frames, stabilized.frames)?;
     if !reusable {
         return Err(
-            "Ground Detector or court calibration changed; run the first analysis phase again"
+            "Saved Ground Detector evidence does not match the trajectory or court calibration"
                 .into(),
         );
     }
@@ -445,69 +630,195 @@ pub(crate) fn prepare_touch_detection(
         .project_root
         .join("native_cpu_ball_stabilizer")
         .join(&stabilized.artifact_id);
-    let mut summary = publish(
+    let mut summary = publish_versioned(
         &folder,
         &contacts,
         &stabilized.trajectory_sha256,
         dimensions,
         stabilized.frames,
         court.as_ref(),
+        version,
     )?;
     summary["primary_reused"] = json!(true);
     summary["primary_breaks_reused"] = json!(true);
-    contacts.retain(|contact| {
-        let index = intervals.partition_point(|&(_, end)| end < contact.frame);
-        let Some(&(start, end)) = intervals.get(index) else {
-            return false;
-        };
-        if contact.frame < start {
-            return false;
-        }
-        end.saturating_sub(contact.frame) <= 45
-            || (matches!(contact.landing.as_str(), "line_uncertain" | "out")
-                && breaks
-                    .binary_search_by_key(&(contact.frame as i64), |impact| impact.frame)
-                    .is_ok_and(|i| breaks[i].contact_observed))
-            || (matches!(contact.landing.as_str(), "near_half" | "far_half")
-                && end.saturating_sub(contact.frame) <= 75
-                && court
-                    .as_ref()
-                    .and_then(|c| c.transform.as_ref())
-                    .is_some_and(|calibration| {
-                        breaks
-                            .binary_search_by_key(&(contact.frame as i64), |impact| impact.frame)
-                            .is_ok_and(|i| {
-                                classify_impact(
-                                    &stabilized.motion,
-                                    &breaks[i],
-                                    calibration,
-                                    dim.width,
-                                    dim.height,
-                                    end,
-                                )
-                                .as_ref()
-                                    == Some(contact)
-                            })
-                    }))
-    });
+    let accepted = detector_contacts(&mask["mask"], &intervals)?;
+    contacts.retain(|contact| accepted.sand.contains(&contact.frame));
+    let net = breaks
+        .iter()
+        .filter(|impact| accepted.net.contains(&(impact.frame as u64)))
+        .map(|impact| volley_core::motion::NetContact {
+            frame: impact.frame as u64,
+            position: [
+                impact.position[0] / f64::from(dim.width),
+                impact.position[1] / f64::from(dim.height),
+            ],
+        })
+        .collect::<Vec<_>>();
+    breaks.retain(|impact| accepted.players.contains(&(impact.frame as u64)));
+    if breaks.len() != accepted.players.len()
+        || net.len() != accepted.net.len()
+        || contacts.len() != accepted.sand.len()
+    {
+        return Err("Saved evidence does not cover Rally Detector contacts".into());
+    }
     summary["scoped_candidate_count"] = json!(contacts.len());
-    breaks.retain(|impact| {
-        let frame = impact.frame as u64;
-        let index = intervals.partition_point(|&(_, end)| end < frame);
-        intervals
-            .get(index)
-            .is_some_and(|&(start, _)| frame >= start)
-    });
     Ok(PrimaryTouchDetection {
+        serves: accepted.serves,
+        net,
         breaks,
         contacts,
         summary,
+        trajectory_detector_version,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_damped_rebounds_are_floor_contacts() {
+        let court = CourtTransform::new([[0.1, 0.9], [0.2, 0.3], [0.8, 0.3], [0.9, 0.9]]).unwrap();
+        let knots = [
+            (0, [0.24, 0.23]),
+            (12, [0.28, 0.30]),
+            (22, [0.30, 0.25]),
+            (28, [0.31, 0.24]),
+            (32, [0.32, 0.25]),
+            (42, [0.35, 0.278]),
+            (45, [0.345, 0.265]),
+            (56, [0.35, 0.267]),
+        ];
+        let mut points = vec![None; 130];
+        for pair in knots.windows(2) {
+            let [(start, a), (end, b)] = [pair[0], pair[1]];
+            for (offset, point) in points[start..=end].iter_mut().enumerate() {
+                let t = offset as f64 / (end - start) as f64;
+                *point = Some(std::array::from_fn(|i| a[i] + t * (b[i] - a[i])));
+            }
+        }
+        let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 57,
+            observed_frames: 57,
+        };
+        let cancel = AtomicBool::new(false);
+        let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
+            let impacts = [12, 42].map(|frame| {
+                let [x, y] = motion.points[frame].unwrap();
+                volley_core::motion::TrajectoryBreak {
+                    frame: frame as i64,
+                    position: [x * 2160.0, y * 3840.0],
+                    motion: Default::default(),
+                    fit_error: 0.0,
+                    before_frames: Vec::new(),
+                    after_frames: Vec::new(),
+                    contact_observed: true,
+                }
+            });
+            candidates(
+                motion,
+                &impacts,
+                &[(0, 100)],
+                Some(&court),
+                2160,
+                3840,
+                &cancel,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|contact| contact.frame)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(run(&motion), [12, 42]);
+        motion.interpolated[12..45].fill(true);
+        assert_eq!(run(&motion), [12, 42]);
+        let tail = motion.points[52];
+        motion.points[52] = Some([0.40, 0.21]);
+        assert!(run(&motion).is_empty());
+        motion.points[52] = tail;
+        motion.points[28] = None;
+        motion.points[29] = None;
+        motion.points[30] = None;
+        assert!(run(&motion).is_empty());
+    }
+
+    #[test]
+    fn detector_contacts_keep_adjacent_events_and_separate_surfaces() {
+        let mask = json!({"rally_events":{"schema":"volley-primary-rally-events/1","intervals":[
+            {"start":95,"end":234,"serve_candidate":95,"player_candidates":[110,111,144],"net":[150,234],"sand":[234]},
+            {"start":55916,"end":56049,"serve_candidate":55916,"player_candidates":[55944,55995],"net":[],"sand":[]}
+        ]}});
+        let accepted = detector_contacts(&mask, &[(80, 234), (55901, 56049)]).unwrap();
+        assert_eq!(
+            accepted.players,
+            BTreeSet::from([110, 111, 144, 55944, 55995])
+        );
+        assert_eq!(accepted.serves, BTreeMap::from([(80, 95), (55901, 55916)]));
+        assert_eq!(accepted.net, BTreeSet::from([150, 234]));
+        assert_eq!(accepted.sand, BTreeSet::from([234]));
+    }
+
+    #[test]
+    fn tape_impact_is_classified_from_canonical_points_before_player_attribution() {
+        let court = CourtTransform::new([[0.10, 0.96], [0.35, 0.30], [0.65, 0.30], [0.90, 0.96]])
+            .unwrap()
+            .with_net(Some([[0.25, 0.25], [0.75, 0.25]]))
+            .unwrap();
+        let points = (0..=8)
+            .map(|i| {
+                Some([
+                    0.40 + 0.012 * i as f64,
+                    [
+                        0.300, 0.287, 0.273, 0.259, 0.249, 0.275, 0.274, 0.273, 0.271,
+                    ][i],
+                ])
+            })
+            .collect::<Vec<_>>();
+        let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            interpolated: vec![false; points.len()],
+            points,
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 9,
+            observed_frames: 9,
+        };
+        let impact = volley_core::motion::TrajectoryBreak {
+            frame: 4,
+            position: [0.448 * 2160.0, 0.249 * 3840.0],
+            motion: volley_core::motion::MotionEvidence {
+                motion_frame: 4,
+                speed_before: 49.0,
+                speed_after: 25.0,
+                angle: 50.0,
+                residual: 40.0,
+            },
+            fit_error: 4.0,
+            before_frames: vec![0, 1, 2, 3],
+            after_frames: vec![5, 6, 7, 8],
+            contact_observed: true,
+        };
+        assert_eq!(
+            net_tape_contact(&motion, &impact, &court, 2160, 3840)
+                .unwrap()
+                .frame,
+            4
+        );
+        assert!(candidates(
+            &motion,
+            &[impact],
+            &[(0, 8)],
+            Some(&court),
+            2160,
+            3840,
+            &AtomicBool::new(false)
+        )
+        .unwrap()
+        .is_empty());
+    }
 
     #[test]
     fn terminal_net_return_merges_surfaces_without_overwriting_floor_or_touches() {
@@ -558,6 +869,19 @@ mod tests {
             &court,
             &[(0, 29), (30, 59)],
             &[0, 30],
+            |_| false,
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
+        assert_eq!(ground, vec![original.clone()]);
+        assert!(net.is_empty());
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 29), (30, 59)],
+            &[0, 30],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -570,6 +894,7 @@ mod tests {
             &court,
             &[(0, 29), (30, 59)],
             &[0, 30],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -583,6 +908,7 @@ mod tests {
             &court,
             &[(0, 29), (30, 59)],
             &[0, 12, 30, 45],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -617,8 +943,16 @@ mod tests {
         };
         let mut ground = vec![floor.clone()];
         let mut net = Vec::new();
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 44)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert_eq!(ground, vec![floor.clone()]);
         assert_eq!(net.len(), 1);
         assert!((14..=16).contains(&net[0].frame));
@@ -626,8 +960,16 @@ mod tests {
         let mut crossing = motion.clone();
         crossing.points[18] = Some([0.634, 0.26]);
         let mut net = Vec::new();
-        reconcile_terminal_net_returns(&crossing, &court, &[(0, 44)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &crossing,
+            &court,
+            &[(0, 44)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(net.is_empty());
 
         let mut net = Vec::new();
@@ -636,6 +978,7 @@ mod tests {
             &court,
             &[(0, 44)],
             &[0, 25],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
@@ -643,8 +986,16 @@ mod tests {
         assert!(net.is_empty());
 
         let mut ground = Vec::new();
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 44)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 44)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(ground.is_empty());
         assert!(net.is_empty());
     }
@@ -675,8 +1026,16 @@ mod tests {
         };
         let mut ground = Vec::new();
         let mut net = Vec::new();
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 35)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(ground.is_empty());
         assert_eq!(net.len(), 1);
         assert!((16..=17).contains(&net[0].frame));
@@ -686,14 +1045,23 @@ mod tests {
             &court,
             &[(0, 35)],
             &[0, 20],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
             &mut ground,
             &mut net,
         )
         .unwrap();
         assert!(net.is_empty());
         motion.points[16] = Some([0.528, 0.23]);
-        reconcile_terminal_net_returns(&motion, &court, &[(0, 35)], &[0], &mut ground, &mut net)
-            .unwrap();
+        reconcile_terminal_net_returns(
+            &motion,
+            &court,
+            &[(0, 35)],
+            &[0],
+            |frame| matches!(frame, 6 | 36 | 53 | 14..=17),
+            &mut ground,
+            &mut net,
+        )
+        .unwrap();
         assert!(net.is_empty());
     }
 
@@ -725,7 +1093,8 @@ mod tests {
         let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
             candidates(
                 motion,
-                &[],
+                &super::super::trajectory_breaks(motion, (3840, 2160), &AtomicBool::new(false))
+                    .unwrap(),
                 &[(0, 19)],
                 Some(&court),
                 3840,
@@ -906,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn rolling_ball_ends_rally_even_without_a_touch_break() {
+    fn rolling_ball_requires_a_touch_break() {
         let court = CourtTransform::new([[0.06, 1.02], [0.34, 0.294], [0.60, 0.288], [0.89, 1.03]])
             .unwrap();
         let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
@@ -932,8 +1301,21 @@ mod tests {
             motion.points[frame] = Some([x, y]);
         }
         let cancel = AtomicBool::new(false);
-        let contacts =
-            candidates(&motion, &[], &[(0, 239)], Some(&court), 3840, 2160, &cancel).unwrap();
+        assert!(
+            candidates(&motion, &[], &[(0, 239)], Some(&court), 3840, 2160, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        let contacts = candidates(
+            &motion,
+            &super::super::trajectory_breaks(&motion, (3840, 2160), &cancel).unwrap(),
+            &[(0, 239)],
+            Some(&court),
+            3840,
+            2160,
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(contacts.len(), 1);
         assert!((44..=46).contains(&contacts[0].frame));
         assert!(contacts[0].position[1] > 0.29);
@@ -984,7 +1366,16 @@ mod tests {
         motion.interpolated[13..=16].fill(true);
         let cancel = AtomicBool::new(false);
         let run = |m: &volley_core::ball_interpolation::StabilizedBallMotion| {
-            candidates(m, &[], &[(0, 35)], Some(&court), 3840, 2160, &cancel).unwrap()
+            candidates(
+                m,
+                &super::super::trajectory_breaks(m, (3840, 2160), &cancel).unwrap(),
+                &[(0, 35)],
+                Some(&court),
+                3840,
+                2160,
+                &cancel,
+            )
+            .unwrap()
         };
         let hits = run(&motion);
         assert_eq!(hits.len(), 1);
@@ -1015,7 +1406,16 @@ mod tests {
         motion.points[170] = Some([0.4, 0.3]);
         let cancel = AtomicBool::new(false);
         let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
-            candidates(motion, &[], &[(0, 239)], Some(&court), 1000, 1000, &cancel).unwrap()
+            candidates(
+                motion,
+                &super::super::trajectory_breaks(motion, (1000, 1000), &cancel).unwrap(),
+                &[(0, 239)],
+                Some(&court),
+                1000,
+                1000,
+                &cancel,
+            )
+            .unwrap()
         };
         let contacts = run(&motion);
         assert_eq!(contacts.len(), 1);
@@ -1052,7 +1452,16 @@ mod tests {
         motion.interpolated[9..13].fill(true);
         let cancel = AtomicBool::new(false);
         let run = |motion: &volley_core::ball_interpolation::StabilizedBallMotion| {
-            candidates(motion, &[], &[(0, 99)], Some(&court), 1000, 1000, &cancel).unwrap()
+            candidates(
+                motion,
+                &super::super::trajectory_breaks(motion, (1000, 1000), &cancel).unwrap(),
+                &[(0, 99)],
+                Some(&court),
+                1000,
+                1000,
+                &cancel,
+            )
+            .unwrap()
         };
         let contacts = run(&motion);
         assert_eq!(contacts.len(), 1);
@@ -1077,13 +1486,14 @@ mod tests {
                 landing: "out".into(),
             },
         ];
-        let summary = publish(
+        let summary = publish_versioned(
             &folder,
             &contacts,
             &"a".repeat(64),
             (1920, 1080),
             1737,
             None,
+            "court_ball_roll_v21",
         )
         .unwrap();
         let bytes = fs::read(folder.join(FILE)).unwrap();
@@ -1091,6 +1501,8 @@ mod tests {
         assert_eq!(summary["sha256"], format!("{:x}", Sha256::digest(&bytes)));
         assert_eq!(summary["source_trajectory_sha256"], "a".repeat(64));
         assert_eq!(summary["candidate_count"], 2);
+        assert_eq!(summary["version"], "court_ball_roll_v21");
+        assert_eq!(artifact["summary"]["version"], "court_ball_roll_v21");
         let restored: Vec<volley_core::motion::GroundContact> =
             serde_json::from_value(artifact["contacts"].clone()).unwrap();
         assert_eq!(restored, contacts);

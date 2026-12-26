@@ -251,6 +251,24 @@ function createTestEnvironment(initialHash="#preview",flags={}){
   assert.equal(typeof win.VolleyballStudioActivity?.begin,"function");
   return state;
 }
+for(const selected of names){
+  const page=createTestEnvironment("#"+selected);
+  const checkSelection=()=>{
+    for(const tab of page.runtime.tabs){
+      const nav=page.nodes.get(tab==="quick"?"studio-quick-open":"studio-nav-"+tab);
+      assert.equal(nav.classList.contains("active"),tab===selected,selected+" navigation "+tab);
+      assert.equal(page.nodes.get("studio-"+tab+"-view").classList.contains("hidden"),tab!==selected,selected+" view "+tab);
+    }
+  };
+  checkSelection();
+  await page.runtime.ready;
+  await tick();
+  checkSelection();
+}
+for(const tag of markup.match(/<[^>]+data-studio-tab="[^"]+"[^>]*>/g))
+  assert.doesNotMatch(tag,/aria-current="page"|class="[^"]*\bactive\b/);
+for(const tag of markup.match(/<[^>]+id="studio-(?:preview|analysis|players|quick|montage|report)-view"[^>]*>/g))
+  assert.match(tag,/class="[^"]*\bhidden\b/);
 const a=createTestEnvironment("#preview");
 await a.runtime.ready;await tick();
 assert.equal(a.runtime.isReady(),true);
@@ -327,7 +345,7 @@ assert.equal(golden.post.touches.require_pose,false);
 assert.equal(golden.post.touches.min_ball_score,0.35);
 assert.equal(golden.post.rallies.min_ball_score,0.35);
 assert.equal(golden.post.rallies.min_rally_frames,45);
-assert.equal(golden.post.rallies.min_touch_candidates,2);
+assert.equal(golden.post.rallies.min_touch_candidates,3,"Rally Detector includes the serve in the minimum");
 assert.equal(a.nodes.get("studio-analysis-start").textContent,"▶ Полный анализ",
   "Completed pipeline must release the start button");
 a.nodes.get("studio-gpu-stride").value="3";
@@ -351,6 +369,8 @@ a.nodes.get("studio-post-reid-device").dispatch("change");
 a.nodes.get("studio-post-reid-buffer").value="768";
 a.nodes.get("studio-post-reid-buffer").dispatch("input");
 assert.match(a.nodes.get("studio-analysis-profile-delta").textContent,/Изменено параметров: 10/);
+a.nodes.get("studio-post-min-touches").value="2";
+a.nodes.get("studio-post-min-touches").dispatch("input");
 a.nodes.get("studio-analysis-start").dispatch("click");
 await tick();
 assert.equal(pipelineStarts().length,2,"Second explicit pipeline launch only");
@@ -359,6 +379,7 @@ assert.deepEqual(override.gpu,{stride:9,parallel_rally_poses:true,person_detecto
 assert.equal(override.post.tracking.min_player_score,0.28);
 assert.equal(override.post.reid_device,"gpu");
 assert.equal(override.post.reid_buffer_mib,768);
+assert.equal(override.post.rallies.min_touch_candidates,2);
 a.nodes.get("studio-gpu-memory").value="-1";
 a.nodes.get("studio-gpu-memory").dispatch("input");
 assert.match(a.nodes.get("studio-analysis-profile-delta").textContent,/недопустимое значение/);
@@ -369,6 +390,7 @@ a.nodes.get("studio-analysis-reset").dispatch("click");
 await tick();
 assert.equal(a.nodes.get("studio-gpu-stride").value,"9");
 assert.equal(a.nodes.get("studio-gpu-memory").value,"0");
+assert.equal(a.nodes.get("studio-post-min-touches").value,"3");
 assert.equal(a.nodes.get("studio-post-reid-device").value,"auto");
 assert.equal(a.nodes.get("studio-post-reid-buffer").value,"512");
 assert.equal(a.nodes.get("studio-gpu-threads").value,"0");

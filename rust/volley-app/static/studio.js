@@ -3,6 +3,7 @@
 // contact evidence, gold revisions, original clip ranges and montage jobs.
 (() => {
   const $ = id => document.getElementById(id);
+  const uiText=value=>window.VolleyballUi?.translate?.(value)??String(value);
   const ui = {
     project:$("studio-project"),analysis:$("studio-inference"),run:$("studio-run"),
     projectNew:$("studio-project-new"),projectDialog:$("studio-project-dialog"),
@@ -223,6 +224,7 @@
     const refresh=()=>{
       trigger.disabled=select.disabled;
       trigger.textContent=select.selectedOptions[0]?.textContent||"Выберите результат";
+      if(isProject&&select.value)trigger.setAttribute("translate","no");else trigger.removeAttribute("translate");
       wipe(list);
       const group=!primary&&s.chain?.choices.find(item=>item.value===s.analysis&&item.kind==="launch");
       if(group){
@@ -277,6 +279,7 @@
         if(!option.value)continue;
         const row=make("div","analysis-picker-row");
         const choose=make("button","analysis-picker-choice",option.textContent);
+        if(isProject)choose.setAttribute("translate","no");
         choose.type="button";choose.setAttribute("aria-pressed",String(option.value===select.value));
         choose.addEventListener("click",()=>{select.value=option.value;select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();});
         row.append(choose);
@@ -288,7 +291,7 @@
           button.addEventListener("click",async()=>{
             if(editing)return;
             if(isProject){
-              const name=action==="rename"?window.prompt("Новое название проекта",option.textContent):null;
+              const name=action==="rename"?window.prompt(uiText("Новое название проекта"),option.textContent):null;
               if(action==="rename"&&name===null)return;
               editing=true;button.disabled=true;
               const deleting=action==="delete",deletedId=option.value;
@@ -344,7 +347,7 @@
             const project=s.project;
             let name=null;
             if(action==="rename"){
-              name=window.prompt("Новое название результата",primary?source.display_name:(s.chain?.byAnalysis.get(s.analysis)||[]).find(item=>item.rally_run_id===id)?.display_name||"");
+              name=window.prompt(uiText("Новое название результата"),primary?source.display_name:(s.chain?.byAnalysis.get(s.analysis)||[]).find(item=>item.rally_run_id===id)?.display_name||"");
               if(name===null)return;
             }
             const deleting=action==="delete";
@@ -394,8 +397,8 @@
   // Canvas uses saved CPU frame evidence; toggles are local viewing preferences.
   const overlay = {
     canvas:$("studio-video-overlay"),status:$("studio-overlay-status"),
-    spatialMode:$("studio-spatial-view"),
-    rallies:$("studio-overlay-rallies"),touches:$("studio-overlay-touches"),
+    spatialMode:$("studio-overlay-spatial"),
+    touches:$("studio-overlay-touches"),
     trajectory:$("studio-overlay-trajectory"),players:$("studio-overlay-players"),
     pose:$("studio-overlay-pose"),court:$("studio-overlay-court"),teams:$("studio-overlay-teams"),
     mode:$("studio-overlay-processed"),rawMode:$("studio-overlay-raw"),
@@ -410,7 +413,7 @@
     actionFlags:{unknown_touch:true,attack:true,block:true,serve:true,overhead_pass:true,dig:true},
     source:null,cache:new Map(),rawFrames:new Map(),rawDetectors:new Map(),rawOffsets:new Map(),presentedTime:null,
     fetching:new Set(),controllers:new Map(),failed:new Map(),loop:0,
-    flags:{rallies:true,touches:true,trajectory:true,players:true,pose:true,court:true,teams:false}
+    flags:{touches:true,trajectory:true,players:true,pose:true,court:true,teams:false}
   };
   try {
     const current=localStorage.getItem("volley:preview-overlays:v2");
@@ -422,7 +425,7 @@
   }catch{}
   const playerTeamColor=(side,enabled)=>!enabled||side==="near"?"#71acff":side==="far"?"#ff626e":"#b8c2ce";
   const updateOverlayToggles=()=>{
-    for(const key of ["rallies","touches","trajectory","players","pose","court","teams"]){
+    for(const key of ["touches","trajectory","players","pose","court","teams"]){
       const button=overlay[key];
       button.setAttribute("aria-pressed",String(overlay.flags[key]));
     }
@@ -546,7 +549,7 @@
     input.disabled=!fusion;
     $("studio-raw-player-interpolated-option")?.classList.toggle("hidden",!["rfdetr-medium","rfdetr-large"].includes(variant));
   };
-  const spatialView=()=>!overlay.raw&&(overlay.spatialMode?.value||"camera")!=="camera";
+  const spatialView=()=>!overlay.raw&&overlay.spatialMode?.ariaSelected==="true";
   const overlayWindowStart=frame=>Math.max(0,Math.floor(frame/90)*90-60);
   const overlayWindowKey=(project,run,video,start)=>
     [project,overlay.raw?(overlay.stabilizerView?"gpu-stabilizer":"gpu"):"cpu",run,video,start,...(!overlay.raw&&overlay.flags.pose?["pose"]:[]),...(!overlay.raw&&overlay.flags.teams?["teams"]:[]),...(spatialView()?["spatial"]:[])].join(":");
@@ -605,7 +608,7 @@
       ...(overlay.flags.pose?{pose:true}:{}),...(overlay.flags.teams?{team_sides:true}:{}),...(spatialView()?{spatial:true}:{})
     });
     request(path,controller?{signal:controller.signal}:{}).then(value=>{
-      if(controller?.signal.aborted)return;
+      if(controller?.signal.aborted||(overlay.controllers&&overlay.controllers.get(key)!==controller))return;
       const selected=timeline.data?.project_id===project&&
         timeline.data?.rally_run_id===run&&timeline.data?.video===video?
         timeline.data:null;
@@ -648,11 +651,32 @@
         overlay.rawDetectors.set(rawDetectorKey(project,run,video),value.person_detector);
         updateRawDetectorLabel();
       }
+      if(!isRaw&&key.endsWith(":spatial")){
+        const stage=value.spatial_reconstruction;
+        let changed=false;
+        for(const [cachedKey,cached] of overlay.cache){
+          if(!cachedKey.endsWith(":spatial")||cached.project_id!==project||
+             cached.rally_run_id!==run||cached.video!==video)continue;
+          const previous=cached.spatial_reconstruction;
+          if(previous?.version===stage?.version&&previous?.calibration_revision===stage?.calibration_revision&&
+             previous?.state===stage?.state&&cached.replay_sha256===value.replay_sha256)continue;
+          overlay.cache.delete(cachedKey);
+          changed=true;
+        }
+        if(changed){
+          for(const [pending,other] of overlay.controllers){
+            if(pending===key||!pending.endsWith(":spatial"))continue;
+            other?.abort();
+            overlay.controllers.delete(pending);
+            overlay.fetching.delete(pending);
+          }
+        }
+      }
       overlay.cache.set(key,value);
       while(overlay.cache.size>16)overlay.cache.delete(overlay.cache.keys().next().value);
       if(isRaw&&overlay.stabilizerView){
         const stats=value.ball_stabilizer;
-        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24","ball_stabilizer_v25","ball_stabilizer_v26","ball_stabilizer_v27","ball_stabilizer_v28","ball_stabilizer_v29","ball_stabilizer_v30","ball_stabilizer_v31"].includes(stats?.version)||
+        if(!["ball_stabilizer_v3","ball_stabilizer_v4","ball_stabilizer_v5","ball_stabilizer_v6","ball_stabilizer_v7","ball_stabilizer_v8","ball_stabilizer_v9","ball_stabilizer_v10","ball_stabilizer_v11","ball_stabilizer_v12","ball_stabilizer_v13","ball_stabilizer_v14","ball_stabilizer_v15","ball_stabilizer_v16","ball_stabilizer_v17","ball_stabilizer_v18","ball_stabilizer_v19","ball_stabilizer_v20","ball_stabilizer_v21","ball_stabilizer_v22","ball_stabilizer_v23","ball_stabilizer_v24","ball_stabilizer_v25","ball_stabilizer_v26","ball_stabilizer_v27","ball_stabilizer_v28","ball_stabilizer_v29","ball_stabilizer_v30","ball_stabilizer_v31","ball_stabilizer_v32","ball_stabilizer_v33","ball_stabilizer_v34","ball_stabilizer_v35","ball_stabilizer_v36","ball_stabilizer_v37"].includes(stats?.version)||
            value.frames.some(row=>!Object.hasOwn(row,"stabilized_ball")||
              typeof row.ball_interpolated!=="boolean"||typeof row.ball_rejected!=="boolean"))
           throw Error("Нет результата Ball Stabilizer");
@@ -704,8 +728,7 @@
   };
   const cpuTouchKind=kind=>Object.hasOwn(cpuTouchStyle,kind)?kind:"unknown_touch";
   const previewTouchTimeline=raw=>{
-    const linked=event=>Number.isSafeInteger(event.provisional_track_id)&&event.provisional_track_id>0;
-    const touch_annotations=(raw.touch_annotations||[]).filter(linked);
+    const touch_annotations=raw.touch_annotations||[];
     return {...raw,touch_annotations,touch_frames:touch_annotations.map(event=>event.frame_index),
       serve_proposals:(raw.serve_proposals||[]).filter(event=>event.kind==="serve"&&Number.isSafeInteger(event.trajectory_start_frame??event.rally_start_frame))};
   };
@@ -785,7 +808,7 @@
         player.id===event.provisional_track_id&&player.identity_conflict===true);
       const owner=!conflict&&overlayLabels.loaded&&overlayLabels.key===labelsKey?
         overlayLabels.names.get(String(event.provisional_track_id)):null;
-      const touchLabel=label+" · "+(owner||String(event.provisional_track_id??"не определён"));
+      const touchLabel=uiText(label)+" · "+(owner||String(event.provisional_track_id??uiText("не определён")));
       const textWidth=ctx.measureText(touchLabel).width;
       const tx=Math.min(x+width-textWidth-9,Math.max(x+5,px+15));
       const ty=Math.max(y+17,Math.min(y+height-5,py-6));
@@ -822,7 +845,7 @@
           ctx.strokeStyle=color;ctx.lineWidth=3;ctx.stroke();
         }
         ctx.font="bold 12px Inter, sans-serif";ctx.textBaseline="bottom";
-        const text=label+" · "+(owner||String(id??"не определён"));
+        const text=uiText(label)+" · "+(owner||String(id??uiText("не определён")));
         const tw=ctx.measureText(text).width;
         const tx=Math.max(x+5,Math.min(x+width-tw-9,px+15));
         const ty=Math.max(y+17,Math.min(y+height-5,py-6));
@@ -845,7 +868,7 @@
       ctx.beginPath();ctx.arc(px,py,10,0,2*Math.PI);
       ctx.strokeStyle=surfaceContactColor(event);ctx.lineWidth=2.5;ctx.stroke();
       ctx.font="bold 12px Inter, sans-serif";ctx.textBaseline="bottom";
-      const label=surfaceContactLabel(event);
+      const label=uiText(surfaceContactLabel(event));
       const tw=ctx.measureText(label).width;
       const tx=Math.max(x+5,Math.min(x+width-tw-9,px+15));
       const ty=Math.max(y+17,Math.min(y+height-5,py-6));
@@ -900,7 +923,7 @@
     if(ground){
       const [color,half]=groundContactAppearance[ground.landing]||["#ffd166","неизвестно"];
       const px=x+ground.position[0]*width,py=y+ground.position[1]*height;
-      const label="Удар о песок · "+half;
+      const label=uiText("Удар о песок · "+half);
       ctx.save();ctx.lineWidth=3;ctx.strokeStyle=color;ctx.fillStyle=color;
       ctx.beginPath();ctx.arc(px,py,18,0,Math.PI*2);ctx.stroke();
       ctx.beginPath();ctx.arc(px,py,4,0,Math.PI*2);ctx.fill();
@@ -931,7 +954,7 @@
       ctx.beginPath();ctx.arc(px,py,3.5,0,Math.PI*2);ctx.fill();
     }
     ctx.font="bold 13px Inter, sans-serif";ctx.textBaseline="top";
-    const message=ball?label:label+" · мяч не виден";
+    const message=uiText(ball?label:label+" · мяч не виден");
     const textWidth=ctx.measureText(message).width;
     const tx=ball?Math.max(x+5,Math.min(x+width-textWidth-12,px+20)):x+8;
     const ty=ball?Math.max(y+6,Math.min(y+height-22,py-18)):y+8;
@@ -948,19 +971,20 @@
       const stage=record?.spatial_reconstruction;
       if(stage?.state!=="complete"){
         ctx.fillStyle="#dce8f5";
-        ctx.fillText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…",cw/2,ch/2,Math.max(1,cw-24));
+        ctx.fillText(uiText(stage?"Сохраните корректную разметку площадки":"Spatial Reconstruction · загрузка данных…"),cw/2,ch/2,Math.max(1,cw-24));
         return;
       }
-      const mode=overlay.spatialMode.value,L=stage.court_length_m,W=stage.court_width_m;
+      const L=stage.court_length_m,W=stage.court_width_m;
       if(!Number.isFinite(L)||!Number.isFinite(W)||L<=0||W<=0)return;
-      const top=mode==="top",side=mode==="side";
       const valid=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
       const bounds=valid(stage.trajectory_space_bounds_m,3)?stage.trajectory_space_bounds_m:[20,10,10];
       const X=Math.max(L/2+2,bounds[0]),Y=Math.max(W/2+2,bounds[1]),H=Math.max(8,bounds[2]);
-      const transform=([x,y,z])=>top?[y,-x]:side?[x,-z]:[x+0.55*y,0.40*y-z];
+      const {yaw,pitch}=overlay.orbit??{yaw:.5,pitch:.42};
+      const c=Math.cos(yaw),sine=Math.sin(yaw),tilt=Math.sin(pitch),up=Math.cos(pitch);
+      const transform=([x,y,z])=>[x*c+y*sine,(y*c-x*sine)*tilt-z*up];
       const corners=[[-L/2,-W/2,0],[L/2,-W/2,0],[L/2,W/2,0],[-L/2,W/2,0]];
       const extent=[[-X,-Y,0],[X,-Y,0],[X,Y,0],[-X,Y,0]];
-      const projected=(top?extent:[...extent,...extent.map(([x,y])=>[x,y,H])]).map(transform);
+      const projected=[...extent,...extent.map(([x,y])=>[x,y,H])].map(transform);
       const loX=Math.min(...projected.map(p=>p[0]))-0.8,hiX=Math.max(...projected.map(p=>p[0]))+0.8;
       const loY=Math.min(...projected.map(p=>p[1]))-0.7,hiY=Math.max(...projected.map(p=>p[1]))+0.7;
       const header=Math.min(65,ch*.23),footer=Math.min(42,ch*.18);
@@ -980,24 +1004,15 @@
         return [x,y];
       };
       ctx.lineJoin="round";ctx.lineCap="round";
-      if(side){
-        for(let z=0;z<=H;z+=2){
-          path([[-X,0,z],[X,0,z]],"#263c54");
-          const [x,y]=point([-X,0,z]);ctx.fillStyle="#b6c8dc";ctx.fillText(z+" м",x+16,y-8);
-        }
-        if(overlay.flags.court)path([[-L/2,0,0],[L/2,0,0]],"#d9b786",3);
-      }else{
-        for(let x=Math.ceil(-X/2)*2;x<=X;x+=2)path([[x,-Y,0],[x,Y,0]],"#263c54");
-        for(let y=Math.ceil(-Y/2)*2;y<=Y;y+=2)path([[-X,y,0],[X,y,0]],"#263c54");
-        if(overlay.flags.court){
-          path(corners,"#e3c18d",2,true,"rgba(184,143,84,.18)");
-          path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
-        }
+      for(let x=Math.ceil(-X/2)*2;x<=X;x+=2)path([[x,-Y,0],[x,Y,0]],"#263c54");
+      for(let y=Math.ceil(-Y/2)*2;y<=Y;y+=2)path([[-X,y,0],[X,y,0]],"#263c54");
+      if(overlay.flags.court){
+        path(corners,"#e3c18d",2,true,"rgba(184,143,84,.18)");
+        path([[0,-W/2,0],[0,W/2,0]],"#d9b786",1.5);
       }
-      if(overlay.flags.court&&!top&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
+      if(overlay.flags.court&&Number.isFinite(stage.net_height_m)&&stage.vertical_calibrated){
         const h=stage.net_height_m;
-        if(side)path([[0,0,0],[0,0,h]],"#53c5df",3);
-        else path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
+        path([[0,-W/2,0],[0,-W/2,h],[0,W/2,h],[0,W/2,0]],"#53c5df",1.5);
       }
       const rows=record.frames.filter(row=>row.frame>=frame-44&&row.frame<=frame);
       const row=record.frames.find(row=>row.frame===frame),current=row?.spatial;
@@ -1025,36 +1040,32 @@
           if(!valid(player.floor_xy_m,2))continue;
           const p=[...player.floor_xy_m,0],ink=player.touch_highlight===true?"#c084fc":playerTeamColor(player.team_side,true);
           let label;
-          if(top){
-            label=dot(p,ink,5,"#101b29");
+          const j=player.body_joints_xyz_m;
+          const hasPose=overlay.flags.pose!==false&&Array.isArray(j)&&j.length===17;
+          const joint=i=>hasPose&&valid(j[i],3)?j[i]:null;
+          const head=joint(0);
+          const shoulders=joint(5)&&joint(6)?midpoint(j[5],j[6]):joint(5)||joint(6);
+          const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
+          const width=Math.max(1.7,scale*.085);
+          if(head&&shoulders&&hips){
+            path([hips,shoulders],ink,Math.max(3,scale*.22));
+            path([shoulders,head],ink,width);
+            for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
+            dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+            label=point(head);
+            ctx.globalAlpha=1;
           }else{
-            const j=player.body_joints_xyz_m;
-            const hasPose=overlay.flags.pose!==false&&Array.isArray(j)&&j.length===17;
-            const joint=i=>hasPose&&valid(j[i],3)?j[i]:null;
-            const head=joint(0);
-            const shoulders=joint(5)&&joint(6)?midpoint(j[5],j[6]):joint(5)||joint(6);
-            const hips=joint(11)&&joint(12)?midpoint(j[11],j[12]):joint(11)||joint(12);
-            const width=Math.max(1.7,scale*.085);
-            if(head&&shoulders&&hips){
-              path([hips,shoulders],ink,Math.max(3,scale*.22));
-              path([shoulders,head],ink,width);
-              for(const [a,b] of bones)if(joint(a)&&joint(b))path([j[a],j[b]],ink,width);
-              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
-              label=point(head);
-              ctx.globalAlpha=1;
-            }else{
-              const h=Number.isFinite(player.body_height_m)?player.body_height_m:1.8;
-              const at=(l,z)=>side?[p[0]+l,p[1],z*h]:[p[0],p[1]+l,z*h];
-              const neck=at(0,.82),hip=at(0,.51),head=at(0,.94);
-              path([hip,neck],ink,Math.max(3,scale*.22));
-              path([at(-.19,.78),at(-.25,.48)],ink,width);
-              path([at(.19,.78),at(.25,.48)],ink,width);
-              path([at(-.09,.51),at(-.15,0)],ink,width);
-              path([at(.09,.51),at(.15,0)],ink,width);
-              path([at(-.19,.78),at(.19,.78)],ink,width);
-              dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
-              label=point(head);
-            }
+            const h=Number.isFinite(player.body_height_m)?player.body_height_m:1.8;
+            const at=(l,z)=>[p[0],p[1]+l,z*h];
+            const neck=at(0,.82),hip=at(0,.51),head=at(0,.94);
+            path([hip,neck],ink,Math.max(3,scale*.22));
+            path([at(-.19,.78),at(-.25,.48)],ink,width);
+            path([at(.19,.78),at(.25,.48)],ink,width);
+            path([at(-.09,.51),at(-.15,0)],ink,width);
+            path([at(.09,.51),at(.15,0)],ink,width);
+            path([at(-.19,.78),at(.19,.78)],ink,width);
+            dot(head,ink,Math.max(2.4,scale*.105),"#101b29");
+            label=point(head);
           }
           const conflict=row.players?.some(p=>p.id===player.id&&p.identity_conflict===true);
           const name=(!conflict&&names?.get(String(player.id)))||String(player.id);
@@ -1064,21 +1075,19 @@
 
       if(overlay.flags.trajectory&&valid(current?.ball_xyz_m,3)){
         const p=current.ball_xyz_m;
-        if(!top){
-          ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
-        }
+        ctx.setLineDash([3,3]);path([[p[0],p[1],0],p],"#8aa5b7");ctx.setLineDash([]);
         const [x,y]=dot(p,"#f1bd51",5,"#fff0c1");
-        ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" м",x,y-13);
+        ctx.fillStyle="#ffe5a0";ctx.fillText(p[2].toFixed(2)+" "+uiText("м"),x,y-13);
       }
       ctx.fillStyle="#dce8f5";
-      const title=top?"Вид сверху · Y / X":side?"Вид сбоку · X / Z":"3D · X / Y / Z";
-      ctx.fillText(title,cw/2,Math.max(12,header-10),Math.max(1,cw-16));
+      const title="3D · Вращение мышью · Сброс правой кнопкой";
+      ctx.fillText(uiText(title),cw/2,Math.max(12,header-10),Math.max(1,cw-16));
       ctx.fillStyle="#b6c8dc";
       const marked=overlay.flags.trajectory&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"));
       const estimated=marked&&rows.some(r=>r.spatial?.contacts?.some(c=>c.source==="ball_3d_flight"&&c.estimated_frame));
-      const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?(top?"Оценочная траектория · проекция стоп":"Оценочная траектория · поза / условный силуэт"):"Мяч: недостаточно данных для оценки высоты";
-      ctx.fillText(note,cw/2,ch-12,Math.max(1,cw-16));
-      if(!top&&stage.net_check==="unconfirmed")ctx.fillText("Разметка сетки не согласуется с камерой",cw/2,ch-27,Math.max(1,cw-16));
+      const note=estimated?"Возможное касание · время оценено по двум дугам":marked?"Фиолетовая точка · возможное касание по полёту мяча":!stage.vertical_calibrated?"Перспектива недостаточна для надёжной оценки высоты":!overlay.flags.trajectory||current?.ball_xyz_m?"Оценочная траектория · поза / условный силуэт":"Мяч: недостаточно данных для оценки высоты";
+      ctx.fillText(uiText(note),cw/2,ch-12,Math.max(1,cw-16));
+      if(stage.net_check==="unconfirmed")ctx.fillText(uiText("Разметка сетки не согласуется с камерой"),cw/2,ch-27,Math.max(1,cw-16));
     }finally{ctx.restore();}
   };
 
@@ -1254,7 +1263,7 @@
             if(x1>=x2||y1>=y2)continue;
             const px=x+x1*width,py=y+y1*height;
             ctx.strokeRect(px,py,(x2-x1)*width,(y2-y1)*height);
-            ctx.fillText("Интерп.",px+2,py+2);
+            ctx.fillText(uiText("Интерп."),px+2,py+2);
           }
           ctx.restore();
         }
@@ -1416,7 +1425,6 @@
     }
     drawOverlay();
   };
-  overlay.spatialMode?.addEventListener("change",()=>{drawOverlay();});
   window.addEventListener("volley:court-calibration-updated",event=>{
     if(s.project===event.detail?.project_id&&s.video===event.detail?.video){
       courtPreview.data=null;courtPreview.failed=false;
@@ -1449,7 +1457,7 @@
       drawOverlay();
     });
   }
-  for(const key of ["rallies","touches","trajectory","players","pose","court","teams"]){
+  for(const key of ["touches","trajectory","players","pose","court","teams"]){
     overlay[key].addEventListener("click",()=>{
       overlay.flags[key]=!overlay.flags[key];
       if(key==="teams"&&overlay.flags.teams)overlay.flags.players=true;
@@ -1600,7 +1608,7 @@
         remove.type="button";remove.className="secondary";remove.textContent="Удалить";
         remove.setAttribute("aria-label","Удалить обучающий пример");
         remove.addEventListener("click",async()=>{
-          if(!window.confirm("Удалить этот обучающий пример?"))return;
+          if(!window.confirm(uiText("Удалить этот обучающий пример?")))return;
           remove.disabled=true;
           window.VolleyballTasks?.set("training-delete",{label:"Дебаг",stage:"Удаление примера",progress:null});
           try{
@@ -1661,7 +1669,6 @@
       titles.querySelector("span").textContent=reference.active?
         "Проверенные розыгрыши и касания":"";
     }
-    $("studio-overlay-rallies").disabled=reference.active;
     hideAnnotationContext();
     drawTimeline();
     cards();
@@ -1681,7 +1688,7 @@
       return;
     }
     ui.video.pause();
-    if(overlay.spatialMode)overlay.spatialMode.value="camera";
+    overlay.spatialMode.ariaSelected="false";
     reference.active=true;
     updateReferenceModeUi();
     updateTrainingRallyLayers();
@@ -2348,7 +2355,7 @@
   annotation.calculate.addEventListener("click",calculateTrajectory);
   annotation.adopt.addEventListener("click",()=>{
     if(!annotation.prediction||annotation.busy||!annotationSourceValid())return;
-    if(annotationReady()&&!window.confirm("Заменить текущую разметку расчётом? Несохранённые изменения будут потеряны."))return;
+    if(annotationReady()&&!window.confirm(uiText("Заменить текущую разметку расчётом? Несохранённые изменения будут потеряны.")))return;
     annotation.data=annotationFromPrediction();
     annotation.touchId=null;annotation.rallyId=null;annotation.dirty=true;
     drawAnnotation();drawTimeline();
@@ -2385,7 +2392,7 @@
   });
   annotation.seed.addEventListener("click",()=>{
     if(annotation.busy||!annotationSourceValid()||!timeline.data)return;
-    if(annotationReady()&&!window.confirm("Взять текущие CPU-метки за основу черновика?"))return;
+    if(annotationReady()&&!window.confirm(uiText("Взять текущие CPU-метки за основу черновика?")))return;
     const touches=[...new Set((timeline.data.touch_frames||[]).filter(n=>Number.isSafeInteger(n)&&n>=0))]
       .slice(0,4096).map(frame=>({id:annotationNewId(),frame}));
     annotation.data={...annotation.data,touches,rallies:annotationTrajectoryRallySeeds(),reviewed:false,metrics:null};
@@ -2438,7 +2445,7 @@
     if(annotation.hideExtra.checked){
       if(!annotation.priorFlags)annotation.priorFlags={...overlay.flags};
       overlay.flags.players=byPose;overlay.flags.pose=byPose;
-      overlay.flags.court=false;overlay.flags.rallies=false;
+      overlay.flags.court=false;
       overlay.flags.touches=false;overlay.flags.trajectory=true;
     }else if(annotation.priorFlags){
       Object.assign(overlay.flags,annotation.priorFlags);
@@ -2955,8 +2962,13 @@
     });
   }
   if(overlay.mode){
-    const selectMode=raw=>{
-      if(overlay.raw===raw&&!overlay.stabilizerView&&!training.active)return;
+    const selectMode=(raw,spatial=false)=>{
+      const sameSource=overlay.raw===raw&&!overlay.stabilizerView&&!training.active;
+      if(sameSource&&overlay.spatialMode.ariaSelected===String(spatial))return;
+      overlay.spatialMode.ariaSelected=String(spatial);
+      overlay.mode.setAttribute("aria-selected",String(!raw&&!spatial));
+      overlay.rawMode.setAttribute("aria-selected",String(raw));
+      if(sameSource){drawOverlay();return;}
       const restoreFilter=training.active?training.previousRallyFilter:null;
       training.active=false;training.track=null;training.frame=null;
       training.previousRallyFilter=null;
@@ -2965,7 +2977,6 @@
       reference.analysis.setAttribute("aria-pressed","true");
       reference.toggle.setAttribute("aria-pressed","false");
       $("studio-preview-view").classList.remove("reference-workspace");
-      $("studio-overlay-rallies").disabled=false;
       if(restoreFilter&&restoreFilter!==ui.filter.value){
         ui.filter.value=restoreFilter;
         void loadPage().catch(failed);
@@ -2982,8 +2993,6 @@
       overlay.raw=raw;
       overlay.stabilizerView=false;
       updateRawDetectorLabel();
-      overlay.mode.setAttribute("aria-selected",String(!raw));
-      overlay.rawMode.setAttribute("aria-selected",String(raw));
       overlay.stabilizerMode.setAttribute("aria-pressed","false");
       overlay.debugTrajectoryLegend.classList.add("hidden");
       overlay.rawControls.classList.toggle("hidden",!raw);
@@ -3006,7 +3015,8 @@
       drawOverlay();
     };
     overlay.mode.addEventListener("click",()=>selectMode(false));
-    overlay.rawMode.addEventListener("click",()=>{if(overlay.spatialMode)overlay.spatialMode.value="camera";selectMode(true);});
+    overlay.rawMode.addEventListener("click",()=>selectMode(true));
+    overlay.spatialMode.addEventListener("click",()=>selectMode(false,true));
     const selectDebugComparison=comparison=>{
       if(!training.active)return;
       if(comparison&&!rawFusion()){
@@ -3053,7 +3063,7 @@
     overlay.debugAfter.addEventListener("click",()=>selectTrajectoryVariant("after"));
     const selectTrainingMode=()=>{
       if(training.active)return;
-      if(overlay.spatialMode)overlay.spatialMode.value="camera";
+      overlay.spatialMode.ariaSelected="false";
       ui.video.pause();
       overlay.raw=false;overlay.stabilizerView=false;training.active=true;training.track=null;training.frame=null;
       reference.active=false;reference.epoch++;reference.entries=[];
@@ -3328,7 +3338,7 @@
     ctx.fillStyle="#192e49";ctx.fillRect(0,y,width,bandHeight);
     const data=timeline.data,duration=timelineDuration();
     if(!overlay.raw&&data&&duration){
-      if((training.active?timelineRallyLayers.touches.checked:overlay.flags.rallies)){
+      if(!training.active||timelineRallyLayers.touches.checked){
         for(const rally of (training.active?trainingRallyGroups().touches:
           data.rallies)){
           const start=(Number(s.analysisOffset)||0)+Number(rally.start_frame??rally.start)/fps(),
@@ -3881,6 +3891,7 @@
     }
     for(const item of rows){
       const entry=make("option","",label(item));entry.value=String(item[value]);
+      if(select===ui.project)entry.setAttribute("translate","no");
       select.append(entry);
     }
   };
@@ -5096,9 +5107,9 @@
               marker.title="Победное касание";
               member.append(marker);
             }
-            member.append(document.createTextNode(name));
+            const nameNode=make("span","",name);nameNode.setAttribute("translate","no");member.append(nameNode);
             members.append(member);
-          }else members.append(document.createTextNode(name));
+          }else {const nameNode=make("span","",name);nameNode.setAttribute("translate","no");members.append(nameNode);}
         });
         team.append(icon,members);
         if(winner===key)team.append(make("strong","rally-team-point","+1"));
@@ -5180,7 +5191,7 @@
       for(const [key,file] of linkedFiles){
         const row=make("div","studio-project-video-option studio-project-linked-video");
         row.title=String(file.display_name||file.name);
-        const name=make("span","studio-project-video-name",file.display_name||file.name);
+        const name=make("span","studio-project-video-name",file.display_name||file.name);name.setAttribute("translate","no");
         const duration=make("time","studio-project-video-duration",
           formatVideoDuration(file.duration_sec));
         duration.title="Продолжительность видео";
@@ -5210,7 +5221,7 @@
         const checkbox=document.createElement("input");
         checkbox.type="checkbox";checkbox.value=player.id;
         checkbox.checked=selected.has(player.id);
-        label.append(checkbox,make("span","",player.name));
+        const name=make("span","",player.name);name.setAttribute("translate","no");label.append(checkbox,name);
         ui.projectPlayers.append(label);
       }
     };
@@ -5619,6 +5630,36 @@
     playback.fullscreen.disabled=!s.videoKey;
     playback.fullscreen.textContent=document.fullscreenElement?"⛶ Свернуть":"⛶ На весь экран";
   };
+  const bindSpatialOrbit=(video,draw)=>{
+    const enabled=()=>!overlay.raw&&overlay.spatialMode?.ariaSelected==="true";
+    let drag=null,moved=false;
+    video.addEventListener("pointerdown",e=>{
+      if(e.button!==0)return;
+      moved=false;
+      if(!enabled()||e.pointerType==="touch")return;
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,...(overlay.orbit??{yaw:.5,pitch:.42})};
+      if(video.isConnected)video.setPointerCapture(e.pointerId);
+    });
+    video.addEventListener("pointermove",e=>{
+      if(!drag||drag.id!==e.pointerId||!enabled())return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(!moved&&Math.hypot(dx,dy)<4)return;
+      moved=true;
+      overlay.orbit={yaw:drag.yaw+dx*.009,pitch:Math.max(.04,Math.min(1.54,drag.pitch+dy*.008))};
+      draw();
+    });
+    const finish=e=>{if(drag?.id===e.pointerId)drag=null;};
+    for(const type of ["pointerup","pointercancel","lostpointercapture"])video.addEventListener(type,finish);
+    video.addEventListener("click",e=>{
+      if(moved&&enabled()){e.stopImmediatePropagation();moved=false;}
+    },true);
+    video.addEventListener("contextmenu",e=>{
+      if(!enabled())return;
+      e.preventDefault();overlay.orbit=null;draw();
+    });
+  };
+  bindSpatialOrbit(ui.video,drawOverlay);
+  window.addEventListener("volley:ui-language",()=>drawOverlay());
   const toggleVideoPlayback=()=>{
     if(!s.videoKey||!previewIsVisible())return;
     stopArrowScrub();

@@ -102,8 +102,43 @@ pub(crate) fn trajectory_breaks_report(
                 })
             })
             .collect::<Vec<_>>();
+        let config = DirectionBreakConfig::default();
+        let mut detected = trajectory_direction_breaks(&points, config);
+        if height > 1080 {
+            let scale = 1080. / f64::from(height);
+            let scaled = points
+                .iter()
+                .map(|p| BallObservation {
+                    frame: p.frame,
+                    x: p.x * scale,
+                    y: p.y * scale,
+                })
+                .collect::<Vec<_>>();
+            let mut frames = detected
+                .iter()
+                .map(|b| b.frame)
+                .collect::<std::collections::BTreeSet<_>>();
+            for mut impact in trajectory_direction_breaks(&scaled, config) {
+                let f = impact.frame;
+                let gap = config.min_separation_frames;
+                if !impact.contact_observed
+                    || impact.motion.angle < 150.
+                    || frames.range(f - gap..=f + gap).next().is_some()
+                {
+                    continue;
+                }
+                impact.position = impact.position.map(|p| p / scale);
+                impact.motion.speed_before /= scale;
+                impact.motion.speed_after /= scale;
+                impact.motion.residual /= scale;
+                impact.fit_error /= scale;
+                frames.insert(f);
+                detected.push(impact);
+            }
+            detected.sort_unstable_by_key(|b| b.frame);
+        }
         breaks.extend(
-            trajectory_direction_breaks(&points, DirectionBreakConfig::default())
+            detected
                 .into_iter()
                 .filter(|impact| (start as i64..end as i64).contains(&impact.frame)),
         );
@@ -146,11 +181,7 @@ pub(crate) fn read_primary_touch_breaks(
 ) -> Result<Vec<volley_core::motion::TrajectoryBreak>, String> {
     let (folder, evidence) = verified_primary_ball_mask(project, replay)?
         .ok_or("Missing first-phase Touch Detector source")?;
-    if evidence["mask"]["ball_stabilizer"]["algorithm"]
-        != volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
-    {
-        return Err("Ball Stabilizer version changed; run the first analysis phase again".into());
-    }
+
     let checksum = &evidence["mask"]["touch_detector_sha256"];
     if !checksum
         .as_str()
@@ -170,8 +201,9 @@ pub(crate) fn read_primary_touch_breaks(
         return Err("Primary Touch Detector SHA mismatch".into());
     }
     let mut artifact: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if artifact["trajectory_detector_version"]
-        != volley_core::touch_pipeline::TRAJECTORY_DETECTOR_VERSION
+    let version = &evidence["mask"]["trajectory_detector_version"];
+    if !version.as_str().is_some_and(|v| !v.is_empty())
+        || artifact["trajectory_detector_version"] != *version
         || artifact["source_trajectory_sha256"]
             != evidence["mask"]["ball_stabilizer"]["trajectory_sha256"]
     {

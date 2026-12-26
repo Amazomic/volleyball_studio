@@ -65,59 +65,44 @@ pub fn deck(data: &Value, date: &str) -> Deck {
         if name.is_empty() {
             continue;
         }
-        let mut g = vec![Card::new(&name, "Всего касаний", count(&p["touches"]))];
+        let player_stat = |label: &str, value: u64| Card::new(&name, label, format!("≈ {value}"));
+        let mut g = vec![player_stat("Всего касаний", count(&p["touches"]))];
         let a = &p["estimated_actions"];
         let serves = count(&p["initial_serve_candidates"]);
         if serves > 0 {
-            g.push(Card::new(&name, "Подачи", format!("≈ {serves}")));
+            g.push(player_stat("Подачи", serves));
         }
         for (key, title) in [
             ("dig", "Приёмы снизу"),
             ("overhead_pass", "Верхние передачи"),
         ] {
             if count(&a[key]) > 0 {
-                g.push(Card::new(&name, title, count(&a[key])));
+                g.push(player_stat(title, count(&a[key])));
             }
         }
         match (count(&a["attack"]), count(&a["block"])) {
             (0, 0) => (),
-            (x, 0) => g.push(Card::new(&name, "Атаки", x)),
-            (0, x) => g.push(Card::new(&name, "Блоки", x)),
-            (x, y) => g.push(Card::new(&name, "Атаки  /  Блоки", format!("{x} / {y}"))),
+            (x, 0) => g.push(player_stat("Атаки", x)),
+            (0, x) => g.push(player_stat("Блоки", x)),
+            (x, y) => g.push(Card::new(&name, "Атаки  /  Блоки", format!("≈ {x} / {y}"))),
         }
         let u = count(&p["unclassified_touches"]);
         if u > 0 {
-            g.push(Card::new(&name, "Касания без категории", u));
-        }
-        if let Some(r) = p["activity"].as_f64() {
-            let mut card = Card::new(
-                &name,
-                "Коэффициент касаний",
-                format!("{r:.4}×").replace('.', ","),
-            );
-            let d = ((r - 1.).abs() * 100.).round() as u64;
-            card.hint = if d == 0 {
-                "На уровне среднего".into()
-            } else {
-                format!(
-                    "На {d}% {} среднего",
-                    if r > 1. {
-                        "больше"
-                    } else {
-                        "меньше"
-                    }
-                )
-            };
-            g.push(card);
+            g.push(player_stat("Тип касания не определён", u));
         }
         if let Some(w) = p["won_rallies"].as_u64() {
-            g.push(Card::new(&name, "Победы в розыгрышах", w));
+            let mut card = player_stat("Победы в розыгрышах", w);
+            card.hint = format!(
+                "из них ≈ {} от касания игрока",
+                count(&p["winning_touches"])
+            );
+            g.push(card);
         }
         if let Some(m) = p["distance_m"].as_f64() {
             g.push(Card::new(
                 &name,
                 "Дистанция на песке",
-                format!("{} м", m.round()),
+                format!("≈ {} м", m.round()),
             ));
         }
         groups.push(g);
@@ -564,7 +549,7 @@ mod tests {
     fn sample() -> Deck {
         deck(
             &json!({"rally_candidates":24,"assigned_touch_candidates":63,"total_rally_duration_sec":230.5,"max_rally_duration_sec":23.3,"mean_rally_duration_sec":9.6,"max_rally_touches":17,"mean_rally_touches":4.5,
-        "players":[{"name":"Алексей","touches":21,"activity":0.6667,"distance_m":250.1,"won_rallies":11,"estimated_actions":{"attack":1,"block":0}},{"name":"Мария","touches":42,"activity":1.3333,"estimated_actions":{"block":1}}]}),
+        "players":[{"name":"Алексей","touches":21,"activity":0.6667,"distance_m":250.1,"won_rallies":11,"winning_touches":4,"estimated_actions":{"attack":1,"block":0}},{"name":"Мария","touches":42,"activity":1.3333,"estimated_actions":{"block":1}}]}),
             "13.12.2026",
         )
     }
@@ -573,8 +558,14 @@ mod tests {
         let d = sample();
         assert_eq!(d[2][1].label, "Атаки");
         assert_eq!(d[3][1].label, "Блоки");
-        assert_eq!(d[2][2].hint, "На 33% меньше среднего");
-        assert_eq!(d[3][2].hint, "На 33% больше среднего");
+        assert!(d.iter().flatten().all(|c| c.label != "Коэффициент касаний"));
+        assert_eq!(d[2][2].label, "Победы в розыгрышах");
+        assert_eq!(d[2][2].hint, "из них ≈ 4 от касания игрока");
+        assert_eq!(d[2][1].value, "≈ 1");
+        assert_eq!(d[3][1].value, "≈ 1");
+        assert!(preview(&d, 15.)
+            .iter()
+            .any(|line| line.contains("АЛЕКСЕЙ   ·   ≈ 21 / МАРИЯ   ·   ≈ 42")));
         assert_eq!(
             schedule(&d, 253.).len(),
             d.iter().map(Vec::len).sum::<usize>()
@@ -588,6 +579,37 @@ mod tests {
         let s = script(&d, 2160, 3840, 253.).0;
         assert!(s.contains("13.12.2026") && s.contains("До встречи на песке!"));
         assert!(!s.contains("Подачи"));
+    }
+    #[test]
+    fn player_statistics_show_estimates_in_preview_and_video() {
+        let d = deck(
+            &json!({"rally_candidates":24, "players":[{
+                "name":"Мария", "touches":42, "initial_serve_candidates":5,
+                "estimated_actions":{"dig":10,"overhead_pass":7,"attack":12,"block":2},
+                "unclassified_touches":6, "won_rallies":11, "winning_touches":4,
+                "distance_m":250.1
+            }]}),
+            "13.12.2026",
+        );
+        let lines = preview(&d, 60.);
+        assert_eq!(lines[1], "ВСЯ ИГРА · Розыгрыши — 24");
+        assert_eq!(
+            &lines[3..],
+            [
+                "МАРИЯ · Всего касаний — ≈ 42",
+                "МАРИЯ · Подачи — ≈ 5",
+                "МАРИЯ · Приёмы снизу — ≈ 10",
+                "МАРИЯ · Верхние передачи — ≈ 7",
+                "МАРИЯ · Атаки  /  Блоки — ≈ 12 / 2",
+                "МАРИЯ · Тип касания не определён — ≈ 6",
+                "МАРИЯ · Победы в розыгрышах — ≈ 11",
+                "МАРИЯ · Дистанция на песке — ≈ 250 м",
+            ]
+        );
+        let video = script(&d, 540, 960, 60.).0;
+        assert!(video.contains("Тип касания не определён"));
+        assert!(video.contains("≈ 12 / 2"));
+        assert!(video.contains("из них ≈ 4 от касания игрока"));
     }
     #[test]
     fn report_cards_render_with_ffmpeg() {

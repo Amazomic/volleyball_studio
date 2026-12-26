@@ -20,7 +20,7 @@ function Install-Version([string]$Path,[string]$Label){
     if($p.ExitCode){throw "$Label failed: $($p.ExitCode)"}
 }
 function Launch-Version([string]$Label){
-    $p=Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$target+'\Start-VolleyballStudio.ps1"'),'-NoBrowser','-DataRoot',('"'+$data+'"')) -PassThru -RedirectStandardOutput "$TestRoot\$Label.out" -RedirectStandardError "$TestRoot\$Label.err"
+    $p=Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$target+'\Start-VolleyballStudio.ps1"'),'-NoBrowser','-ProbeDevice','cpu','-DataRoot',('"'+$data+'"')) -PassThru -RedirectStandardOutput "$TestRoot\$Label.out" -RedirectStandardError "$TestRoot\$Label.err"
     if(!$p.WaitForExit(240000)){throw 'Launch timed out'}
     if($p.ExitCode){throw (Get-Content "$TestRoot\$Label.err" -Raw)}
     $url=(Get-Content "$TestRoot\$Label.out" -Tail 1).Trim()
@@ -29,10 +29,27 @@ function Launch-Version([string]$Label){
 }
 try{
     Install-Version $PreviousInstaller 'old-install'
-    $base=Launch-Version 'old-launch'
+    New-Item -ItemType Directory -Path $data | Out-Null
+    $ports=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port
+    $port=8875..8895 | Where-Object {$ports -notcontains $_} | Select-Object -First 1
+    if(!$port){throw 'No available test port'}
+    $env:VOLLEY_REPOSITORY_ROOT=$target
+    $env:VOLLEY_RUST_DATA_ROOT=$data
+    $env:VOLLEY_RUST_BIND="127.0.0.1:$port"
+    $env:VOLLEY_DEV_UI_ROOT=$null
+    $base="http://$env:VOLLEY_RUST_BIND"
+    $old=Start-Process "$target\volley-app.exe" -WorkingDirectory $target -WindowStyle Hidden -PassThru -RedirectStandardOutput "$TestRoot\old-launch.out" -RedirectStandardError "$TestRoot\old-launch.err"
+    for($i=0;$i -lt 100;$i++){
+        if($old.HasExited){throw 'Previous application stopped'}
+        try{
+            if((Invoke-RestMethod "$base/internal/rewrite-status" -TimeoutSec 2).pid -eq $old.Id){break}
+        }catch{}
+        Start-Sleep -Milliseconds 250
+    }
+    if($i -eq 100){throw 'Previous application unavailable'}
     $s=Invoke-RestMethod "$base/internal/rewrite-status" -TimeoutSec 5
     $oldPid=$s.pid
-    if(!$s.shutdown_safe -or @($s.active_jobs).Count){throw 'Old server not idle'}
+    if($oldPid -ne $old.Id -or !$s.shutdown_safe -or @($s.active_jobs).Count){throw 'Old server not idle'}
     Set-Content "$data\upgrade-sentinel.txt" 'fixture data preserved' -Encoding ASCII
     $markerHash=(Get-FileHash "$data\upgrade-sentinel.txt").Hash
     Install-Version $Installer 'new-upgrade'
@@ -43,9 +60,9 @@ try{
     $base=Launch-Version 'new-launch'
     $s=Invoke-RestMethod "$base/internal/rewrite-status" -TimeoutSec 5
     if((Get-CimInstance Win32_Process -Filter "ProcessId=$($s.pid)").ExecutablePath -ne "$target\volley-app.exe"){throw 'Wrong new process'}
-    if(!(Test-Path "$data\.cuda-verified-$Version")){throw 'New CUDA preflight missing'}
+    if(!(Test-Path "$data\.cpu-verified-$Version")){throw 'New CPU preflight missing'}
     if((Invoke-WebRequest "$base/studio" -UseBasicParsing -TimeoutSec 5).StatusCode -ne 200){throw 'New Studio HTTP failed'}
-    'PASS previous release upgrade, guarded shutdown, new binary, preserved data and CUDA'
+    'PASS previous release upgrade, guarded shutdown, new binary, preserved data and CPU model sessions'
 }finally{
     if(Test-Path "$target\unins000.exe"){
         $p=Start-Process "$target\unins000.exe" -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$TestRoot+'\uninstall.log"')) -Wait -PassThru

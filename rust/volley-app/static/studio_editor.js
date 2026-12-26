@@ -3,6 +3,7 @@
 // Rust persists source edits; source video bytes remain unchanged.
 (() => {
   const $=id=>document.getElementById(id);
+  const uiText=value=>window.VolleyballUi?.translate?.(value)??String(value);
   const wrapper=$("studio-analysis-editor");
   const video=$("studio-analysis-player"),still=$("studio-analysis-still"),canvas=$("studio-analysis-court");
   const stage=$("studio-analysis-stage"),frame=$("studio-analysis-frame");
@@ -291,9 +292,10 @@
       const x=px.reduce((sum,p)=>sum+p[0],0)/px.length;
       const y=px.reduce((sum,p)=>sum+p[1],0)/px.length;
       context.font="600 12px sans-serif";context.textAlign="center";context.textBaseline="middle";
-      const w=context.measureText(label).width+14;
+      const renderedLabel=uiText(label);
+      const w=context.measureText(renderedLabel).width+14;
       context.fillStyle="rgba(12,24,38,.82)";context.fillRect(x-w/2,y-12,w,24);
-      context.fillStyle="#fff";context.fillText(label,x,y);
+      context.fillStyle="#fff";context.fillText(renderedLabel,x,y);
     };
     if(zones){
       fillZone(zones.near,"rgba(16,185,129,.16)","Ближняя половина");
@@ -633,6 +635,7 @@
     if(document.hidden)pauseStill();
   });
   window.addEventListener("resize",draw);
+  window.addEventListener("volley:ui-language",draw);
   if(window.ResizeObserver){
     const ro=new ResizeObserver(draw);
     ro.observe(stage);ro.observe(frame);

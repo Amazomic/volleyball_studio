@@ -646,10 +646,10 @@ fn extract_frames(
         {
             return Err("Overlay frame provenance mismatch".into());
         }
-        let ball_before = (frame["selected_ball"]["source_model"] == "vballnet")
+        let ball_box = (frame["selected_ball"]["source_model"] == "vballnet")
             .then(|| box_norm(&frame["selected_ball"]["detection"]["bbox_xyxy_norm"]))
-            .flatten()
-            .map(|bb| json!([(bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5]));
+            .flatten();
+        let ball_before = ball_box.map(|bb| json!([(bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5]));
         let ball = if let Some(rows) = canonical_ball {
             let row = &rows[(i - read_start) as usize];
             row.validate(i)?;
@@ -665,12 +665,23 @@ fn extract_frames(
         };
         let raw =
             raw_thresholds.map(|(ball, player, touch)| raw_frame(&frame, ball, player, touch));
-        output.push(json!({
+        let mut row = json!({
             "frame":i,"ball":ball,"ball_before":ball_before,
             "ball_source":frame["selected_ball"]["source_model"],
             "raw":raw,"in_rally":in_rally,"players":players,
-
-        }));
+        });
+        if canonical_ball.is_none() && raw_thresholds.is_none() {
+            let width = ball_box
+                .filter(|&[l, t, r, b]| l > 0. && t > 0. && r < 1. && b < 1.)
+                .filter(|_| {
+                    frame["selected_ball"]["detection"]["score"]
+                        .as_f64()
+                        .is_some_and(|s| s >= 0.3)
+                })
+                .map(|bb| bb[2] - bb[0]);
+            row["ball_width"] = json!(width);
+        }
+        output.push(row);
     }
     if let Some(rows) = canonical_ball {
         for row in &mut output {
@@ -1473,7 +1484,7 @@ fn spatial_window(
     snapshot: &crate::video_edits::SpatialSnapshot,
     intervals: &[(u64, u64)],
 ) -> Value {
-    use volley_core::ball_flight::{complete_spatial_preview, spatial_link_supported};
+    use volley_core::ball_flight::{spatial_link_supported, spatial_preview_with_sizes};
     let court = &snapshot.transform;
     let mut estimates = vec![None; frames.len()];
     let mut contacts = vec![None; frames.len()];
@@ -1509,7 +1520,8 @@ fn spatial_window(
             })
             .collect();
         let mut group_estimates = vec![None; group.len()];
-        for index in complete_spatial_preview(court, &image, &mut group_estimates) {
+        let widths: Vec<_> = group.iter().map(|row| row["ball_width"].as_f64()).collect();
+        for index in spatial_preview_with_sizes(court, &image, &mut group_estimates, &widths) {
             let projected =
                 group_estimates[index].and_then(|sample| court.project_world(sample.position));
             contacts[start + index] = Some(
@@ -1594,7 +1606,7 @@ fn spatial_window(
     })
 }
 
-const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v22_vballnet_replay";
+const SPATIAL_CACHE_VERSION: &str = "spatial_preview_v25_smoothed_ball_size";
 
 fn spatial_cache_path(
     replay_dir: &Path,
@@ -3167,6 +3179,7 @@ mod tests {
         let mut original = original;
         for row in &mut original {
             row["ball_before"] = row["ball"].take();
+            row["ball_width"] = json!(0.012);
             row["ball_rejected"] = json!(true);
             row["ball_interpolated"] = json!(true);
         }
@@ -3180,6 +3193,28 @@ mod tests {
             row["players"] = json!([]);
         }
         spatial_window(&mut reference, &snapshot, &[(1, 68)]);
+        let mut moved = original.clone();
+        let [x, y] = project([10., 1., 0.]);
+        for row in &mut moved {
+            row["players"] = json!([{"id":95,"box":[x-0.01,y-0.08,x+0.01,y],"interpolated":false}]);
+        }
+        spatial_window(&mut moved, &snapshot, &[(1, 68)]);
+        assert!(
+            moved[35]["spatial"]["players"][0]["floor_xy_m"][0]
+                .as_f64()
+                .unwrap()
+                > 9.
+        );
+        for (row, altered) in moved.iter().zip(&reference) {
+            for key in [
+                "ball_xyz_m",
+                "ball_interpolated",
+                "ball_link_previous",
+                "contacts",
+            ] {
+                assert_eq!(row["spatial"][key], altered["spatial"][key]);
+            }
+        }
         for (row, altered) in frames.iter().zip(&reference) {
             for key in [
                 "ball_xyz_m",
@@ -3894,6 +3929,10 @@ mod tests {
         };
         // A request beginning inside the hole needs the VballNet anchors
         // outside the requested subwindow. The +/-8-frame read halo supplies them.
+        let samples = spatial_context_rows((&path, &sha, 8), &scope, (0, 8)).unwrap();
+        assert!(samples[0]["ball_width"].is_null());
+        assert!((samples[1]["ball_width"].as_f64().unwrap() - 0.1).abs() < 1e-8);
+        assert!(samples[3]["ball_width"].is_null());
         let frames = extract_frames(
             (&path, &sha, 8),
             (3, 5),

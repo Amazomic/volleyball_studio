@@ -148,8 +148,8 @@ for(const target of [
   assert.equal(ignored.prevented,0,"Editable fields keep native arrow behavior");
 }
 assert.equal(s.seekAt,beforeIgnored);
-for(const mode of ["camera","top","side","3d"]){
-  const target={tagName:"SELECT",id:"studio-spatial-view",value:mode,
+for(const mode of ["processed","raw","spatial"]){
+  const target={tagName:"BUTTON",id:"studio-overlay-"+mode,ariaSelected:"true",
     closest:selector=>selector==="#studio-preview-view"?{}:null};
   const before=s.seekAt;
   const toggles=playbackToggles;
@@ -166,7 +166,7 @@ for(const mode of ["camera","top","side","3d"]){
   assert.equal(visited.at(-1),"c");
   assert.equal(key("ArrowUp",{target}).prevented,1);
   assert.equal(visited.at(-1),"a");
-  assert.equal(target.value,mode,"Keyboard never switches the spatial view");
+  assert.equal(target.ariaSelected,"true","Keyboard never switches the overlay tab");
 }
 visited.length=0;aligned.length=0;
 

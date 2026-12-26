@@ -40,7 +40,6 @@ use volley_core::{
         TouchBall, TouchFrame, TouchPlayer, TouchSettings,
     },
 };
-use volley_inference::trajectory_tcn::{TrajectoryTcn, MODEL_FILENAME};
 
 mod ball_replay;
 pub(crate) mod ground_stage;
@@ -50,10 +49,12 @@ pub(crate) use ball_replay::{
     write_ball_trajectory, CanonicalBallFrame, StabilizedReplay,
 };
 mod primary_contacts;
+#[cfg(test)]
+pub(crate) use primary_contacts::trajectory_breaks_report;
 use primary_contacts::*;
 pub(crate) use primary_contacts::{
     confirmed_rally_touch_count, publish_primary_touch_breaks, read_primary_touch_breaks,
-    saved_rally_touch_count, trajectory_breaks, trajectory_breaks_report, RALLY_TOUCH_COUNT_BASIS,
+    saved_rally_touch_count, trajectory_breaks, RALLY_TOUCH_COUNT_BASIS,
 };
 mod contact_sequence;
 use contact_sequence::*;
@@ -61,7 +62,7 @@ mod serve;
 use serve::*;
 pub(crate) use serve::{
     initial_serve_proposal, InitialServeProposal, INITIAL_SERVE_ATTRIBUTION_VERSION,
-    INITIAL_SERVE_CONTACT_FRAMES, INITIAL_SERVE_FLIGHT_FRAMES, INITIAL_SERVE_SEARCH_FRAMES,
+    INITIAL_SERVE_CONTACT_FRAMES, INITIAL_SERVE_SEARCH_FRAMES,
 };
 mod pose_attribution;
 use pose_attribution::*;
@@ -70,9 +71,9 @@ mod stream;
 pub(crate) use stream::detect_stream;
 use stream::*;
 mod publication;
-#[cfg(test)]
-use publication::*;
-pub(crate) use publication::{attribute_primary_with_progress_cancel, process};
+pub(crate) use publication::{
+    attribute_primary_with_progress_cancel, process, published_touch_settings,
+};
 #[cfg(test)]
 mod ball_confidence_tests;
 #[cfg(test)]
@@ -331,7 +332,6 @@ mod local_tuning_diagnostic {
         let fusion = manifest["pose_source_fusion_id"].as_str().unwrap();
         let output = root.join(format!("touches-{}.jsonl", Uuid::new_v4()));
         detect_stream_with_pose(
-            None,
             &source,
             &output,
             manifest["source_replay_sha256"].as_str().unwrap(),

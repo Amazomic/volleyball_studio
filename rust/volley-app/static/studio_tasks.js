@@ -25,7 +25,7 @@
   const root=$("studio-sidebar-tasks"),list=$("studio-sidebar-task-list");
   if(!root||!list)return;
   const tasks=new Map(),rows=new Map();
-  let pollTimer=null;
+  let pollTimer=null,pollDelay=null;
   const preparationProjects=new Set();
   const labels={analysis:"Полный анализ",gpu:"1 фаза",cpu:"2 фаза",quick:"Быстрый рилс",montage:"Монтаж"};
   let trackedGpuProject="",trackedAnalysisProject="",trackedAnalysisQueue="",trackedAnalysisRun="",polling=false,refreshPending=false;
@@ -122,13 +122,16 @@
   // the clock. Poll fast only while a task is active; otherwise back off to
   // 30 s. User actions and server events wake the loop immediately.
   function schedule(){
+    const delay=tasks.size?2600:30000;
+    if(!restarting&&pollTimer!==null&&pollDelay===delay)return;
     if(pollTimer!==null)clearTimeout(pollTimer);
     if(restarting){pollTimer=null;return;}
+    pollDelay=delay;
     pollTimer=setTimeout(async()=>{
       pollTimer=null;
       await refresh();
       schedule();
-    },tasks.size?2600:30000);
+    },delay);
   }
   const api=async url=>{
     if((url.startsWith("/api/studio/pipeline/status?")||url==="/api/montage/native/status")&&window.VolleyballStudioActivity.statusJson)

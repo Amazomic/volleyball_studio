@@ -11,7 +11,7 @@ const js=readFileSync(join(root,"rust/volley-app/static/studio.js"),"utf8");
 
 const preview=html.slice(html.indexOf('id="studio-preview-view"'),
   html.indexOf('id="studio-montage-view"'));
-assert.match(preview, /^id="studio-preview-view" aria-label="Предпросмотр матча"/,
+assert.match(preview, /^id="studio-preview-view" class="hidden" aria-label="Предпросмотр матча"/,
   "Preview must expose an accessible label without a redundant visible header");
 assert.doesNotMatch(preview, /class="intro"|id="studio-preview-heading"|id="studio-total"|id="studio-gold-count"/,
   "Preview must not render the top heading and statistics panel");

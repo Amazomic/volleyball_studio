@@ -9,7 +9,7 @@ const node=(tag,klass,text)=>({tag,klass,text,children:[],events:{},
   append(...items){this.children.push(...items);},addEventListener(name,fn){this.events[name]=fn;}});
 const playerPhotos=node("div"),playerStatus=node("p"),calls=[],events=[];
 const state={project:"project",viewPlayer:"player"};
-const context={state,node,playerPhotos,playerStatus,clear:element=>{element.children=[];},
+const context={uiText:String,state,node,playerPhotos,playerStatus,clear:element=>{element.children=[];},
   path:(base,args)=>base+"?"+new URLSearchParams(args),
   post:async(url,body)=>{calls.push({url,body});return body.action==="read"?
     {writable:true,revision:"r1",photos:calls.length===1?[{id:"photo1"}]:[]}:{revision:"r2"};},

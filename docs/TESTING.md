@@ -106,6 +106,6 @@ done
 
 ### Внешнее медиа для опциональных RF-DETR CUDA-тестов
 
-Укажите `VOLLEY_AB_MODEL_ROOT` (репозиторий с весами моделей) и `VOLLEY_AB_SOURCE` (внешний тестовый клип с видимыми людьми, не менее 11 кадров при 5 fps). Оба ignored-теста в `rust/volley-inference/src/person.rs` требуют эти пути. Бенчмарк `scripts/benchmark_pose_models.py` требует явного `--source <path>`. Исторические отчёты сохраняют исходные пути.
+Укажите `VOLLEY_AB_MODEL_ROOT` (репозиторий с весами моделей) и `VOLLEY_AB_SOURCE` (внешний тестовый клип с видимыми людьми, не менее 11 кадров при 5 fps). Оба ignored-теста в `rust/volley-inference/src/person.rs` требуют эти пути. Бенчмарк `rust/volley-inference/examples/benchmark_models.rs` (режим `pose-models`) требует явных `--source <path>` и `--out <path>`. См. [нативные инструменты Rust](ru/BENCHMARK_TOOLS.md). Исторические отчёты сохраняют исходные пути.
 
 Local release tooling is also checked by python -B scripts/ci/test_release_volley.py. Full release rehearsal is documented in [RELEASE_POLICY.md](RELEASE_POLICY.md).

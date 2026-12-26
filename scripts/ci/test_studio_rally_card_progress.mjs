@@ -78,15 +78,16 @@ const markers=make("span","rally-card-progress-markers");
 const progress=make("div","rally-card-progress");
 rallyCardProgresses.set(current.current,{progress,markers,start:100,end:149});
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,4,
-  "Only player-linked Touch candidates within the played clip become marks");
-assert.deepEqual(markers.children.map(x=>x.style.left),["0%","50%","60%","98%"]);
+assert.equal(markers.children.length,5,
+  "All accepted contacts inside the clip remain visible, including those without a player");
+assert.deepEqual(markers.children.map(x=>x.style.left),["0%","50%","60%","64%","98%"]);
 assert.equal(markers.children[0].style.backgroundColor,cpuTouchStyle.attack[0]);
 assert.equal(markers.children[1].style.backgroundColor,cpuTouchStyle.dig[0]);
 assert.equal(markers.children[2].style.backgroundColor,cpuTouchStyle.block[0]);
+assert.equal(markers.children[4].style.backgroundColor,cpuTouchStyle.unknown_touch[0]);
 assert.equal(markers.children[3].style.backgroundColor,"#c6bf96",
   "Untyped touches have the same color as in the video");
-assert.match(progress.attrs["aria-label"],/4 касаний/);
+assert.match(progress.attrs["aria-label"],/5 касаний/);
 assert.match(markers.children[1].title,/12.5 с/);
 timeline.data.touch_annotations.push({frame_index:105,kind:"serve",provisional_track_id:7});
 timeline.data.serve_proposals=[
@@ -94,12 +95,12 @@ timeline.data.serve_proposals=[
   {kind:"serve",trajectory_start_frame:110,rally_start_frame:100,provisional_track_id:8}
 ];
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,6,"One marker for the measured serve, plus an unmatched proposal");
+assert.equal(markers.children.length,7,"One marker for the measured serve, plus an unmatched proposal");
 assert.equal(markers.children.filter(x=>x.style.left==="10%").length,1);
 timeline.data.serve_proposals.push({kind:"serve",trajectory_start_frame:112,rally_start_frame:100,provisional_track_id:null});
 timeline.data=previewTouchTimeline(timeline.data);
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,7,"An unassigned serve remains on the rally timeline");
+assert.equal(markers.children.length,8,"An unassigned serve remains on the rally timeline");
 timeline.data.touch_annotations.pop();
 delete timeline.data.serve_proposals;
 refreshRallyCardTouchTicks();
@@ -108,7 +109,7 @@ refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,3,"Unknown-type checkbox filters card timeline");
 overlay.actionFlags.unknown_touch=true;
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,4,"Re-enabling unknown restores card markers");
+assert.equal(markers.children.length,5,"Re-enabling unknown restores card markers");
 overlay.flags.touches=false;
 refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,0,"Hiding touches hides all card markers");
@@ -117,7 +118,7 @@ refreshRallyCardTouchTicks();
 assert.equal(markers.children.length,0,"Raw mode never renders CPU touch marks");
 overlay.raw=false;
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,4);
+assert.equal(markers.children.length,5);
 
 timeline.data.surface_contact_candidates=[
   {frame_index:135,surface:"net",outcome:"possible_deflection"},
@@ -125,7 +126,7 @@ timeline.data.surface_contact_candidates=[
   {frame_index:145,surface:"floor",outcome:"out"}
 ];
 refreshRallyCardTouchTicks();
-assert.equal(markers.children.length,4,"Surface contacts are excluded from rally card timelines");
+assert.equal(markers.children.length,5,"Surface contacts are excluded from rally card timelines");
 assert.ok(!markers.children.some(x=>x.title.includes("Касание сетки")));
 assert.ok(!markers.children.some(x=>x.title.includes("Граница площадки")));
 assert.ok(!markers.children.some(x=>x.title.includes("За пределами площадки")));

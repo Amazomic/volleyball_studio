@@ -33,9 +33,8 @@ use volley_core::{
     fusion::Candidate,
     rally_contact_context::{BallSample as CourtBallSample, ContactEvidence},
     rally_reconstruction::{
-        ground_bounce_candidate, net_deflection_candidate, stable_track_count, BallFrame,
-        ContactFrame, RallyProposal, RallySegmenter, RallySettings, RallyTotals,
-        SurfaceEventProposal,
+        stable_track_count, BallFrame, ContactFrame, RallyProposal, RallySegmenter, RallySettings,
+        RallyTotals, SurfaceEventProposal,
     },
 };
 
@@ -346,7 +345,7 @@ fn rebuild_from_snapshots_with_scope(
     output: &Path,
     replay_id: &str,
     touch_id: &str,
-    court: Option<&volley_core::court_geometry::CourtTransform>,
+    _court: Option<&volley_core::court_geometry::CourtTransform>,
     ball_scope: Option<(&[u64], f64)>,
     preliminary_intervals: Option<&[(u64, u64)]>,
     cancel: Option<&AtomicBool>,
@@ -393,9 +392,7 @@ fn rebuild_from_snapshots_with_scope(
     let mut history = CourtHistory::default();
     let mut next = next_contact(&mut touches)?;
     let mut previous_contact: Option<u64> = None;
-    let mut ground_window = std::collections::VecDeque::new();
-    let mut surface_events = std::collections::VecDeque::<SurfaceEventProposal>::new();
-    let net_surface = court.and_then(|c| c.zones()).and_then(|z| z.net_surface);
+    let surface_events = std::collections::VecDeque::new();
     for frame_index in 0..frames {
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());
@@ -456,22 +453,6 @@ fn rebuild_from_snapshots_with_scope(
             in_preliminary_rally
                 && b.score >= settings.min_ball_score
                 && accepted_ball_frames[frame_index as usize]
-        });
-        let near_player = reliable_ball.is_some_and(|b| {
-            frame.tracked_players.iter().any(|tracked| {
-                let [x1, y1, x2, y2] = tracked.detection.bbox_xyxy_norm;
-                let (x1, y1, x2, y2) = (
-                    x1 * width as f64,
-                    y1 * height as f64,
-                    x2 * width as f64,
-                    y2 * height as f64,
-                );
-                let margin = (y2 - y1) * 0.20;
-                b.x_px >= x1 - margin
-                    && b.x_px <= x2 + margin
-                    && b.y_px >= y1 - margin
-                    && b.y_px <= y2 + margin
-            })
         });
         for tracked in &frame.tracked_players {
             if tracked.track_id == 0
@@ -578,96 +559,6 @@ fn rebuild_from_snapshots_with_scope(
             }
         } else if in_preliminary_rally && reliable_ball.is_some() {
             continuity_ball_frames += 1;
-        }
-        // A bounce outside the sidelines is still a candidate for ending a rally.
-        // The observed ball centre is projected onto the floor ONLY after
-        // the independent nine-frame reversal test succeeds.
-        let has_calibrated_court = court.is_some() && reliable_ball.is_some();
-        ground_window.push_back((
-            frame_index,
-            reliable_ball,
-            near_player,
-            !events.is_empty(),
-            has_calibrated_court,
-        ));
-        if ground_window.len() == 9 {
-            let center = &ground_window[4];
-            let samples: Option<Vec<BallFrame>> =
-                ground_window.iter().map(|entry| entry.1).collect();
-            if let Some(samples) = samples {
-                let points: [BallFrame; 9] =
-                    samples.try_into().map_err(|_| "Invalid ground window")?;
-                let near_contact = ground_window.iter().any(|entry| entry.3);
-                let near_player = ground_window.iter().skip(3).take(3).any(|entry| entry.2);
-                let scale = 1280.0 / width.max(height) as f64;
-                let scaled = points.map(|point| BallFrame {
-                    x_px: point.x_px * scale,
-                    y_px: point.y_px * scale,
-                    score: point.score,
-                });
-                let is_floor =
-                    ground_bounce_candidate(&scaled, near_player || near_contact, center.4);
-                if is_floor {
-                    if let Some(outcome) = court.and_then(|c| {
-                        c.tentative_landing([
-                            points[4].x_px / width as f64,
-                            points[4].y_px / height as f64,
-                        ])
-                    }) {
-                        surface_events.push_back(SurfaceEventProposal {
-                            frame_index: center.0,
-                            surface: "floor",
-                            outcome,
-                            evidence: "nine_observed_ball_frames_vertical_reversal",
-                            position: None,
-                            provisional: true,
-                        });
-                    }
-                    if let Some(proposal) = continuous
-                        .is_none()
-                        .then(|| segmenter.finish_at_possible_ground_bounce(center.0))
-                        .flatten()
-                    {
-                        write_proposal(
-                            &mut writer,
-                            &mut digest,
-                            proposal,
-                            &history,
-                            &surface_events,
-                            (replay_id, touch_id),
-                            &mut totals,
-                            &track_counts,
-                            None,
-                        )?;
-                    }
-                } else if let Some(surface) = net_surface.as_ref() {
-                    if net_deflection_candidate(
-                        &points,
-                        surface,
-                        width as f64,
-                        height as f64,
-                        near_player || near_contact,
-                    ) && !surface_events.back().is_some_and(|event| {
-                        event.surface == "net" && center.0.saturating_sub(event.frame_index) < 10
-                    }) {
-                        surface_events.push_back(SurfaceEventProposal {
-                            frame_index: center.0,
-                            surface: "net",
-                            outcome: "possible_deflection",
-                            evidence: "trajectory_deflection_inside_projected_net",
-                            position: None,
-                            provisional: true,
-                        });
-                    }
-                }
-            }
-            ground_window.pop_front();
-        }
-        while surface_events
-            .front()
-            .is_some_and(|event| frame_index.saturating_sub(event.frame_index) > 1000)
-        {
-            surface_events.pop_front();
         }
         if let Some(intervals) = continuous.as_mut() {
             if let Some(&(start, end)) = intervals.peek() {
@@ -777,7 +668,9 @@ fn parse_ground_contacts(
         .ok_or("Invalid ground contacts")?;
     if rows.len() > 30_000
         || manifest["ground_contact_count"].as_u64() != Some(rows.len() as u64)
-        || manifest["ground_detector_version"] != volley_core::motion::GROUND_DETECTOR_VERSION
+        || !manifest["ground_detector_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
     {
         return Err("Invalid ground contact count or version".into());
     }
@@ -858,14 +751,7 @@ fn parse_ground_contacts(
         }
         events
             .make_contiguous()
-            .sort_unstable_by_key(|event| event.frame_index);
-        if events
-            .iter()
-            .zip(events.iter().skip(1))
-            .any(|(a, b)| a.frame_index == b.frame_index)
-        {
-            return Err("Conflicting surface contacts".into());
-        }
+            .sort_by_key(|event| event.frame_index);
     }
     Ok(events)
 }
@@ -889,7 +775,7 @@ fn publish_primary_from_touches(
     surface_events: &std::collections::VecDeque<SurfaceEventProposal>,
     initial_serves: &std::collections::BTreeMap<u64, (u64, Option<u64>)>,
     motion: Option<&volley_core::ball_interpolation::StabilizedBallMotion>,
-    terminal_losses: &[(u64, u64)],
+
     cancel: Option<&AtomicBool>,
 ) -> Result<(String, RallyTotals, OutputCounters), String> {
     if rosters.len() != intervals.len()
@@ -936,13 +822,8 @@ fn publish_primary_from_touches(
     let mut next = next_primary(&mut source)?;
     let mut previous = None;
     for (&(start, end), roster) in intervals.iter().zip(rosters) {
-        let mut first = None;
-        let mut last = None;
-        let mut maximum: f64 = 0.0;
-        let mut unidentified = 0;
+        let mut raw = Vec::new();
         let mut observed = Vec::new();
-        let mut final_attributed = std::collections::BTreeMap::new();
-        let mut count = 0;
         while next
             .as_ref()
             .is_some_and(|(item, _)| item.frame_index <= end)
@@ -962,48 +843,41 @@ fn publish_primary_from_touches(
             {
                 return Err("Surface contact was also published as a player Touch".into());
             }
-            first.get_or_insert(item.frame_index);
-            last = Some(item.frame_index);
-            maximum = maximum.max(item.probability);
-            let final_touch = crate::native_rally_evidence::finalize_touch(
-                &evidence,
-                true,
-                None,
-                &mut final_attributed,
-            )?;
-            if final_touch.attributed || item.provisional_track_id.is_none() {
-                observed.push((
-                    item.frame_index,
-                    item.provisional_track_id,
-                    final_touch
-                        .kind
-                        .map(|kind| kind.as_str())
-                        .unwrap_or("unknown_touch"),
-                ));
-            }
-            count += 1;
+            raw.push((
+                item.frame_index,
+                item.probability,
+                item.provisional_track_id.is_none(),
+            ));
+            let final_touch = crate::native_rally_evidence::finalize_touch(&evidence, true, None)?;
+            observed.push((
+                item.frame_index,
+                item.provisional_track_id,
+                final_touch
+                    .kind
+                    .map(|kind| kind.as_str())
+                    .unwrap_or("unknown_touch"),
+            ));
             counters.ingested_touch_candidates += 1;
             if let Some(track_id) = item.provisional_track_id {
                 if roster.binary_search(&track_id).is_err() {
                     return Err("Touch Track ID absent from stable rally roster".into());
                 }
-            } else {
-                unidentified += 1;
             }
             next = next_primary(&mut source)?;
         }
+        let serve = initial_serves.get(&start).copied();
         let proposal = RallyProposal {
             detected_start_frame: start,
             detected_end_frame: end,
             duration_sec: ((end - start + 1) as f64 / 30.0 * 10000.0).round() / 10000.0,
             ball_observations: 0,
             ball_coverage: 0.0,
-            motion_supported_touch_proposals: count,
-            first_touch_frame: first.unwrap_or(start),
-            last_touch_frame: last.unwrap_or(end),
-            max_touch_probability: maximum,
+            motion_supported_touch_proposals: raw.len() as u64,
+            first_touch_frame: raw.first().map_or(start, |item| item.0),
+            last_touch_frame: raw.last().map_or(end, |item| item.0),
+            max_touch_probability: raw.iter().map(|item| item.1).fold(0.0, f64::max),
             provisional_track_ids: roster.clone(),
-            unidentified_contacts: unidentified,
+            unidentified_contacts: raw.iter().filter(|item| item.2).count() as u64,
             classification: "provisional_rally",
             method: "primary_gpu_rally_mask_v1",
             authoritative_rally: false,
@@ -1048,37 +922,6 @@ fn publish_primary_from_touches(
                     event.evidence = "trajectory_ground_contact_after_net_v1";
                 }
                 last_net = None;
-            }
-        }
-        if !rally_surfaces.iter().any(|event| event.surface == "floor") {
-            if let Some((frame, position, outcome)) = terminal_losses
-                .iter()
-                .find(|&&(from, to)| start <= from && from <= to && to <= end)
-                .and_then(|&(_, frame)| {
-                    if last.is_some_and(|touch| touch >= frame)
-                        || rally_surfaces
-                            .iter()
-                            .any(|event| event.frame_index >= frame)
-                    {
-                        return None;
-                    }
-                    let court = side_source?.2.transform.as_ref()?;
-                    let (position, outcome) = volley_core::rally_score::terminal_loss_landing(
-                        court,
-                        &motion?.points,
-                        usize::try_from(frame).ok()?,
-                    )?;
-                    Some((frame, position, outcome))
-                })
-            {
-                rally_surfaces.push_back(SurfaceEventProposal {
-                    frame_index: frame,
-                    surface: "floor",
-                    outcome,
-                    evidence: "terminal_loss_inside_court_v1",
-                    position: Some(position),
-                    provisional: true,
-                });
             }
         }
         let first_floor = rally_surfaces.iter().find(|event| event.surface == "floor");
@@ -1137,10 +980,15 @@ fn publish_primary_from_touches(
             &mut metadata,
             roster,
             (start, end),
-            first_floor.map(|event| event.frame_index),
+            None,
             offset_sec,
-            Some(initial_serves.get(&start).copied().unwrap_or((start, None))),
+            serve,
         );
+        if metadata["touches"].as_array().map(Vec::len)
+            != Some(raw.len() + usize::from(serve.is_some()))
+        {
+            return Err("Published touch count differs from Rally Detector".into());
+        }
         write_proposal(
             &mut writer,
             &mut digest,
@@ -1342,6 +1190,14 @@ fn process_inner(
         .filter(|n| *n <= frames)
         .ok_or_else(|| storage::bad_request("Unbounded or missing motion Touch count"))?;
     let primary = contacts["preliminary_rally_scope_version"] == "primary_gpu_rally_mask_v1";
+    if primary
+        && contacts["initial_serve_attribution_version"]
+            != crate::cpu_touches::INITIAL_SERVE_ATTRIBUTION_VERSION
+    {
+        return Err(storage::bad_request(
+            "Recompute Touch Attribution from saved Rally Detector contacts before scoring",
+        ));
+    }
     if primary_only && !primary {
         return Err(storage::bad_request(
             "Primary VBallNet rally evidence is required",
@@ -1398,7 +1254,7 @@ fn process_inner(
     {
         return Err(storage::bad_request("Invalid saved rally intervals"));
     }
-    let mut terminal_losses = Vec::new();
+
     if primary {
         let ball_id = contacts["primary_ball_job_id"]
             .as_str()
@@ -1435,7 +1291,7 @@ fn process_inner(
         )
         .map_err(|_| storage::bad_request("Invalid primary GPU rally bounds"))?;
         if let Some(losses) = evidence["mask"].get("terminal_loss_intervals") {
-            terminal_losses = serde_json::from_value::<Vec<(u64, u64)>>(losses.clone())
+            let terminal_losses = serde_json::from_value::<Vec<(u64, u64)>>(losses.clone())
                 .map_err(|_| storage::bad_request("Invalid terminal loss intervals"))?;
             if terminal_losses.iter().any(|&(from, to)| {
                 from > to || !raw.iter().any(|&(start, end)| start <= from && to <= end)
@@ -1491,7 +1347,7 @@ fn process_inner(
     }
     let ground_events =
         parse_ground_contacts(&data, &contacts, &intervals).map_err(storage::bad_request)?;
-    let initial_serves = if primary_only {
+    let initial_serves = if primary {
         rally_metadata::parse_initial_serves(&data, &contacts, &intervals)
             .map_err(storage::bad_request)?
     } else {
@@ -1534,7 +1390,7 @@ fn process_inner(
             .as_ref()
             .map(|(starts, score)| (starts.as_slice(), *score))
             .unwrap_or((&[], settings.min_ball_score));
-        let (output_sha, stats, output) = if primary_only {
+        let (output_sha, stats, output) = if primary {
             publish_primary_from_touches(
                 &touch_file,
                 &touch_sha,
@@ -1566,7 +1422,6 @@ fn process_inner(
                 &ground_events,
                 &initial_serves,
                 stabilized.map(|source| &source.motion),
-                &terminal_losses,
                 cancel,
             )?
         } else {
@@ -1597,7 +1452,7 @@ fn process_inner(
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());
         }
-        let timeline_sha = if primary_only {
+        let timeline_sha = if primary {
             let score_run = crate::native_rally_evidence::ValidatedRun {
                 project_id: request.project_id.clone(),
                 video: request.video.clone(),
@@ -1654,23 +1509,23 @@ fn process_inner(
             "leading_ball_min_score":contacts["leading_ball_min_score"],
             "court_revision":contacts["court_revision"],
             "court_context_enabled":contacts["court_context_enabled"],
-            "court_contact_context_version":if primary_only {
+            "court_contact_context_version":if primary {
                 "not_computed_primary_gpu_v1"
             } else {
                 "python_serve_toss_possession_v2"
             },
-            "ground_boundary_version":if primary_only {
+            "ground_boundary_version":if primary {
                 contacts["ground_detector_version"].as_str().unwrap_or("not_computed_primary_gpu_v1")
             } else {
                 "trajectory_court_surface_v3"
             },
-            "materialization_version": if primary_only {
-                "primary_gpu_intervals_direct_v3"
+            "materialization_version": if primary {
+                "primary_detector_contacts_v6"
             } else {
                 "cpu_rally_frame_reconstruction_v1"
             },
             "touch_candidates_ingested":output.ingested_touch_candidates,
-            "stable_track_count_policy":if primary_only {"stable_rally_roster_ids_v2"} else {"observed_nonzero_frame_mode_v1"},
+            "stable_track_count_policy":if primary {"stable_rally_roster_ids_v2"} else {"observed_nonzero_frame_mode_v1"},
             "physical_touch_player_gate":"same_frame_verified_cpu_track",
             "physical_touch_ball_gate":"same_frame_selected_ball",
             "unknown_player_contacts_allowed":true,
@@ -1764,13 +1619,79 @@ mod tests {
             "ground_contacts":[{"frame":29,"position":[0.5,0.6],"landing":"near_half"}]
         });
         let manifest = json!({"ground_contact_count":1,"net_contact_count":1,
-            "ground_detector_version":volley_core::motion::GROUND_DETECTOR_VERSION});
+            "ground_detector_version":"court_ball_roll_v21"});
         let events = parse_ground_contacts(&data, &manifest, &[(10, 40)]).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].surface, "net");
         assert_eq!(events[0].outcome, "possible_deflection");
         assert_eq!(events[1].surface, "floor");
         assert_eq!(events[1].outcome, "near_half");
+    }
+
+    #[test]
+    fn detector_intervals_survive_missing_tracks_and_long_gaps() {
+        let root = std::env::temp_dir().join(format!("detector-boundaries-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let touches = root.join("touches.jsonl");
+        let output = root.join("rallies.jsonl");
+        fs::write(&touches, []).unwrap();
+        let intervals = [(80, 234), (3235, 3416), (55901, 56049)];
+        let (_, stats, counts) = publish_primary_from_touches(
+            &touches,
+            &format!("{:x}", Sha256::digest([])),
+            0,
+            56050,
+            640,
+            360,
+            &intervals,
+            RallySettings {
+                min_touch_candidates: 3,
+                max_without_touch_frames: 90,
+                ..Default::default()
+            },
+            &output,
+            "replay",
+            "touch",
+            &[vec![1], vec![13], vec![217]],
+            None,
+            309.71,
+            &Default::default(),
+            &Default::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        let rows: Vec<Value> = fs::read_to_string(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), intervals.len());
+        assert_eq!(stats.rejected_missing_touches, 0);
+        assert_eq!(counts.scored_points, 0);
+        for (row, (start, end)) in rows.iter().zip(intervals) {
+            assert_eq!(row["detected_start_frame"], start);
+            assert_eq!(row["detected_end_frame"], end);
+            assert_eq!(row["metadata"]["start_frame"], start);
+            assert_eq!(row["metadata"]["end_frame"], end);
+            assert!(row["metadata"]["winning_team"].is_null());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unassigned_candidate_keeps_its_frame_without_an_invented_track() {
+        let observed = [
+            (3287, Some(18), "overhead_pass"),
+            (3326, None, "unknown_touch"),
+        ];
+        let touches = rally_metadata::listed_touches(&[13, 18], &observed, 309.71);
+        assert_eq!(touches.len(), 2);
+        assert_eq!(touches[0]["track_id"], 18);
+        assert_eq!(
+            touches[1],
+            json!({"track_id":null,"kind":"unknown_touch","time_sec":309.71+3326.0/30.0})
+        );
     }
 
     #[test]
@@ -1820,7 +1741,10 @@ mod tests {
             640,
             360,
             &[(12, 33), (50, 78), (80, 88)],
-            RallySettings::default(),
+            RallySettings {
+                min_touch_candidates: 3,
+                ..Default::default()
+            },
             &output,
             "replay-primary",
             "touch-primary",
@@ -1830,7 +1754,6 @@ mod tests {
             &surface,
             &std::collections::BTreeMap::from([(12, (15, Some(1))), (50, (52, Some(10)))]),
             None,
-            &[],
             None,
         )
         .unwrap();
@@ -1914,7 +1837,6 @@ mod tests {
             &std::collections::VecDeque::new(),
             &std::collections::BTreeMap::new(),
             None,
-            &[],
             None,
         )
         .is_err());
@@ -2508,7 +2430,7 @@ mod tests {
         assert_ne!(rows[0]["candidate_id"], rows[1]["candidate_id"]);
     }
     #[test]
-    fn reconstructed_rally_ends_at_possible_ground_bounce_with_court() {
+    fn replay_does_not_invent_a_ground_contact_without_touch_evidence() {
         let (raw, touches, _, touch_sha) = fixture(150, None, &[20, 70]);
         let mut changed = Vec::new();
         for line in raw
@@ -2558,8 +2480,9 @@ mod tests {
         .unwrap();
         let data = fs::read_to_string(&output).unwrap();
         let event: Value = serde_json::from_str(data.lines().next().unwrap()).unwrap();
-        assert_eq!(event["end_reason"], "possible_ground_bounce");
-        assert!((108..=111).contains(&event["detected_end_frame"].as_u64().unwrap()));
+        assert_eq!(event["end_reason"], "end_of_video");
+        assert_eq!(event["detected_end_frame"], 149);
+        assert_eq!(event["surface_event_candidates"], json!([]));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

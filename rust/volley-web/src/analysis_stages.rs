@@ -18,6 +18,11 @@ fn stage_id(entry: &Value) -> &str {
         | "ball"
         | "ball_stabilizer"
         | "rallies"
+        | "serve_detector"
+        | "net_detector"
+        | "sand_detector"
+        | "under_net_detector"
+        | "ball_hold_detector"
         | "touch_detector"
         | "players"
         | "boxes"
@@ -48,6 +53,16 @@ fn stage_id(entry: &Value) -> &str {
         "Ground Detector" | "ground_detector" | "Rally Detector"
     ) {
         "rallies"
+    } else if name == "Serve Detector" {
+        "serve_detector"
+    } else if name == "Net Detector" {
+        "net_detector"
+    } else if name == "Under Net Detector" {
+        "under_net_detector"
+    } else if name == "Ball Hold Detector" {
+        "ball_hold_detector"
+    } else if name == "Sand Detector" {
+        "sand_detector"
     } else if name == "Touch Detector" {
         "touch_detector"
     } else if matches!(name, "Touch Attribution" | "Pose Geometry") {

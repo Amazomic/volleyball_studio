@@ -25,6 +25,180 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("release.log", launcher)
         self.assertIn("release.exit", launcher)
 
+    def test_release_progress_tracks_actual_stages_and_retry_reset(self):
+        lines = []
+        p = release.ReleaseProgress("v1.03", ["prepare", "upload", "publish"], emit=lines.append)
+        p.begin("prepare")
+        p.update(1, 2, "checked source")
+        self.assertIn("0/3", lines[-2])
+        self.assertIn("50.0%", lines[-1])
+        p.complete()
+        p.begin("upload")
+        p.update(90, 100, "estimated transfer", estimated=True)
+        self.assertIn("1/3", lines[-2])
+        self.assertIn("90.0%", lines[-1])
+        p.update(20, 100, "retry; verified bytes")
+        self.assertIn("20.0%", lines[-1])
+        self.assertNotIn("2/3 completed", lines[-2])
+        p.fail("network")
+        self.assertEqual(p.completed, ["prepare"])
+        self.assertIn("FAILED", lines[-1])
+
+    def test_live_subprocess_output_is_also_logged(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        console = io.StringIO()
+        log = io.StringIO()
+        observed = []
+        with redirect_stdout(release.ReleaseLog(console, log)), redirect_stderr(release.ReleaseLog(console, log)):
+            release.run(sys.executable, "-u", "-c",
+                        "import sys; print('build output'); print('test output', file=sys.stderr)",
+                        on_line=observed.append)
+        self.assertIn("build output", console.getvalue())
+        self.assertIn("test output", console.getvalue())
+        self.assertEqual(console.getvalue(), log.getvalue())
+        self.assertIn("build output", observed)
+        self.assertIn("test output", observed)
+
+    def test_release_progress_resumes_only_explicit_verified_prefix(self):
+        lines = []
+        p = release.ReleaseProgress("v1.03", ["prepare", "upload", "publish"], emit=lines.append)
+        with self.assertRaises(ValueError):
+            p.begin("upload")
+        p.restore_before("upload")
+        p.begin("upload")
+        self.assertEqual(p.completed, ["prepare"])
+        p.update(7, 9, "confirmed")
+        self.assertIn("77.8%", lines[-1])
+        p.complete()
+        p.begin("publish")
+        p.complete()
+        self.assertEqual(p.completed, ["prepare", "upload", "publish"])
+        self.assertIn("100.0%", lines[-2])
+
+    def test_visible_release_runner_keeps_live_stdout_and_exit_file(self):
+        launcher = (ROOT / "scripts/release-volley.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("LogFile", launcher)
+        self.assertIn("Volleyball Studio ", launcher)
+        self.assertNotIn("-RedirectStandardOutput", launcher)
+        self.assertNotIn("-WindowStyle Hidden", launcher)
+        self.assertIn("release.exit", launcher)
+
+    def test_upload_progress_is_byte_weighted_and_distinguishes_transfer_from_verification(self):
+        sample = release.parse_upload_meter(" 50 1024M 0 0 50 512M 0 600k 0:29:00 0:14:30 0:14:30 615k")
+        self.assertEqual(sample["percent"], 50)
+        self.assertEqual(sample["sent"], "512M")
+        self.assertEqual(sample["speed"], "600k")
+        self.assertEqual(sample["left"], "0:14:30")
+        self.assertIsNone(release.parse_upload_meter("  % Total    % Received % Xferd"))
+        line = release.format_upload_progress("big.zip", 2, 9, 100, 1000, 2000, sample)
+        self.assertIn("50%", line)
+        self.assertIn("30.0%", line)
+        self.assertIn("verified 100", line)
+
+    def test_curl_upload_streams_a_fixture_and_reports_progress(self):
+        import http.server
+        import os
+        import shutil
+        from contextlib import redirect_stdout
+        import io
+        if not shutil.which("curl.exe"):
+            self.skipTest("Windows curl.exe unavailable")
+        payload = os.urandom(2*1024*1024)
+        received = []
+        class Receiver(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append((self.headers.get("Authorization"),
+                                 self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(201)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1",0),Receiver)
+        thread = threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                fixture = pathlib.Path(d)/"file.zip"
+                fixture.write_bytes(payload)
+                progress = []
+                log = io.StringIO()
+                with redirect_stdout(log), patch.dict(os.environ, {"NO_PROXY":"127.0.0.1"}):
+                    result = release.curl_upload(fixture, f"http://127.0.0.1:{server.server_port}/assets",
+                                                 "fixture_token", progress.append)
+                self.assertEqual(result, (0, 201), log.getvalue())
+                self.assertEqual(received, [("Bearer fixture_token",payload)])
+                self.assertTrue(progress)
+                self.assertEqual(progress[-1]["percent"], 100)
+                self.assertNotIn("fixture_token", log.getvalue())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_draft_metadata_normalizes_windows_line_endings_only(self):
+        tag = "v1.03"
+        notes = "First line\n\nSecond line"
+        d = {"id": 42, "tag_name": tag, "draft": True, "prerelease": False,
+             "body": notes.replace("\n","\r\n"),
+             "upload_url": f"https://uploads.github.com/repos/{release.REPO}/releases/42/assets{{?name,label}}"}
+        release.check_draft(d, tag, notes, 42)
+        for invalid in (dict(d, draft=False), dict(d, body="different"),
+                        dict(d, id=43), dict(d, upload_url="https://example.com")):
+            with self.assertRaises(ValueError):
+                release.check_draft(invalid, tag, notes, 42)
+
+    def test_upload_diagnostics_report_final_transfer_and_retry_only_transient_errors(self):
+        info = release.parse_upload_result("100|987654321|20.250.119.66|172.18.0.1|1848.5")
+        self.assertEqual(info, {"http": 100, "sent_bytes": 987654321,
+                                "remote_ip": "20.250.119.66", "local_ip": "172.18.0.1",
+                                "elapsed_seconds": 1848.5})
+        self.assertEqual(release.parse_upload_result(""), {"http": 0, "sent_bytes": 0,
+                         "remote_ip": "", "local_ip": "", "elapsed_seconds": 0.0})
+        self.assertTrue(release.retryable_upload_error(55, 100))
+        self.assertTrue(release.retryable_upload_error(56, 0))
+        self.assertTrue(release.retryable_upload_error(0, 503))
+        self.assertFalse(release.retryable_upload_error(60, 0))
+        self.assertFalse(release.retryable_upload_error(0, 401))
+        self.assertFalse(release.retryable_upload_error(26, 0))
+        self.assertFalse(release.retryable_upload_error(0, 422))
+
+    def test_partial_draft_preserves_verified_assets_and_rejects_mismatches(self):
+        expected = {"a": (3, "a"*64), "b": (9, "b"*64), "c": (2, "c"*64)}
+        good = {"id": 10, "name": "a", "size": 3, "digest": "sha256:"+"a"*64, "state": "uploaded"}
+        incomplete = {"id": 11, "name": "b", "size": 0, "digest": None, "state": "starter"}
+        self.assertEqual(release.inspect_draft_assets([good, incomplete], expected), ({"a"}, {"b": 11}))
+        for invalid in ([good, good], [dict(good, digest="sha256:bad")],
+                        [dict(good, name="unknown")], [dict(incomplete, size=1)]):
+            with self.assertRaises(ValueError):
+                release.inspect_draft_assets(invalid, expected)
+
+    def test_resume_rejects_missing_or_changed_artifacts_and_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            publish = root/"publish"
+            publish.mkdir()
+            names = release.asset_names("v1.03")
+            for name in names:
+                (publish/name).write_bytes(name.encode())
+            data = {"mode": "release", "source_sha": "a"*40, "previous": "v1.02",
+                    "previous_sha": "b"*40, "reviewed_develop": "c"*40,
+                    "gates": {name: "PASS" for name in release.REQUIRED_GATES},
+                    "assets": {name: release.digest(publish/name) for name in names}}
+            release.write_json(root/"evidence.json", data)
+            self.assertEqual(release.read_upload_evidence(root, "v1.03"), data)
+            (publish/names[0]).write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                release.read_upload_evidence(root, "v1.03")
+            (publish/names[0]).write_bytes(names[0].encode())
+            data["gates"]["linux-install"] = "FAIL"
+            release.write_json(root/"evidence.json", data)
+            with self.assertRaises(ValueError):
+                release.read_upload_evidence(root, "v1.03")
+
     def test_version_and_assets(self):
         self.assertEqual(release.version_tag("1.03"), "v1.03")
         for bad in ("v1.03-beta", "1.3.0", "../1.03", "1.03/other"):

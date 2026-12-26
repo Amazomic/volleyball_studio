@@ -28,10 +28,13 @@ const context={
   path:(url,args)=>url+"?"+new URLSearchParams(args),
   attachSuggestions(card,ids,showDiagnostics){assert.equal(showDiagnostics,false,"Group cards must disable diagnostic text");},
   visibleUnassigned:id=>state.unassignedIds.has(id)&&!state.assignmentPending.has(id),
-  sortBySimilarity:groups=>groups,
+
   reviewEdit:async(action,ids)=>{splits.push([action,...ids]);}
 };
-runInNewContext(source.slice(from,to)+"\nthis.renderGroupCards=renderGroupCards;",context);
+const sortFrom=source.indexOf("  const playerCandidates=ids=>{");
+const sortTo=source.indexOf("  const attachSuggestions=",sortFrom);
+state.roster=[];state.playerMatches={};state.deferredIds=[];
+runInNewContext(source.slice(sortFrom,sortTo)+source.slice(from,to)+"\nthis.renderGroupCards=renderGroupCards;",context);
 context.renderGroupCards();
 const card=items.children[0];
 const mosaic=card.children[0],photo=mosaic.children.find(x=>x.klass==="track-group-main-photo");
@@ -59,6 +62,27 @@ state.assignmentPending=new Set([101,102,103]);
 context.renderGroupCards();
 assert.match(items.children[0].text,/Нет групп с непривязанными/,
   "Pending group assignment removes its card without waiting for a response");
+
+state.groups=[
+  {ids:[1,2]},
+  {ids:[3,4,5,6]},
+  {ids:[7,8,9]},
+  {ids:[10,11,12,13,14]}
+];
+state.unassignedIds=new Set([1,2,3,4,5,6,7,8,9,10,11,12]);
+state.assignmentPending=new Set();
+state.deferredIds=[3];
+state.groupShown=3;
+context.renderGroupCards();
+const cardKeys=()=>Array.from(items.children,item=>item.dataset.trackCardKey);
+assert.deepEqual(cardKeys(),["group:3,4,5,6","group:7,8,9","group:10,11,12"],
+  "Visible group size takes priority over deferred IDs before pagination");
+state.assignmentPending.add(4);
+state.assignmentPending.add(5);
+state.groupShown=4;
+context.renderGroupCards();
+assert.deepEqual(cardKeys(),["group:7,8,9","group:10,11,12","group:1,2","group:3,6"],
+  "Cards are reordered by their remaining size after an assignment");
 
 const helperStart=source.indexOf("  const refreshPhotoMatches=async(");
 const helperEnd=source.indexOf("  const repeatPhotoAnalysis",helperStart);

@@ -96,7 +96,7 @@
       });
     }
     const identity=el("div","report-player-identity");
-    identity.append(el("h4","report-player-name",player.name));
+    const nameNode=el("h4","report-player-name",player.name);nameNode.setAttribute("translate","no");identity.append(nameNode);
     const touches=el("div","report-player-touch-count");
     touches.append(el("strong","",player.touches),el("span","","Всего касаний"));
     header.append(identity,avatar,touches);

@@ -490,7 +490,12 @@ fn packet_sha(packet: &Packet) -> Result<String, String> {
 }
 
 fn rally_directory(root: &Path, window: RallyWindow) -> PathBuf {
-    root.join(format!("rally-{}-{}", window.left, window.right))
+    root.join(format!(
+        "rally-{}-{}-{}",
+        window.left,
+        window.right,
+        crate::cpu_retrack::TRACK_ASSOCIATION_VERSION
+    ))
 }
 
 fn copy_checkpoint_segment(source: &Path, target: &Path, offset: u64) -> Result<String, String> {
@@ -1095,6 +1100,7 @@ mod tests {
         )
         .unwrap();
         fs::write(scratch.0.join("poses.jsonl"), poses).unwrap();
+        fs::create_dir(root.0.join("rally-2-3")).unwrap();
         assert!(load_rally_checkpoint(&root.0, window, "packet", 10)
             .unwrap()
             .is_none());
@@ -1131,6 +1137,10 @@ mod tests {
         let (receipt, folder) = load_rally_checkpoint(&root.0, window, "packet", 10)
             .unwrap()
             .unwrap();
+        assert!(folder.ends_with(format!(
+            "rally-2-3-{}",
+            crate::cpu_retrack::TRACK_ASSOCIATION_VERSION
+        )));
         assert!(load_rally_checkpoint(&root.0, window, "different", 10).is_err());
         assert!(load_rally_checkpoint(&root.0, window, "packet", 11).is_err());
         let output = scratch.0.join("restored.jsonl");

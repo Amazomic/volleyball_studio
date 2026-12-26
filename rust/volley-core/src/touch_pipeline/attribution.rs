@@ -14,6 +14,10 @@ fn overlap(a: [f64; 4], b: [f64; 4]) -> f64 {
     intersection / area(a).min(area(b))
 }
 
+pub fn attribution_boxes_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
+    valid_bbox(a) && valid_bbox(b) && overlap(a, b) >= MIN_OVERLAP
+}
+
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     (values[(values.len() - 1) / 2] + values[values.len() / 2]) * 0.5
@@ -191,7 +195,7 @@ pub fn resolve_touch_player(
         .or_else(|| candidates.first())?;
     let needs_refinement = candidates.iter().any(|p| {
         p.0.track_id != preferred.0.track_id
-            && overlap(p.0.bbox_xyxy_norm, preferred.0.bbox_xyxy_norm) >= MIN_OVERLAP
+            && attribution_boxes_overlap(p.0.bbox_xyxy_norm, preferred.0.bbox_xyxy_norm)
     });
     if !needs_refinement {
         return Some(preferred.0.track_id);
@@ -214,7 +218,7 @@ pub fn resolve_touch_player(
         .iter()
         .filter(|p| {
             p.0.track_id != preferred.0.track_id
-                && overlap(p.0.bbox_xyxy_norm, preferred.0.bbox_xyxy_norm) >= MIN_OVERLAP
+                && attribution_boxes_overlap(p.0.bbox_xyxy_norm, preferred.0.bbox_xyxy_norm)
         })
         .filter_map(|p| Some((p, score(p)?)))
         .max_by(|a, b| {

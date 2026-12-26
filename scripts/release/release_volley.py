@@ -1,4 +1,5 @@
 import argparse
+from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 import http.server
 import json
@@ -9,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import threading
+import tempfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -18,6 +22,87 @@ URL = f"https://github.com/{REPO}"
 REQUIRED_GATES = ("application", "windows-build", "windows-install", "windows-upgrade",
                   "windows-download", "linux-build", "linux-install", "snap-package")
 TEMPLATE = "v1.01"
+
+RELEASE_STAGES = (
+    "Preparation", "Dependencies", "Release candidate", "Application tests",
+    "Merge branches", "Windows build", "Windows installer tests",
+    "Linux DEB and Snap", "Checksums and evidence", "Tag and draft",
+    "Upload artifacts", "Publish and verify", "Record release", "Deploy Studio",
+)
+
+class ReleaseProgress:
+    def __init__(self, tag, stages=RELEASE_STAGES, emit=None):
+        self.tag = tag
+        self.stages = tuple(stages)
+        self.completed = []
+        self.current = None
+        self.emit = emit or (lambda line: print(line, flush=True))
+
+    @staticmethod
+    def bar(fraction):
+        filled = int(max(0, min(1, fraction)) * 24)
+        return "[" + "#" * filled + "-" * (24 - filled) + "]"
+
+    def overview(self):
+        for i, stage in enumerate(self.stages, 1):
+            state = "PASS" if stage in self.completed else ("RUN " if stage == self.current else "WAIT")
+            self.emit(f"  {i:02d}/{len(self.stages):02d} [{state}] {stage}")
+
+    def begin(self, stage):
+        if self.current is not None or len(self.completed) >= len(self.stages) or self.stages[len(self.completed)] != stage:
+            raise ValueError("Unexpected release stage: " + stage)
+        self.current = stage
+        self.emit(f"\n=== Volleyball Studio {self.tag} | {stage} ===")
+        self.overview()
+        self.update(0, 1, "Starting")
+
+    def update(self, done, total, detail, estimated=False):
+        if self.current is None or total <= 0 or not 0 <= done <= total:
+            raise ValueError("Invalid stage progress")
+        fraction = done / total
+        finished = len(self.completed)
+        overall = (finished + fraction) / len(self.stages)
+        self.emit(f"OVERALL {self.bar(overall)} {100 * overall:.1f}% stage-weighted | "
+                  f"{finished}/{len(self.stages)} stages completed")
+        qualifier = " estimated" if estimated else ""
+        self.emit(f"CURRENT {self.bar(fraction)} {100 * fraction:.1f}%{qualifier} | "
+                  f"{finished+1}/{len(self.stages)} {self.current} | {detail}")
+
+    def complete(self):
+        if self.current is None:
+            raise ValueError("No current stage to complete")
+        stage = self.current
+        self.completed.append(stage)
+        self.current = None
+        fraction = len(self.completed)/len(self.stages)
+        self.emit(f"OVERALL {self.bar(fraction)} {100*fraction:.1f}% | "
+                  f"{len(self.completed)}/{len(self.stages)} stages completed")
+        self.emit(f"PASS {stage} | 100.0%")
+
+    def restore_before(self, stage):
+        if self.current is not None or self.completed:
+            raise ValueError("Progress restoration requires a fresh session")
+        self.completed = list(self.stages[:self.stages.index(stage)])
+        self.emit("RESUME: restored completed stages from verified release evidence")
+        self.overview()
+
+    def fail(self, reason):
+        self.emit(f"FAILED {self.current or 'preflight'} | "
+                  f"{len(self.completed)}/{len(self.stages)} stages completed | {reason}")
+
+class ReleaseLog:
+    def __init__(self, console, file):
+        self.console, self.file = console, file
+
+    def write(self, text):
+        self.console.write(text)
+        self.file.write(text)
+        self.flush()
+        return len(text)
+
+    def flush(self):
+        self.console.flush()
+        self.file.flush()
 
 def version_tag(value):
     if not re.fullmatch(r"v?[0-9]+\.[0-9]{2}", value):
@@ -50,6 +135,205 @@ def require_receipts(receipts):
     if any(receipts.get(name) != "PASS" for name in REQUIRED_GATES):
         raise ValueError("Release gates incomplete: " + ", ".join(
             n for n in REQUIRED_GATES if receipts.get(n) != "PASS"))
+
+def parse_upload_meter(line):
+    fields = line.split()
+    if len(fields) != 12 or not all(fields[i].isdigit() for i in (0, 2, 4)):
+        return None
+    return {"percent": int(fields[4]), "sent": fields[5], "speed": fields[7],
+            "elapsed": fields[9], "left": fields[10]}
+
+def format_upload_progress(name, index, count, verified, size, total, meter):
+    percent = min(100, max(0, meter["percent"]))
+    overall = 100 * (verified + size * percent / 100) / total
+    return (f"UPLOAD {index}/{count} {name}: {percent}% ({meter['sent']} / "
+            f"{size / 1048576:.1f} MiB), avg {meter['speed']} B/s, "
+            f"elapsed {meter['elapsed']}, ETA {meter['left']}; "
+            f"estimated total {overall:.1f}%, verified {verified} / {total} bytes")
+
+def inspect_draft_assets(assets, expected):
+    verified, starters, seen = set(), {}, set()
+    for asset in assets:
+        name = asset["name"]
+        if name not in expected or name in seen:
+            raise ValueError("Unexpected or duplicate draft asset: " + name)
+        seen.add(name)
+        size, sha = expected[name]
+        if (asset["state"] == "uploaded" and asset["size"] == size
+                and asset.get("digest") == "sha256:" + sha):
+            verified.add(name)
+        elif (asset["state"] == "starter" and asset["size"] == 0
+              and not asset.get("digest") and isinstance(asset.get("id"), int)):
+            starters[name] = asset["id"]
+        else:
+            raise ValueError("Refusing to overwrite mismatching draft asset: " + name)
+    return verified, starters
+
+def read_upload_evidence(work, tag):
+    evidence = json.loads((work / "evidence.json").read_text(encoding="utf-8"))
+    if evidence.get("mode") != "release":
+        raise ValueError("Resume requires completed production release evidence")
+    require_receipts(evidence["gates"])
+    for key in ("source_sha", "previous_sha", "reviewed_develop"):
+        if not re.fullmatch(r"[0-9a-f]{40}", evidence.get(key, "")):
+            raise ValueError("Invalid evidence SHA: " + key)
+    if version_tag(evidence["previous"]) != evidence["previous"] or evidence["previous"] == tag:
+        raise ValueError("Invalid previous version in evidence")
+    publish = work / "publish"
+    names = asset_names(tag)
+    if sorted(p.name for p in publish.iterdir()) != sorted(names) or set(evidence["assets"]) != set(names):
+        raise ValueError("Saved asset set differs from release manifest")
+    for name in names:
+        if not (publish/name).is_file() or digest(publish/name) != evidence["assets"][name]:
+            raise ValueError("Saved asset digest mismatch: " + name)
+    return evidence
+
+def find_release(tag):
+    pages = json.loads(run("gh", "api", "--paginate", "--slurp",
+                           f"repos/{REPO}/releases?per_page=100", capture=True))
+    matches = [item for page in pages for item in page if item["tag_name"] == tag]
+    if len(matches) != 1:
+        raise ValueError("Expected exactly one GitHub release for " + tag)
+    return matches[0]
+
+def normalized_notes(text):
+    return text.replace("\r\n", "\n").strip()
+
+def check_draft(draft, tag, notes, release_id):
+    if (draft["id"] != release_id or draft["tag_name"] != tag or not draft["draft"]
+            or draft["prerelease"] or normalized_notes(draft["body"]) != normalized_notes(notes)):
+        raise ValueError("Draft metadata changed during upload")
+    expected = f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets{{?name,label}}"
+    if draft["upload_url"] != expected:
+        raise ValueError("Unexpected release upload endpoint")
+
+def fetch_draft(tag, notes, release_id):
+    draft = json.loads(run("gh", "api", f"repos/{REPO}/releases/{release_id}", capture=True))
+    check_draft(draft, tag, notes, release_id)
+    return draft
+
+def parse_upload_result(output):
+    fields = output.strip().split("|")
+    if len(fields) == 5:
+        try:
+            return {"http": int(fields[0]), "sent_bytes": int(fields[1]),
+                    "remote_ip": fields[2], "local_ip": fields[3],
+                    "elapsed_seconds": float(fields[4])}
+        except ValueError:
+            pass
+    return {"http": 0, "sent_bytes": 0, "remote_ip": "", "local_ip": "",
+            "elapsed_seconds": 0.0}
+
+def retryable_upload_error(rc, http):
+    return http in (408, 429, 500, 502, 503, 504) or (
+        http < 400 and rc in (5, 6, 7, 18, 28, 35, 52, 55, 56, 92, 95))
+
+def curl_upload(path, url, token, progress):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
+        raise ValueError("Invalid GitHub credential format")
+    env = dict(os.environ, LC_ALL="C")
+    with tempfile.TemporaryDirectory(prefix="volley-upload-") as tmp:
+        response = Path(tmp)/"response.json"
+        args = ["curl.exe", "--disable", "--config", "-", "--request", "POST",
+                "--upload-file", str(path), "--header", "Content-Type: application/octet-stream",
+                "--header", "Accept: application/vnd.github+json",
+                "--header", "X-GitHub-Api-Version: 2022-11-28",
+                "--connect-timeout", "30", "--speed-time", "90", "--speed-limit", "1024",
+                "--max-time", "10800", "--progress-meter", "--no-progress-bar",
+                "--output", str(response), "--write-out",
+                "%{http_code}|%{size_upload}|%{remote_ip}|%{local_ip}|%{time_total}", url]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                              errors="replace", env=env) as proc:
+            try:
+                proc.stdin.write('header = "Authorization: Bearer ' + token + '"\n')
+                proc.stdin.close()
+                last = None
+                last_report = 0.0
+                for line in proc.stderr:
+                    meter = parse_upload_meter(line)
+                    if meter:
+                        now = time.monotonic()
+                        if last is None or now - last_report >= 10 or (
+                                meter["percent"] == 100 and last["percent"] != 100):
+                            progress(meter)
+                            last_report = now
+                        last = meter
+                    elif line.strip().startswith("curl:"):
+                        print(line.strip().replace(token, "[redacted]"), flush=True)
+                http_code = proc.stdout.read().strip()
+                exit_code = proc.wait()
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+        info = parse_upload_result(http_code)
+        status = " (interim response; upload not confirmed)" if 100 <= info["http"] < 200 else ""
+        print(f"TRANSFER {path.name}: sent {info['sent_bytes']:,} / "
+              f"{path.stat().st_size:,} bytes in {info['elapsed_seconds']:.1f}s; "
+              f"local {info['local_ip'] or '-'} -> remote {info['remote_ip'] or '-'}; "
+              f"HTTP {info['http']}{status}, curl={exit_code}", flush=True)
+        return exit_code, info["http"]
+
+def upload_missing_assets(publish, tag, notes, expected, progress=None):
+    draft = find_release(tag)
+    release_id = draft["id"]
+    check_draft(draft, tag, notes, release_id)
+    verified, _ = inspect_draft_assets(draft["assets"], expected)
+    total = sum(size for size, _ in expected.values())
+    def confirmed_bytes():
+        return sum(expected[name][0] for name in verified)
+    print(f"UPLOAD RESUME: {len(verified)}/{len(expected)} assets verified; "
+          f"{confirmed_bytes()}/{total} bytes ({100*confirmed_bytes()/total:.1f}%)", flush=True)
+    if progress:
+        progress.update(confirmed_bytes(), total, f"{len(verified)}/{len(expected)} assets verified")
+    token = run("gh", "auth", "token", "--hostname", "github.com", capture=True)
+    for index, name in enumerate(expected, 1):
+        for attempt in range(1, 4):
+            draft = fetch_draft(tag, notes, release_id)
+            verified, starters = inspect_draft_assets(draft["assets"], expected)
+            if name in verified:
+                print(f"VERIFIED {index}/{len(expected)} {name}; "
+                      f"{len(verified)}/{len(expected)} files, {confirmed_bytes()}/{total} bytes", flush=True)
+                break
+            if name in starters:
+                print(f"REMOVE EMPTY STARTER {name} (draft only)", flush=True)
+                run("gh", "api", "--method", "DELETE", f"repos/{REPO}/releases/assets/{starters[name]}")
+            size, _ = expected[name]
+            print(f"UPLOAD {index}/{len(expected)} {name}, {size} bytes, attempt {attempt}/3; "
+                  f"verified {confirmed_bytes()}/{total} bytes", flush=True)
+            url = (f"https://uploads.github.com/repos/{REPO}/releases/{release_id}/assets?"
+                   + urllib.parse.urlencode({"name": name}))
+            if progress:
+                progress.update(confirmed_bytes(), total, f"{name}, attempt {attempt}/3; verified bytes")
+            def report(meter):
+                print(format_upload_progress(name, index, len(expected),
+                                             confirmed_bytes(), size, total, meter), flush=True)
+                if progress:
+                    transferred = size * min(100, max(0, meter["percent"])) / 100
+                    progress.update(min(total, confirmed_bytes() + transferred), total,
+                                    f"{name} {meter['percent']}%; {len(verified)}/{len(expected)} verified; "
+                                    f"attempt {attempt}/3, ETA {meter['left']}", estimated=True)
+            rc, http = curl_upload(publish/name, url, token, report)
+            print(f"UPLOAD RESPONSE {name}: curl={rc}, HTTP={http}; verifying remote digest", flush=True)
+            draft = fetch_draft(tag, notes, release_id)
+            verified, _ = inspect_draft_assets(draft["assets"], expected)
+            if name in verified:
+                print(f"VERIFIED {name}: {len(verified)}/{len(expected)} files, "
+                      f"{confirmed_bytes()}/{total} bytes ({100*confirmed_bytes()/total:.1f}%)", flush=True)
+                if progress:
+                    progress.update(confirmed_bytes(), total, f"{len(verified)}/{len(expected)} assets verified")
+                break
+            if progress:
+                progress.update(confirmed_bytes(), total, f"{name} not verified; transfer reset")
+            transient = retryable_upload_error(rc, http)
+            if not transient or attempt == 3:
+                raise ValueError(f"Upload not verified: {name}; curl={rc}, HTTP={http}. Resume the draft.")
+            delay = 15 * attempt
+            print(f"RETRY {name} in {delay}s; verified assets remain untouched", flush=True)
+            time.sleep(delay)
+    if verified != set(expected):
+        raise ValueError("Not all draft assets were verified")
 
 def replace_once(text, pattern, replacement):
     new, count = re.subn(pattern, lambda _: replacement, text)
@@ -91,13 +375,30 @@ def model_lock(text, tag, size, sha):
     return "\n".join(f"models\t{name}\t{size}\t{sha}\t{URL}/releases/download/{tag}/{name}"
                      if r.startswith("models\t") else r for r in rows) + "\n"
 
-def run(*args, cwd=None, capture=False, env=None):
+def run(*args, cwd=None, capture=False, env=None, on_line=None):
     cmd = [str(x) for x in args]
     print(">", subprocess.list2cmdline(cmd), flush=True)
-    p = subprocess.run(cmd, cwd=cwd, env=env, check=True,
-                       stdout=subprocess.PIPE if capture else None,
-                       text=True, encoding="utf-8", errors="replace")
-    return p.stdout.strip() if capture else None
+    if capture:
+        p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        if p.stderr:
+            print(p.stderr, end="", flush=True)
+        p.check_returncode()
+        return p.stdout.strip()
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, encoding="utf-8", errors="replace", bufsize=1) as p:
+        try:
+            for line in p.stdout:
+                print(line, end="", flush=True)
+                if on_line:
+                    on_line(line.rstrip())
+            rc = p.wait()
+        except BaseException:
+            p.kill()
+            p.wait()
+            raise
+        if rc:
+            raise subprocess.CalledProcessError(rc, cmd)
 
 def git(repo, *args):
     return run("git", "-C", repo, *args, capture=True)
@@ -105,9 +406,9 @@ def git(repo, *args):
 def gh(*args, capture=False):
     return run("gh", *args, "--repo", REPO, capture=capture)
 
-def powershell(script, *args, cwd=None):
+def powershell(script, *args, cwd=None, on_line=None):
     return run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-               "-File", script, *args, cwd=cwd)
+               "-File", script, *args, cwd=cwd, on_line=on_line)
 
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
@@ -156,13 +457,15 @@ def download_asset(previous, name, directory, metadata):
         raise ValueError("Cached/downloaded dependency mismatch: " + name)
     return path
 
-def build_windows(repo, work, publish, previous, tag, sha, old_main, old_cuda, old_models, compiler, notes):
+def build_windows(repo, work, publish, previous, tag, sha, old_main, old_cuda, old_models, compiler, notes, progress=None):
     exe = repo/"rust/target/release/volley-app.exe"
     native_hash = digest(exe)
     names = asset_names(tag)
     main, cuda, models = [publish/n for n in names[3:6]]
     shutil.copyfile(old_cuda, cuda)
     shutil.copyfile(old_models, models)
+    if progress:
+        progress.update(2, 5, "Runtime and model archives copied; building application ZIP")
     info = {"version":tag,"source_commit":sha,"source_branch":"master","platform":"windows-x64",
             "binary_sha256":native_hash,"dependency_source":previous}
     with zipfile.ZipFile(old_main) as src, zipfile.ZipFile(main, "w", compression=zipfile.ZIP_DEFLATED,
@@ -190,6 +493,8 @@ def build_windows(repo, work, publish, previous, tag, sha, old_main, old_cuda, o
             else:
                 with src.open(entry) as i,dst.open(n,"w") as o:
                     shutil.copyfileobj(i,o,1024*1024)
+    if progress:
+        progress.update(3, 5, "Application ZIP assembled; validating payload")
     with zipfile.ZipFile(main) as new, zipfile.ZipFile(old_main) as old:
         if new.testzip() is not None or hashlib.sha256(new.read("volley-app.exe")).hexdigest()!=native_hash:
             raise ValueError("Fresh Windows payload failed validation")
@@ -206,6 +511,8 @@ def build_windows(repo, work, publish, previous, tag, sha, old_main, old_cuda, o
     dest=work/"installer-source"
     render_windows_templates(repo,dest,tag,main.stat().st_size,expanded,digest(main),
                              cuda.stat().st_size,cuda_expanded,digest(cuda))
+    if progress:
+        progress.update(4, 5, "Payload verified; building and validating installer")
     run(compiler,"/O"+str(publish),"/F"+names[0].removesuffix(".exe"),dest/"Volleyball-Studio.iss")
     powershell(repo/"scripts/ci/test_windows_installer_icon.ps1","-Installer",publish/names[0])
     write_json(work/"BUILD-INFO-windows.json",info)
@@ -325,7 +632,9 @@ def record_published_release(candidate, record, tag, final_notes, publish, names
                       +"\n".join(f"- {n}: {digest(publish/n)}" for n in names)+"\n",encoding="utf-8")
     git(candidate,"add",str(record.relative_to(candidate)))
 
-def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, rehearse=False, cache=None):
+def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, rehearse=False, cache=None, progress=None):
+    progress = progress or ReleaseProgress(tag, RELEASE_STAGES[:1] if plan else RELEASE_STAGES[:9] if rehearse else RELEASE_STAGES)
+    progress.begin("Preparation")
     check_origin(repo)
     git(repo,"fetch","origin","--tags")
     previous=latest_release()
@@ -350,6 +659,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     print(git(repo,"diff","--name-status",base,develop))
     if plan:
         print("PLAN ONLY: no merge, tag, asset upload or publication.")
+        progress.complete()
         return
     if not notes_file or not notes_file.is_file():
         raise ValueError("Supply reviewed English release notes; use -Plan first")
@@ -364,14 +674,9 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         raise ValueError("Release work and verified dependency cache must be outside the source checkout")
     if git(repo,"diff","--name-only",base,develop,"--","models"):
         raise ValueError("Tracked models changed; update and verify dependency assets before release")
-    try:
-        os_type=run("docker","info","--format","{{.OSType}}",capture=True)
-    except subprocess.CalledProcessError:
-        run("docker","desktop","start")
-        os_type=run("docker","info","--format","{{.OSType}}",capture=True)
-    if os_type!="linux":
-        raise ValueError("Docker Desktop must be running in Linux container mode")
     check_live_idle()
+    progress.complete()
+    progress.begin("Dependencies")
     work.mkdir(parents=True)
     publish=work/"publish";publish.mkdir()
     compiler=ensure_compiler(compiler,work)
@@ -379,12 +684,19 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     meta=json.loads(gh("release","view",previous,"--json","assets",capture=True))
     assets={a["name"]:a for a in meta["assets"]}
     old_names=asset_names(previous)
-    old_main,old_cuda,old_models,old_exe,old_deb=[download_asset(previous,n,baseline,assets)
-             for n in (old_names[3],old_names[4],old_names[5],old_names[0],old_names[1])]
+    dependency_names = (old_names[3],old_names[4],old_names[5],old_names[0],old_names[1])
+    dependencies = []
+    for index, name in enumerate(dependency_names):
+        progress.update(index, len(dependency_names)+1, f"Verifying dependency {name}")
+        dependencies.append(download_asset(previous,name,baseline,assets))
+    old_main,old_cuda,old_models,old_exe,old_deb = dependencies
+    progress.update(len(dependencies), len(dependency_names)+1, "Checking pinned model lock")
     lock=git(repo,"show",develop+":scripts/linux-installer/runtime.lock.tsv")
     row=next(r.split("\t") for r in lock.splitlines() if r.startswith("models\t"))
     if int(row[2])!=old_models.stat().st_size or row[3]!=digest(old_models):
         raise ValueError("Model archive is not the pinned model lock; refresh dependencies explicitly")
+    progress.complete()
+    progress.begin("Release candidate")
     candidate=work/"source"
     env=dict(os.environ,GIT_LFS_SKIP_SMUDGE="1")
     run("git","clone","--no-checkout","--origin","origin",repo if rehearse else URL+".git",candidate,env=env)
@@ -407,9 +719,17 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     check_clean(candidate)
     if git(candidate,"diff","--name-only",base,sha,"--","models"):
         raise ValueError("Merged model changes require verified refreshed dependencies")
+    progress.complete()
+    progress.begin("Application tests")
     receipts={}
-    powershell(candidate/"scripts/check-all.ps1",cwd=candidate)
+    def gate_line(line):
+        match = re.fullmatch(r"RELEASE_GATE_PROGRESS (\d+)/(\d+) (.+)", line)
+        if match:
+            progress.update(int(match[1]), int(match[2]), match[3])
+    powershell(candidate/"scripts/check-all.ps1","-ReleaseCpu","-ReportProgress",cwd=candidate,on_line=gate_line)
     receipts["application"]="PASS"
+    progress.complete()
+    progress.begin("Merge branches")
     if not rehearse:
         if remote(repo,"refs/heads/master")!=master or remote(repo,"refs/heads/develop")!=develop:
             raise ValueError("Remote changed during verification; no merge pushed")
@@ -420,21 +740,33 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         print("REHEARSAL: isolated merged candidate; no branch or tag is pushed.")
     run("git","-C",candidate,"checkout","--detach",sha,env=env)
     check_clean(candidate)
+    progress.complete()
+    progress.begin("Windows build")
+    progress.update(0, 5, "Compiling Windows application")
     run("cargo","build","--release","--offline","--locked","-p","volley-app",cwd=candidate/"rust")
-    dest=build_windows(candidate,work,publish,previous,tag,sha,old_main,old_cuda,old_models,compiler,notes)
+    progress.update(1, 5, "Application compiled; copying verified dependencies")
+    dest=build_windows(candidate,work,publish,previous,tag,sha,old_main,old_cuda,old_models,compiler,notes,progress)
     receipts["windows-build"]="PASS"
+    progress.complete()
+    progress.begin("Windows installer tests")
+    progress.update(0, 3, "Clean installation, runtime and uninstall")
     harness=work/"test_windows_installer.ps1"
     harness.write_text((candidate/"scripts/ci/test_windows_installer.ps1").read_text(encoding="utf-8-sig")
                        .replace(TEMPLATE,tag),encoding="utf-8-sig")
     check_live_idle()
-    powershell(harness,"-Installer",publish/asset_names(tag)[0],"-TestRoot",work/"win-install-test")
+    powershell(harness,"-Installer",publish/asset_names(tag)[0],"-TestRoot",work/"win-install-test","-Cpu")
     receipts["windows-install"]="PASS"
+    progress.update(1, 3, "Upgrade and data preservation")
     powershell(candidate/"scripts/release/test-windows-upgrade.ps1","-PreviousInstaller",old_exe,
                "-Installer",publish/asset_names(tag)[0],"-TestRoot",work/"win-upgrade-test",
                "-ExpectedHash",digest(candidate/"rust/target/release/volley-app.exe"),"-Version",tag)
     receipts["windows-upgrade"]="PASS"
+    progress.update(2, 3, "Fresh and resumed downloads")
     downloader_test(candidate,work,publish,dest,tag)
     receipts["windows-download"]="PASS"
+    progress.complete()
+    progress.begin("Linux DEB and Snap")
+    progress.update(0, 5, "Verifying Linux dependencies")
     model=publish/asset_names(tag)[5]
     wheels(candidate,work,model,tag,cache)
     shutil.copyfile(old_deb,work/"previous.deb")
@@ -444,26 +776,40 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     git(candidate,"archive","--format=tar",f"--output={work/'source.tar'}",sha,
         "rust","scripts","snap","LICENSE")
     image="volley-local-release:"+tag
+    progress.update(1, 5, "Building Linux packaging image")
     run("docker","build","-f",candidate/"scripts/release/Dockerfile","-t",image,
         candidate/"scripts/linux-installer")
     check_live_idle()
-    run("docker","run","--rm","--gpus","all","--mount",f"type=bind,source={work},target=/out",
+    progress.update(2, 5, "Building Linux DEB and testing")
+    linux_gates = ("linux-build", "linux-install", "snap-package")
+    seen_linux = 0
+    def linux_line(_line):
+        nonlocal seen_linux
+        count = sum((work/f"{gate}.pass").is_file() and
+                    (work/f"{gate}.pass").read_text().strip() == sha for gate in linux_gates)
+        if count > seen_linux:
+            seen_linux = count
+            progress.update(2+count, 5, f"{count}/3 Linux build, installer and Snap receipts verified")
+    run("docker","run","--rm","--mount",f"type=bind,source={work},target=/out",
         image,"bash","-c","mkdir -p /build/src && tar -xf /out/source.tar -C /build/src && "
-        f"bash /build/src/scripts/release/build-linux.sh {tag} {sha} {previous}")
+        f"bash /build/src/scripts/release/build-linux.sh {tag} {sha} {previous}",on_line=linux_line)
     for gate in ("linux-build","linux-install","snap-package"):
         if (work/f"{gate}.pass").read_text().strip()!=sha:
             raise ValueError("Linux gate receipt mismatch: "+gate)
         receipts[gate]="PASS"
     require_receipts(receipts)
+    progress.complete()
+    progress.begin("Checksums and evidence")
     checksum_files(publish,tag)
+    progress.update(1, 2, "Checksums generated; recording release manifest")
     names=asset_names(tag)
     if sorted(p.name for p in publish.iterdir())!=sorted(names):
         raise ValueError("Unexpected or missing artifacts")
     source_label="local rehearsal candidate (not published)" if rehearse else "master commit"
     final_notes=notes+f"\n\nSource: {source_label} {sha}.\n\n"
     final_notes+=f"Previous release: [{previous}]({URL}/releases/tag/{previous}) ({base}). Reviewed develop: {develop}. [Full changelog]({URL}/compare/{previous}...{tag}).\n\n"
-    final_notes+=("Local full application gate, Windows installer/upgrade/uninstall and fresh/range-resume download tests, "
-                  "Linux DEB install/CUDA/export/uninstall, Snap packaging and refresh contracts passed. "
+    final_notes+=("CPU release checks, Windows installer/upgrade/uninstall and fresh/range-resume download tests, "
+                  "Linux DEB install/CPU inference/export/uninstall, Snap packaging and refresh contracts passed. CUDA and NVDEC not tested in this release. "
                   "GitHub Actions not used. Windows unsigned unless separately signed. Strict native Snap runtime, "
                   "Snap Store promotion and independent real-match accuracy are not certified by these gates.\n")
     final_notes+=("\n## Downloads and installation\n"
@@ -474,41 +820,134 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     final=work/"RELEASE-NOTES.md";final.write_text(final_notes,encoding="utf-8")
     write_json(work/"evidence.json",{"mode":"rehearsal" if rehearse else "release","source_sha":sha,"previous":previous,"previous_sha":base,"reviewed_develop":develop,"gates":receipts,
                                     "assets":{n:digest(publish/n) for n in names}})
+    progress.complete()
     if rehearse:
         print("REHEARSAL PASS: all local gates and nine artifacts; no GitHub release or tag created.")
         return
+    progress.begin("Tag and draft")
     if remote(repo,"refs/heads/master")!=sha or git(repo,"ls-remote","--tags","origin",f"refs/tags/{tag}"):
         raise ValueError("Master/tag changed before publication")
     git(candidate,"tag","-a",tag,sha,"-m",f"Volleyball Studio {tag}")
     git(candidate,"push","origin",f"refs/tags/{tag}")
     if remote(repo,f"refs/tags/{tag}^{{}}")!=sha:
         raise ValueError("Published tag does not resolve to master source")
-    gh("release","create",tag,*[publish/n for n in names],"--verify-tag","--draft",
-       "--title",f"Volleyball Studio {tag}","--notes-file",final)
+    progress.update(1, 2, "Release tag verified; creating draft")
+    gh("release","create",tag,"--verify-tag","--draft",
+       "--title",f"Volleyball Studio {tag}","--notes",notes.partition("\n## Compatibility")[0].strip())
+    finish_release(repo, tag, work, deployment_root, read_upload_evidence(work, tag), progress)
+
+
+def check_release_ancestry(repo, candidate, sha, record):
+    if remote(repo, "refs/heads/master") != sha:
+        raise ValueError("Master no longer equals the frozen release SHA")
+    develop = remote(repo, "refs/heads/develop")
+    git(candidate, "fetch", "origin", "develop")
+    if git(candidate, "rev-parse", "FETCH_HEAD") != develop:
+        raise ValueError("Develop changed during release verification")
+    run("git", "-C", candidate, "merge-base", "--is-ancestor", sha, develop)
+    if git(candidate, "diff", "--name-only", sha, develop, "--", str(record.relative_to(candidate))):
+        raise ValueError("Release record changed since the frozen build")
+    return develop
+
+def finish_release(repo, tag, work, deployment_root, evidence, progress=None):
+    progress = progress or ReleaseProgress(tag)
+    check_origin(repo)
+    if not deployment_root or not deployment_root.is_dir():
+        raise ValueError("A clean separate develop deployment clone is required")
+    sha = evidence["source_sha"]
+    candidate = work/"source"
+    publish = work/"publish"
+    record = candidate/"docs/releases"/f"{tag}.md"
+    report = (work/"RELEASE-NOTES.md").read_text(encoding="utf-8").strip()
+    names = asset_names(tag)
+    check_origin(candidate)
+    check_clean(candidate)
+    if git(candidate, "rev-parse", "HEAD") != sha:
+        raise ValueError("Saved release checkout differs from the frozen source")
+    if remote(repo, f"refs/tags/{tag}^{{}}") != sha:
+        raise ValueError("Release tag differs from the frozen source")
+    if latest_release() != evidence["previous"]:
+        raise ValueError("Previous stable release changed; do not overwrite a publication")
+    if git(candidate, "rev-parse", evidence["previous"]+"^{commit}") != evidence["previous_sha"]:
+        raise ValueError("Previous release source changed")
+    run("git", "-C", candidate, "merge-base", "--is-ancestor", evidence["reviewed_develop"], sha)
+    record_prefix = (f"# Volleyball Studio {tag}\n\nPrevious: {evidence['previous']} "
+                     f"({evidence['previous_sha']}).\n\nReviewed develop: {evidence['reviewed_develop']}.\n\n")
+    reviewed_record = record.read_text(encoding="utf-8")
+    if not reviewed_record.startswith(record_prefix):
+        raise ValueError("Saved release record does not match reviewed evidence")
+    notes = reviewed_record[len(record_prefix):].strip()
+    if not report.startswith(notes + f"\n\nSource: master commit {sha}."):
+        raise ValueError("Saved release notes do not match reviewed source")
+    for gate in ("linux-build", "linux-install", "snap-package"):
+        if (work/f"{gate}.pass").read_text().strip() != sha:
+            raise ValueError("Saved Linux receipt mismatch: " + gate)
+    info = json.loads((work/"BUILD-INFO-windows.json").read_text(encoding="utf-8"))
+    with zipfile.ZipFile(publish/names[3]) as archive:
+        if (info["version"] != tag or info["source_commit"] != sha
+                or json.loads(archive.read("BUILD-INFO.json")) != info):
+            raise ValueError("Windows provenance does not match the frozen release")
+    check_release_ancestry(repo, candidate, sha, record)
+    expected = {name: ((publish/name).stat().st_size, evidence["assets"][name]) for name in names}
+    draft_metadata = find_release(tag)
+    final_notes = notes.partition("\n## Compatibility")[0].strip()
+    check_draft(draft_metadata, tag, final_notes, draft_metadata["id"])
+    inspect_draft_assets(draft_metadata["assets"], expected)
+    if progress.current is None:
+        progress.restore_before("Tag and draft")
+        progress.begin("Tag and draft")
+    progress.complete()
+    progress.begin("Upload artifacts")
+    upload_missing_assets(publish, tag, final_notes, expected, progress)
     draft=json.loads(gh("release","view",tag,"--json","tagName,isDraft,assets,body",capture=True))
-    if not draft["isDraft"] or draft["tagName"]!=tag or draft["body"].strip()!=final_notes.strip():
+    if not draft["isDraft"] or draft["tagName"]!=tag or normalized_notes(draft["body"])!=normalized_notes(final_notes):
         raise ValueError("Draft metadata mismatch")
     verify_assets(publish,names,draft["assets"])
+    progress.complete()
+    progress.begin("Publish and verify")
+    check_release_ancestry(repo, candidate, sha, record)
+    if remote(repo,f"refs/tags/{tag}^{{}}")!=sha or latest_release()!=evidence["previous"]:
+        raise ValueError("Release lineage changed before publication")
     gh("release","edit",tag,"--draft=false","--prerelease=false","--latest")
-    result=json.loads(gh("release","view",tag,"--json","tagName,isDraft,isPrerelease,assets,body,url",capture=True))
-    verify_assets(publish,names,result["assets"])
-    if result["isDraft"] or result["isPrerelease"] or result["tagName"]!=tag or result["body"].strip()!=final_notes.strip() or latest_release()!=tag or remote(repo,f"refs/tags/{tag}^{{}}")!=sha:
-        raise ValueError("Stable publication read-back failed")
     try:
-        for name in names[3:6]:
+        result=json.loads(gh("release","view",tag,"--json","tagName,isDraft,isPrerelease,assets,body,url",capture=True))
+        verify_assets(publish,names,result["assets"])
+        if result["isDraft"] or result["isPrerelease"] or result["tagName"]!=tag or normalized_notes(result["body"])!=normalized_notes(final_notes) or latest_release()!=tag or remote(repo,f"refs/tags/{tag}^{{}}")!=sha:
+            raise ValueError("Stable publication read-back failed")
+        progress.update(1, 4, "Stable release and remote checksums verified")
+        for index, name in enumerate(names[3:6], 2):
             code=run("curl.exe","--fail","--silent","--show-error","--location","--range","0-0",
                 "--max-filesize","1","--output",work/"range-probe.bin","--write-out","%{http_code}",
                 f"{URL}/releases/download/{tag}/{name}",capture=True)
             if code!="206" or (work/"range-probe.bin").stat().st_size!=1:
                 raise ValueError("Public online installer range probe failed: "+name)
+            progress.update(index, 4, f"Public range download verified: {name}")
     except Exception:
         gh("release","edit",tag,"--draft=true","--latest=false")
         raise
     print("PUBLISHED "+result["url"],flush=True)
-    record_published_release(candidate, record, tag, final_notes, publish, names)
+    progress.complete()
+    progress.begin("Record release")
+    develop = check_release_ancestry(repo, candidate, sha, record)
+    git(candidate, "merge", "--ff-only", develop)
+    record_published_release(candidate, record, tag, report, publish, names)
     git(candidate,"commit","-m",f"Зафиксировать опубликованный релиз {tag}")
     git(candidate,"push","origin","HEAD:refs/heads/develop")
+    progress.complete()
+    progress.begin("Deploy Studio")
     powershell(candidate/"scripts/deploy-volley-queue.ps1","-DeploymentRoot",deployment_root,cwd=candidate)
+    progress.complete()
+
+def resume_release(repo, tag, work, deployment_root, progress=None):
+    progress = progress or ReleaseProgress(tag)
+    check_origin(repo)
+    git(repo, "fetch", "origin", "--tags")
+    develop = remote(repo, "refs/heads/develop")
+    if git(repo, "diff", "--name-only", develop, "--", "scripts/release-volley.ps1", "scripts/release"):
+        raise ValueError("Run resume from current published develop; local script differs")
+    print("RESUME: validating saved release evidence and frozen artifacts", flush=True)
+    finish_release(repo, tag, work, deployment_root, read_upload_evidence(work, tag), progress)
+
 
 def main():
     parser=argparse.ArgumentParser()
@@ -520,10 +959,32 @@ def main():
     parser.add_argument("--deployment-root",type=Path)
     parser.add_argument("--plan",action="store_true")
     parser.add_argument("--rehearse",action="store_true")
+    parser.add_argument("--resume",action="store_true")
     parser.add_argument("--cache",type=Path)
+    parser.add_argument("--log-file",type=Path)
     args=parser.parse_args()
-    release(args.repo.resolve(),version_tag(args.version),args.work.resolve(),
-            args.notes.resolve() if args.notes else None,args.compiler.resolve() if args.compiler else None,args.plan,args.deployment_root.resolve() if args.deployment_root else None,args.rehearse,args.cache.resolve() if args.cache else None)
+    if args.resume and (args.plan or args.rehearse):
+        parser.error("--resume cannot be combined with --plan or --rehearse")
+    if args.log_file:
+        with args.log_file.open("x", encoding="utf-8", buffering=1) as log:
+            with redirect_stdout(ReleaseLog(sys.stdout, log)), redirect_stderr(ReleaseLog(sys.stderr, log)):
+                execute_release(args)
+    else:
+        execute_release(args)
+
+def execute_release(args):
+    tag = version_tag(args.version)
+    progress = ReleaseProgress(tag, RELEASE_STAGES[:1] if args.plan else RELEASE_STAGES[:9] if args.rehearse else RELEASE_STAGES)
+    try:
+        if args.resume:
+            resume_release(args.repo.resolve(),tag,args.work.resolve(),
+                           args.deployment_root.resolve() if args.deployment_root else None,progress)
+        else:
+            release(args.repo.resolve(),tag,args.work.resolve(),
+                    args.notes.resolve() if args.notes else None,args.compiler.resolve() if args.compiler else None,args.plan,args.deployment_root.resolve() if args.deployment_root else None,args.rehearse,args.cache.resolve() if args.cache else None,progress)
+    except BaseException as exc:
+        progress.fail(str(exc))
+        raise
 
 if __name__=="__main__":
     main()

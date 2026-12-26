@@ -30,6 +30,16 @@ pub(super) fn pipeline_stage_id(name: &str) -> &'static str {
         "Ground Detector" | "ground_detector" | "Rally Detector"
     ) {
         "rallies"
+    } else if name == "Serve Detector" {
+        "serve_detector"
+    } else if name == "Net Detector" {
+        "net_detector"
+    } else if name == "Under Net Detector" {
+        "under_net_detector"
+    } else if name == "Ball Hold Detector" {
+        "ball_hold_detector"
+    } else if name == "Sand Detector" {
+        "sand_detector"
     } else if name == "Touch Detector" {
         "touch_detector"
     } else if name.contains("Поиск розыгрышей") {
@@ -396,9 +406,12 @@ pub(super) fn tracking_progress(
             status["player_tracking_stats"]["total_track_ids"] = json!(total);
             save(path, status)
         }
-        cpu_retrack::TrackingProgress::PoseSelection => {
-            progress(path, status, "Touch Detector", 87.9)
-        }
+        cpu_retrack::TrackingProgress::PoseSelection => progress(
+            path,
+            status,
+            "RTMPose · Выбор кадров по сохранённым касаниям",
+            87.9,
+        ),
         cpu_retrack::TrackingProgress::PoseCached(total) => {
             status["pose_frame_progress"] =
                 json!({"processed":total,"total":total,"basis":"stable_crop_frames_v1"});
