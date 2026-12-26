@@ -496,7 +496,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v37";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v38";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -550,6 +550,43 @@ fn two_sided_gap_join(
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, frame, point)| (frame, point))
+}
+
+fn supported_slow_return(
+    points: &[Option<[f64; 2]>],
+    left: usize,
+    right: usize,
+    max_step: f64,
+    exclusion_radius: f64,
+) -> bool {
+    if left < 4 || right - left > 4 || right + 4 >= points.len() {
+        return false;
+    }
+    let (Some(first), Some(begin), Some(end)) = (points[left - 4], points[left], points[right])
+    else {
+        return false;
+    };
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let step = max_step.min(0.035);
+    let linked =
+        |pair: &[Option<[f64; 2]>]| matches!(pair, [Some(a), Some(b)] if distance(*a,*b) <= step);
+    if distance(begin, end) > step
+        || distance(first, begin) < 0.02
+        || !points[left - 4..=left].windows(2).all(linked)
+        || !points[left + 1..right]
+            .iter()
+            .all(|p| p.is_some_and(|p| distance(p, begin) > max_step))
+        || !points[right..=right + 4]
+            .iter()
+            .all(|p| p.is_some_and(|p| distance(p, end) <= 0.015))
+    {
+        return false;
+    }
+    points[right..(right + 36).min(points.len())]
+        .windows(2)
+        .take_while(|pair| linked(pair))
+        .skip(4)
+        .any(|pair| pair[1].is_some_and(|p| distance(p, begin) > exclusion_radius))
 }
 
 fn reject_preexisting_remote_ball(
@@ -615,6 +652,15 @@ fn reject_preexisting_remote_ball(
                     let Some(end) = points[right] else {
                         return false;
                     };
+                    if supported_slow_return(
+                        points,
+                        left,
+                        right,
+                        max_step_fraction,
+                        EXCLUSION_RADIUS,
+                    ) {
+                        return true;
+                    }
                     let Some((at, joint)) =
                         two_sided_gap_join(points, left, right, max_step_fraction)
                     else {
@@ -5691,6 +5737,41 @@ mod tests {
         assert!(inferred[5..10].iter().all(|v| *v));
         assert_eq!(&points[..5], &original[..5]);
         assert_eq!(&points[10..], &original[10..]);
+    }
+
+    #[test]
+    fn short_remote_glitch_does_not_hide_slow_reception_and_departure() {
+        let samples = (0..100)
+            .map(|frame| ScoredBallSample {
+                frame,
+                confidence: if (40..57).contains(&frame) { 0.15 } else { 0.6 },
+                point: match frame {
+                    0..=19 => [0.46, 0.36],
+                    20..=39 => [
+                        0.45 - (39 - frame) as f64 * 0.004,
+                        0.35 - (39 - frame) as f64 * 0.007,
+                    ],
+                    40..=41 => [0.58, 0.66],
+                    42..=56 => [0.46, 0.36],
+                    57..=66 => [0.46, 0.36 + (frame - 57) as f64 * 0.003],
+                    _ => [
+                        0.46 + (frame - 66) as f64 * 0.006,
+                        0.387 - (frame - 66) as f64 * 0.008,
+                    ],
+                },
+            })
+            .collect::<Vec<_>>();
+        let m = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        assert_eq!(m.points[66], Some(samples[66].point));
+        assert!(m.interpolated[40..42].iter().all(|v| *v));
+        assert!(m.points[39..90].iter().all(Option::is_some));
+        let mut stationary = samples
+            .iter()
+            .map(|sample| Some(sample.point))
+            .collect::<Vec<_>>();
+        stationary[42..].fill(Some([0.46, 0.36]));
+        let rejected = reject_preexisting_remote_ball(&stationary, 0.12, 15);
+        assert!(rejected.contains(&66));
     }
 
     #[test]
