@@ -426,8 +426,17 @@ pub(crate) fn load_primary_replay(
             })
         })
         .transpose()?;
-    let (computed, settings, algorithm_version) =
+    let (mut computed, settings, algorithm_version) =
         load_primary_ball_trajectory(&project, &manifest, frames)?;
+    if let Some((intervals, timeout)) = &scope {
+        // Inside confirmed rallies the ball trajectory must be continuous:
+        // complete every detection gap so touches are not lost on missing frames.
+        computed.complete_rally_gaps(
+            intervals,
+            settings,
+            (*timeout).max(settings.max_gap_frames as u64),
+        )?;
+    }
     let continuity = scope
         .as_ref()
         .map(|(intervals, _)| computed.rally_continuity(intervals, settings))

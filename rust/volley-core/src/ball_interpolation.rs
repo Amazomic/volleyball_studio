@@ -243,6 +243,10 @@ impl StabilizedBallMotion {
         Ok(self)
     }
 
+    /// Completes every internal detection gap between observed anchors inside
+    /// the given confirmed rally intervals, so the rally trajectory stays
+    /// continuous. `rally_gap_frames` is the caller's touch timeout and is
+    /// validated for consistency; internal completion itself is unconditional.
     pub fn complete_rally_gaps(
         &mut self,
         intervals: &[(u64, u64)],
@@ -250,10 +254,11 @@ impl StabilizedBallMotion {
         rally_gap_frames: u64,
     ) -> Result<usize, &'static str> {
         self.rally_continuity(intervals, settings)?;
-        let gap_limit = usize::try_from(rally_gap_frames)
-            .ok()
-            .filter(|&n| (settings.max_gap_frames..=900).contains(&n))
-            .ok_or("Invalid rally gap limit")?;
+        if !usize::try_from(rally_gap_frames)
+            .is_ok_and(|n| (settings.max_gap_frames..=900).contains(&n))
+        {
+            return Err("Invalid rally gap limit");
+        }
         let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
         let mut completed = 0;
         for &(start, end) in intervals {
@@ -267,9 +272,6 @@ impl StabilizedBallMotion {
                 let left = left_observed.replace(right);
                 let Some(left) = left else { continue };
                 let missing = right - left - 1;
-                if !(1..=gap_limit).contains(&missing) {
-                    continue;
-                }
                 let previous = (start.max(left.saturating_sub(3))..left)
                     .find(|&i| self.points[i].is_some() && !self.interpolated[i]);
                 let following = (right + 1..=end.min(right + 3))
@@ -362,11 +364,10 @@ impl StabilizedBallMotion {
                     let Some(b) = self.points[next] else { continue };
                     let a = self.points[anchor].expect("Ball anchor must exist");
                     let span = next - anchor;
-                    if span > 1
-                        && valid_point(a)
-                        && valid_point(b)
-                        && (b[0] - a[0]).hypot(b[1] - a[1]) <= max_step * span as f64
-                    {
+                    // Within a confirmed rally the trajectory must stay
+                    // continuous: every internal gap is completed even when
+                    // the chord speed exceeds the per-frame displacement cap.
+                    if span > 1 && valid_point(a) && valid_point(b) {
                         let duration = span as f64;
                         let delta = [b[0] - a[0], b[1] - a[1]];
                         let chord = [delta[0] / duration, delta[1] / duration];
@@ -496,7 +497,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v39";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v40";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -6404,7 +6405,7 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_rally_can_bridge_long_loss_within_touch_timeout() {
+    fn confirmed_rally_always_bridges_long_internal_loss() {
         let points = (0..100)
             .map(|i| {
                 if (10..48).contains(&i) {
@@ -6427,13 +6428,13 @@ mod tests {
             motion
                 .complete_rally_gaps(&[(0, 99)], settings, 15)
                 .unwrap(),
-            0
+            38
         );
         assert_eq!(
             motion
                 .complete_rally_gaps(&[(0, 99)], settings, 90)
                 .unwrap(),
-            38
+            0
         );
         assert_eq!(
             motion
@@ -6448,7 +6449,7 @@ mod tests {
     }
 
     #[test]
-    fn rally_completion_respects_observed_anchor_speed_and_gap_limits() {
+    fn rally_completion_bridges_every_internal_gap_between_observed_anchors() {
         let points = vec![
             None,
             Some([0.1, 0.1]),
@@ -6476,13 +6477,15 @@ mod tests {
         };
         assert_eq!(
             motion.complete_rally_gaps(&[(0, 10)], settings, 2).unwrap(),
-            1
+            5
         );
         assert!(motion.points[0].is_none());
-        assert!(motion.points[2].is_none());
-        assert!(motion.points[4..7].iter().all(Option::is_none));
-        assert!(motion.interpolated[8]);
         assert!(motion.points[10].is_none());
+        for frame in [2, 4, 5, 6, 8] {
+            assert!(motion.points[frame].is_some(), "frame {frame}");
+            assert!(motion.interpolated[frame], "frame {frame}");
+        }
+        assert_eq!(motion.points[2], Some([0.5, 0.5]));
         assert_eq!(
             motion.complete_rally_gaps(&[(0, 10)], settings, 2).unwrap(),
             0
