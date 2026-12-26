@@ -7,11 +7,10 @@
   const favicon=document.querySelector('link[rel="icon"]');
   const prefersReducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
   const activeTasks=new Set();
-  let pending=0,frame=0,hiddenTimer=null,lastTime=0,angle=0,speed=0,lastIconTime=0;
+  let pending=0,frame=0,hiddenTimer=null,lastTime=0,angle=0,speed=0;
   // The browser tab repaints favicons independently of the page compositor.
   // Cache small, quantized PNG frames rather than encoding a new PNG every tick.
-  const iconSize=48,iconStepDegrees=2,iconFrameCount=360/iconStepDegrees;
-  const iconFrameIntervalMs=45;
+  const iconSize=48,iconStepDegrees=1,iconFrameCount=360/iconStepDegrees;
   const iconFrames=new Map();
   let lastIconFrame=-1;
   const canvas=favicon?document.createElement("canvas"):null;
@@ -23,9 +22,8 @@
     document.body.dataset.uiMotion!=="reduce";
   const working=()=>pending>0||activeTasks.size>0;
 
-  function paintFavicon(time,force=false){
-    if(!favicon||!ctx||!iconImage||
-      (!force&&time-lastIconTime<iconFrameIntervalMs))return;
+  function paintFavicon(){
+    if(!favicon||!ctx||!iconImage)return;
     const iconFrame=Math.round(angle/iconStepDegrees)%iconFrameCount;
     if(iconFrame===lastIconFrame)return;
     try{
@@ -42,7 +40,6 @@
       }
       favicon.href=imageUrl;
       lastIconFrame=iconFrame;
-      lastIconTime=time;
     }catch{/* Preserve the last working icon if the canvas cannot encode. */}
   }
   if(ctx&&typeof Image==="function"){
@@ -50,20 +47,19 @@
     image.onload=()=>{
       iconImage=image;
       // The first frame replaces the initial PNG without waiting for a task.
-      paintFavicon(performance.now(),true);
+      paintFavicon();
     };
     image.src=ball.currentSrc||ball.src||"/studio/volleyball-photo.png";
   }
   function tick(time){
-    const dt=lastTime?Math.min((time-lastTime)/1000,document.hidden?0.7:0.05):0;
+    const dt=lastTime?Math.max(0,(time-lastTime)/1000):0;
     lastTime=time;
     const moving=working()&&motionAllowed();
     const target=moving?145+130*(0.5+0.5*Math.sin(time/900)):0;
     speed=motionAllowed()?speed+(target-speed)*Math.min(1,dt*(moving?3:5)):0;
-    angle=(angle+speed*dt)%360;
+    angle=(angle+speed*Math.min(dt,0.02))%360;
     ball.style.transform="rotate("+angle.toFixed(2)+"deg)";
-    if(moving||speed>0.2)paintFavicon(time);
-    else paintFavicon(time,true);
+    paintFavicon();
     if(!document.hidden&&(moving||speed>0.2))frame=requestAnimationFrame(tick);
     else {frame=0;if(!moving&&speed<=0.2)lastTime=0;}
   }
@@ -75,7 +71,7 @@
           if(!working()&&speed<=0.2){
             clearInterval(hiddenTimer);hiddenTimer=null;
           }
-        },50);
+        },1000/60);
       }
     }else if(!frame&&(working()||speed>0.2)){
       frame=requestAnimationFrame(tick);
