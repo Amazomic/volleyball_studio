@@ -339,14 +339,20 @@ done
 $ready || { notify "Studio did not start. See $data_root/studio.log";exit 1; }
 "$jq_cmd" -n --argjson pid "$pid" --argjson port "$port" --arg exe "$app/volley-app" '{pid:$pid,port:$port,exe:$exe}' >"$data_root/instance.json.tmp"
 mv "$data_root/instance.json.tmp" "$data_root/instance.json"
-if [[ ! -f "$src/app/.cuda-verified" ]];then
-  progress 97 "Checking NVIDIA CUDA and opening model sessions..."
-  preflight="$("$curl_cmd" --noproxy '*' -fsS --max-time 180 -H 'Content-Type: application/json' -d '{"probe_runtime":true,"device":"cuda"}' "$url/api/inference/native/preflight" || true)"
-  printf '%s\n' "$preflight" >>"$log"
-  if "$jq_cmd" -e '.model_checks_passed and (.runtime_sessions|length>=2) and all(.runtime_sessions[];.session_opened==true)' <<<"$preflight" >/dev/null 2>&1;then
-    touch "$src/app/.cuda-verified"
+device="${VOLLEY_INSTALLER_PROBE:-cuda}"
+[[ "$device" == cuda || "$device" == cpu ]] || exit 2
+if [[ ! -f "$src/app/.$device-verified" ]];then
+  if [[ "$device" == cpu ]];then
+    progress 97 "Checking CPU and opening model sessions..."
   else
-    notify "CUDA verification failed. Check your NVIDIA driver. Details: $log"
+    progress 97 "Checking NVIDIA CUDA and opening model sessions..."
+  fi
+  preflight="$("$curl_cmd" --noproxy '*' -fsS --max-time 180 -H 'Content-Type: application/json' -d "{\"probe_runtime\":true,\"device\":\"$device\"}" "$url/api/inference/native/preflight" || true)"
+  printf '%s\n' "$preflight" >>"$log"
+  if "$jq_cmd" -e --arg device "$device" '.device==$device and .model_checks_passed and (.runtime_sessions|length>=2) and all(.runtime_sessions[];.session_opened==true)' <<<"$preflight" >/dev/null 2>&1;then
+    touch "$src/app/.$device-verified"
+  else
+    notify "$device verification failed. Check the runtime and drivers. Details: $log"
     if $no_browser;then exit 1;fi
   fi
 fi

@@ -726,7 +726,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         match = re.fullmatch(r"RELEASE_GATE_PROGRESS (\d+)/(\d+) (.+)", line)
         if match:
             progress.update(int(match[1]), int(match[2]), match[3])
-    powershell(candidate/"scripts/check-all.ps1","-ReportProgress",cwd=candidate,on_line=gate_line)
+    powershell(candidate/"scripts/check-all.ps1","-ReleaseCpu","-ReportProgress",cwd=candidate,on_line=gate_line)
     receipts["application"]="PASS"
     progress.complete()
     progress.begin("Merge branches")
@@ -754,7 +754,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     harness.write_text((candidate/"scripts/ci/test_windows_installer.ps1").read_text(encoding="utf-8-sig")
                        .replace(TEMPLATE,tag),encoding="utf-8-sig")
     check_live_idle()
-    powershell(harness,"-Installer",publish/asset_names(tag)[0],"-TestRoot",work/"win-install-test")
+    powershell(harness,"-Installer",publish/asset_names(tag)[0],"-TestRoot",work/"win-install-test","-Cpu")
     receipts["windows-install"]="PASS"
     progress.update(1, 3, "Upgrade and data preservation")
     powershell(candidate/"scripts/release/test-windows-upgrade.ps1","-PreviousInstaller",old_exe,
@@ -790,7 +790,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         if count > seen_linux:
             seen_linux = count
             progress.update(2+count, 5, f"{count}/3 Linux build, installer and Snap receipts verified")
-    run("docker","run","--rm","--gpus","all","--mount",f"type=bind,source={work},target=/out",
+    run("docker","run","--rm","--mount",f"type=bind,source={work},target=/out",
         image,"bash","-c","mkdir -p /build/src && tar -xf /out/source.tar -C /build/src && "
         f"bash /build/src/scripts/release/build-linux.sh {tag} {sha} {previous}",on_line=linux_line)
     for gate in ("linux-build","linux-install","snap-package"):
@@ -808,8 +808,8 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
     source_label="local rehearsal candidate (not published)" if rehearse else "master commit"
     final_notes=notes+f"\n\nSource: {source_label} {sha}.\n\n"
     final_notes+=f"Previous release: [{previous}]({URL}/releases/tag/{previous}) ({base}). Reviewed develop: {develop}. [Full changelog]({URL}/compare/{previous}...{tag}).\n\n"
-    final_notes+=("Local full application gate, Windows installer/upgrade/uninstall and fresh/range-resume download tests, "
-                  "Linux DEB install/CUDA/export/uninstall, Snap packaging and refresh contracts passed. "
+    final_notes+=("CPU release checks, Windows installer/upgrade/uninstall and fresh/range-resume download tests, "
+                  "Linux DEB install/CPU inference/export/uninstall, Snap packaging and refresh contracts passed. CUDA and NVDEC not tested in this release. "
                   "GitHub Actions not used. Windows unsigned unless separately signed. Strict native Snap runtime, "
                   "Snap Store promotion and independent real-match accuracy are not certified by these gates.\n")
     final_notes+=("\n## Downloads and installation\n"

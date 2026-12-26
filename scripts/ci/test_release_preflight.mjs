@@ -21,12 +21,11 @@ function docker {
     if($script:engine -in 'offline','failed'){$global:LASTEXITCODE=1;return}
     $script:engine
 }
-function nvidia-smi {$global:LASTEXITCODE=0;$script:gpu}
+function nvidia-smi {throw 'Release must not query a GPU'}
 function Assert-Rejected([scriptblock]$Action,[string]$Expected) {
     try{& $Action}catch{if($_.Exception.Message -match $Expected){return};throw}
     throw "Accepted invalid input: $Expected"
 }
-$script:gpu='GPU-123'
 Assert-ReleaseEnvironment
 if($script:starts -ne 0){throw 'Running Docker was restarted'}
 $script:engine='offline'
@@ -37,8 +36,7 @@ Assert-Rejected {Assert-ReleaseEnvironment} 'Linux'
 $script:engine='failed'
 Assert-Rejected {Assert-ReleaseEnvironment} 'Docker'
 $script:engine='linux'
-$script:gpu=''
-Assert-Rejected {Assert-ReleaseEnvironment} 'NVIDIA'
+Assert-ReleaseEnvironment
 $notes="## What's new"+[char]10+"- Improved ball tracking."+[char]10+"## Compatibility"+[char]10+"Recalculate."
 Assert-ReleaseChanges $notes
 Assert-Rejected {Assert-ReleaseChanges ($notes.Replace('Improved ball tracking.','abcdef01 fix'))} 'commit'

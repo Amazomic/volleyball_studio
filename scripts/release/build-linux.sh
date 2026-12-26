@@ -29,7 +29,7 @@ test "$(cat "$pkg/source-sha.txt")" = "$sha"
 test "$(jq -r .source_sha "$pkg/app/BUILD-INFO.json")" = "$sha"
 test "$(jq -r .version "$pkg/app/BUILD-INFO.json")" = "$tag"
 printf '%s\n' "$sha" >/out/linux-build.pass
-export VOLLEY_TEST_GUI=1
+export VOLLEY_TEST_GUI=1 VOLLEY_INSTALLER_PROBE=cpu
 bash "$repo/scripts/ci/test_linux_installer.sh" "$out" /out/linux-cache "$tag" /out/previous.deb
 printf '%s\n' "$sha" >/out/linux-install.pass
 useradd -m -s /bin/bash volley-contract

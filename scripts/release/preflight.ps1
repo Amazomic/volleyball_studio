@@ -15,12 +15,7 @@ function Assert-ReleaseEnvironment {
         $engine=Get-ReleaseEngine
     }
     if($engine -ne 'linux'){throw 'Требуется работающий Docker Desktop в режиме Linux-контейнеров.'}
-    Write-Host 'Docker Desktop готов. Проверяю доступность NVIDIA для тестов CUDA.'
-    if(!(Get-Command nvidia-smi -ErrorAction SilentlyContinue)){throw 'Не найдена утилита NVIDIA nvidia-smi.'}
-    $gpu=nvidia-smi --query-gpu=uuid --format=csv,noheader
-    if($LASTEXITCODE -ne 0 -or !($gpu -match '^GPU-')){
-        throw 'Нет доступной видеокарты NVIDIA. Проверьте питание и режим дискретной графики.'
-    }
+    Write-Host 'Docker Desktop готов. Установочные проверки выполняются на CPU.'
 }
 
 function Assert-ReleaseChanges([string]$Notes) {

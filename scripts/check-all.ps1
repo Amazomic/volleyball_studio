@@ -6,6 +6,7 @@
 # and must be reported explicitly when skipped (see docs/TESTING.md).
 param(
     [switch]$SkipRustTests,
+    [switch]$ReleaseCpu,
     [switch]$ReportProgress
 )
 $ErrorActionPreference = "Stop"
@@ -64,7 +65,22 @@ try {
             & $dependency -version | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Required media test dependency failed: $dependency" }
         }
-        Invoke-Gate "cargo test" { cargo test --workspace --offline --locked }
+        $testArgs=@()
+        if($ReleaseCpu){
+            $testArgs+=@('--')
+            foreach($test in @(
+                'gpu_preprocess::tests::cuda_p016_rotation_preserves_expected_luma_in_device_memory',
+                'gpu_preprocess::tests::cuda_nv12_preprocessing_runs_on_device',
+                'gpu_preprocess::tests::cuda_nv16_p216_and_yuv444_convert_to_nv12_without_host_pixels',
+                'gpu_preprocess::ffmpeg_parity_tests::gpu_person_and_ball_resizes_match_ffmpeg_reference',
+                'nvdec::tests::ffmpeg_compressed_demuxer_keeps_original_pixels_in_nvdec_vram',
+                'nvdec::tests::nvdec_yields_original_nv12_vram_surfaces_without_host_rgb'
+            )){
+                Write-Host "NOT TESTED (GPU hardware, develop only): $test"
+                $testArgs+=@('--skip',$test)
+            }
+        }
+        Invoke-Gate "cargo test" { cargo test --workspace --offline --locked @testArgs }
     }
 } finally {
     Pop-Location
