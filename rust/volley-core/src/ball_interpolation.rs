@@ -190,6 +190,59 @@ pub struct RallyContinuityStats {
 }
 
 impl StabilizedBallMotion {
+    pub fn observed_count(&self) -> usize {
+        self.points
+            .iter()
+            .zip(&self.interpolated)
+            .filter(|(point, inferred)| point.is_some() && !**inferred)
+            .count()
+    }
+
+    pub fn primary_replay(
+        mut self,
+        frames: usize,
+        version: &str,
+        verified_detections: impl FnOnce() -> Result<Vec<bool>, String>,
+    ) -> Result<Self, String> {
+        let mismatch = "Canonical Ball Stabilizer observed count mismatch";
+        let observed = self.observed_count();
+        if observed != self.observed_frames {
+            if version != "ball_stabilizer_v37"
+                || observed > self.observed_frames
+                || self.observed_frames + self.rejected_frames.len() != self.confidence_frames
+            {
+                return Err(mismatch.into());
+            }
+            let detected = verified_detections()?;
+            if detected.len() != self.points.len()
+                || detected.iter().filter(|&&v| v).count() != self.confidence_frames
+            {
+                return Err(mismatch.into());
+            }
+            let mut rejected = Vec::new();
+            for (i, present) in detected.into_iter().enumerate() {
+                let accepted = self.points[i].is_some() && !self.interpolated[i];
+                let flagged = self.rejected_frames.binary_search(&i).is_ok();
+                if (accepted && flagged)
+                    || (!present && (accepted || flagged))
+                    || (present && !accepted && !flagged && !self.interpolated[i])
+                {
+                    return Err(mismatch.into());
+                }
+                if present && !accepted {
+                    rejected.push(i);
+                }
+            }
+            self.rejected_frames = rejected;
+        }
+        self.points.truncate(frames);
+        self.interpolated.truncate(frames);
+        self.rejected_frames.retain(|&frame| frame < frames);
+        self.observed_frames = self.observed_count();
+        self.confidence_frames = self.observed_frames + self.rejected_frames.len();
+        Ok(self)
+    }
+
     pub fn complete_rally_gaps(
         &mut self,
         intervals: &[(u64, u64)],
@@ -1608,8 +1661,7 @@ fn recover_single_flight_gaps(
     scores: &[f32],
     interpolated: &mut [bool],
     settings: BallStabilizerSettings,
-) -> Vec<usize> {
-    let mut restored = Vec::new();
+) {
     let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
     let norm = |v: [f64; 2]| v[0].hypot(v[1]);
     let aligned = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1] >= 0.95 * norm(a) * norm(b);
@@ -1660,13 +1712,11 @@ fn recover_single_flight_gaps(
             raw[i].filter(|&p| scores[i] >= 0.35 && norm(sub(p, estimate)) <= 0.012 && connects(p))
         {
             points[i] = Some(observed);
-            restored.push(i);
         } else {
             points[i] = Some(estimate);
             interpolated[i] = true;
         }
     }
-    restored
 }
 
 fn recover_upper_frame_flights(
@@ -3074,12 +3124,6 @@ pub fn stabilize_ball_motion(
         recover_supported_reception_gaps(&raw_points, &mut points, &scores, settings);
     restore_supported_apex_gaps(&raw_points, &mut points, settings);
     restore_interrupted_launch(&raw_points, &mut points, &scores, settings);
-    let mut rejected_frames: Vec<_> = raw_points
-        .iter()
-        .zip(&points)
-        .enumerate()
-        .filter_map(|(frame, (raw, point))| (raw.is_some() && point.is_none()).then_some(frame))
-        .collect();
     let mut interpolated = interpolate_short_gaps_bounded(&mut points, settings.max_gap_frames);
     for (start, estimates) in weak_repairs {
         for (offset, point) in estimates.into_iter().enumerate() {
@@ -3098,7 +3142,7 @@ pub fn stabilize_ball_motion(
         interpolated[frame] = true;
     }
     interpolate_stabilizer_rebounds(&mut points, &mut interpolated, settings.max_gap_frames);
-    let restored = recover_single_flight_gaps(
+    recover_single_flight_gaps(
         &raw_points,
         &mut points,
         &scores,
@@ -3115,23 +3159,14 @@ pub fn stabilize_ball_motion(
     fill_remaining_short_motion_gaps(&mut points, &mut interpolated, settings);
     recover_supported_transition_gaps(&raw_points, &mut points, &mut interpolated, settings);
     recover_upper_frame_flights(&mut points, &mut interpolated, settings);
-    rejected_frames.retain(|frame| {
-        restored.binary_search(frame).is_err()
-            && (interpolated[*frame] || points[*frame] != raw_points[*frame])
-    });
-    rejected_frames.extend(repair_noisy_rebound_observations(
-        &mut points,
-        &scores,
-        &mut interpolated,
-        settings,
-    ));
-    rejected_frames.extend(repair_lateral_sticky_receptions(
+    repair_noisy_rebound_observations(&mut points, &scores, &mut interpolated, settings);
+    repair_lateral_sticky_receptions(
         &raw_points,
         &mut points,
         &scores,
         &mut interpolated,
         settings,
-    ));
+    );
     let mut flight_refined_frames =
         repair_noisy_free_flights(&mut points, &mut interpolated, settings);
     flight_refined_frames.extend(repair_lateral_sampling_steps(
@@ -3150,14 +3185,13 @@ pub fn stabilize_ball_motion(
     flight_refined_frames.extend(gap_repairs);
     flight_refined_frames.sort_unstable();
     flight_refined_frames.dedup();
-    rejected_frames.extend(
-        flight_refined_frames
-            .iter()
-            .copied()
-            .filter(|&frame| raw_points[frame].is_some()),
-    );
-    rejected_frames.sort_unstable();
-    rejected_frames.dedup();
+    let rejected_frames: Vec<_> = raw_points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, raw)| {
+            (raw.is_some() && (interpolated[i] || points[i].is_none())).then_some(i)
+        })
+        .collect();
     let observed_frames = confidence_frames - rejected_frames.len();
     Ok(StabilizedBallMotion {
         points,
@@ -4122,6 +4156,32 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reception_over_interrupted_launch_rejects_both_replaced_samples() {
+        let samples = (0..21)
+            .map(|frame| {
+                let t = frame as f64 - 8.0;
+                let (point, confidence) = match frame {
+                    0..=6 => ([0.21, 0.45 + 0.015 * t], 0.6),
+                    7 => ([0.34, 0.38], 0.24),
+                    8 => ([0.215, 0.452], 0.43),
+                    _ => ([0.21 + 0.014 * t, 0.45 - 0.018 * t], 0.6),
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence,
+                }
+            })
+            .collect::<Vec<_>>();
+        let motion =
+            stabilize_ball_motion(&samples, samples.len(), BallStabilizerSettings::default())
+                .unwrap();
+        assert_eq!(motion.interpolated[7..=8], [true, true]);
+        assert_eq!(motion.rejected_frames, [7, 8]);
+        assert_eq!(motion.observed_frames, 19);
+    }
 
     #[test]
     fn fast_vertical_apex_entry_preserves_the_observed_launch() {

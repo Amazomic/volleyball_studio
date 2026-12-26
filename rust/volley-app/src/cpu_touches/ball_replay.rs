@@ -140,6 +140,21 @@ pub(super) fn read_canonical_ball_motion(
     confidence_frames: usize,
     observed_frames: usize,
 ) -> Result<volley_core::ball_interpolation::StabilizedBallMotion, String> {
+    let motion =
+        read_verified_trajectory(path, sha256, frames, confidence_frames, observed_frames)?;
+    if motion.observed_count() != observed_frames {
+        return Err("Canonical Ball Stabilizer observed count mismatch".into());
+    }
+    Ok(motion)
+}
+
+fn read_verified_trajectory(
+    path: &Path,
+    sha256: &str,
+    frames: u64,
+    confidence_frames: usize,
+    observed_frames: usize,
+) -> Result<volley_core::ball_interpolation::StabilizedBallMotion, String> {
     let mut reader = BoundedReader::open(path)?;
     let mut points = Vec::with_capacity(frames as usize);
     let mut interpolated = Vec::with_capacity(frames as usize);
@@ -160,25 +175,14 @@ pub(super) fn read_canonical_ball_motion(
     if reader.line()?.is_some() || reader.finish() != sha256 {
         return Err("Canonical Ball Stabilizer SHA or frame count mismatch".into());
     }
-    let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+    Ok(volley_core::ball_interpolation::StabilizedBallMotion {
         points,
         interpolated,
         rejected_frames,
         flight_refined_frames: Vec::new(),
         confidence_frames,
         observed_frames,
-    };
-    if motion.observed_frames
-        != motion
-            .points
-            .iter()
-            .zip(&motion.interpolated)
-            .filter(|(point, inferred)| point.is_some() && !**inferred)
-            .count()
-    {
-        return Err("Canonical Ball Stabilizer observed count mismatch".into());
-    }
-    Ok(motion)
+    })
 }
 
 pub(crate) fn write_ball_trajectory(
@@ -337,25 +341,21 @@ pub(crate) fn load_primary_ball_trajectory(
         .map_err(|e| e.to_string())?;
     settings.validate()?;
     let trajectory = safe_file(&folder, BALL_TRAJECTORY_FILE, MAX_INPUT_BYTES)?;
-    let mut motion = read_canonical_ball_motion(
+    let motion = read_verified_trajectory(
         &trajectory,
         file_sha,
         source_frames,
         count("confidence_frames")?,
         count("observed_frames")?,
-    )?;
-    motion.points.truncate(frames as usize);
-    motion.interpolated.truncate(frames as usize);
-    motion
-        .rejected_frames
-        .retain(|&frame| frame < frames as usize);
-    motion.observed_frames = motion
-        .points
-        .iter()
-        .zip(&motion.interpolated)
-        .filter(|(point, interpolated)| point.is_some() && !**interpolated)
-        .count();
-    motion.confidence_frames = motion.observed_frames + motion.rejected_frames.len();
+    )?
+    .primary_replay(frames as usize, &algorithm_version, || {
+        crate::inference_fusion::verified_ball_presence(
+            project,
+            &evidence,
+            replay["video"].as_str(),
+            source_frames,
+        )
+    })?;
     Ok((motion, settings, algorithm_version))
 }
 

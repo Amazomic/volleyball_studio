@@ -93,13 +93,29 @@ fn open_evidence(
     video: &str,
     model: &str,
 ) -> Result<ModelEvidence, String> {
+    let (folder, manifest) = read_model_manifest(root, job_id)?;
+    validate_evidence(folder, &manifest, job_id, project_id, video, model)
+}
+
+fn read_model_manifest(root: &Path, job_id: &str) -> Result<(PathBuf, Value), String> {
     let folder = verified_run_folder(root, job_id)?;
     let manifest_file = existing_file(&folder, "manifest.json", MAX_MANIFEST)?;
     let manifest: Value = serde_json::from_slice(
         &fs::read(manifest_file).map_err(|e| format!("Read GPU manifest: {e}"))?,
     )
     .map_err(|e| format!("Parse GPU manifest: {e}"))?;
-    if !volley_core::contracts::gpu_manifest(&manifest, project_id, video, job_id, model) {
+    Ok((folder, manifest))
+}
+
+fn validate_evidence(
+    folder: PathBuf,
+    manifest: &Value,
+    job_id: &str,
+    project_id: &str,
+    video: &str,
+    model: &str,
+) -> Result<ModelEvidence, String> {
+    if !volley_core::contracts::gpu_manifest(manifest, project_id, video, job_id, model) {
         return Err("Incompatible, incomplete or untrusted GPU model manifest".into());
     }
     let windows = manifest["windows"]
@@ -216,6 +232,38 @@ pub(crate) struct VerifiedBallSamples {
     pub frames: u64,
     pub sha256: String,
     pub original_source: Value,
+}
+
+pub(crate) fn verified_ball_presence(
+    project: &Path,
+    mask: &Value,
+    video: Option<&str>,
+    frames: u64,
+) -> Result<Vec<bool>, String> {
+    let job = mask["ball_job_id"].as_str().ok_or("Missing ball job")?;
+    let id = project
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("Missing project ID")?;
+    let (folder, manifest) = read_model_manifest(&project.join("native_gpu_runs"), job)?;
+    let video = video
+        .or_else(|| manifest["video"].as_str())
+        .ok_or("Missing ball video")?;
+    let ball = validate_evidence(folder, &manifest, job, id, video, "ball")?;
+    if ball.decoded_frames != frames || ball.analysis_range != mask["analysis_range"] {
+        return Err("Primary Ball Stabilizer source range mismatch".into());
+    }
+    let mut present = vec![false; frames as usize];
+    let mut reader = WindowReader::open(&ball)?;
+    for window in 0..ball.windows {
+        let first = window * 9;
+        for row in reader.window(first)?.raw_detections {
+            row.validate(first, "ball")?;
+            present[row.frame_index as usize] = true;
+        }
+    }
+    reader.finish(&ball)?;
+    Ok(present)
 }
 
 pub(crate) fn verified_ball_samples(
@@ -586,6 +634,73 @@ mod tests {
             person_sampling_period_frames: 1,
         }
     }
+    #[test]
+    fn primary_v37_reconciles_only_verified_replaced_observations() {
+        let project = std::env::temp_dir()
+            .join(Uuid::new_v4().to_string())
+            .join("1234abcdef01");
+        let job = Uuid::new_v4().simple().to_string();
+        let folder = project.join("native_gpu_runs").join(&job);
+        build_input(
+            &folder,
+            "ball",
+            &job,
+            "match.mp4",
+            vec![
+                vec![
+                    candidate(0, "ball", None, 0.6),
+                    candidate(1, "ball", None, 0.43),
+                ],
+                vec![],
+            ],
+        );
+        let mut motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            points: vec![None; 18],
+            interpolated: vec![false; 18],
+            rejected_frames: vec![],
+            flight_refined_frames: vec![],
+            confidence_frames: 2,
+            observed_frames: 2,
+        };
+        motion.points[0] = Some([0.25, 0.4]);
+        motion.points[1] = Some([0.26, 0.41]);
+        motion.interpolated[1] = true;
+        let sha = crate::cpu_touches::write_ball_trajectory(
+            &folder,
+            &motion,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let load = |count| {
+            let mask = serde_json::to_vec(&json!({"ball_job_id":job,"mask":{
+                "source_frame_count":18,"ball_stabilizer":{
+                    "algorithm":"ball_stabilizer_v37","trajectory_sha256":sha,
+                    "settings":volley_core::ball_interpolation::BallStabilizerSettings::default(),
+                    "confidence_frames":2,"observed_frames":count
+                }
+            }}))
+            .unwrap();
+            fs::write(folder.join("rally_mask.json"), &mask).unwrap();
+            crate::cpu_touches::load_primary_ball_trajectory(
+                &project,
+                &json!({
+                    "player_frame_scope_ball_job_id":job, "video":"match.mp4",
+                    "player_frame_scope_sha256":format!("{:x}", Sha256::digest(&mask))
+                }),
+                18,
+            )
+        };
+        let (fixed, _, _) = load(2).unwrap();
+        assert_eq!(fixed.observed_frames, 1);
+        assert_eq!(fixed.rejected_frames, [1]);
+        assert_eq!(fixed.points, motion.points);
+        assert_eq!(fixed.interpolated, motion.interpolated);
+        assert!(load(0).is_err());
+        fs::write(folder.join(SOURCE_FILE), b"").unwrap();
+        assert!(load(2).is_err());
+        fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn fuses_verified_gpu_jsonl_stream_without_rerunning_models() {
         let root = std::env::temp_dir().join(format!("volley-native-fusion-{}", Uuid::new_v4()));
