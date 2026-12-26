@@ -674,13 +674,6 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         raise ValueError("Release work and verified dependency cache must be outside the source checkout")
     if git(repo,"diff","--name-only",base,develop,"--","models"):
         raise ValueError("Tracked models changed; update and verify dependency assets before release")
-    try:
-        os_type=run("docker","info","--format","{{.OSType}}",capture=True)
-    except subprocess.CalledProcessError:
-        run("docker","desktop","start")
-        os_type=run("docker","info","--format","{{.OSType}}",capture=True)
-    if os_type!="linux":
-        raise ValueError("Docker Desktop must be running in Linux container mode")
     check_live_idle()
     progress.complete()
     progress.begin("Dependencies")
@@ -840,7 +833,7 @@ def release(repo, tag, work, notes_file, compiler, plan, deployment_root=None, r
         raise ValueError("Published tag does not resolve to master source")
     progress.update(1, 2, "Release tag verified; creating draft")
     gh("release","create",tag,"--verify-tag","--draft",
-       "--title",f"Volleyball Studio {tag}","--notes-file",final)
+       "--title",f"Volleyball Studio {tag}","--notes",notes.partition("\n## Compatibility")[0].strip())
     finish_release(repo, tag, work, deployment_root, read_upload_evidence(work, tag), progress)
 
 
@@ -865,7 +858,7 @@ def finish_release(repo, tag, work, deployment_root, evidence, progress=None):
     candidate = work/"source"
     publish = work/"publish"
     record = candidate/"docs/releases"/f"{tag}.md"
-    final_notes = (work/"RELEASE-NOTES.md").read_text(encoding="utf-8").strip()
+    report = (work/"RELEASE-NOTES.md").read_text(encoding="utf-8").strip()
     names = asset_names(tag)
     check_origin(candidate)
     check_clean(candidate)
@@ -883,8 +876,8 @@ def finish_release(repo, tag, work, deployment_root, evidence, progress=None):
     reviewed_record = record.read_text(encoding="utf-8")
     if not reviewed_record.startswith(record_prefix):
         raise ValueError("Saved release record does not match reviewed evidence")
-    if not final_notes.startswith(reviewed_record[len(record_prefix):].strip()
-                                  + f"\n\nSource: master commit {sha}."):
+    notes = reviewed_record[len(record_prefix):].strip()
+    if not report.startswith(notes + f"\n\nSource: master commit {sha}."):
         raise ValueError("Saved release notes do not match reviewed source")
     for gate in ("linux-build", "linux-install", "snap-package"):
         if (work/f"{gate}.pass").read_text().strip() != sha:
@@ -897,6 +890,7 @@ def finish_release(repo, tag, work, deployment_root, evidence, progress=None):
     check_release_ancestry(repo, candidate, sha, record)
     expected = {name: ((publish/name).stat().st_size, evidence["assets"][name]) for name in names}
     draft_metadata = find_release(tag)
+    final_notes = notes.partition("\n## Compatibility")[0].strip()
     check_draft(draft_metadata, tag, final_notes, draft_metadata["id"])
     inspect_draft_assets(draft_metadata["assets"], expected)
     if progress.current is None:
@@ -936,7 +930,7 @@ def finish_release(repo, tag, work, deployment_root, evidence, progress=None):
     progress.begin("Record release")
     develop = check_release_ancestry(repo, candidate, sha, record)
     git(candidate, "merge", "--ff-only", develop)
-    record_published_release(candidate, record, tag, final_notes, publish, names)
+    record_published_release(candidate, record, tag, report, publish, names)
     git(candidate,"commit","-m",f"Зафиксировать опубликованный релиз {tag}")
     git(candidate,"push","origin","HEAD:refs/heads/develop")
     progress.complete()

@@ -4182,8 +4182,8 @@ mod tests {
         let points = stabilize_ball_motion(&samples, 35, Default::default())
             .unwrap()
             .points;
-        for frame in 13..=20 {
-            assert!((points[frame].unwrap()[1] - flight(frame)[1]).abs() < 0.004);
+        for (offset, point) in points[13..=20].iter().enumerate() {
+            assert!((point.unwrap()[1] - flight(13 + offset)[1]).abs() < 0.004);
         }
     }
 

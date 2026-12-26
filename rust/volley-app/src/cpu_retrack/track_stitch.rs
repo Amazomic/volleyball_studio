@@ -755,9 +755,10 @@ fn assign_roster_frame(
         .iter()
         .enumerate()
         .map(|(i, &o)| {
-            let claimed_by_fresh = costs[i].iter().enumerate().any(|(j, c)| {
-                c.is_some() && slots[j].frame.abs_diff(frame) <= 2
-            });
+            let claimed_by_fresh = costs[i]
+                .iter()
+                .enumerate()
+                .any(|(j, c)| c.is_some() && slots[j].frame.abs_diff(frame) <= 2);
             slots
                 .iter()
                 .enumerate()

@@ -492,7 +492,9 @@ fn packet_sha(packet: &Packet) -> Result<String, String> {
 fn rally_directory(root: &Path, window: RallyWindow) -> PathBuf {
     root.join(format!(
         "rally-{}-{}-{}",
-        window.left, window.right, crate::cpu_retrack::TRACK_ASSOCIATION_VERSION
+        window.left,
+        window.right,
+        crate::cpu_retrack::TRACK_ASSOCIATION_VERSION
     ))
 }
 

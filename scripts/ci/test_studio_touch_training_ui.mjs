@@ -87,6 +87,7 @@ const timeline={data:{
 const ui={video:{currentTime:3.333,addEventListener(){}}};
 let drawn=0;
 const context={
+  uiText:String,
   $,s,timeline,ui,manualTouchKinds:{attack:"Атака",dig:"Приём снизу",overhead_pass:"Передача сверху"},
   trainingNames:{attack:"Атака",dig:"Приём снизу",overhead_pass:"Передача сверху"},comparison:{epoch:0,simulated:true,
     data:{trajectory_status:"ready",trajectory_rallies:[{start:80,end:180}],

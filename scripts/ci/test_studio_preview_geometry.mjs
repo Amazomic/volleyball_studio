@@ -454,7 +454,7 @@ try{
   }
   console.log("Analysis stage geometry: equal widths within each row, full rows, compact rally stages and second-phase Spatial Reconstruction across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
-  await evaluate(`document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
+  await evaluate(`document.querySelector("#studio-nav-analysis").classList.add("active");document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
   for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     for(const density of ["comfortable","compact"]){
