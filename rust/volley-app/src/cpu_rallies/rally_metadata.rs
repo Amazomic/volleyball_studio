@@ -153,6 +153,28 @@ pub(crate) fn include_initial_serve(
     }
 }
 
+pub(crate) fn deflection_winner(
+    surfaces: &std::collections::VecDeque<volley_core::rally_reconstruction::SurfaceEventProposal>,
+    observed: &[(u64, Option<u64>, &str)],
+    sides: &BTreeMap<u64, CourtSide>,
+    court: &CourtTransform,
+    motion: &volley_core::ball_interpolation::StabilizedBallMotion,
+    end: u64,
+) -> Option<&'static str> {
+    let &(frame, id, _) = observed.last()?;
+    if surfaces
+        .iter()
+        .any(|event| event.surface == "floor" || event.frame_index >= frame)
+    {
+        return None;
+    }
+    let side = *sides.get(&id?)?;
+    let points = motion
+        .points
+        .get(usize::try_from(frame).ok()?..=usize::try_from(end).ok()?)?;
+    volley_core::rally_score::terminal_deflection_winner(court, points, side).map(team_label)
+}
+
 pub(crate) fn net_return_winner(
     surfaces: &std::collections::VecDeque<volley_core::rally_reconstruction::SurfaceEventProposal>,
     observed: &[(u64, Option<u64>, &str)],

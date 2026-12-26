@@ -951,6 +951,16 @@ fn publish_primary_from_touches(
             .and_then(|(motion, court)| {
                 rally_metadata::net_return_winner(&rally_surfaces, &observed, &sides, court, motion)
                     .or_else(|| {
+                        rally_metadata::deflection_winner(
+                            &rally_surfaces,
+                            &observed,
+                            &sides,
+                            court,
+                            motion,
+                            end,
+                        )
+                    })
+                    .or_else(|| {
                         rally_metadata::below_tape_floor_winner(
                             &rally_surfaces,
                             &observed,

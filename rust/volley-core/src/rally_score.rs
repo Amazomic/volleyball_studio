@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "terminal_loss_inside_court_v14";
+pub const RALLY_SCORE_VERSION: &str = "terminal_deflection_v15";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -109,14 +109,16 @@ pub fn scoring_landing_with_observed_box<'a>(
 }
 
 fn ball_center_footprint(court: &CourtTransform, [u, v]: [f64; 2]) -> Option<[f64; 2]> {
-    const BALL_RADIUS_M: f64 = 0.105;
+    image_at_height(court, [u, v], 0.105)
+}
+fn image_at_height(court: &CourtTransform, [u, v]: [f64; 2], height: f64) -> Option<[f64; 2]> {
     let p = court.flight_projection(2.43)?;
     let a = p[0][0] - u * p[2][0];
     let b = p[0][1] - u * p[2][1];
     let c = p[1][0] - v * p[2][0];
     let d = p[1][1] - v * p[2][1];
-    let e = u * p[2][3] - p[0][3] + (u * p[2][2] - p[0][2]) * BALL_RADIUS_M;
-    let f = v * p[2][3] - p[1][3] + (v * p[2][2] - p[1][2]) * BALL_RADIUS_M;
+    let e = u * p[2][3] - p[0][3] + (u * p[2][2] - p[0][2]) * height;
+    let f = v * p[2][3] - p[1][3] + (v * p[2][2] - p[1][2]) * height;
     let determinant = a * d - b * c;
     if !determinant.is_finite() || determinant.abs() < 1e-10 {
         return None;
@@ -310,6 +312,105 @@ pub fn terminal_loss_landing(
     matches!(landing, "near_half" | "far_half").then_some((point, landing))
 }
 
+pub fn terminal_deflection_winner(
+    court: &CourtTransform,
+    points: &[Option<[f64; 2]>],
+    side: CourtSide,
+) -> Option<CourtSide> {
+    use crate::ball_flight::{fit_projected_ballistic_departure, GRAVITY_HALF};
+    let split = points.iter().position(Option::is_none)?;
+    if !(15..=45).contains(&split) {
+        return None;
+    }
+    let resume = split + points[split..].iter().position(Option::is_some)?;
+    if !(4..=30).contains(&(resume - split)) {
+        return None;
+    }
+    let finish = points[resume..]
+        .iter()
+        .position(Option::is_none)
+        .map_or(points.len() - 1, |i| resume + i - 1);
+    let tail = &points[resume..=finish];
+    if !(10..=45).contains(&tail.len()) {
+        return None;
+    }
+    let first = tail[0]?;
+    let last = points[finish]?;
+    if points[finish + 1..]
+        .iter()
+        .flatten()
+        .any(|p| (p[0] - last[0]).hypot(p[1] - last[1]) > 0.05)
+    {
+        return None;
+    }
+    let dx = last[0] - first[0];
+    let lateral = tail.windows(2).all(|pair| {
+        let [Some(a), Some(b)] = pair else {
+            return false;
+        };
+        (-0.003..=0.045).contains(&((b[0] - a[0]) * dx.signum()))
+    });
+    if dx.abs() < 0.15
+        || dx.abs() < 1.5 * (last[1] - first[1]).abs()
+        || !lateral
+        || court.to_court(last)?[1].abs() < 5.0
+        || last[1] <= first[1]
+    {
+        return None;
+    }
+    let projection = court.flight_projection(2.43)?;
+    let direction = if side == CourtSide::Near { 1.0 } else { -1.0 };
+    let incoming = &points[..split];
+    for height in [2.0, 2.4] {
+        let [x, y] = image_at_height(court, points[0]?, height)?;
+        let samples = || {
+            incoming
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| Some((i as f64 / 30.0, (*p)?)))
+        };
+        let [vx, vy, vz] =
+            fit_projected_ballistic_departure(&projection, [x, y, height], samples())?;
+        if x * direction > -0.5 || vx * direction < 1.0 || vx.hypot(vy) > 25.0 || vz.abs() > 15.0 {
+            return None;
+        }
+        let crossing = -x / vx;
+        let z = |t: f64| height + vz * t - GRAVITY_HALF * t * t;
+        let impact =
+            (vz + (vz * vz + 4.0 * GRAVITY_HALF * (height - 0.105)).sqrt()) / (2.0 * GRAVITY_HALF);
+        if crossing * 30.0 >= split as f64
+            || z(crossing) < 2.535
+            || (y + vy * crossing).abs() > 4.4
+            || !(split as f64..=resume as f64).contains(&(impact * 30.0))
+            || !(0.5..=8.6).contains(&((x + vx * impact) * direction))
+            || (y + vy * impact).abs() > 4.1
+        {
+            return None;
+        }
+        let mut error = 0.0;
+        for (t, p) in samples() {
+            let xyz = [x + vx * t, y + vy * t, z(t), 1.0];
+            let q = projection.map(|row| row.iter().zip(xyz).map(|(a, b)| a * b).sum::<f64>());
+            let distance = (q[0] / q[2] - p[0]).hypot(q[1] / q[2] - p[1]);
+            if q[2] <= 0.0 || !distance.is_finite() || distance > 0.05 {
+                return None;
+            }
+            error += distance * distance;
+        }
+        if (error / split as f64).sqrt() > 0.025 {
+            return None;
+        }
+        let landing = court.floor_to_image([x + vx * impact, y + vy * impact])?;
+        if landing[1] - first[1] < 0.035
+            || (first[0] - landing[0]).abs() > 0.25
+            || (last[0] - landing[0]) * dx.signum() < 0.18
+        {
+            return None;
+        }
+    }
+    Some(side)
+}
+
 pub fn opponent(side: CourtSide) -> CourtSide {
     match side {
         CourtSide::Near => CourtSide::Far,
@@ -384,6 +485,53 @@ mod tests {
         ));
     }
     use super::*;
+    #[test]
+    fn missing_finish_requires_crossing_and_lateral_escape() {
+        let court = CourtTransform::new([[-0.45, 1.0], [0.23, 0.34], [0.67, 0.33], [1.4, 0.94]])
+            .unwrap()
+            .with_net(Some([[0.01, 0.35], [0.86, 0.33]]))
+            .unwrap();
+        let projection = court.flight_projection(2.43).unwrap();
+        let flight = |vx: f64, vy: f64| {
+            let mut points = vec![None; 90];
+            for (i, p) in points.iter_mut().take(21).enumerate() {
+                let t = i as f64 / 30.0;
+                let xyz = [
+                    -2.7 + vx * t,
+                    3.5 + vy * t,
+                    2.2 + 3.4 * t - 4.905 * t * t,
+                    1.0,
+                ];
+                let q = projection.map(|row| row.iter().zip(xyz).map(|(a, b)| a * b).sum::<f64>());
+                *p = Some([q[0] / q[2], q[1] / q[2]]);
+            }
+            for (i, p) in points[39..65].iter_mut().enumerate() {
+                *p = Some([
+                    0.28 - i as f64 * 0.01,
+                    0.31 + 0.00015 * (i as f64 - 4.0).powi(2),
+                ]);
+            }
+            points
+        };
+        let mut points = flight(7.2, -4.2);
+        let score = |p: &[_]| terminal_deflection_winner(&court, p, CourtSide::Near);
+        assert_eq!(score(&points), Some(CourtSide::Near));
+        assert_eq!(
+            terminal_deflection_winner(&court, &points, CourtSide::Far),
+            None
+        );
+        assert_eq!(score(&flight(2.0, -4.2)), None);
+        assert_eq!(score(&flight(7.2, -9.5)), None);
+        points[78] = Some([0.055, 0.38]);
+        assert_eq!(score(&points), Some(CourtSide::Near));
+        points[78] = Some([0.45, 0.38]);
+        assert_eq!(score(&points), None);
+        points[78] = None;
+        points[39..65].fill(Some([0.35, 0.32]));
+        assert_eq!(score(&points), None);
+        points[39..65].fill(None);
+        assert_eq!(score(&points), None);
+    }
 
     #[test]
     fn terminal_flight_distinguishes_same_half_from_crossing_without_net_event() {
