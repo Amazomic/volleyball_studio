@@ -233,7 +233,7 @@ pub(super) fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         .filter(|items| !items.is_empty())
         .cloned()
         .unwrap_or(stages);
-    json!({"id":id,"project_id":status["project_id"],"video":status["video"],"mode":status["mode"],
+    let mut row = json!({"id":id,"project_id":status["project_id"],"video":status["video"],"mode":status["mode"],
         "status":status["status"],"stage":status["stage"],"error":status["error"],
         "started_ms":started,"duration_ms":started.zip(finished).and_then(|(a,b)| b.checked_sub(a)),
         "gpu_reused":status["gpu_reused"],"result_reused":status["result_reused"],
@@ -262,7 +262,16 @@ pub(super) fn history_row(path: &Path, id: &str, status: &Value) -> Value {
             "person_detector":status["profile"]["gpu"]["person_detector"],
             "pose_enabled":status["profile"]["gpu"]["pose_enabled"]
         }},
-        "stages":stages})
+        "stages":stages});
+    for key in [
+        "stage_files",
+        "stage_checksums",
+        "ball_reused",
+        "reused_stages",
+    ] {
+        row[key] = status[key].clone();
+    }
+    row
 }
 
 pub(super) fn archived_history_rows(

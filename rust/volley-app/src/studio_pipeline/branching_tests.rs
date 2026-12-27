@@ -217,6 +217,8 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     let mut saved = saved;
     let run_id = "1".repeat(32);
     saved["id"] = json!(run_id);
+    saved["stage_checksums"] = stage_files::test_keys();
+    let current = saved.clone();
     let directory = project_dir.join("native_studio_pipelines").join(&run_id);
     fs::create_dir_all(&directory).unwrap();
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
@@ -238,7 +240,46 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     };
-    let matching = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let mut changed = current.clone();
+    changed["stage_checksums"]["fusion"] = json!("new");
+    let partial = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &changed,
+    );
+    assert!(partial.ball.is_some() && partial.gpu.is_some() && partial.full.is_none());
+    changed["stage_checksums"]["rallies"] = json!("new");
+    let partial = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &changed,
+    );
+    assert!(partial.ball.is_some() && partial.gpu.is_none() && partial.full.is_none());
+    changed["stage_checksums"]["ball"] = json!("new");
+    assert!(find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &changed
+    )
+    .ball
+    .is_none());
+    let matching = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(
         matching.full.is_some(),
         "unchanged settings must reuse both versions"
@@ -252,7 +293,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     let mut previous_track = current_track.clone();
     previous_track["track_association_version"] = json!("direct_rally_roster_v40");
     storage::write_json_atomic(&replay_manifest, &previous_track).unwrap();
-    let old_roster = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let old_roster = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(old_roster.gpu.is_some());
     assert!(old_roster.full.is_none());
     assert!(reusable_tracking(&project_dir, &request, &saved).is_none());
@@ -292,14 +340,28 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     storage::write_json_atomic(&head_dir.join("status.json"), &head).unwrap();
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     storage::write_json_atomic(&names, &json!({format!("hidden_launch:{queue}"):true})).unwrap();
-    let deleted = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let deleted = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(
         deleted.gpu.is_none() && deleted.full.is_none(),
         "deleted launch and older results must not supply cache"
     );
     older["started_ms"] = json!(3);
     storage::write_json_atomic(&older_dir.join("status.json"), &older).unwrap();
-    let newer = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let newer = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(
         newer.gpu.is_some() && newer.full.is_some(),
         "a newer visible analysis remains reusable"
@@ -312,7 +374,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     }
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
 
-    let new_pipeline = find_reusable(&state, &request, &identity, &"2".repeat(32), true);
+    let new_pipeline = find_reusable(&state, &request, &identity, &"2".repeat(32), true, &current);
     assert!(new_pipeline.gpu.is_none() && new_pipeline.full.is_none());
     assert!(compatible_version(&saved, &request, &identity));
 
@@ -323,7 +385,8 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     request.gpu.pose_enabled = true;
     storage::write_json_atomic(&directory.join("status.json"), &rally_blocks).unwrap();
     request.post.tracking.min_track_observations += 1;
-    let changed_roster = find_reusable(&state, &request, &identity, &"2".repeat(32), true);
+    let changed_roster =
+        find_reusable(&state, &request, &identity, &"2".repeat(32), true, &current);
     assert!(
         changed_roster.gpu.is_some(),
         "Rally Roster settings do not affect raw detections"
@@ -350,7 +413,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     storage::write_json_atomic(&directory.join("status.json"), &failed_pose).unwrap();
     request.gpu.pose_enabled = true;
     request.mode = PipelineMode::Gpu;
-    let recovered = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let recovered = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(recovered.full.is_none());
     assert!(
         recovered.gpu.is_some(),
@@ -358,11 +428,16 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     );
     failed_pose["gpu_jobs"]["pose"] = json!("9".repeat(32));
     storage::write_json_atomic(&directory.join("status.json"), &failed_pose).unwrap();
-    assert!(
-        find_reusable(&state, &request, &identity, &"2".repeat(32), false)
-            .gpu
-            .is_none()
-    );
+    assert!(find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current
+    )
+    .gpu
+    .is_none());
     request.gpu.pose_enabled = false;
     request.mode = PipelineMode::Full;
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
@@ -375,11 +450,16 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         old_profile["profile"]["gpu"][key] = json!(true);
     }
     storage::write_json_atomic(&directory.join("status.json"), &old_profile).unwrap();
-    assert!(
-        find_reusable(&state, &request, &identity, &"2".repeat(32), false)
-            .full
-            .is_some()
-    );
+    assert!(find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current
+    )
+    .full
+    .is_some());
     assert!(selected_gpu(&state, &request, &identity, &analysis).is_ok());
     let mut previous = saved.clone();
     previous["gpu_rally_mask"]["serve_flight_version"] =
@@ -410,11 +490,16 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         &identity,
         &previous
     ));
-    assert!(
-        find_reusable(&state, &request, &identity, &"2".repeat(32), false)
-            .gpu
-            .is_none()
-    );
+    assert!(find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current
+    )
+    .gpu
+    .is_none());
     let mut post = request.clone();
     post.mode = PipelineMode::Post;
     post.source_analysis_id = Some(analysis.clone());
@@ -439,7 +524,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     for (players, pose) in [(false, true), (true, false), (false, false)] {
         request.post.interpolate_players = players;
         request.post.interpolate_pose = pose;
-        let changed = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+        let changed = find_reusable(
+            &state,
+            &request,
+            &identity,
+            &"2".repeat(32),
+            false,
+            &current,
+        );
         assert!(changed.full.is_none());
         assert!(changed.gpu.is_some());
         assert!(!cpu_lineage_valid(&project_dir, &request, &saved));
@@ -447,7 +539,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     request.post.interpolate_players = true;
     request.post.interpolate_pose = true;
     request.post.ball_stabilizer.max_gap_frames = 8;
-    let changed = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let changed = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(
         changed.full.is_none(),
         "changed Ball Stabilizer must invalidate CPU results"
@@ -522,7 +621,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             !cpu_lineage_valid(&project_dir, &request, &saved),
             "Old CPU evidence must not be reused after pose policy changes: {field}"
         );
-        let reusable = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+        let reusable = find_reusable(
+            &state,
+            &request,
+            &identity,
+            &"2".repeat(32),
+            false,
+            &current,
+        );
         assert!(reusable.full.is_none());
         assert!(reusable.gpu.is_some());
     }
@@ -547,7 +653,14 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
 
     // Reconstructing touches differently reuses the same GPU analysis.
     request.post.touches.threshold = 0.61;
-    let changed_cpu = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let changed_cpu = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(changed_cpu.full.is_none());
     assert!(
         changed_cpu.gpu.is_some(),
@@ -575,12 +688,26 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
 
     // Changing inference parameters or video identity cannot reuse the GPU branch.
     request.gpu.stride = 8;
-    let changed_gpu = find_reusable(&state, &request, &identity, &"2".repeat(32), false);
+    let changed_gpu = find_reusable(
+        &state,
+        &request,
+        &identity,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(changed_gpu.full.is_none() && changed_gpu.gpu.is_none());
     assert!(!compatible_version(&saved, &request, &identity));
     request.gpu.stride = 9;
     let other_source = json!({"bytes":2048,"mtime_ns":123456790u64});
-    let replaced_source = find_reusable(&state, &request, &other_source, &"2".repeat(32), false);
+    let replaced_source = find_reusable(
+        &state,
+        &request,
+        &other_source,
+        &"2".repeat(32),
+        false,
+        &current,
+    );
     assert!(replaced_source.gpu.is_none() && replaced_source.full.is_none());
     assert!(!compatible_version(&saved, &request, &other_source));
     assert!(!gpu_lineage_valid(

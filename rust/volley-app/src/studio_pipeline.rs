@@ -875,3 +875,4 @@ async fn isolated_project_rally_pipeline_benchmark() {
     assert_eq!(outcome["gpu_reused"], post_only);
     assert_ne!(outcome["result_reused"], true);
 }
+pub(crate) mod stage_files;

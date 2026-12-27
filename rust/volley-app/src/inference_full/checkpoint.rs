@@ -27,7 +27,7 @@ pub(super) fn directory(root: &Path, identity: &Value) -> Result<PathBuf, String
     Ok(path)
 }
 
-pub(super) fn model_digest(repo: &Path, file: &str) -> Result<String, String> {
+pub(crate) fn model_digest(repo: &Path, file: &str) -> Result<String, String> {
     use std::io::Read;
     let mut input = File::open(repo.join("models").join(file))
         .map_err(|e| format!("Open checkpoint model {file}: {e}"))?;

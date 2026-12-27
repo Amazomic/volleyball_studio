@@ -878,11 +878,37 @@
     dialog.querySelector(".analysis-flow-dialog-panel").classList.remove("is-editor","is-compact");
     if(graphFocus?.isConnected)graphFocus.focus({preventScroll:true});
   };
+  let stageFilesEpoch=0;
+  const showStageFiles=async(id,run)=>{
+    const epoch=++stageFilesEpoch,target=$("analysis-flow-files");
+    clear(target);
+    const english=document.documentElement.lang==="en";
+    let paths=run?.stage_files?.[id];
+    if(!Array.isArray(paths)){
+      const gpu=gpuProfile();
+      try{
+        const catalog=await get("/api/studio/stage-files",{detector:gpu.person_detector,memory:gpu.gpu_memory_limit_mb,pose:String(gpu.pose_enabled)});
+        paths=catalog[id];
+      }catch{}
+    }
+    if(epoch!==stageFilesEpoch)return;
+    if(!Array.isArray(paths)||!paths.length){
+      target.textContent=english?"File list unavailable":"Список файлов недоступен";
+      return;
+    }
+    target.append(make("strong","",english?"Stage files":"Файлы стадии"));
+    for(const path of paths){
+      const file=make("code","",path.split("/").pop());
+      file.title=path;
+      target.append(file);
+    }
+  };
   const openGraphSettings=id=>{
     if(closeGraphSettings()===false)return;
     graphFocus=document.activeElement;
     $("analysis-flow-dialog-title").textContent=graphLabel(id,mainGraph?._graphRun);
     $("analysis-flow-dialog-description").textContent=graphDescriptions[id]||"";
+    showStageFiles(id,mainGraph?._graphRun);
     const body=$("analysis-flow-dialog-body");clear(body);
     for(const selector of graphSettings[id]||[]){
       const control=ui.analysis.querySelector(selector);
@@ -1218,7 +1244,7 @@
         (id==="touch_detector"&&!!savedGpu.touch_detector&&!cached));
       const cacheEntry=id==="pose"&&!hasPose?null:run?.cached_stage_results?.[id];
       const poseProgress=run?.pose_frame_progress;
-      const reused=!running&&!entry&&(!!cacheEntry||(cached&&(!!savedGpu[id]||primaryReplay&&id==="video"&&!!run?.analysis_id))||(run?.result_reused===true&&!!savedCpu[id])||
+      const reused=run?.reused_stages?.[id]===true||!running&&!entry&&(!!cacheEntry||(cached&&(!!savedGpu[id]||primaryReplay&&id==="video"&&!!run?.analysis_id))||(run?.result_reused===true&&!!savedCpu[id])||
         (id==="pose"&&hasPose&&Number.isSafeInteger(poseProgress?.total)&&poseProgress.total>0&&poseProgress.processed===poseProgress.total));
       const resultEntry=entry||(reused?cacheEntry:null);
       node.classList.toggle("is-active",!!running);

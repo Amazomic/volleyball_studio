@@ -24,3 +24,6 @@ tokio-util = { version = "0.7", features = ["io"] }
 percent-encoding = "2"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 half = "2.4"
+
+[build-dependencies]
+sha2 = "0.10"

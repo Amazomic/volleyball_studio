@@ -155,6 +155,10 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             "/api/cpu/native/rallies/overlay-player-labels",
             get(native_preview_overlay::player_labels),
         )
+        .route(
+            "/api/studio/stage-files",
+            get(studio_pipeline::stage_files::catalog),
+        )
         .route("/api/studio/analysis-overview", get(studio_analysis::get))
         .route(
             "/api/studio/analysis-capabilities",

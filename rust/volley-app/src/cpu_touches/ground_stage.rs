@@ -494,6 +494,50 @@ fn publish_versioned(
     Ok(summary)
 }
 
+pub(crate) fn read_contacts(
+    mask_folder: &Path,
+    primary: &Value,
+    frames: u64,
+) -> Result<Vec<volley_core::motion::GroundContact>, String> {
+    let bytes = fs::read(safe_file(
+        mask_folder,
+        FILE,
+        PRIMARY_TOUCH_BREAKS_MAX_BYTES,
+    )?)
+    .map_err(|e| e.to_string())?;
+    if primary["sha256"] != format!("{:x}", Sha256::digest(&bytes)) {
+        return Err("Ground Detector SHA mismatch".into());
+    }
+    let mut data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut expected = primary.clone();
+    expected
+        .as_object_mut()
+        .ok_or("Invalid Ground Detector summary")?
+        .remove("sha256");
+    if data["summary"] != expected {
+        return Err("Ground Detector summary mismatch".into());
+    }
+    let rows: Vec<volley_core::motion::GroundContact> =
+        serde_json::from_value(data["contacts"].take()).map_err(|e| e.to_string())?;
+    if rows.len() > LIMIT
+        || primary["candidate_count"] != rows.len()
+        || rows.windows(2).any(|w| w[0].frame >= w[1].frame)
+        || rows.iter().any(|c| {
+            c.frame >= frames
+                || !matches!(
+                    c.landing.as_str(),
+                    "line_uncertain" | "out" | "near_half" | "far_half"
+                )
+                || c.position
+                    .iter()
+                    .any(|v| !v.is_finite() || !(-0.5..=1.5).contains(v))
+        })
+    {
+        return Err("Invalid Ground Detector candidates".into());
+    }
+    Ok(rows)
+}
+
 pub(crate) fn prepare_touch_detection(
     state: &AppState,
     req: &TouchRequest,
@@ -586,45 +630,7 @@ pub(crate) fn prepare_touch_detection(
                 .into(),
         );
     }
-    let mut contacts = {
-        let bytes = fs::read(safe_file(
-            &mask_folder,
-            FILE,
-            PRIMARY_TOUCH_BREAKS_MAX_BYTES,
-        )?)
-        .map_err(|e| e.to_string())?;
-        if primary["sha256"] != format!("{:x}", Sha256::digest(&bytes)) {
-            return Err("Ground Detector SHA mismatch".into());
-        }
-        let mut data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        let mut expected = primary.clone();
-        expected
-            .as_object_mut()
-            .ok_or("Invalid Ground Detector summary")?
-            .remove("sha256");
-        if data["summary"] != expected {
-            return Err("Ground Detector summary mismatch".into());
-        }
-        let rows: Vec<volley_core::motion::GroundContact> =
-            serde_json::from_value(data["contacts"].take()).map_err(|e| e.to_string())?;
-        if rows.len() > LIMIT
-            || primary["candidate_count"] != rows.len()
-            || rows.windows(2).any(|w| w[0].frame >= w[1].frame)
-            || rows.iter().any(|c| {
-                c.frame >= scope.source_frames
-                    || !matches!(
-                        c.landing.as_str(),
-                        "line_uncertain" | "out" | "near_half" | "far_half"
-                    )
-                    || c.position
-                        .iter()
-                        .any(|v| !v.is_finite() || !(-0.5..=1.5).contains(v))
-            })
-        {
-            return Err("Invalid Ground Detector candidates".into());
-        }
-        rows
-    };
+    let mut contacts = read_contacts(&mask_folder, primary, scope.source_frames)?;
     contacts.retain(|c| c.frame < stabilized.frames);
     let folder = stabilized
         .project_root

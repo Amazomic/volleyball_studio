@@ -216,7 +216,19 @@ pub(crate) fn try_decode_pose_frames_cuda(
     Ok(true)
 }
 #[derive(Debug)]
+pub(crate) struct BallCache<'a> {
+    pub job: &'a str,
+    pub mask_sha: Option<&'a str>,
+    pub touches: bool,
+    pub rallies: Option<Value>,
+}
+
+#[derive(Debug)]
 pub(crate) struct JointPair {
+    pub trajectory_reused: bool,
+    pub impacts_reused: bool,
+    pub rallies_reused: bool,
+    pub ball_reused: bool,
     pub ball_job_id: String,
     pub player_job_id: String,
     pub backend: DecodeBackend,
@@ -334,8 +346,32 @@ fn pose_manifest_identities(
     )
 }
 
+fn replay_ball_windows(
+    ball_writer: &mut EvidenceWriter,
+    saved: &crate::inference_fusion::VerifiedBallSamples,
+    cancelled: &AtomicBool,
+) -> Result<usize, String> {
+    let windows = (saved.frames / 9) as usize;
+    let mut start = 0;
+    for index in 0..windows {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let first = index as u64 * 9;
+        let end = start + saved.samples[start..].partition_point(|row| row.frame_index < first + 9);
+        ball_writer.push(first, &saved.samples[start..end])?;
+        start = end;
+    }
+    if start != saved.samples.len()
+        || format!("{:x}", ball_writer.digest.clone().finalize()) != saved.sha256
+    {
+        return Err("Saved VBallNet evidence changed during replay".into());
+    }
+    Ok(windows)
+}
+
 pub(crate) enum JointProgressData<'a> {
-    BallFinished,
+    BallFinished { reused: bool },
     RallyMask(&'a Value, u64),
     RallyStage(&'static str),
     TouchCount(u64),
@@ -351,6 +387,7 @@ pub(crate) fn run_joint_pair(
     project_id: &str,
     video: &str,
     original: &Path,
+    cached_ball: Option<BallCache<'_>>,
     duration: f64,
     range: Option<volley_media::raw_decoder::AnalysisRange>,
     person_stride: usize,
@@ -369,6 +406,7 @@ pub(crate) fn run_joint_pair(
         project_id,
         video,
         original,
+        cached_ball,
         duration,
         range,
         person_stride,
@@ -410,6 +448,7 @@ pub(crate) fn run_joint_rallies(
         project_id,
         video,
         original,
+        None,
         duration,
         None,
         person_stride,
@@ -435,6 +474,7 @@ fn run_joint_analysis(
     project_id: &str,
     video: &str,
     original: &Path,
+    cached_ball: Option<BallCache<'_>>,
     duration: f64,
     range: Option<volley_media::raw_decoder::AnalysisRange>,
     person_stride: usize,
@@ -486,8 +526,7 @@ fn run_joint_analysis(
     person_config.verify()?;
     let total_frames = (duration * 30.0).round().max(9.0) as u64;
     report(0.0, 0, total_frames, None)?;
-    let mut ball_engine = Engine::load(&state.repository_root, &ball_config)
-        .map_err(|error| format!("GPU VballNetV4c: {error}"))?;
+
     if cancelled.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
@@ -501,7 +540,7 @@ fn run_joint_analysis(
         &original_provenance,
         duration,
         range,
-        ball_config,
+        ball_config.clone(),
         person_detector,
         1,
     )?;
@@ -539,7 +578,7 @@ fn run_joint_analysis(
         .zip(build_sha);
     let (preference, backend_tag) = if zero_copy {
         (preference, "nvdec_zero_copy")
-    } else if checkpoint_target.is_some() || quick_block_mode {
+    } else if checkpoint_target.is_some() || quick_block_mode || cached_ball.is_some() {
         let selection =
             volley_media::raw_decoder::select_decode_backend(original, preference, cancelled)?;
         match selection.backend {
@@ -549,6 +588,25 @@ fn run_joint_analysis(
     } else {
         (preference, "no_checkpoint")
     };
+    let cached = cached_ball.as_ref().and_then(|source| {
+        crate::inference_fusion::cached_ball_samples(
+            state,
+            project_id,
+            video,
+            source.job,
+            &json!({"source_identity":{"bytes":before.0,"mtime_ns":before.1},
+        "original_source":original_provenance,"analysis_range":range,"decode_backend":backend_tag}),
+            || cancelled.load(Ordering::Acquire),
+        )
+        .ok()
+    });
+    if cancelled.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    let ball_reused = cached.is_some();
+    let trajectory_reused;
+    let impacts_reused;
+    let rallies_reused;
     let checkpoint_dir = checkpoint_target.map(|(root, build_sha)| {
         let options = early_pose.as_ref().ok_or("Missing rally checkpoint settings")?;
         let ball_model = "VballNetV4c_seq9_grayscale_20260908_213829.onnx";
@@ -573,7 +631,7 @@ fn run_joint_analysis(
         });
         checkpoint::directory(root, &identity)
     }).transpose()?;
-    if let Some(directory) = &checkpoint_dir {
+    if let Some(directory) = checkpoint_dir.as_ref().filter(|_| !ball_reused) {
         ball_writer.checkpoint = Some(checkpoint::DetectionJournal::open(
             directory,
             "ball.jsonl.partial",
@@ -590,77 +648,99 @@ fn run_joint_analysis(
     let player_target;
     ball_writer.ball_samples = Some(Vec::new());
     let summary = {
-        let ball_scan = if let Some(source_info) = zero_copy_codec.clone() {
-            let decode = zero_copy::run(
-                original,
-                source_info,
-                range,
-                Some(&mut ball_engine),
-                None,
-                None,
-                Some(&mut ball_writer),
-                None,
-                zero_copy::ScanPass::BallOnly,
-                &ball,
-                None,
-                person_stride,
-                duration,
-                cancelled,
-                |fraction, frames| report(0.4 * fraction, frames, total_frames, None),
-            )?;
+        let ball_scan = if let Some(saved) = cached {
+            let windows = replay_ball_windows(&mut ball_writer, &saved, cancelled)?;
             PrimaryDecodeSummary {
-                decode,
-                backend: DecodeBackend::Nvdec,
+                decode: DecodeSummary {
+                    first_frame: 0,
+                    windows,
+                    decoded_frames: saved.frames,
+                    stride: 9,
+                },
+                backend: if backend_tag == "software" {
+                    DecodeBackend::Software
+                } else {
+                    DecodeBackend::Nvdec
+                },
                 fallback_reason: None,
             }
         } else {
-            volley_media::raw_decoder::decode_full_video_shared_with_native_and_tail_in_range(
-                original,
-                9,
-                preference,
-                cpu_threads,
-                range,
-                cancelled,
-                false,
-                |batch| {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Err("cancelled".into());
-                    }
-                    let balls = match ball_writer.cached(batch.first_frame)? {
-                        Some(records) => records,
-                        None => detect_ball_window(
-                            &mut ball_engine,
-                            &batch.gray,
-                            batch.first_frame,
-                            cancelled,
-                        )?,
-                    };
-                    ball_writer.push(batch.first_frame, &balls)?;
-                    if ball_writer.count.is_multiple_of(10) {
-                        let frames = batch.first_frame + 9;
-                        update_progress(&ball.status, ball_writer.count, frames, estimated);
-                        persist(&ball.folder, &snapshot(&ball.status))?;
-                        report(
-                            0.4 * (frames as f64 / estimated).clamp(0.0, 0.99),
-                            frames,
-                            total_frames,
-                            None,
-                        )?;
-                    }
-                    Ok(())
-                },
-                |_, _| Ok(()),
-            )?
+            let mut ball_engine = Engine::load(&state.repository_root, &ball_config)
+                .map_err(|error| format!("GPU VballNetV4c: {error}"))?;
+            if let Some(source_info) = zero_copy_codec.clone() {
+                let decode = zero_copy::run(
+                    original,
+                    source_info,
+                    range,
+                    Some(&mut ball_engine),
+                    None,
+                    None,
+                    Some(&mut ball_writer),
+                    None,
+                    zero_copy::ScanPass::BallOnly,
+                    &ball,
+                    None,
+                    person_stride,
+                    duration,
+                    cancelled,
+                    |fraction, frames| report(0.4 * fraction, frames, total_frames, None),
+                )?;
+                PrimaryDecodeSummary {
+                    decode,
+                    backend: DecodeBackend::Nvdec,
+                    fallback_reason: None,
+                }
+            } else {
+                volley_media::raw_decoder::decode_full_video_shared_with_native_and_tail_in_range(
+                    original,
+                    9,
+                    preference,
+                    cpu_threads,
+                    range,
+                    cancelled,
+                    false,
+                    |batch| {
+                        if cancelled.load(Ordering::Acquire) {
+                            return Err("cancelled".into());
+                        }
+                        let balls = match ball_writer.cached(batch.first_frame)? {
+                            Some(records) => records,
+                            None => detect_ball_window(
+                                &mut ball_engine,
+                                &batch.gray,
+                                batch.first_frame,
+                                cancelled,
+                            )?,
+                        };
+                        ball_writer.push(batch.first_frame, &balls)?;
+                        if ball_writer.count.is_multiple_of(10) {
+                            let frames = batch.first_frame + 9;
+                            update_progress(&ball.status, ball_writer.count, frames, estimated);
+                            persist(&ball.folder, &snapshot(&ball.status))?;
+                            report(
+                                0.4 * (frames as f64 / estimated).clamp(0.0, 0.99),
+                                frames,
+                                total_frames,
+                                None,
+                            )?;
+                        }
+                        Ok(())
+                    },
+                    |_, _| Ok(()),
+                )?
+            }
         };
         if cancelled.load(Ordering::Acquire) {
             return Err("cancelled".into());
         }
-        drop(ball_engine);
+
         report(
             0.399999,
             ball_scan.decode.decoded_frames,
             total_frames,
-            Some(JointProgressData::BallFinished),
+            Some(JointProgressData::BallFinished {
+                reused: ball_reused,
+            }),
         )?;
         let dimension = |key: &str| {
             original_provenance["video"][key]
@@ -670,24 +750,119 @@ fn run_joint_analysis(
                 .ok_or("Invalid Ground Detector dimensions")
         };
         let dimensions = (dimension("width")?, dimension("height")?);
-        let trajectory = RallyMask::stabilize(
-            ball_writer.ball_samples.as_deref().unwrap_or(&[]),
-            ball_scan.decode.decoded_frames,
-            stabilizer_settings,
-        )?;
-        let RallyDetection {
-            mut mask,
-            contacts,
-            impacts,
-        } = RallyMask::detect_continuous(
-            &trajectory,
-            rally_settings,
-            stabilizer_settings,
-            court.as_ref().and_then(|c| c.transform.as_ref()),
-            dimensions,
-            cancelled,
-            |stage| report(0.3999995, 0, 0, Some(JointProgressData::RallyStage(stage))),
-        )?;
+        let project = projects::project_root(state).join(project_id);
+        let frames = ball_scan.decode.decoded_frames;
+        let scope=cached_ball.as_ref().filter(|_|ball_reused).and_then(|source|{
+            Some(json!({"player_frame_scope_ball_job_id":source.job,"player_frame_scope_sha256":source.mask_sha?,"video":video}))
+        });
+        let saved_motion = scope
+            .as_ref()
+            .and_then(|scope| {
+                crate::cpu_touches::load_primary_ball_trajectory(&project, scope, frames).ok()
+            })
+            .filter(|(_, settings, version)| {
+                *settings == stabilizer_settings
+                    && version == volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+            });
+        trajectory_reused = saved_motion.is_some();
+        let trajectory = match saved_motion {
+            Some((motion, _, _)) => motion,
+            None => RallyMask::stabilize(
+                ball_writer.ball_samples.as_deref().unwrap_or(&[]),
+                frames,
+                stabilizer_settings,
+            )?,
+        };
+        let impacts = scope
+            .as_ref()
+            .filter(|_| trajectory_reused && cached_ball.as_ref().is_some_and(|c| c.touches))
+            .and_then(|scope| {
+                crate::cpu_touches::read_primary_touch_breaks(
+                    &project,
+                    scope,
+                    dimensions.0,
+                    dimensions.1,
+                    frames,
+                )
+                .ok()
+            });
+        impacts_reused = impacts.is_some();
+        let existing = cached_ball
+            .as_ref()
+            .filter(|_| impacts_reused)
+            .and_then(|source| {
+                let value = source.rallies.as_ref()?;
+                let mask: rally_mask::PlayerScope = serde_json::from_value(value.clone()).ok()?;
+                if value["source_frame_count"] != frames
+                    || mask.selected.is_empty()
+                    || mask
+                        .selected
+                        .iter()
+                        .any(|&(first, last)| first > last || last >= frames)
+                    || mask.selected.windows(2).any(|p| p[0].1 >= p[1].0)
+                    || value["selected_frames"] != mask.included_frames()
+                    || value["ground_detector"]["court_revision"]
+                        != json!(court.as_ref().map(|c| &c.revision))
+                {
+                    return None;
+                }
+                let folder = project.join("native_gpu_runs").join(source.job);
+                let contacts = crate::cpu_touches::ground_stage::read_contacts(
+                    &folder,
+                    &value["ground_detector"],
+                    frames,
+                )
+                .ok()?;
+                Some((mask, value.clone(), contacts))
+            });
+        rallies_reused = existing.is_some();
+        let (mask, mut mask_value, contacts, impacts) = if let Some((mask, value, contacts)) =
+            existing
+        {
+            (
+                mask,
+                value,
+                contacts,
+                impacts.ok_or("Missing saved touches")?,
+            )
+        } else {
+            let RallyDetection {
+                mut mask,
+                contacts,
+                impacts,
+            } = RallyMask::detect_continuous(
+                impacts,
+                &trajectory,
+                rally_settings,
+                stabilizer_settings,
+                court.as_ref().and_then(|c| c.transform.as_ref()),
+                dimensions,
+                cancelled,
+                |stage| report(0.3999995, 0, 0, Some(JointProgressData::RallyStage(stage))),
+            )?;
+            if let Some(reason) = mask.fallback_reason {
+                return Err(format!(
+                "Не найдены надёжные розыгрыши ({reason}); поиск игроков и поз не запускался. Проверьте траекторию мяча и настройки розыгрышей"
+            ));
+            }
+            if (early_pose.is_some() && !pose_enabled) || quick_block_mode {
+                mask.restrict_to_confirmed();
+            }
+
+            let mut mask_value = serde_json::to_value(&mask)
+                .map_err(|error| format!("Serialize primary rally mask: {error}"))?;
+            mask_value["rally_events"] = mask.rally_events(&contacts);
+            if court.as_ref().and_then(|c| c.transform.as_ref()).is_none() {
+                for id in ["net_detector", "sand_detector"] {
+                    mask_value["rally_events"]["counts"][id] = Value::Null;
+                }
+            }
+            let mask = rally_mask::PlayerScope {
+                selected: mask.selected,
+                rally_intervals: mask.rally_intervals,
+            };
+            (mask, mask_value, contacts, impacts)
+        };
         let trajectory_sha =
             crate::cpu_touches::write_ball_trajectory(&ball.folder, &trajectory, cancelled)?;
         let touch_detector_sha = crate::cpu_touches::publish_primary_touch_breaks(
@@ -705,24 +880,8 @@ fn run_joint_analysis(
             trajectory.points.len() as u64,
             court.as_ref(),
         )?;
-        if let Some(reason) = mask.fallback_reason {
-            return Err(format!(
-                "Не найдены надёжные розыгрыши ({reason}); поиск игроков и поз не запускался. Проверьте траекторию мяча и настройки розыгрышей"
-            ));
-        }
-        if (early_pose.is_some() && !pose_enabled) || quick_block_mode {
-            mask.restrict_to_confirmed();
-        }
         ball_writer.ball_samples = None;
         let selected_frames = mask.included_frames();
-        let mut mask_value = serde_json::to_value(&mask)
-            .map_err(|error| format!("Serialize primary rally mask: {error}"))?;
-        mask_value["rally_events"] = mask.rally_events(&contacts);
-        if court.as_ref().and_then(|c| c.transform.as_ref()).is_none() {
-            for id in ["net_detector", "sand_detector"] {
-                mask_value["rally_events"]["counts"][id] = Value::Null;
-            }
-        }
         mask_value["selected_frames"] = json!(selected_frames);
         mask_value["ground_boundary_version"] = json!("ground_ends_rally_v10");
         mask_value["ground_detector"] = ground_summary;
@@ -1091,6 +1250,10 @@ fn run_joint_analysis(
     report(1.0, player_target, player_target, None)?;
     pending.committed = true;
     Ok(JointResult::Full(Box::new(JointPair {
+        ball_reused,
+        trajectory_reused,
+        impacts_reused,
+        rallies_reused,
         ball_job_id: ball.id,
         player_job_id: players.id,
         backend: summary.backend,
@@ -1115,6 +1278,45 @@ fn run_joint_analysis(
 mod tests {
     use super::*;
 
+    #[test]
+    fn replay_verified_ball_windows_preserves_exact_bytes_and_empty_windows() {
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());
+        fs::create_dir(&folder).unwrap();
+        let mut writer = EvidenceWriter::create(&folder).unwrap();
+        let raw = RawDetection {
+            frame_index: 9,
+            class_name: "ball",
+            score: 0.87,
+            bbox_xyxy_norm: [0.1, 0.2, 0.3, 0.4],
+            query_index: None,
+            touch_probability: None,
+            head_point_norm: None,
+        };
+        writer.push(0, &[]).unwrap();
+        writer.push(9, std::slice::from_ref(&raw)).unwrap();
+        let (sha256, _) = writer.finish().unwrap();
+        let file = folder.join("detections.jsonl.partial");
+        let bytes = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        let row: Value = serde_json::from_slice(bytes.split(|b| *b == 10).nth(1).unwrap()).unwrap();
+        let item: checkpoint::SavedDetection =
+            serde_json::from_value(row["raw_detections"][0].clone()).unwrap();
+        let saved = crate::inference_fusion::VerifiedBallSamples {
+            samples: vec![item.into_raw("ball").unwrap()],
+            frames: 22,
+            sha256,
+            original_source: Value::Null,
+        };
+        let mut writer = EvidenceWriter::create(&folder).unwrap();
+        assert_eq!(
+            replay_ball_windows(&mut writer, &saved, &AtomicBool::new(false)).unwrap(),
+            2
+        );
+        writer.finish().unwrap();
+        assert_eq!(bytes, fs::read(&file).unwrap());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(folder).unwrap();
+    }
     #[test]
     fn zero_copy_source_color_matrix_preserves_range_and_bt2020() {
         assert_eq!(

@@ -10,6 +10,7 @@ const MAX_PIPELINES: usize = 1000;
 /// claims of valid raw evidence: CPU processors verify SHA-256 when reading.
 #[derive(Default)]
 pub(super) struct ExistingVersions {
+    pub(super) ball: Option<Value>,
     pub(super) gpu: Option<Value>,
     pub(super) full: Option<Value>,
 }
@@ -561,6 +562,7 @@ pub(super) fn find_reusable(
     identity: &Value,
     current_id: &str,
     rally_blocks: bool,
+    current: &Value,
 ) -> ExistingVersions {
     let mut matches = ExistingVersions::default();
     let Ok(root) = folder(state, &request.project_id, false) else {
@@ -615,6 +617,27 @@ pub(super) fn find_reusable(
         {
             continue;
         }
+        let keys = &current["stage_checksums"];
+        if saved["id"] != id
+            || saved["schema"] != SCHEMA
+            || saved["project_id"] != request.project_id
+            || saved["video"] != request.video
+            || saved["analysis_range"] != json!(request.analysis_range)
+            || saved["source_identity"] != *identity
+            || saved["original_source"] != current["original_source"]
+            || !stage_files::matches_stage(&saved, keys, "ball")
+        {
+            continue;
+        }
+        if matches.ball.is_none()
+            && saved["gpu_jobs"]["ball"].as_str().is_some_and(valid_id)
+            && saved["profile"]["gpu"]["stride"] == request.gpu.stride
+        {
+            matches.ball = Some(saved.clone());
+        }
+        if !stage_files::matches_stage(&saved, keys, "players") {
+            continue;
+        }
         let complete_gpu = gpu_lineage_valid(&project, request, identity, &saved);
         let recoverable_pose = request.gpu.pose_enabled
             && saved["gpu_jobs"]["pose"].is_null()
@@ -636,6 +659,8 @@ pub(super) fn find_reusable(
             continue;
         }
         if complete_gpu
+            && stage_files::matches_stage(&saved, keys, "publish")
+            && stage_files::matches_stage(&saved, keys, "identity")
             && saved["status"] == "complete"
             && saved["pipeline_complete"] == true
             && decode_profiles(

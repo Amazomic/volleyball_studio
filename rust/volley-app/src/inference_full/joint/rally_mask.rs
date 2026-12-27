@@ -517,6 +517,7 @@ impl RallyMask {
         cancelled: &AtomicBool,
     ) -> Result<RallyDetection, String> {
         Self::detect_pass(
+            None,
             trajectory,
             settings,
             stabilizer_settings,
@@ -527,7 +528,9 @@ impl RallyMask {
         )
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn detect_continuous(
+        cached_impacts: Option<Vec<TrajectoryBreak>>,
         trajectory: &StabilizedBallMotion,
         settings: PrimaryRallySettings,
         stabilizer_settings: BallStabilizerSettings,
@@ -537,6 +540,7 @@ impl RallyMask {
         stage: impl FnMut(&'static str) -> Result<(), String>,
     ) -> Result<RallyDetection, String> {
         let mut detection = Self::detect_pass(
+            cached_impacts,
             trajectory,
             settings,
             stabilizer_settings,
@@ -610,7 +614,9 @@ impl RallyMask {
         Ok(detection)
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn detect_pass(
+        cached_impacts: Option<Vec<TrajectoryBreak>>,
         trajectory: &StabilizedBallMotion,
         settings: PrimaryRallySettings,
         stabilizer_settings: BallStabilizerSettings,
@@ -622,7 +628,11 @@ impl RallyMask {
         let mut contacts = Vec::new();
         stage("Serve Detector")?;
         let mut net_frames = Vec::new();
-        let impacts = crate::cpu_touches::trajectory_breaks(trajectory, dimensions, cancelled)?;
+        let reuse = cached_impacts.is_some();
+        let impacts = match cached_impacts {
+            Some(impacts) => impacts,
+            None => crate::cpu_touches::trajectory_breaks(trajectory, dimensions, cancelled)?,
+        };
         let breaks = impacts
             .iter()
             .filter_map(|impact| u64::try_from(impact.frame).ok())
@@ -636,7 +646,9 @@ impl RallyMask {
             Some(breaks),
             &mut stage,
             |motion, intervals, stage| {
-                stage("Touch Detector")?;
+                if !reuse {
+                    stage("Touch Detector")?;
+                }
                 stage("Net Detector")?;
                 if let Some(court) = court {
                     for impact in &impacts {
@@ -1205,24 +1217,51 @@ impl RallyMask {
         })
     }
 
+    #[cfg(test)]
+    pub fn included_frames(&self) -> u64 {
+        PlayerScope::count(&self.selected)
+    }
+    #[cfg(test)]
     pub fn includes(&self, frame: u64) -> bool {
-        let index = self.selected.partition_point(|&(start, _)| start <= frame);
-        index > 0 && frame <= self.selected[index - 1].1
+        PlayerScope::contains(&self.selected, frame)
+    }
+    #[cfg(test)]
+    pub fn sampled_frames(&self, stride: usize) -> u64 {
+        PlayerScope::samples(&self.selected, stride)
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PlayerScope {
+    pub selected: Vec<(u64, u64)>,
+    pub rally_intervals: Vec<(u64, u64)>,
+}
+
+impl PlayerScope {
+    pub fn includes(&self, frame: u64) -> bool {
+        Self::contains(&self.selected, frame)
+    }
+    pub fn sampled_frames(&self, stride: usize) -> u64 {
+        Self::samples(&self.selected, stride)
+    }
+    fn contains(selected: &[(u64, u64)], frame: u64) -> bool {
+        let index = selected.partition_point(|&(start, _)| start <= frame);
+        index > 0 && frame <= selected[index - 1].1
     }
 
-    pub fn sampled_frames(&self, stride: usize) -> u64 {
+    fn samples(selected: &[(u64, u64)], stride: usize) -> u64 {
         let period = stride as u64;
-        self.selected
+        selected
             .iter()
             .map(|&(first, last)| (last / period + 1) - (first.saturating_add(period - 1) / period))
             .sum()
     }
 
     pub fn included_frames(&self) -> u64 {
-        self.selected
-            .iter()
-            .map(|&(start, end)| end - start + 1)
-            .sum()
+        Self::count(&self.selected)
+    }
+    fn count(selected: &[(u64, u64)]) -> u64 {
+        selected.iter().map(|&(start, end)| end - start + 1).sum()
     }
 }
 
@@ -1478,6 +1517,7 @@ mod tests {
         let final_motion = motion;
         let mut stages = Vec::new();
         let result = RallyMask::detect_continuous(
+            None,
             &final_motion,
             settings,
             stabilizer,
@@ -1665,6 +1705,7 @@ mod tests {
         .unwrap();
         assert!(contacts.is_empty());
         let published = RallyMask::detect_continuous(
+            None,
             &trajectory,
             settings,
             stabilizer,
@@ -1675,6 +1716,24 @@ mod tests {
         )
         .unwrap()
         .mask;
+        let replay = RallyMask::detect_continuous(
+            Some(impacts.clone()),
+            &trajectory,
+            settings,
+            stabilizer,
+            None,
+            (1920, 1080),
+            &cancel,
+            |stage| {
+                assert_ne!(stage, "Touch Detector");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&published).unwrap(),
+            serde_json::to_value(replay.mask).unwrap()
+        );
         assert_eq!(published.merged, mask.merged);
         assert!(!published.merged.is_empty());
         assert_eq!(published.serve_launches.len(), published.merged.len());
@@ -1915,6 +1974,7 @@ mod tests {
         let settings = BallStabilizerSettings::default();
         let trajectory = RallyMask::stabilize(&moving_samples(60, 250), 260, settings).unwrap();
         let result = RallyMask::detect_continuous(
+            None,
             &trajectory,
             PrimaryRallySettings::default(),
             settings,
@@ -1937,6 +1997,7 @@ mod tests {
         let trajectory = RallyMask::stabilize(&samples, 900, settings).unwrap();
         assert!(trajectory.points[130..155].iter().all(Option::is_none));
         let result = RallyMask::detect_continuous(
+            None,
             &trajectory,
             PrimaryRallySettings::default(),
             settings,
@@ -2667,6 +2728,7 @@ mod tests {
             contacts,
             impacts,
         } = RallyMask::detect_continuous(
+            None,
             &trajectory,
             PrimaryRallySettings::default(),
             stabilizer,

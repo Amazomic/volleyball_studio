@@ -2,6 +2,7 @@
 //! One model/video per job, immutable raw-detections JSONL, durable status.
 //! This is *not* a complete Studio GPU/CPU analysis or player Track ID result.
 mod checkpoint;
+pub(crate) use checkpoint::model_digest;
 #[cfg(any(unix, windows))]
 mod joint;
 pub(crate) mod stage_queue;
@@ -17,7 +18,7 @@ use axum::{
 };
 #[cfg(any(unix, windows))]
 pub(crate) use joint::{
-    run_joint_pair, run_joint_rallies, try_decode_pose_frames_cuda, JointProgressData,
+    run_joint_pair, run_joint_rallies, try_decode_pose_frames_cuda, BallCache, JointProgressData,
     PrimaryRallySettings, QuickRallyAnalysis, GAMEPLAY_CONTACT_FILTER_VERSION,
 };
 use serde::{Deserialize, Serialize};

@@ -291,6 +291,39 @@ pub(crate) fn verified_ball_samples(
         return Err("Missing original source proof for ball scan".into());
     }
     volley_media::preparation::verify_source_provenance(&plan.source, &ball.original_source)?;
+    read_ball_samples(ball, cancelled)
+}
+
+pub(crate) fn cached_ball_samples(
+    state: &AppState,
+    project: &str,
+    video: &str,
+    job: &str,
+    expected: &Value,
+    cancelled: impl Fn() -> bool,
+) -> Result<VerifiedBallSamples, String> {
+    let root = projects::project_root(state)
+        .join(project)
+        .join("native_gpu_runs");
+    let (folder, manifest) = read_model_manifest(&root, job)?;
+    let ball = validate_evidence(folder, &manifest, job, project, video, "ball")?;
+    for key in [
+        "analysis_range",
+        "source_identity",
+        "original_source",
+        "decode_backend",
+    ] {
+        if manifest[key] != expected[key] {
+            return Err(format!("Ball source mismatch: {key}"));
+        }
+    }
+    read_ball_samples(ball, cancelled)
+}
+
+fn read_ball_samples(
+    ball: ModelEvidence,
+    cancelled: impl Fn() -> bool,
+) -> Result<VerifiedBallSamples, String> {
     let mut reader = WindowReader::open(&ball)?;
     let mut samples = Vec::new();
     for window in 0..ball.windows {
@@ -877,6 +910,13 @@ mod tests {
             m["original_source"] = volley_media::preparation::source_provenance(&original).unwrap();
             fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
         }
+        let mut expected = json!({"source_identity":{"bytes":size,"mtime_ns":mtime},"original_source":volley_media::preparation::source_provenance(&original).unwrap()});
+        let cached =
+            cached_ball_samples(&state, project_id, video, bid, &expected, || false).unwrap();
+        assert_eq!(cached.frames, 18);
+        assert_eq!(cached.samples.len(), 1);
+        expected["analysis_range"] = json!({"start_sec":1,"end_sec":2});
+        assert!(cached_ball_samples(&state, project_id, video, bid, &expected, || false).is_err());
         let verified = verified_ball_samples(&state, project_id, video, bid, || false).unwrap();
         assert_eq!(verified.samples.len(), 1);
         assert_eq!(verified.samples[0].class_name, "ball");

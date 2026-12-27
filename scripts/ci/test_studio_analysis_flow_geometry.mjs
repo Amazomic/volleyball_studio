@@ -159,3 +159,21 @@ for(const poseEnabled of [true,false]){
   }
 }
 console.log("PASS: only sequential edges and the enabled phase handoff remain visible, independently of hover or focus");
+
+const fileList={items:[],append(node){this.items.push(node);}};
+let resolveCatalog;
+const showFiles=vm.runInNewContext(flow.slice(flow.indexOf("let stageFilesEpoch="),flow.indexOf("const openGraphSettings="))+"\nshowStageFiles",{
+  $:()=>fileList,clear:list=>{list.items=[];},make:(tag,cls,text)=>({tag,text}),document:{documentElement:{lang:"ru"}},
+  gpuProfile:()=>({person_detector:"rfdetr-medium"}),get:()=>new Promise(resolve=>{resolveCatalog=resolve;})
+});
+const loading=showFiles("players",null);
+await showFiles("ball",{stage_files:{ball:["volley-inference/src/lib.rs","models/ball.onnx"]}});
+resolveCatalog({players:["models/players.onnx"]});
+await loading;
+assert.deepEqual(fileList.items.map(file=>file.text),["Файлы стадии","lib.rs","ball.onnx"]);
+assert.equal(fileList.items[1].title,"volley-inference/src/lib.rs");
+const fresh=showFiles("rallies",null);
+resolveCatalog({rallies:["volley-app/src/inference_full/joint/rally_mask.rs"]});
+await fresh;
+assert.equal(fileList.items[1].text,"rally_mask.rs");
+console.log("PASS: stage footer uses saved or current files and ignores stale responses");

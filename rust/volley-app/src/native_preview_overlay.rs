@@ -1618,6 +1618,7 @@ fn spatial_cache_path(
 ) -> PathBuf {
     let identity = json!([
         SPATIAL_CACHE_VERSION,
+        crate::studio_pipeline::stage_files::spatial_key(),
         replay_sha,
         snapshot.revision,
         start,

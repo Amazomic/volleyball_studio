@@ -18,7 +18,7 @@ use volley_media::nvdec::{
 #[derive(Clone, Copy)]
 pub(super) enum ScanPass<'a> {
     BallOnly,
-    PlayersOnly(&'a rally_mask::RallyMask),
+    PlayersOnly(&'a rally_mask::PlayerScope),
 }
 
 struct GpuFrameCompletion<'a> {

@@ -151,6 +151,44 @@ async fn begin_publication(turn: &mut VideoTurn, cancel: &AtomicBool) -> Result<
     turn.wait_publish(cancel).await
 }
 
+async fn rebuild_gpu_fusion(
+    app: &Arc<AppState>,
+    request: &StartRequest,
+    path: &Path,
+    status: &mut Value,
+    ball: String,
+    players: String,
+) -> Result<Value, String> {
+    progress(path, status, "Объединение · VBallNet и рамки игроков", 82.0)?;
+    log_native(
+        path,
+        "Объединение GPU",
+        "inference_fusion::do_fusion",
+        json!({"project_id":request.project_id,"video":request.video,"vball_job_id":ball,"person_job_id":players}),
+    )?;
+    let fusion = cpu(
+        app.clone(),
+        inference_fusion::FuseRequest {
+            project_id: request.project_id.clone(),
+            video: request.video.clone(),
+            vball_job_id: ball,
+            person_job_id: players,
+        },
+        inference_fusion::do_fusion,
+    )
+    .await?;
+    let fusion_id = require_id(&fusion, "fusion_id")?;
+    status["analysis_id"] = json!(fusion_id);
+    save(path, status)?;
+    log_event(
+        path,
+        "Объединение GPU",
+        "success",
+        &format!("GPU объединён: fusion_id={fusion_id}"),
+    )?;
+    Ok(fusion)
+}
+
 pub(super) async fn pipeline(
     app: &Arc<AppState>,
     request: &StartRequest,
@@ -283,6 +321,12 @@ pub(super) async fn pipeline(
         }
         Ok(())
     };
+    if request.mode.allows_gpu_execution() {
+        tokio::task::block_in_place(|| {
+            stage_files::record(&app.repository_root, &request.gpu, status)
+        });
+        save(path, status)?;
+    }
     let current_id = status["id"].as_str().unwrap_or_default();
     log_event(
         path,
@@ -298,6 +342,7 @@ pub(super) async fn pipeline(
             &identity,
             current_id,
             rally_pipeline_enabled(request),
+            status,
         );
         let matches = |saved: &Value| {
             saved["original_source"] == original_source
@@ -306,6 +351,7 @@ pub(super) async fn pipeline(
                 )
         };
         ExistingVersions {
+            ball: reusable.ball,
             full: reusable.full.filter(|saved| matches(saved)),
             gpu: reusable.gpu.filter(|saved| matches(saved)),
         }
@@ -350,6 +396,27 @@ pub(super) async fn pipeline(
         status["shared_pose"] = source["shared_pose"].clone();
         status["rally_block_pipeline"] = source["rally_block_pipeline"].clone();
         status["pose_frame_progress"] = source["pose_frame_progress"].clone();
+        tokio::task::block_in_place(|| stage_files::record(&app.repository_root, &gpu, status));
+        for stage in [
+            "video",
+            "ball",
+            "ball_stabilizer",
+            "serve_detector",
+            "touch_detector",
+            "net_detector",
+            "sand_detector",
+            "under_net_detector",
+            "ball_hold_detector",
+            "rallies",
+            "players",
+            "boxes",
+            "pose",
+            "fusion",
+        ] {
+            for field in ["stage_files", "stage_checksums"] {
+                status[field][stage] = source[field][stage].clone();
+            }
+        }
         status["profile"]["gpu"] = json!(gpu);
         status["gpu_model_stack"] = source["gpu_model_stack"].clone();
         status["gpu_reused"] = json!(true);
@@ -457,18 +524,25 @@ pub(super) async fn pipeline(
     let mut cached_rallies = None;
     if request.mode.allows_gpu_execution() {
         if let Some(existing) = reusable.gpu {
-            cached_tracking = reusable_tracking(&project, request, &existing);
+            let hit = |stage: &str| {
+                stage_files::matches_stage(&existing, &status["stage_checksums"], stage)
+            };
+            let rebuild_fusion = !hit("fusion");
+            cached_tracking =
+                reusable_tracking(&project, request, &existing).filter(|_| hit("tracking"));
             if request.mode == PipelineMode::Full {
                 if let Some(track) = &cached_tracking {
-                    cached_touches =
-                        reusable_touches(&project, request, &existing, track).filter(|touches| {
+                    cached_touches = reusable_touches(&project, request, &existing, track)
+                        .filter(|_| hit("touches"))
+                        .filter(|touches| {
                             existing["analysis_id"].as_str().is_some_and(|fusion| {
                                 touch_inputs_current(app, &project, request, fusion, touches)
                             })
                         });
                     if let Some(touches) = &cached_touches {
                         cached_rallies =
-                            reusable_rallies(&project, request, &existing, track, touches);
+                            reusable_rallies(&project, request, &existing, track, touches)
+                                .filter(|_| hit("publish"));
                     }
                 }
             }
@@ -521,13 +595,19 @@ pub(super) async fn pipeline(
                 "Сохранённые детекции и розыгрыши найдены",
                 82.0,
             )?;
+            if rebuild_fusion {
+                begin_publication(turn, cancel).await?;
+                let ball = require_id(&status["gpu_jobs"], "ball")?;
+                let players = require_id(&status["gpu_jobs"], "players")?;
+                rebuild_gpu_fusion(app, request, path, status, ball, players).await?;
+            }
         } else {
             log_event(
                 path,
                 "Первичный анализ",
                 "info",
                 &format!(
-                    "Совпадающего GPU-профиля нет, VBallNet и {}",
+                    "Проверка сохранённых детекций мяча перед запуском {}",
                     request.gpu.person_detector.label()
                 ),
             )?;
@@ -596,7 +676,11 @@ pub(super) async fn pipeline(
                 progress_with_frames(
                     path,
                     status,
-                    "GPU · VBallNet: траектория мяча и розыгрыши",
+                    if reusable.ball.is_some() {
+                        "Проверка сохранённых детекций мяча"
+                    } else {
+                        "GPU · VBallNet: траектория мяча и розыгрыши"
+                    },
                     8.0,
                     Some((0, total)),
                 )?;
@@ -604,12 +688,39 @@ pub(super) async fn pipeline(
                     crate::rally_handoff::RallyStageProgress::default(),
                 ));
                 let block_mode = rally_pipeline_enabled(request);
+                let ball_cache = reusable.ball.as_ref().and_then(|source| {
+                    let hit = |stage| {
+                        stage_files::matches_stage(source, &status["stage_checksums"], stage)
+                    };
+                    Some(inference_full::BallCache {
+                        job: source["gpu_jobs"]["ball"].as_str()?,
+                        mask_sha: source["gpu_rally_mask_sha256"]
+                            .as_str()
+                            .filter(|_| hit("ball_stabilizer")),
+                        touches: hit("touch_detector"),
+                        rallies: if hit("rallies")
+                            && source["rally_block_pipeline"].as_bool().unwrap_or(false)
+                                == block_mode
+                            && source["profile"]["gpu"]["primary_rallies"]
+                                == json!(request.gpu.primary_rallies)
+                            && source["court_revision"] == status["court_revision"]
+                        {
+                            load_primary_rally_scope(app, &request.project_id, source)
+                                .ok()
+                                .map(|(_, m)| m)
+                                .filter(primary_mask_current)
+                        } else {
+                            None
+                        },
+                    })
+                });
                 let result = tokio::task::block_in_place(|| {
                     inference_full::run_joint_pair(
                         app,
                         &request.project_id,
                         &request.video,
                         &plan.source,
+                        ball_cache,
                         request
                             .analysis_range
                             .map_or(plan.duration_sec, |range| range.end_sec - range.start_sec),
@@ -659,7 +770,18 @@ pub(super) async fn pipeline(
                                         decoded_frames,
                                     );
                                 }
-                                Some(inference_full::JointProgressData::BallFinished) => {
+                                Some(inference_full::JointProgressData::BallFinished {
+                                    reused,
+                                }) => {
+                                    if reused {
+                                        status["reused_stages"]["ball"] = json!(true);
+                                        log_event(
+                                            path,
+                                            "VBallNet",
+                                            "success",
+                                            "Проверены и загружены сохранённые детекции мяча",
+                                        )?;
+                                    }
                                     if independent.is_some() {
                                         turn.finish_detector();
                                     }
@@ -708,7 +830,8 @@ pub(super) async fn pipeline(
                     "Общий GPU",
                     "success",
                     &format!(
-                        "GPU-проходов=2: {:?}, окон={}, кадров={}, zero_copy={}, fallback={}",
+                        "GPU-проходов={}: {:?}, окон={}, кадров={}, zero_copy={}, fallback={}",
+                        if result.ball_reused { 1 } else { 2 },
                         result.backend,
                         result.windows,
                         result.decoded_frames,
@@ -716,6 +839,36 @@ pub(super) async fn pipeline(
                         result.fallback_reason.as_deref().unwrap_or("none")
                     ),
                 )?;
+                if result.ball_reused {
+                    status["ball_reused"] = json!(true);
+                    if let Some(source) = &reusable.ball {
+                        status["ball_reused_from_job"] = source["gpu_jobs"]["ball"].clone();
+                        let metrics = cached_stage_results(source, false);
+                        if result.rallies_reused {
+                            for id in [
+                                "serve_detector",
+                                "net_detector",
+                                "sand_detector",
+                                "under_net_detector",
+                                "ball_hold_detector",
+                                "rallies",
+                            ] {
+                                status["reused_stages"][id] = json!(true);
+                                status["cached_stage_results"][id] = metrics[id].clone();
+                            }
+                        }
+                        for (id, hit) in [
+                            ("ball", true),
+                            ("ball_stabilizer", result.trajectory_reused),
+                            ("touch_detector", result.impacts_reused),
+                        ] {
+                            if hit {
+                                status["reused_stages"][id] = json!(true);
+                                status["cached_stage_results"][id] = metrics[id].clone();
+                            }
+                        }
+                    }
+                }
                 status["phase1_checkpoint_key"] = json!(result.checkpoint_key);
                 status["zero_copy_active"] = json!(result.zero_copy);
                 status["gpu_rally_mask"] = result.rally_filter.unwrap_or(Value::Null);
@@ -751,33 +904,8 @@ pub(super) async fn pipeline(
                 progress(path, status, "Ожидание очереди публикации", 80.0)?;
             }
             begin_publication(turn, cancel).await?;
-            progress(path, status, "Объединение · VBallNet и рамки игроков", 82.0)?;
-            log_native(
-                path,
-                "Объединение GPU",
-                "inference_fusion::do_fusion",
-                json!({"project_id":request.project_id,"video":request.video,"vball_job_id":ball,"person_job_id":players}),
-            )?;
-            let fusion = cpu(
-                app.clone(),
-                inference_fusion::FuseRequest {
-                    project_id: request.project_id.clone(),
-                    video: request.video.clone(),
-                    vball_job_id: ball,
-                    person_job_id: players,
-                },
-                inference_fusion::do_fusion,
-            )
-            .await?;
+            let fusion = rebuild_gpu_fusion(app, request, path, status, ball, players).await?;
             let fusion_id = require_id(&fusion, "fusion_id")?;
-            status["analysis_id"] = json!(fusion_id);
-            save(path, status)?;
-            log_event(
-                path,
-                "Объединение GPU",
-                "success",
-                &format!("GPU объединён: fusion_id={fusion_id}"),
-            )?;
             #[cfg(any(unix, windows))]
             if let Some(pending) = pending_shared_pose.take() {
                 if cancel.load(Ordering::Acquire) {

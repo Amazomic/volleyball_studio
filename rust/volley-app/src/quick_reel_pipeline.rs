@@ -174,7 +174,7 @@ async fn quick_analysis(
             &worker_cancel,
             |fraction, _, _, data| {
                 let (stage, stage_index, local) = match data {
-                    Some(inference_full::JointProgressData::BallFinished) => {
+                    Some(inference_full::JointProgressData::BallFinished { .. }) => {
                         ("Ball Stabilizer", 3, 0.80)
                     }
                     Some(inference_full::JointProgressData::RallyMask(_, _)) => {
