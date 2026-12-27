@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v26";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v27";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v6";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -631,13 +631,28 @@ pub fn classify_ground_contact_with_context(
         || height == 0
         || impact.frame < 0
         || impact.before_frames.len() < 4
-        || impact.after_frames.len() < 4
+        || impact.after_frames.len() < 3
     {
         return None;
     }
     if classify_net_deflection(observed, impact, court, width, height).is_some()
         || airborne_contact_supported(observed, impact.frame, court, width, height)
     {
+        return None;
+    }
+    match impact_tail(
+        observed,
+        impact.frame,
+        court,
+        width,
+        height,
+        (rally_end_frame, observation_end_frame),
+    ) {
+        Some(ImpactTail::Redirect) => return None,
+        Some(ImpactTail::Damped(contact)) => return Some(contact),
+        None => {}
+    }
+    if impact.after_frames.len() < 4 {
         return None;
     }
     if let Some(contact) = calibrated_boundary_rebound(
@@ -770,6 +785,156 @@ pub fn classify_ground_contact_with_context(
         position,
         landing: landing.to_owned(),
     })
+}
+
+enum ImpactTail {
+    Redirect,
+    Damped(GroundContact),
+}
+
+fn impact_tail(
+    points: &[BallObservation],
+    frame: i64,
+    court: &CourtTransform,
+    width: u32,
+    height: u32,
+    (rally_end, observation_end): (u64, u64),
+) -> Option<ImpactTail> {
+    let at = points.binary_search_by_key(&frame, |p| p.frame).ok()?;
+    let peak = points[at];
+    let start = points.partition_point(|p| p.frame < frame - 12);
+    let approach = &points[start..=at];
+    let first = approach.first()?;
+    let (w, h) = (f64::from(width), f64::from(height));
+    let descent = peak.y - first.y;
+    let recent = approach.iter().find(|p| frame - p.frame <= 6)?;
+    if frame - first.frame < 10
+        || descent < 0.06 * h
+        || peak.y - recent.y < descent * 0.30
+        || approach
+            .windows(2)
+            .any(|p| p[1].frame - p[0].frame > 2 || p[1].y + 0.006 * h < p[0].y)
+    {
+        return None;
+    }
+    let limit = points.partition_point(|p| p.frame <= frame.saturating_add(60));
+    let following = &points[at..limit];
+    let n = following
+        .windows(2)
+        .position(|p| p[1].frame - p[0].frame > 3)
+        .map_or(following.len(), |i| i + 1);
+    let tail = &following[..n];
+    let last = tail.last()?;
+    let elapsed = last.frame - frame;
+    let speed = |a: &BallObservation, b: &BallObservation| {
+        (a.x - b.x).hypot(a.y - b.y) / (b.frame - a.frame) as f64
+    };
+    let incoming = speed(first, &peak);
+    let early = tail
+        .iter()
+        .rev()
+        .find(|p| (5..=8).contains(&(p.frame - frame)))?;
+    if (early.x - peak.x).abs() > 0.10 * w && speed(&peak, early) >= incoming * 0.95 {
+        return Some(ImpactTail::Redirect);
+    }
+    if elapsed <= 10 && last.x.min(w - last.x) < 0.05 * w && last.y < peak.y {
+        let next = following.get(n..n + 7)?;
+        let back = &next[0];
+        if back.frame - frame <= 45
+            && (back.x - last.x).abs() < 0.08 * w
+            && (back.y - peak.y).abs() < 0.08 * h
+            && next[6].frame - back.frame <= 8
+            && back.y - next[6].y > 0.08 * h
+            && speed(back, &next[6]) > speed(&peak, last) * 1.25
+        {
+            return Some(ImpactTail::Redirect);
+        }
+    }
+    if elapsed < 14 || tail.len() < 12 {
+        return None;
+    }
+    let position = [peak.x / w, peak.y / h];
+    let [x, y] = court.to_court(position)?;
+    let boundary = (x.abs() - crate::court_geometry::COURT_LENGTH_M / 2.0)
+        .max(y.abs() - crate::court_geometry::COURT_WIDTH_M / 2.0);
+    let roll = descent >= 0.18 * h
+        && boundary <= 0.0
+        && elapsed >= 24
+        && tail.iter().take_while(|p| p.frame <= frame + 24).all(|p| {
+            let dt = (p.frame - frame) as f64;
+            p.y >= peak.y - 0.006 * h
+                && (p.x - peak.x).hypot(p.y - peak.y) <= 0.015 * h + incoming * dt * 0.40
+        })
+        && tail
+            .iter()
+            .any(|p| (16..=24).contains(&(p.frame - frame)) && p.y - peak.y >= 0.03 * h);
+    if !roll {
+        if !(-1.0..=1.5).contains(&boundary)
+            || rally_end.saturating_sub(frame as u64) > 75
+            || tail
+                .iter()
+                .take_while(|p| p.frame <= frame + 30)
+                .any(|p| (p.x - peak.x).abs() > 0.08 * w || p.y > peak.y + 0.012 * h)
+        {
+            return None;
+        }
+        let apex = tail
+            .iter()
+            .take_while(|p| p.frame <= frame + 25)
+            .min_by(|a, b| a.y.total_cmp(&b.y))?;
+        let rise = peak.y - apex.y;
+        if apex.frame - frame < 8
+            || rise < 0.025 * h
+            || rise > descent * 0.70
+            || speed(&peak, apex) > incoming
+        {
+            return None;
+        }
+        let ended = following.get(n).map_or_else(
+            || observation_end.saturating_sub(last.frame as u64) >= 15,
+            |next| next.frame - last.frame >= 16,
+        );
+        let stopped = ended
+            && elapsed <= 24
+            && apex.frame >= last.frame - 5
+            && speed(&peak, last) <= incoming * 0.80
+            && tail[n - 4..]
+                .iter()
+                .all(|p| (p.x - last.x).hypot(p.y - last.y) < 0.008 * h);
+        if !stopped {
+            let second = tail
+                .iter()
+                .filter(|p| (8..=20).contains(&(p.frame - apex.frame)))
+                .max_by(|a, b| a.y.total_cmp(&b.y))?;
+            let next = tail
+                .iter()
+                .find(|p| (6..=9).contains(&(p.frame - second.frame)))?;
+            if second.y - apex.y < rise * 0.50 || (second.y - peak.y).abs() > 0.04 * h {
+                return None;
+            }
+            if speed(second, next) >= speed(&peak, early) * 0.85 {
+                if second.y - next.y > rise * 0.5
+                    && speed(second, next) > speed(&peak, early) * 1.15
+                {
+                    return Some(ImpactTail::Redirect);
+                }
+                return None;
+            }
+        }
+    }
+    if rebound_followed_by_stronger_impulse(points, frame, width, height) {
+        return Some(ImpactTail::Redirect);
+    }
+    Some(ImpactTail::Damped(GroundContact {
+        frame: frame as u64,
+        position,
+        landing: if boundary.abs() <= 0.25 {
+            "line_uncertain"
+        } else {
+            court.tentative_landing(position)?
+        }
+        .to_owned(),
+    }))
 }
 
 fn rebound_followed_by_stronger_impulse(
@@ -2102,6 +2267,131 @@ mod tests {
             contact_observed: true,
         };
         (points, impact)
+    }
+
+    fn impact_from_path(knots: &[(i64, f64, f64)]) -> (Vec<BallObservation>, TrajectoryBreak) {
+        let mut points = Vec::new();
+        for pair in knots.windows(2) {
+            let [(a, x, y), (b, u, v)] = [pair[0], pair[1]];
+            for frame in a..b {
+                let t = (frame - a) as f64 / (b - a) as f64;
+                points.push(BallObservation {
+                    frame,
+                    x: x + (u - x) * t,
+                    y: y + (v - y) * t,
+                });
+            }
+        }
+        let &(frame, x, y) = knots.last().unwrap();
+        points.push(BallObservation { frame, x, y });
+        let impact = TrajectoryBreak {
+            frame: 16,
+            position: [points[16].x, points[16].y],
+            motion: MotionEvidence::default(),
+            fit_error: 0.0,
+            before_frames: vec![12, 13, 14, 15],
+            after_frames: vec![17, 18, 19, 20],
+            contact_observed: true,
+        };
+        (points, impact)
+    }
+
+    #[test]
+    fn steep_drop_slows_into_forward_roll_well_before_interval_end() {
+        let (points, impact) = impact_from_path(&[
+            (0, 400., 220.),
+            (16, 440., 600.),
+            (24, 470., 630.),
+            (32, 490., 680.),
+            (42, 550., 770.),
+        ]);
+        let contact = classify_ground_contact(&points, &impact, &court(), 1000, 1000, 250).unwrap();
+        assert_eq!(contact.frame, 16);
+        assert!(
+            classify_ground_contact(&points[..24], &impact, &court(), 1000, 1000, 250).is_none()
+        );
+        let (jump, impact) = impact_from_path(&[
+            (0, 400., 220.),
+            (6, 430., 540.),
+            (16, 440., 600.),
+            (24, 470., 630.),
+            (32, 490., 680.),
+            (42, 550., 770.),
+        ]);
+        assert!(classify_ground_contact(&jump, &impact, &court(), 1000, 1000, 250).is_none());
+    }
+
+    #[test]
+    fn weak_boundary_rebound_slows_before_loss_even_with_short_fit() {
+        for (x, duration, anchors) in [(105., 14, 3), (930., 23, 4)] {
+            let (points, mut impact) = impact_from_path(&[
+                (0, x, 350.),
+                (16, x, 450.),
+                (22, x + 24., 420.),
+                (16 + duration - 3, x + 48., 405.),
+                (16 + duration, x + 48., 405.),
+            ]);
+            impact.after_frames.truncate(anchors);
+            let classify = |p: &[BallObservation]| {
+                classify_ground_contact_with_context(
+                    p,
+                    p,
+                    &impact,
+                    &court(),
+                    1000,
+                    1000,
+                    (16 + duration as u64, 76),
+                )
+            };
+            assert_eq!(classify(&points).unwrap().frame, 16);
+            assert!(classify(&points[..23]).is_none());
+        }
+    }
+
+    #[test]
+    fn weaker_second_bounce_supports_first_contact_but_relaunch_does_not() {
+        for x in [130., 950.] {
+            let (mut points, impact) = impact_from_path(&[
+                (0, x, 280.),
+                (16, x, 460.),
+                (32, x, 390.),
+                (46, x, 445.),
+                (54, x, 428.),
+                (60, x, 430.),
+            ]);
+            let classify = |p: &[BallObservation]| {
+                classify_ground_contact(p, &impact, &court(), 1000, 1000, 75)
+            };
+            assert_eq!(classify(&points).unwrap().frame, 16);
+            for p in &mut points[47..] {
+                p.y = 445. - 15. * (p.frame - 46) as f64;
+            }
+            assert!(classify(&points).is_none());
+        }
+    }
+
+    #[test]
+    fn fast_lateral_redirect_and_stronger_return_from_edge_are_not_floor() {
+        let (points, impact) = impact_from_path(&[
+            (0, 120., 250.),
+            (16, 100., 500.),
+            (24, 290., 450.),
+            (34, 485., 460.),
+        ]);
+        assert!(classify_ground_contact(&points, &impact, &court(), 1000, 1000, 34).is_none());
+        let (mut points, impact) = impact_from_path(&[
+            (0, 80., 180.),
+            (16, 80., 500.),
+            (22, 20., 446.),
+            (50, 25., 510.),
+            (62, 250., 260.),
+        ]);
+        points.retain(|p| p.frame <= 22 || p.frame >= 50);
+        let classify = |p: &[BallObservation]| {
+            classify_ground_contact_with_context(p, p, &impact, &court(), 1000, 1000, (22, 76))
+        };
+        assert!(classify(&points[..23]).is_some());
+        assert!(classify(&points).is_none());
     }
 
     #[test]
