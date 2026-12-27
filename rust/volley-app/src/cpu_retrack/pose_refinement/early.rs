@@ -533,6 +533,36 @@ fn copy_checkpoint_segment(source: &Path, target: &Path, offset: u64) -> Result<
     Ok(format!("{:x}", hash.finalize()))
 }
 
+fn publish_rally_checkpoint(tmp: &Path, target: &Path) -> Result<(), String> {
+    let mut retries = 0;
+    loop {
+        match fs::symlink_metadata(target) {
+            Ok(_) => return Err("Rally checkpoint already committed".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Check rally checkpoint {}: {e}", target.display())),
+        }
+        match fs::rename(tmp, target) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && retries < 20 =>
+            {
+                retries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Publish rally checkpoint {} -> {} (attempt {}): {e}",
+                    tmp.display(),
+                    target.display(),
+                    retries + 1
+                ))
+            }
+        }
+    }
+}
+
 fn save_rally_checkpoint(
     root: &Path,
     scratch: &Scratch,
@@ -563,10 +593,7 @@ fn save_rally_checkpoint(
             }),
         )
         .map_err(|e| format!("{e:?}"))?;
-        if target.exists() {
-            return Err("Rally checkpoint already committed".into());
-        }
-        fs::rename(&tmp, &target).map_err(|e| format!("Publish rally checkpoint: {e}"))
+        publish_rally_checkpoint(&tmp, &target)
     })();
     if saved.is_err() {
         let _ = fs::remove_dir_all(&tmp);
@@ -1079,6 +1106,50 @@ mod tests {
                 "FFmpeg filter initialization failed"
             }));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rally_checkpoint_waits_for_temporary_windows_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = Scratch::new().unwrap();
+        let tmp = root.0.join("pending");
+        let target = root.0.join("published");
+        fs::create_dir(&tmp).unwrap();
+        let path = tmp.join("receipt.json");
+        fs::write(&path, "original").unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            drop(lock);
+        });
+        let result = publish_rally_checkpoint(&tmp, &target);
+        release.join().unwrap();
+        result.unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(
+            fs::read_to_string(target.join("receipt.json")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn rally_checkpoint_preserves_existing_destination() {
+        let root = Scratch::new().unwrap();
+        let tmp = root.0.join("pending");
+        let target = root.0.join("published");
+        fs::create_dir(&tmp).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("receipt.json"), "original").unwrap();
+        assert!(publish_rally_checkpoint(&tmp, &target).is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("receipt.json")).unwrap(),
+            "original"
+        );
     }
 
     #[test]
