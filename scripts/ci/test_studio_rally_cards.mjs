@@ -59,7 +59,7 @@ const context={fps:()=>30,ui,s,wasmReady:true,
   message:(...args)=>copyMessages.push(args),
   view:(...args)=>playbackCalls.push(args),toggleGold(){},toggleSelected(){}};
 runInNewContext(helpers+"\n"+playback+"\n"+renderer+"\nthis.render=cards;",context);
-s.items[0].metadata={team_1:[4,9],team_2:[10,11],touches:[{kind:"serve",track_id:9},{kind:"attack",track_id:10}],winning_team:"team_2",winning_touch_track_id:10};
+s.items[0].metadata={team_1:[4,9],team_2:[10,11],touches:[{kind:"serve",track_id:9},{kind:"attack",track_id:10},{kind:"dig",track_id:null}],winning_team:"team_2",winning_touch_track_id:10};
 context.render();
 const card=list.children[0];
 assert.ok(!card.children.some(node=>node.klass==="rally-card-techniques"),"Ordinary preview has no provisional breakdown row");
@@ -133,7 +133,7 @@ const text=values(card).join(" ");
 assert.match(text,/11\.0 с/,"duration should use every frame including final");
 assert.match(text,/42,1–53,1 с/,
   "Start and end must show absolute seconds as a readable interval");
-assert.match(text,/Касаний 7/);
+assert.match(text,/Касаний 2/);
 assert.match(text,/Игроков 6/,"All observed players, including players without touches");
 assert.doesNotMatch(text,/Атака ×|Приём снизу ×|Касание ×|Типы не определены/,"Preview omits the estimated breakdown");
 assert.match(css,/grid-template-areas:"head" "foot"/);

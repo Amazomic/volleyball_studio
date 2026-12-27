@@ -4345,9 +4345,10 @@
     end:Number(item.detected_end_frame??item.end_frame??
       item.manual_clip?.end_frame??0)
   });
+  const hasCardTrack=id=>Number.isSafeInteger(id)&&id>0;
   const refreshRallyCardTouchTicks=()=>{
     const format=new Intl.NumberFormat("ru-RU",{minimumFractionDigits:1,maximumFractionDigits:1});
-    for(const {progress,markers,start,end,source} of rallyCardProgresses.values()){
+    for(const {progress,markers,touchCount,start,end,source} of rallyCardProgresses.values()){
       const run=source?.run||s.run,video=source?.video||s.video;
       const data=run===s.run&&timeline.data?.rally_run_id===run&&timeline.data?.video===video?
         timeline.data:source?.timeline;
@@ -4355,21 +4356,19 @@
       const formatTime=frame=>source?format.format(frame/rate+(source.offset||0)):second(frame);
       const validTimeline=Boolean(data)&&data.project_id===s.project&&
         data.rally_run_id===run&&data.video===video&&Array.isArray(data.touch_annotations);
-      const serves=validTimeline&&!overlay.raw&&overlay.flags.touches&&
-        overlay.actionFlags.serve&&Array.isArray(data.serve_proposals)?
-        data.serve_proposals.filter(serve=>!serve.matched_physical_touch):[];
-      const touches=validTimeline&&(typeof training==="undefined"||!training.active)&&
-        !overlay.raw&&overlay.flags.touches?data.touch_annotations.filter(event=>
-        overlay.actionFlags[cpuTouchKind(event.kind)]):[];
+      const showTicks=validTimeline&&(typeof training==="undefined"||!training.active)&&
+        !overlay.raw&&overlay.flags.touches;
       wipe(markers);
       if(!validTimeline){
         progress.setAttribute("aria-label","Шкала розыгрыша. Ожидание касаний CPU");
         continue;
       }
       const duration=Math.max(1,end-start+1);
-      let count=0;
-      for(const event of touches){
-        if(event.frame_index<start||event.frame_index>end)continue;
+      let count=0,total=0;
+      for(const event of data.touch_annotations){
+        if(event.frame_index<start||event.frame_index>end||!hasCardTrack(event.provisional_track_id))continue;
+        total++;
+        if(!showTicks||!overlay.actionFlags[cpuTouchKind(event.kind)])continue;
         const [color,label]=cpuTouchStyle[cpuTouchKind(event.kind)];
         const tick=make("span","rally-card-touch-tick");
         tick.style.left=(100*(event.frame_index-start)/duration)+"%";
@@ -4380,20 +4379,22 @@
         markers.append(tick);
         count++;
       }
-      for(const serve of serves){
+      for(const serve of Array.isArray(data.serve_proposals)?data.serve_proposals:[]){
+        if(serve.matched_physical_touch||!hasCardTrack(serve.provisional_track_id))continue;
         const frame=Number(serve.trajectory_start_frame??serve.rally_start_frame);
         if(!Number.isSafeInteger(frame)||frame<start||frame>end)continue;
+        total++;
+        if(!showTicks||!overlay.actionFlags.serve)continue;
         const tick=make("span","rally-card-touch-tick");
         tick.style.left=(100*(frame-start)/duration)+"%";
         tick.style.backgroundColor="#f3a350";
         tick.style.color="#f3a350";
-        tick.title=formatTime(frame)+" с · ≈ Подача"+
-          (Number.isSafeInteger(serve.provisional_track_id)?
-            " · Track ID "+serve.provisional_track_id:" · игрок пока не определён");
+        tick.title=formatTime(frame)+" с · ≈ Подача · Track ID "+serve.provisional_track_id;
         tick.setAttribute("aria-hidden","true");
         markers.append(tick);
         count++;
       }
+      if(touchCount)touchCount.textContent=String(total);
       progress.setAttribute("aria-label",
         "Выбрать момент воспроизведения · "+count+" касаний из CPU-постобработки");
     }
@@ -5004,9 +5005,10 @@
       top.append(when);
       const stats=make("div","card-stats");
       const touches=make("div","rally-card-stat");
-      const count=item.motion_event_count;
-      touches.append(make("span","","Касаний"),
-        make("strong","",Number.isSafeInteger(count)&&count>=0?count:"—"));
+      const count=trainingList?item.motion_event_count:Array.isArray(item.metadata?.touches)?
+        item.metadata.touches.filter(event=>hasCardTrack(event?.track_id)).length:null;
+      const touchCount=make("strong","",Number.isSafeInteger(count)&&count>=0?count:"—");
+      touches.append(make("span","","Касаний"),touchCount);
       const players=make("div","rally-card-stat");
       const countPlayers=rallyPlayerCount(item);
       players.title="Устойчивое число одновременно наблюдаемых Track ID в границах розыгрыша";
@@ -5070,7 +5072,7 @@
       const head=make("span","rally-card-progress-head");
       for(const part of [filled,markers,head])part.setAttribute("aria-hidden","true");
       progress.append(filled,markers,head);
-      rallyCardProgresses.set(id,{card,progress,markers,start,end,source});
+      rallyCardProgresses.set(id,{card,progress,markers,touchCount:trainingList?null:touchCount,start,end,source});
       const result=make("div","rally-card-teams");
       const metadata=item.metadata;
       const winner=metadata?.winning_team;
