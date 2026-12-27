@@ -133,6 +133,11 @@ if(process.platform==="win32"){
     '  if((Get-LiveSha) -ne "" -or (Get-LivePid) -ne 0 -or $null -ne (Read-Status)){throw "cold start regression"}',
     '  Wait-For-Idle',
     '}',
+    '$WorkerId="background"; $IdleTimeoutSeconds=0; $script:checks=0',
+    'function Invoke-RestMethod {$script:checks++; [pscustomobject]@{name="Volleyball Studio - development instance";shutdown_safe=($script:checks -gt 2);active_jobs=@()}}',
+    'function Start-Sleep {if($script:checks -gt 3){throw "busy loop"}}',
+    'Wait-For-Idle',
+    'if($script:checks -ne 3){throw "background worker did not wait for idle"}',
     '$offline=[System.InvalidOperationException]::new("unexpected failure")',
     '$caught=$false; try {Get-LiveSha} catch {$caught=$true}; if(-not $caught){throw "unexpected error swallowed"}',
   ].join("\n");
@@ -173,6 +178,20 @@ if(process.platform==="win32"){
     child.on("close",code=>code===0?done(stdout):reject(new Error(`exit ${code}: ${stderr} ${stdout}`)));
   });
   try{
+    const copy=join(temp,"queue copy.ps1");
+    writeFileSync(copy,text);
+    const queued=spawnSync("powershell.exe",[
+      "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",copy,
+      "-Enqueue","-Action","Probe","-DeploymentRoot",join(temp,"fake-deploy"),
+      "-ProbeTrace",trace,"-ProbeState",state,"-ProbeVersion","async",
+      "-ProbeDelayMilliseconds","3000"
+    ],{encoding:"utf8",windowsHide:true});
+    assert.equal(queued.status,0,queued.stderr);
+    assert.match(queued.stdout,/QUEUED: PID \d+/);
+    rmSync(copy);
+    assert.equal(existsSync(state),false,"request must return before build completion");
+    for(let i=0;i<100&&!existsSync(state);i++)await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal(read(state,"utf8").trim(),"async");
     await Promise.all(Array.from({length:4},()=>run("v1")));
     let lines=read(trace,"utf8").trim().split(/\r?\n/);
     assert.equal(lines.filter(x=>x==="build:v1").length,1,"Concurrent identical requests must build only once");

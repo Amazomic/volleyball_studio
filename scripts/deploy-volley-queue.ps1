@@ -3,6 +3,9 @@ param(
     [ValidateSet("Deploy","Probe","LauncherProbe")]
     [string]$Action="Deploy",
     [string]$DeploymentRoot="",
+    [switch]$Enqueue,
+    [ValidatePattern('^[a-f0-9]{32}$')]
+    [string]$WorkerId="",
     [ValidatePattern('^127\.0\.0\.1:[0-9]{4,5}$')]
     [string]$Bind="127.0.0.1:8875",
     [int]$RestartFromPid=0,
@@ -46,8 +49,35 @@ try{
     $shaHasher.Dispose()
 }
 $lockName="Global\VolleyballStudioDeploy_"+([BitConverter]::ToString($digest).Replace("-","").Substring(0,24))
+if($Enqueue){
+    if($WorkerId -or $Action -eq "LauncherProbe" -or $RestartFromPid -or $RuntimeDataRoot -or $RuntimeReadOnly){
+        throw "Background requests support normal deployment or a queue probe only"
+    }
+    if($Action -eq "Deploy" -and -not (Test-Path -LiteralPath (Join-Path $root "start-volley-ui.cmd"))){
+        throw "Missing Studio launcher in deployment clone: $root"
+    }
+    $id=[guid]::NewGuid().ToString("N")
+    $log=Join-Path $env:TEMP "volley-deploy-$id.log"
+    $arguments=@("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",('"{0}"' -f $PSCommandPath),
+        "-WorkerId",$id,"-DeploymentRoot",('"{0}"' -f $root),"-Bind",$Bind,"-Action",$Action,"-MaxBuildAttempts",$MaxBuildAttempts)
+    if($Action -eq "Probe"){
+        $arguments+=@("-ProbeTrace",('"{0}"' -f $ProbeTrace),"-ProbeState",('"{0}"' -f $ProbeState),
+            "-ProbeVersion",$ProbeVersion,"-ProbeDelayMilliseconds",$ProbeDelayMilliseconds)
+    }
+    $worker=Start-Process -FilePath powershell.exe -ArgumentList $arguments -WindowStyle Hidden -WorkingDirectory $env:TEMP -PassThru
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    while($timer.Elapsed.TotalSeconds -lt 10){
+        if($worker.HasExited -and $worker.ExitCode -ne 0){throw "Queue worker exited with code $($worker.ExitCode): $log"}
+        if(Test-Path -LiteralPath $log){
+            Write-Output "QUEUED: PID $($worker.Id) LOG $log"
+            return
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    throw "Queue worker did not acknowledge request: $log"
+}
 $mutex=New-Object System.Threading.Mutex($false,$lockName)
-$ownsLock=$false
+$script:ownsLock=$false
 
 function Git-Text([string[]]$Arguments){
     $previous=$ErrorActionPreference
@@ -130,7 +160,7 @@ function Invoke-Launcher([string]$Command){
 }
 
 function Wait-For-Idle {
-    $deadline=[DateTime]::UtcNow.AddSeconds($IdleTimeoutSeconds)
+    $deadline=if($WorkerId){[DateTime]::MaxValue}else{[DateTime]::UtcNow.AddSeconds($IdleTimeoutSeconds)}
     while($true){
         try{
             $status=Invoke-RestMethod -Uri "$bindUrl/internal/rewrite-status" -TimeoutSec 5
@@ -153,7 +183,7 @@ function Wait-For-Idle {
 }
 
 function Stop-When-Idle {
-    $deadline=[DateTime]::UtcNow.AddSeconds($IdleTimeoutSeconds)
+    $deadline=if($WorkerId){[DateTime]::MaxValue}else{[DateTime]::UtcNow.AddSeconds($IdleTimeoutSeconds)}
     while($true){
         Wait-For-Idle
         try{
@@ -304,15 +334,15 @@ function Invoke-Deployment {
     throw "Develop advanced too often; no outdated build was marked complete"
 }
 
-try{
+function Invoke-Queue {
     try{
-        $ownsLock=$mutex.WaitOne(0)
+        $script:ownsLock=$mutex.WaitOne(0)
         if(-not $ownsLock){
             Write-Output "QUEUED: another Studio deployment is already running"
-            $ownsLock=$mutex.WaitOne([TimeSpan]::FromSeconds($LockTimeoutSeconds))
+            $script:ownsLock=if($WorkerId){$mutex.WaitOne()}else{$mutex.WaitOne([TimeSpan]::FromSeconds($LockTimeoutSeconds))}
         }
     }catch [System.Threading.AbandonedMutexException]{
-        $ownsLock=$true
+        $script:ownsLock=$true
     }
     if(-not $ownsLock){throw "Deployment queue wait timed out ($LockTimeoutSeconds seconds)"}
 
@@ -332,6 +362,21 @@ try{
         }
     }else{
         Invoke-Deployment
+    }
+}
+try{
+    if($WorkerId){
+        $log=Join-Path $env:TEMP "volley-deploy-$WorkerId.log"
+        Set-Content -LiteralPath $log -Value "ACCEPTED: PID $PID" -Encoding utf8
+        try{
+            Invoke-Queue | ForEach-Object {Add-Content -LiteralPath $log -Value $_ -Encoding utf8}
+            Add-Content -LiteralPath $log -Value "DONE" -Encoding utf8
+        }catch{
+            Add-Content -LiteralPath $log -Value "FAILED: $_" -Encoding utf8
+            throw
+        }
+    }else{
+        Invoke-Queue
     }
 }finally{
     if($ownsLock){$mutex.ReleaseMutex()}
