@@ -7,6 +7,8 @@ type Stage = (
 );
 const STAGES: &[Stage] = include!(concat!(env!("OUT_DIR"), "/stages.rs"));
 
+const GRAPH: &[(&str, u8, &str)] = include!(concat!(env!("OUT_DIR"), "/graph.rs"));
+
 fn model_files(gpu: &GpuProfile) -> [(&'static str, &'static str); 7] {
     let memory = gpu.gpu_memory_limit_mb / if gpu.pose_enabled { 3 } else { 2 };
     [
@@ -57,7 +59,7 @@ pub(crate) async fn catalog(
     for (stage, file) in model_files(&gpu) {
         files[stage][format!("models/{file}")] = Value::Null;
     }
-    Json(names(&files))
+    Json(names(&card_files(files)))
 }
 
 fn names(files: &Value) -> Value {
@@ -80,8 +82,69 @@ pub(super) fn record(repo: &Path, gpu: &GpuProfile, status: &mut Value) {
         files[stage][format!("models/{file}")] =
             json!(inference_full::model_digest(repo, file).ok());
     }
-    status["stage_files"] = names(&files);
-    status["stage_checksums"] = checksums(&files);
+    record_files(files, status);
+}
+
+fn card_files(mut files: Value) -> Value {
+    for &(id, _, parent) in GRAPH {
+        if id != parent {
+            let nested = files[id].as_object().unwrap().clone();
+            files[parent].as_object_mut().unwrap().extend(nested);
+        }
+    }
+    files
+}
+
+fn record_files(files: Value, status: &mut Value) {
+    status["stage_cache_keys"] = checksums(&files);
+    let cards = card_files(files);
+    status["stage_files"] = names(&cards);
+    record_cards(&cards, GRAPH, status);
+}
+
+fn record_cards(cards: &Value, graph: &[(&str, u8, &str)], status: &mut Value) {
+    let mut phases = std::collections::BTreeMap::<u8, Vec<&str>>::new();
+    let mut sums = json!({});
+    for &(id, phase, parent) in graph {
+        if id != parent {
+            continue;
+        }
+        phases.entry(phase).or_default().push(id);
+        sums[id] = if cards[id].as_object().unwrap().values().any(Value::is_null) {
+            Value::Null
+        } else {
+            json!(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&cards[id]).unwrap())
+            ))
+        };
+    }
+    status["stage_phases"] = json!(phases);
+    status["stage_checksums"] = sums;
+}
+
+fn cache_keys(status: &Value) -> &Value {
+    status
+        .get("stage_cache_keys")
+        .unwrap_or(&status["stage_checksums"])
+}
+
+pub(super) fn inherit_primary(status: &mut Value, source: &Value) {
+    for &(id, phase, parent) in GRAPH {
+        if phase != 1 {
+            continue;
+        }
+        status["stage_files"][id] = source["stage_files"][id].clone();
+        status["stage_cache_keys"][id] = cache_keys(source)[id].clone();
+        if id == parent {
+            status["stage_checksums"][id] = if source["stage_cache_keys"].is_object() {
+                source["stage_checksums"][id].clone()
+            } else {
+                Value::Null
+            };
+        }
+    }
+    status["stage_cache_keys"]["fusion"] = cache_keys(source)["fusion"].clone();
 }
 
 fn checksums(files: &Value) -> Value {
@@ -109,10 +172,18 @@ fn checksums(files: &Value) -> Value {
 }
 
 pub(super) fn matches_stage(saved: &Value, current: &Value, stage: &str) -> bool {
-    current[stage]
+    let keys = cache_keys(current);
+    let card = GRAPH
+        .iter()
+        .any(|&(id, _, parent)| id == stage && id == parent);
+    keys[stage]
         .as_str()
         .is_some_and(volley_core::contracts::sha256)
-        && saved["stage_checksums"][stage] == current[stage]
+        && cache_keys(saved)[stage] == keys[stage]
+        && (!card
+            || !saved["stage_cache_keys"].is_object()
+            || (current["stage_checksums"][stage].is_string()
+                && saved["stage_checksums"][stage] == current["stage_checksums"][stage]))
         && STAGES
             .iter()
             .find(|row| row.0 == stage)
@@ -141,6 +212,79 @@ pub(crate) fn spatial_key() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_checksum_per_card_without_internal_operations() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());
+        let gpu = GpuProfile::default();
+        for (_, name) in model_files(&gpu) {
+            let path = root.join("models").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, name).unwrap();
+        }
+        let mut status = json!({});
+        record(&root, &gpu, &mut status);
+        fs::remove_dir_all(root).unwrap();
+        let keys = status["stage_checksums"].as_object().unwrap();
+        let main = GRAPH
+            .iter()
+            .filter(|(id, _, parent)| id == parent)
+            .collect::<Vec<_>>();
+        assert_eq!(keys.len(), main.len());
+        assert!(keys
+            .values()
+            .all(|key| key.as_str().is_some_and(volley_core::contracts::sha256)));
+        assert!(!keys.contains_key("touch_detector") && !keys.contains_key("fusion"));
+        for phase in [1, 2] {
+            let ids = main
+                .iter()
+                .filter(|(_, row, _)| *row == phase)
+                .map(|(id, _, _)| *id)
+                .collect::<Vec<_>>();
+            assert_eq!(status["stage_phases"][phase.to_string()], json!(ids));
+        }
+        let mut graph = GRAPH.to_vec();
+        graph.retain(|(id, _, _)| *id != "pose");
+        graph.push(("fusion", 2, "fusion"));
+        let mut changed = json!({});
+        record_cards(&card_files(sources()), &graph, &mut changed);
+        assert!(changed["stage_checksums"]["pose"].is_null());
+        assert!(changed["stage_checksums"]["fusion"].is_string());
+        assert_eq!(
+            changed["stage_phases"]["2"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap(),
+            "fusion"
+        );
+    }
+
+    #[test]
+    fn unchanged_card_still_requires_all_current_inputs() {
+        let mut files = sources();
+        let mut old = json!({});
+        record_files(files.clone(), &mut old);
+        files["serve_detector"]["changed.rs"] = json!("new");
+        let mut current = json!({});
+        record_files(files, &mut current);
+        assert_ne!(
+            old["stage_checksums"]["rallies"],
+            current["stage_checksums"]["rallies"]
+        );
+        assert_eq!(
+            old["stage_checksums"]["players"],
+            current["stage_checksums"]["players"]
+        );
+        assert!(matches_stage(&old, &current, "ball"));
+        assert!(!matches_stage(&old, &current, "players"));
+        assert!(!matches_stage(&old, &current, "publish"));
+        let mut invalid = current.clone();
+        invalid["stage_checksums"]["touches"] = Value::Null;
+        assert!(matches_stage(&invalid, &current, "tracking"));
+        assert!(!matches_stage(&invalid, &current, "publish"));
+        assert!(matches_stage(&current, &current, "identity"));
+    }
+
     #[test]
     fn catalog_has_sources_for_each_graph_stage() {
         let files = sources();
@@ -189,8 +333,9 @@ mod tests {
         let last = checksums(&files);
         assert_eq!(after["tracking"], last["tracking"]);
         assert_ne!(after["publish"], last["publish"]);
+        let last = json!({"stage_checksums":last});
         assert!(!matches_stage(&Value::Null, &last, "ball"));
-        let mut saved = json!({"stage_checksums":last});
+        let mut saved = last.clone();
         assert!(matches_stage(&saved, &last, "publish"));
         saved["stage_checksums"]["touch_detector"] = Value::Null;
         assert!(matches_stage(&saved, &last, "ball"));

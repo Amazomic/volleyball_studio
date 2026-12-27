@@ -39,7 +39,7 @@ const route=vm.runInNewContext(flow.slice(start,end)+"graphRoutes;");
 const definition=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,flow.indexOf(begin)));
 const stages=vm.runInNewContext(definition("const pipelineStages=","const pipelineNames=")+"pipelineStages;");
 for(const [phase,row] of [["gpu",1],["cpu",2]]){
-  const stageCount=stages.filter(stage=>stage[3]===row&&!stage[0].endsWith("_detector")).length;
+  const stageCount=stages.filter(stage=>stage[3]===row&&!stage[4]).length;
   assert.ok(rule('.analysis-flow-phase[data-phase="'+phase+'"] .analysis-flow-cards').includes("grid-template-columns:repeat("+stageCount+",minmax(0,1fr))"),phase+" fills available width");
   assert.match(css,new RegExp('@container \\(max-width:'+(phase==='gpu'?710:1070)+'px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+3+',minmax\\(0,1fr\\)\\)'));
 }
@@ -172,6 +172,9 @@ resolveCatalog({players:["models/players.onnx"]});
 await loading;
 assert.deepEqual(fileList.items.map(file=>file.text),["Файлы стадии","lib.rs","ball.onnx"]);
 assert.equal(fileList.items[1].title,"volley-inference/src/lib.rs");
+const hash="a".repeat(64);
+await showFiles("ball",{stage_checksums:{ball:hash},stage_files:{ball:["models/ball.onnx"]}});
+assert.equal(fileList.items[0].text,"SHA-256 · "+hash);
 const fresh=showFiles("rallies",null);
 resolveCatalog({rallies:["volley-app/src/inference_full/joint/rally_mask.rs"]});
 await fresh;

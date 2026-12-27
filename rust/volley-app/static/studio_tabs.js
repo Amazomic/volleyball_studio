@@ -464,12 +464,12 @@
     ["video","Подготовка видео","input",1],
     ["ball","Детекция мяча","gpu",1],
     ["ball_stabilizer","ball_stabilizer","cpu",1],
-    ["serve_detector","Подача","cpu",1],
-    ["touch_detector","Touch Detector","cpu",1],
-    ["net_detector","Касание сетки","cpu",1],
-    ["sand_detector","Касание песка","cpu",1],
-    ["under_net_detector","Под сеткой","cpu",1],
-    ["ball_hold_detector","Удержание","cpu",1],
+    ["serve_detector","Подача","cpu",1,"rallies"],
+    ["touch_detector","Touch Detector","cpu",1,"rallies"],
+    ["net_detector","Касание сетки","cpu",1,"rallies"],
+    ["sand_detector","Касание песка","cpu",1,"rallies"],
+    ["under_net_detector","Под сеткой","cpu",1,"rallies"],
+    ["ball_hold_detector","Удержание","cpu",1,"rallies"],
     ["rallies","Границы розыгрыша","cpu",1],
     ["players","Поиск игроков","gpu",1],
     ["boxes","Стабилизация рамок","cpu",1],
@@ -479,7 +479,7 @@
     ["rally_score","Rally Score","cpu",2],
     ["publish","Публикация розыгрышей","output",2],
     ["identity","Привязка игроков","mixed",2],
-    ["spatial_reconstruction","Пространственная реконструкция","cpu",2],
+    ["spatial_reconstruction","Пространственная реконструкция","cpu",2]
   ];
   const pipelineNames=new Map(pipelineStages.map(item=>[item[0],item[1]]));
   pipelineNames.set("fusion","Данные GPU");
@@ -896,6 +896,8 @@
       target.textContent=english?"File list unavailable":"Список файлов недоступен";
       return;
     }
+    const checksum=run?.stage_checksums?.[id];
+    if(checksum)target.append(make("code","analysis-stage-sha","SHA-256 · "+checksum));
     target.append(make("strong","",english?"Stage files":"Файлы стадии"));
     for(const path of paths){
       const file=make("code","",path.split("/").pop());
@@ -1113,7 +1115,7 @@
     }
     const rallyGroup=make("section","analysis-flow-rally");
     rallyGroup.setAttribute("aria-label","Rally Detector");
-    for(const [id,,kind,row] of pipelineStages){
+    for(const [id,,kind,row,parent] of pipelineStages){
       const cell=make("div","analysis-flow-cell");
       const node=make("button","analysis-flow-node");
       node.type="button";
@@ -1132,9 +1134,9 @@
       node.addEventListener("click",()=>openGraphSettings(id));
       const stats=make("small","analysis-flow-node-stats","—");
       cell.append(node,stats);
-      if(id==="serve_detector")phases.get(row).append(rallyGroup);
+      if(parent==="rallies"&&!rallyGroup.parentElement)phases.get(row).append(rallyGroup);
       if(id==="rallies")cell.classList.add("analysis-flow-rally-result");
-      if(["serve_detector","touch_detector","net_detector","sand_detector","under_net_detector","ball_hold_detector"].includes(id))rallyGroup.append(cell);
+      if(parent==="rallies")rallyGroup.append(cell);
       else phases.get(row).append(cell);
     }
     const svg=graphSvg("svg",{class:"analysis-flow-arrows","aria-hidden":"true"});

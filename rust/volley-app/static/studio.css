@@ -2201,6 +2201,7 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-phase:#ed
 .analysis-flow-dialog-panel>footer .panel-note{margin:0;flex:1;min-width:0;font-size:12px;line-height:1.45;color:#a8b9d0}
 .analysis-flow-footer-info{flex:1;min-width:0;max-height:24dvh;overflow:auto}
 #analysis-flow-files{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:6px;align-items:baseline;color:#a8b9d0;font-size:12px}
+#analysis-flow-files .analysis-stage-sha{flex-basis:100%;user-select:all}
 #analysis-flow-files code{overflow-wrap:anywhere;padding:2px 5px;background:#182b42;color:#cce5ff;border-radius:4px;font-size:11px}
 .analysis-flow-dialog-panel>footer button{flex:none}
 #studio-analysis-view .analysis-flow-dialog .analysis-setting-help:is(:hover,:focus-visible)::after{display:none}

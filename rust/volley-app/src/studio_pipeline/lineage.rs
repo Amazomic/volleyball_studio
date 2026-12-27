@@ -617,7 +617,7 @@ pub(super) fn find_reusable(
         {
             continue;
         }
-        let keys = &current["stage_checksums"];
+        let keys = current;
         if saved["id"] != id
             || saved["schema"] != SCHEMA
             || saved["project_id"] != request.project_id

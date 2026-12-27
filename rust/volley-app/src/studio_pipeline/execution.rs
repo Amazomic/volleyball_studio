@@ -397,26 +397,7 @@ pub(super) async fn pipeline(
         status["rally_block_pipeline"] = source["rally_block_pipeline"].clone();
         status["pose_frame_progress"] = source["pose_frame_progress"].clone();
         tokio::task::block_in_place(|| stage_files::record(&app.repository_root, &gpu, status));
-        for stage in [
-            "video",
-            "ball",
-            "ball_stabilizer",
-            "serve_detector",
-            "touch_detector",
-            "net_detector",
-            "sand_detector",
-            "under_net_detector",
-            "ball_hold_detector",
-            "rallies",
-            "players",
-            "boxes",
-            "pose",
-            "fusion",
-        ] {
-            for field in ["stage_files", "stage_checksums"] {
-                status[field][stage] = source[field][stage].clone();
-            }
-        }
+        stage_files::inherit_primary(status, &source);
         status["profile"]["gpu"] = json!(gpu);
         status["gpu_model_stack"] = source["gpu_model_stack"].clone();
         status["gpu_reused"] = json!(true);
@@ -524,9 +505,7 @@ pub(super) async fn pipeline(
     let mut cached_rallies = None;
     if request.mode.allows_gpu_execution() {
         if let Some(existing) = reusable.gpu {
-            let hit = |stage: &str| {
-                stage_files::matches_stage(&existing, &status["stage_checksums"], stage)
-            };
+            let hit = |stage: &str| stage_files::matches_stage(&existing, status, stage);
             let rebuild_fusion = !hit("fusion");
             cached_tracking =
                 reusable_tracking(&project, request, &existing).filter(|_| hit("tracking"));
@@ -689,9 +668,7 @@ pub(super) async fn pipeline(
                 ));
                 let block_mode = rally_pipeline_enabled(request);
                 let ball_cache = reusable.ball.as_ref().and_then(|source| {
-                    let hit = |stage| {
-                        stage_files::matches_stage(source, &status["stage_checksums"], stage)
-                    };
+                    let hit = |stage| stage_files::matches_stage(source, status, stage);
                     Some(inference_full::BallCache {
                         job: source["gpu_jobs"]["ball"].as_str()?,
                         mask_sha: source["gpu_rally_mask_sha256"]

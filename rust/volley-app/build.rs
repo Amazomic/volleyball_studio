@@ -50,6 +50,17 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
 
 fn stage_manifest() {
     use sha2::{Digest, Sha256};
+    println!("cargo:rerun-if-changed=static/studio_tabs.js");
+    let ui = fs::read_to_string("static/studio_tabs.js").unwrap();
+    let graph = ui
+        .split_once("const pipelineStages=")
+        .unwrap()
+        .1
+        .split_once(';')
+        .unwrap()
+        .0;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(graph).expect("Invalid pipelineStages");
+    let mut registry = std::collections::BTreeSet::new();
     let mut data = String::from("&[");
     for (stage, dependencies, sources) in [
     ("video", "", "volley-media/src/preparation.rs volley-app/src/preparation.rs volley-media/src/frame_windows.rs"),
@@ -74,6 +85,8 @@ fn stage_manifest() {
     ("identity", "publish", "volley-app/src/native_player_tracks/reid_handlers.rs volley-app/src/native_player_tracks/photos.rs volley-app/src/native_player_tracks/trajectory.rs volley-inference/src/reid_openvino.rs volley-core/src/reid.rs volley-core/src/reid/tracklet_stitch.rs volley-app/src/reid_native.rs volley-app/src/native_reid_cache.rs volley-app/src/native_player_tracks.rs volley-app/src/native_player_tracks/assignments.rs volley-app/src/native_player_tracks/embedding_jobs.rs volley-app/src/native_player_tracks/photo_comparison.rs volley-app/src/native_player_tracks/reference_store.rs volley-app/src/native_player_tracks/reference_refresh.rs volley-app/src/native_player_tracks/shared_crops.rs volley-app/src/native_player_tracks/source_index.rs volley-app/src/native_player_tracks/photo_samples.rs volley-app/src/native_player_tracks/continuity.rs"),
     ("cache", "", "volley-app/src/studio_pipeline/lineage.rs volley-app/src/studio_pipeline/execution.rs volley-app/src/studio_pipeline/stage_files.rs"),
     ] {
+        assert!(dependencies.split_whitespace().all(|parent|registry.contains(parent)), "Missing or unordered dependency of {stage}");
+        assert!(registry.insert(stage) && !sources.is_empty(),"Invalid stage {stage}");
         data.push_str(&format!("({stage:?},{dependencies:?},&["));
         for source in sources.split_whitespace() {
             let path = Path::new("..").join(source);
@@ -83,6 +96,29 @@ fn stage_manifest() {
         }
         data.push_str("]),");
     }
+    let mut graph_data = String::from("&[");
+    let mut ids = std::collections::BTreeSet::new();
+    for row in &rows {
+        let id = row[0].as_str().unwrap();
+        let phase = row[3].as_u64().unwrap();
+        let parent = row[4].as_str().unwrap_or(id);
+        assert!(
+            ids.insert(id) && registry.contains(id),
+            "Missing files or duplicate graph stage: {id}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r[0] == parent && r[3] == phase && r[4].is_null()),
+            "Invalid parent of {id}"
+        );
+        graph_data.push_str(&format!("({id:?},{phase},{parent:?}),"));
+    }
+    graph_data.push(']');
+    fs::write(
+        Path::new(&env::var_os("OUT_DIR").unwrap()).join("graph.rs"),
+        graph_data,
+    )
+    .unwrap();
     data.push(']');
     fs::write(
         Path::new(&env::var_os("OUT_DIR").unwrap()).join("stages.rs"),

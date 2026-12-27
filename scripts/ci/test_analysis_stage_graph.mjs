@@ -212,7 +212,7 @@ assert.match(js,/node\.addEventListener\("click",\(\)=>openGraphSettings\(id\)\)
 assert.match(js,/graphDescriptions\[id\]/);
 assert.doesNotMatch(css,/\.analysis-flow-dialog-panel\.is-(single|medium)/);
 assert.match(css,/\.analysis-flow-dialog-panel>footer\{[^}]*justify-content:space-between/);
-assert.match(html,/<footer><p id="analysis-flow-dialog-description" class="panel-note" aria-live="polite"><\/p><button id="analysis-flow-dialog-ok"[^>]*>Готово<\/button><\/footer>/);
+assert.match(html,/<footer><div class="analysis-flow-footer-info"><p id="analysis-flow-dialog-description" class="panel-note" aria-live="polite"><\/p><div id="analysis-flow-files" aria-live="polite"><\/div><\/div><button id="analysis-flow-dialog-ok"[^>]*>Готово<\/button><\/footer>/);
 assert.match(css,/#studio-analysis-view \.analysis-flow-dialog \.analysis-setting-help:is\(:hover,:focus-visible\)::after\{display:none\}/);
 assert.match(css,/\.analysis-flow-stage-hint\{position:fixed;z-index:3/);
 assert.match(css,/#studio-analysis-view \.analysis-flow-dialog \.analysis-help>\.analysis-tooltip\{display:none\}/);

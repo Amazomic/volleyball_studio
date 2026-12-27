@@ -266,6 +266,7 @@ pub(super) fn history_row(path: &Path, id: &str, status: &Value) -> Value {
     for key in [
         "stage_files",
         "stage_checksums",
+        "stage_phases",
         "ball_reused",
         "reused_stages",
     ] {
