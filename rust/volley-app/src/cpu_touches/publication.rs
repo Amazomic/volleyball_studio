@@ -190,7 +190,7 @@ fn process_with_ball_scope_and_rally_settings_report(
             .as_deref()
             .map(|intervals| intervals.iter().map(|(start, end)| end - start + 1).sum())
             .unwrap_or(frames);
-        update(0, scoped_frames, 0).map_err(storage::internal)?;
+        update(0, scoped_frames, 0, 0).map_err(storage::internal)?;
     }
     let sha = manifest["sha256"]
         .as_str()
@@ -303,12 +303,12 @@ fn process_with_ball_scope_and_rally_settings_report(
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err("cancelled".into());
         }
-        let mut checked_progress = |done, total, classified| {
+        let mut checked_progress = |done, total, classified, assigned| {
             if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
                 return Err("cancelled".into());
             }
             if let Some(report) = report.as_deref_mut() {
-                report(done, total, classified)?;
+                report(done, total, classified, assigned)?;
             }
             Ok(())
         };
@@ -469,6 +469,7 @@ fn process_with_ball_scope_and_rally_settings_report(
             json!(volley_core::motion::TERMINAL_NET_RETURN_VERSION);
         record["ground_contact_count"] = json!(ground_contacts.as_array().map_or(0, Vec::len));
         record["net_contact_count"] = json!(net_contacts.as_array().map_or(0, Vec::len));
+        record["servers_assigned"] = json!(assigned_servers(&serve_proposals));
         record["initial_serve_proposal_count"] =
             json!(serve_proposals.as_array().map_or(0, Vec::len));
         let preliminary_data = json!({
@@ -524,4 +525,17 @@ fn process_with_ball_scope_and_rally_settings_report(
             Err(storage::bad_request(error))
         }
     }
+}
+
+pub(crate) fn assigned_servers(proposals: &Value) -> usize {
+    proposals
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["provisional_track_id"]
+                .as_u64()
+                .is_some_and(|id| id > 0)
+        })
+        .count()
 }

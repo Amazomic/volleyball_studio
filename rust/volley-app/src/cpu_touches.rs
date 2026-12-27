@@ -72,7 +72,7 @@ pub(crate) use stream::detect_stream;
 use stream::*;
 mod publication;
 pub(crate) use publication::{
-    attribute_primary_with_progress_cancel, process, published_touch_settings,
+    assigned_servers, attribute_primary_with_progress_cancel, process, published_touch_settings,
 };
 #[cfg(test)]
 mod ball_confidence_tests;

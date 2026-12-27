@@ -80,6 +80,7 @@ assert.equal(format("rallies",{duration_ms:2000,finished_ms:3000},{gpu_rally_cou
 assert.equal(format("rallies",{duration_ms:2000,finished_ms:3000},{gpu_rally_count:2,gpu_rally_mask:{ground_detector:{calibrated:false,candidate_count:3}}},4000,true,false),"2 розыгрыша");
 assert.equal(format("rallies",null,{status:"complete",gpu_rally_mask:{merged:[]}},0,false,false),"—");
 assert.equal(format("video",{duration_ms:423000,finished_ms:500000},{status:"complete"},0,true,false),"Видео подготовлено");
+assert.equal(format("touches",null,{touch_detector_count:29,touch_attribution_count:20,servers_assigned:0,serves_total:5},0,false,true),"20/29 типов касаний определено · Подающие 0/5");
 assert.equal(format("touches",null,null,0,false,false),"—");
 assert.equal(format("touches",{frames_processed:1186,frames_total:1186},{touch_detector_count:29,touch_attribution_count:20},0,false,true),"20/29 типов касаний определено");
 assert.equal(format("touches",null,{touch_detector_count:29,touch_attribution_count:0},0,false,true),"0/29 типов касаний определено");

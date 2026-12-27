@@ -413,6 +413,8 @@ pub(super) async fn pipeline(
         status["analysis_frames_processed"] = json!(pipeline_frames_processed(&existing));
         status["gpu_rally_mask_sha256"] = existing["gpu_rally_mask_sha256"].clone();
         status["touch_attribution_count"] = existing["touch_attribution_count"].clone();
+        status["servers_assigned"] = existing["servers_assigned"].clone();
+        status["serves_total"] = existing["serves_total"].clone();
         status["rally_score_count"] = existing["rally_score_count"].clone();
         status["cpu_runs"] = existing["cpu_runs"].clone();
         status["primary_tracking"] = existing["primary_tracking"].clone();
@@ -500,6 +502,8 @@ pub(super) async fn pipeline(
             }
             if cached_touches.is_some() {
                 status["touch_attribution_count"] = existing["touch_attribution_count"].clone();
+                status["servers_assigned"] = existing["servers_assigned"].clone();
+                status["serves_total"] = existing["serves_total"].clone();
             }
             status["reused_from_id"] = existing["id"].clone();
             log_event(
@@ -1006,6 +1010,8 @@ pub(super) async fn pipeline(
             pose_classification: request.post.pose_classification,
         };
         status["touch_attribution_count"] = json!(0);
+        status["servers_assigned"] = json!(0);
+        status["serves_total"] = json!(primary.intervals.len());
         progress(path, status, "Touch Attribution", 91.0)?;
         let ground = tokio::task::block_in_place(|| {
             cpu_touches::ground_stage::prepare_touch_detection(
@@ -1053,7 +1059,8 @@ pub(super) async fn pipeline(
                 &primary,
                 stabilized,
                 &ground,
-                &mut |done, total, classified| {
+                &mut |done, total, classified, assigned| {
+                    status["servers_assigned"] = json!(assigned);
                     status["touch_attribution_count"] = json!(classified);
                     progress_with_frames(
                         path,
@@ -1073,6 +1080,8 @@ pub(super) async fn pipeline(
         return Err("Court calibration changed during CPU processing".into());
     }
     status["cpu_runs"]["touches"] = json!(touch_id);
+    status["servers_assigned"] = touches["servers_assigned"].clone();
+    status["serves_total"] = touches["initial_serve_proposal_count"].clone();
     save(path, status)?;
     log_event(
         path,

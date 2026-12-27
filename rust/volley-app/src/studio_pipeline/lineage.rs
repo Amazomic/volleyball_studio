@@ -773,3 +773,32 @@ pub(super) fn selected_gpu(
             "gpu_memory_limit_mb":0,"cpu_threads":8}}
     }))
 }
+
+pub(super) fn saved_servers(path: &Path, status: &Value) -> Option<(usize, usize)> {
+    let project = path.parent()?.parent()?.parent()?;
+    let id = status["cpu_runs"]["touches"].as_str()?;
+    let manifest = saved_stage(
+        project,
+        "native_cpu_touch_runs",
+        id,
+        "preliminary_rallies.json",
+    )?;
+    if manifest["touch_id"] != id
+        || manifest["video"] != status["video"]
+        || manifest["project_id"] != status["project_id"]
+    {
+        return None;
+    }
+    let dir = project.join("native_cpu_touch_runs").join(id);
+    let bytes =
+        fs::read(storage::safe_file(&dir, "preliminary_rallies.json", 16 * 1024 * 1024).ok()?)
+            .ok()?;
+    if manifest["preliminary_rally_sha256"] != format!("{:x}", Sha256::digest(&bytes)) {
+        return None;
+    }
+    let data: Value = serde_json::from_slice(&bytes).ok()?;
+    let rows = &data["initial_serve_proposals"];
+    let total = rows.as_array()?.len();
+    (manifest["initial_serve_proposal_count"] == total)
+        .then(|| (cpu_touches::assigned_servers(rows), total))
+}

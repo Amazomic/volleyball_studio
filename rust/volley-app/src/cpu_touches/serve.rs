@@ -14,7 +14,7 @@ pub(crate) struct InitialServeProposal {
     pub(super) source: &'static str,
 }
 
-pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "serve_strike_position_v24";
+pub(crate) const INITIAL_SERVE_ATTRIBUTION_VERSION: &str = "serve_strike_position_v25";
 pub(crate) const INITIAL_SERVE_SEARCH_FRAMES: u64 = 50;
 pub(crate) const INITIAL_SERVE_FLIGHT_FRAMES: u64 = 120;
 pub(crate) const INITIAL_SERVE_CONTACT_FRAMES: u64 = 5;
@@ -562,7 +562,82 @@ fn outermost_serve_track(
     (ranked.get(1).is_none_or(|(_, second)| best - second >= 0.5)).then_some((id, side))
 }
 
+pub(super) fn remaining_server(
+    frames: &[TouchFrame],
+    strike: u64,
+    court: &CourtTransform,
+) -> Option<u64> {
+    let opening = &frames[..frames.partition_point(|f| f.frame_index <= strike)];
+    let launch = opening
+        .iter()
+        .rev()
+        .take_while(|f| f.selected_ball.is_some())
+        .last()
+        .or_else(|| frames.iter().find(|f| f.selected_ball.is_some()))?;
+    let [x1, y1, x2, y2] = launch.selected_ball.as_ref()?.bbox_xyxy_norm;
+    let [depth, _] = court.to_court([(x1 + x2) * 0.5, (y1 + y2) * 0.5])?;
+    let side = if x1 <= 0.05 || x2 >= 0.95 {
+        serve_attribution_origin(frames, launch.frame_index, court, 0.0, None).map(|p| p.1)
+    } else {
+        None
+    }
+    .unwrap_or(if depth < 0.0 {
+        CourtSide::Near
+    } else {
+        CourtSide::Far
+    });
+    let mut tracks = BTreeMap::new();
+    for frame in frames {
+        for player in &frame.players {
+            if player.score <= 0.0 {
+                continue;
+            }
+            let Some(feet) = court.player_evidence(player.bbox_xyxy_norm) else {
+                continue;
+            };
+            let (first, samples) = tracks
+                .entry(player.track_id)
+                .or_insert_with(|| (frame.frame_index, Vec::new()));
+            if feet.side == side
+                && frame.frame_index >= launch.frame_index.saturating_sub(4)
+                && frame.frame_index <= launch.frame_index.max(*first).saturating_add(4)
+            {
+                samples.push(feet.x_m.abs());
+            }
+        }
+    }
+    tracks
+        .into_iter()
+        .filter_map(|(id, (first, mut depths))| {
+            if depths.is_empty() {
+                return None;
+            }
+            depths.sort_by(f64::total_cmp);
+            Some((
+                id,
+                first > launch.frame_index && depths.len() >= 3,
+                depths[depths.len() / 2],
+            ))
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+        .map(|p| p.0)
+}
+
 pub(super) fn detector_serve_proposal(
+    frames: &[TouchFrame],
+    window: (u64, u64),
+    settings: TouchSettings,
+    court: Option<&CourtTransform>,
+) -> InitialServeProposal {
+    let mut proposal = opening_serve_proposal(frames, window, settings, court);
+    if proposal.provisional_track_id.is_none() {
+        proposal.provisional_track_id =
+            court.and_then(|court| remaining_server(frames, window.1, court));
+    }
+    proposal
+}
+
+pub(super) fn opening_serve_proposal(
     frames: &[TouchFrame],
     (start, strike): (u64, u64),
     settings: TouchSettings,

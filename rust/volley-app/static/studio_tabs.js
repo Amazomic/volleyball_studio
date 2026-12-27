@@ -630,8 +630,14 @@
     if(id==="touches"){
       const count=run?.project_queue?.touch_attribution_count??run?.touch_attribution_count;
       const total=run?.project_queue?.touch_detector_count??run?.touch_detector_count;
-      if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(total)||total<0)return "—";
-      return count.toLocaleString("ru-RU")+"/"+total.toLocaleString("ru-RU")+" типов касаний определено";
+      const source=run?.project_queue??run;
+      const assigned=source?.servers_assigned,serves=source?.serves_total;
+      const parts=[];
+      if(Number.isSafeInteger(count)&&count>=0&&Number.isSafeInteger(total)&&total>=0)
+        parts.push(count.toLocaleString("ru-RU")+"/"+total.toLocaleString("ru-RU")+" типов касаний определено");
+      if(Number.isSafeInteger(assigned)&&assigned>=0&&Number.isSafeInteger(serves)&&serves>=assigned)
+        parts.push("Подающие "+assigned.toLocaleString("ru-RU")+"/"+serves.toLocaleString("ru-RU"));
+      return parts.join(" · ")||"—";
     }
     if(entry?.rallies_total&&rallyBlockStages.includes(id)){
       const fmt=value=>Number.isSafeInteger(value)?value.toLocaleString("ru-RU"):"—";

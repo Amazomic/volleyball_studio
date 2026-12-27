@@ -244,6 +244,7 @@ pub(super) fn history_row(path: &Path, id: &str, status: &Value) -> Value {
         "gpu_rally_count":status["gpu_rally_mask"]["merged"].as_array().map(Vec::len),
         "touch_detector_count":status["touch_detector_count"],
         "touch_attribution_count":status["touch_attribution_count"],
+        "servers_assigned":status["servers_assigned"],"serves_total":status["serves_total"],
         "rally_score_count":status["rally_score_count"],
         "rallies_published":status["rallies_published"],
         "shared_pose":status["shared_pose"],

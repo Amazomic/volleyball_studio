@@ -682,6 +682,12 @@ fn read(path: &Path) -> Result<Value, ApiError> {
     let mut status =
         storage::read_json(path)?.ok_or_else(|| storage::not_found("Пустой статус анализа"))?;
     normalize_rally_touch_count(&mut status);
+    if status["servers_assigned"].is_null() {
+        if let Some((assigned, total)) = saved_servers(path, &status) {
+            status["servers_assigned"] = json!(assigned);
+            status["serves_total"] = json!(total);
+        }
+    }
     if status["gpu_reused"] == true && status["cached_stage_results"].is_null() {
         let mut results = json!({});
         let mut previous = status["reused_from_id"].clone();

@@ -237,6 +237,7 @@ pub(super) fn queue_progress(rows: &[Value], active: bool, now: u64) -> Value {
     let mut frames_processed = 0_u64;
     let mut rallies_total = 0_u64;
     let mut touch_detector_count = None::<u64>;
+    let mut servers = None::<(u64, u64)>;
     let mut touch_attribution_count = None::<u64>;
     let mut rally_score_count = None::<u64>;
     let videos: Vec<Value> = rows
@@ -288,6 +289,11 @@ pub(super) fn queue_progress(rows: &[Value], active: bool, now: u64) -> Value {
             if let Some(count) = row["touch_detector_count"].as_u64() {
                 touch_detector_count = Some(touch_detector_count.unwrap_or(0).saturating_add(count));
             }
+            if let (Some(assigned),Some(total))=(row["servers_assigned"].as_u64(),row["serves_total"].as_u64()){
+                let counts = servers.get_or_insert((0,0));
+                counts.0 += assigned;
+                counts.1 += total;
+            }
             if let Some(count) = row["touch_attribution_count"].as_u64() {
                 touch_attribution_count = Some(touch_attribution_count.unwrap_or(0).saturating_add(count));
             }
@@ -297,6 +303,7 @@ pub(super) fn queue_progress(rows: &[Value], active: bool, now: u64) -> Value {
             json!({"id":row["id"],"video":row["video"],"status":state,"progress_percent":percent,
             "frames_processed":frames,"ball_frames_total":ball_frames_total,
             "touch_detector_count":row["touch_detector_count"],
+            "servers_assigned":row["servers_assigned"],"serves_total":row["serves_total"],
             "touch_attribution_count":row["touch_attribution_count"],
             "rally_score_count":row["rally_score_count"],
             "stage":row["stage"],"stage_id":row["stage_id"],
@@ -340,7 +347,8 @@ pub(super) fn queue_progress(rows: &[Value], active: bool, now: u64) -> Value {
         "progress_percent":progress_percent,"started_ms":started,"elapsed_ms":elapsed,
         "remaining_ms":remaining,
         "frames_processed":frames_processed,"rallies_total":rallies_total,
-        "touch_detector_count":touch_detector_count,"touch_attribution_count":touch_attribution_count,"rally_score_count":rally_score_count,"videos":videos})
+        "touch_detector_count":touch_detector_count,"touch_attribution_count":touch_attribution_count,
+        "servers_assigned":servers.map(|v|v.0),"serves_total":servers.map(|v|v.1),"rally_score_count":rally_score_count,"videos":videos})
 }
 
 pub(super) fn queue_focus(rows: &[Value]) -> Option<&Value> {

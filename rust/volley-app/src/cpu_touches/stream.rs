@@ -42,7 +42,7 @@ pub(super) fn touch_confidence_passes(probability: f64, threshold: f64) -> bool 
     probability.is_finite() && probability >= threshold
 }
 
-pub(super) type TouchProgress<'a> = dyn FnMut(u64, u64, u64) -> Result<(), String> + 'a;
+pub(super) type TouchProgress<'a> = dyn FnMut(u64, u64, u64, u64) -> Result<(), String> + 'a;
 
 #[expect(clippy::too_many_arguments)]
 pub(super) fn detect_stream_with_pose(
@@ -117,6 +117,7 @@ pub(super) fn detect_stream_with_pose(
     let mut window_index = 0;
     let mut completed_frames = 0;
     let mut emitted: u64 = 0;
+    let assigned = std::cell::Cell::new(0_u64);
     let classified = std::cell::Cell::new(0_u64);
     let mut motion_candidates: u64 = 0;
     let mut pending: Option<(PhysicalTouchCandidate, PhysicalTouchCandidate)> = None;
@@ -189,11 +190,13 @@ pub(super) fn detect_stream_with_pose(
                         .ok_or("Missing opening serve for confirmed rally")
                 })
                 .transpose()?;
-            let propose = |frames: &[TouchFrame]| match strike {
-                Some(at) => detector_serve_proposal(frames, (window.0, at), settings, court),
-                None => initial_serve_proposal(frames, window.0, settings, court),
+            let mut proposal = match strike {
+                Some(at) if region_end <= window.1 => {
+                    opening_serve_proposal(&clean, (window.0, at), settings, court)
+                }
+                Some(at) => detector_serve_proposal(&clean, (window.0, at), settings, court),
+                None => initial_serve_proposal(&clean, window.0, settings, court),
             };
-            let mut proposal = propose(&clean);
             if court.is_some() && proposal.provisional_track_id.is_none() {
                 let mut context = clean.clone();
                 let next = context.last().map_or(window.0, |row| row.frame_index + 1);
@@ -228,12 +231,18 @@ pub(super) fn detect_stream_with_pose(
                             Ok(())
                         },
                     )?;
-                    proposal = propose(&context);
+                    proposal = match strike {
+                        Some(at) => {
+                            detector_serve_proposal(&context, (window.0, at), settings, court)
+                        }
+                        None => initial_serve_proposal(&context, window.0, settings, court),
+                    };
                 }
             }
             if strike.is_some() {
                 classified.set(classified.get() + 1);
             }
+            assigned.set(assigned.get() + u64::from(proposal.provisional_track_id.is_some()));
             initial_serves.push(proposal);
         }
         // Reconstruct bounded positions of existing tracked skeletons only.
@@ -856,7 +865,12 @@ pub(super) fn detect_stream_with_pose(
             completed_frames += end - next_emit;
             next_emit = end;
             if let Some(report) = on_progress.as_deref_mut() {
-                report(completed_frames, scoped_frames, classified.get())?;
+                report(
+                    completed_frames,
+                    scoped_frames,
+                    classified.get(),
+                    assigned.get(),
+                )?;
             }
             while buffer
                 .front()
@@ -883,7 +897,12 @@ pub(super) fn detect_stream_with_pose(
                 completed_frames += end - next_emit;
                 next_emit = end;
                 if let Some(report) = on_progress.as_deref_mut() {
-                    report(completed_frames, scoped_frames, classified.get())?;
+                    report(
+                        completed_frames,
+                        scoped_frames,
+                        classified.get(),
+                        assigned.get(),
+                    )?;
                 }
                 while buffer
                     .front()
@@ -930,7 +949,12 @@ pub(super) fn detect_stream_with_pose(
         emitted += 1;
     }
     if let (Some(report), Some(_)) = (on_progress, primary_breaks) {
-        report(completed_frames, scoped_frames, classified.get())?;
+        report(
+            completed_frames,
+            scoped_frames,
+            classified.get(),
+            assigned.get(),
+        )?;
     }
     writer
         .flush()

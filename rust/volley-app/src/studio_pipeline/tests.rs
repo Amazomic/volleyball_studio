@@ -186,9 +186,9 @@ fn queue_remaining_uses_whole_project_elapsed_and_includes_pending_videos() {
 fn queue_progress_uses_video_duration_and_never_completes_pending_video() {
     let rows = vec![
         json!({"id":"first","video":"a.mp4","status":"complete","progress_percent":100.0,
-            "queue_weight_sec":20.0,"analysis_frames_processed":100,"rallies_published":30,"touch_detector_count":12,"touch_attribution_count":8,"rally_score_count":27,"gpu_rally_mask":{"merged":[[0,30]]}}),
+            "queue_weight_sec":20.0,"analysis_frames_processed":100,"rallies_published":30,"touch_detector_count":12,"touch_attribution_count":8,"servers_assigned":3,"serves_total":4,"rally_score_count":27,"gpu_rally_mask":{"merged":[[0,30]]}}),
         json!({"id":"second","video":"b.mp4","status":"running","progress_percent":25.0,
-            "queue_weight_sec":80.0,"stage_id":"players","touch_detector_count":7,"touch_attribution_count":4,"rally_score_count":0,"stages":[{"id":"ball","frames_processed":200},{"id":"players","frames_processed":40}],"rally_stage_progress":{"pose":{"rallies_total":20,"state":"running"}}}),
+            "queue_weight_sec":80.0,"stage_id":"players","touch_detector_count":7,"touch_attribution_count":4,"servers_assigned":2,"serves_total":2,"rally_score_count":0,"stages":[{"id":"ball","frames_processed":200},{"id":"players","frames_processed":40}],"rally_stage_progress":{"pose":{"rallies_total":20,"state":"running"}}}),
         json!({"id":"third","video":"c.mp4","status":"queued","progress_percent":0.0,
             "queue_weight_sec":100.0}),
     ];
@@ -198,6 +198,8 @@ fn queue_progress_uses_video_duration_and_never_completes_pending_video() {
     assert_eq!(summary["frames_processed"], 300);
     assert_eq!(summary["touch_detector_count"], 19);
     assert_eq!(summary["touch_attribution_count"], 12);
+    assert_eq!(summary["servers_assigned"], 5);
+    assert_eq!(summary["serves_total"], 6);
     assert_eq!(summary["rally_score_count"], 27);
     assert_eq!(summary["videos"][0]["rally_score_count"], 27);
     assert_eq!(summary["videos"][1]["rally_score_count"], 0);

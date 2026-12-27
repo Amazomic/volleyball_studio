@@ -1813,7 +1813,7 @@ fn scoped_touch_replay_only_processes_primary_rally_frames() {
         None,
         &[],
         Some(&[(10, 90), (285, 365)]),
-        Some(&mut |done, total, _classified| {
+        Some(&mut |done, total, _classified, _assigned| {
             progress.push((done, total));
             Ok(())
         }),
@@ -1849,7 +1849,7 @@ fn scoped_touch_replay_only_processes_primary_rally_frames() {
         None,
         &[],
         Some(&[(0, 80), (450, 530)]),
-        Some(&mut |done, total, _classified| {
+        Some(&mut |done, total, _classified, _assigned| {
             outside_progress.push((done, total));
             Ok(())
         }),
@@ -1877,7 +1877,7 @@ fn scoped_touch_replay_only_processes_primary_rally_frames() {
         None,
         &[],
         Some(&[]),
-        Some(&mut |done, total, _classified| {
+        Some(&mut |done, total, _classified, _assigned| {
             empty_progress.push((done, total));
             Ok(())
         }),
@@ -2297,6 +2297,39 @@ fn outermost_serve_fallback_requires_back_zone_and_clear_lead() {
 }
 
 #[test]
+fn confirmed_serve_always_ranks_outermost_player() {
+    let court = outermost_serve_court();
+    let settings = TouchSettings::default();
+    let inside = (0..40)
+        .map(|frame_index| TouchFrame {
+            frame_index,
+            players: outermost_serve_players(&[(7, 5.0, 0.), (8, 4., 1.), (9, -5., -1.)]),
+            selected_ball: tossed_serve_ball(frame_index),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        detector_serve_proposal(&inside, (0, 10), settings, Some(&court)).provisional_track_id,
+        Some(7)
+    );
+    let ambiguous = (0..40)
+        .map(|frame_index| TouchFrame {
+            frame_index,
+            players: outermost_serve_players(&[
+                (7, 8.4, 0.),
+                (10, 8.2, -1.5),
+                (8, 4., 1.),
+                (9, -5., -1.),
+            ]),
+            selected_ball: tossed_serve_ball(frame_index),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        detector_serve_proposal(&ambiguous, (0, 10), settings, Some(&court)).provisional_track_id,
+        Some(7)
+    );
+}
+
+#[test]
 fn detector_serve_preserves_late_entry_despite_visible_opponent_near_baseline() {
     let court = CourtTransform::new([[-0.2, 0.9], [-0.2, 0.1], [1.2, 0.1], [1.2, 0.9]]).unwrap();
     let mut frames = serve_entry_fixture(100, 21);
@@ -2341,4 +2374,39 @@ fn detector_serve_prefers_visible_server_at_trajectory_start_over_later_receiver
     assert_eq!(serve.provisional_track_id, Some(7));
     assert_eq!(serve.trajectory_start_frame, Some(25));
     assert!(!serve.identity_verified);
+}
+
+#[test]
+fn confirmed_serve_follows_entry_on_launch_side_after_gap() {
+    let court = outermost_serve_court();
+    let mut frames = (0..60)
+        .map(|frame_index| TouchFrame {
+            frame_index,
+            selected_ball: if frame_index < 8 {
+                None
+            } else {
+                tossed_serve_ball(frame_index - 8)
+            },
+            players: outermost_serve_players(&[(3, 4., 1.), (4, -6., 0.)]),
+        })
+        .collect::<Vec<_>>();
+    for row in &mut frames[22..] {
+        row.players
+            .extend(outermost_serve_players(&[(8, 6., 0.), (9, -8., 1.)]));
+    }
+    assert_eq!(super::serve::remaining_server(&frames, 12, &court), Some(8));
+    for row in &mut frames {
+        row.players.clear();
+    }
+    assert_eq!(
+        detector_serve_proposal(&frames, (0, 12), TouchSettings::default(), Some(&court))
+            .provisional_track_id,
+        None
+    );
+}
+
+#[test]
+fn server_count_excludes_unassigned_proposals() {
+    let rows = serde_json::json!([{"provisional_track_id":15},{"provisional_track_id":null},{"provisional_track_id":15}]);
+    assert_eq!(super::assigned_servers(&rows), 2);
 }
