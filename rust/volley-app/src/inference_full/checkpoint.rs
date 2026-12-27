@@ -1,7 +1,65 @@
 use super::*;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
+fn directory_key(identity: &Value) -> Result<String, String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(identity).map_err(|e| e.to_string())?)
+    ))
+}
+
+pub(super) fn phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf, String> {
+    storage::safe_folder(root)?;
+    let parent = root.join("phase1_checkpoints");
+    if crate::cpu_retrack::TRACK_ASSOCIATION_VERSION == "direct_rally_roster_v44"
+        && volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+            == "ball_stabilizer_v40"
+        && parent.try_exists().map_err(|e| e.to_string())?
+    {
+        storage::safe_folder(&parent)?;
+        for build in [
+            identity["build"]
+                .as_str()
+                .ok_or("Missing checkpoint build")?,
+            "d7471123ce674c33277a8bad3479d755b90542a0",
+            "edcdd2e0f67c112a56fb5a1d54864ea6e9892b07",
+        ] {
+            let mut legacy = identity.clone();
+            legacy["build"] = json!(build);
+            let path = parent.join(directory_key(&legacy)?);
+            if path.try_exists().map_err(|e| e.to_string())? {
+                storage::safe_folder(&path)?;
+                if storage::read_json(&path.join("identity.json"))
+                    .map_err(|e| format!("{e:?}"))?
+                    .as_ref()
+                    == Some(&legacy)
+                {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    let mut stable = identity.clone();
+    stable["schema"] = json!("volley-phase1-checkpoint/2");
+    stable["tracking_version"] = json!(crate::cpu_retrack::TRACK_ASSOCIATION_VERSION);
+    stable["stabilizer_version"] =
+        json!(volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION);
+    stable["build"] = Value::Null;
+    let key = directory_key(&stable)?;
+    stable["build"] = identity["build"].clone();
+    open_directory(root, &stable, key, true)
+}
+
 pub(super) fn directory(root: &Path, identity: &Value) -> Result<PathBuf, String> {
+    open_directory(root, identity, directory_key(identity)?, false)
+}
+
+fn open_directory(
+    root: &Path,
+    identity: &Value,
+    key: String,
+    versioned: bool,
+) -> Result<PathBuf, String> {
     storage::safe_folder(root)?;
     let parent = root.join("phase1_checkpoints");
     let ensure = |path: &Path| match fs::create_dir(path) {
@@ -10,18 +68,22 @@ pub(super) fn directory(root: &Path, identity: &Value) -> Result<PathBuf, String
         Err(e) => Err(e.to_string()),
     };
     ensure(&parent)?;
-    let key = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(identity).map_err(|e| e.to_string())?)
-    );
     let path = parent.join(key);
     ensure(&path)?;
     let manifest = path.join("identity.json");
     match storage::read_json(&manifest).map_err(|e| format!("{e:?}"))? {
-        Some(saved) if saved != *identity => {
-            return Err("Phase 1 checkpoint identity mismatch".into())
+        Some(mut saved) => {
+            if versioned
+                && saved["build"].as_str().is_some_and(|sha| {
+                    sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            {
+                saved["build"] = identity["build"].clone();
+            }
+            if saved != *identity {
+                return Err("Phase 1 checkpoint identity mismatch".into());
+            }
         }
-        Some(_) => (),
         None => storage::write_json_atomic(&manifest, identity).map_err(|e| format!("{e:?}"))?,
     }
     Ok(path)
@@ -253,6 +315,27 @@ impl DetectionJournal {
         Ok(())
     }
 
+    pub(super) fn complete_windows(
+        mut self,
+        frames: u64,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<Vec<RawDetection>>>, String> {
+        let mut windows = Vec::new();
+        for index in 0..frames / 9 {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            let first = index * 9;
+            let Some(rows) = self.cached(first)? else {
+                return Ok(None);
+            };
+            self.commit(first, &rows)?;
+            windows.push(rows);
+        }
+        self.finish()?;
+        Ok(Some(windows))
+    }
+
     pub(super) fn finish(&mut self) -> Result<(), String> {
         if self.pending && self.replayed.is_some() {
             return Err("Detector checkpoint has an unconsumed complete window".into());
@@ -269,6 +352,51 @@ impl DetectionJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_checkpoint_keeps_provenance_and_requires_matching_inputs() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let mut identity = json!({"schema":"volley-phase1-checkpoint/1","build":"edcdd2e0f67c112a56fb5a1d54864ea6e9892b07","stamp":[42,9],"range":[1,2]});
+        let saved = directory(&root, &identity).unwrap();
+        let manifest = fs::read(saved.join("identity.json")).unwrap();
+        identity["build"] = json!("a".repeat(40));
+        assert_eq!(phase1_directory(&root, &identity).unwrap(), saved);
+        assert_eq!(fs::read(saved.join("identity.json")).unwrap(), manifest);
+        identity["range"] = json!([1, 3]);
+        let new = phase1_directory(&root, &identity).unwrap();
+        assert_ne!(new, saved);
+        identity["build"] = json!("b".repeat(40));
+        assert_eq!(phase1_directory(&root, &identity).unwrap(), new);
+        identity["stamp"] = json!([42, 10]);
+        assert_ne!(phase1_directory(&root, &identity).unwrap(), new);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn complete_ball_journal_requires_all_windows_and_valid_checksums() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let name = "ball.jsonl.partial";
+        let cancel = AtomicBool::new(false);
+        let open = || DetectionJournal::open(&root, name, "ball").unwrap();
+        {
+            let mut journal = open();
+            assert!(journal.cached(0).unwrap().is_none());
+            journal.commit(0, &[]).unwrap();
+        }
+        assert!(open().complete_windows(19, &cancel).unwrap().is_none());
+        assert_eq!(
+            open().complete_windows(17, &cancel).unwrap().unwrap().len(),
+            1
+        );
+        assert!(open().complete_windows(17, &AtomicBool::new(true)).is_err());
+        let file = root.join(name);
+        let line = fs::read_to_string(&file).unwrap().replace("[]", "[ ]");
+        fs::write(file, line).unwrap();
+        assert!(open().complete_windows(17, &cancel).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn checkpoint_replays_completed_windows_including_empty_and_discards_torn_tail() {

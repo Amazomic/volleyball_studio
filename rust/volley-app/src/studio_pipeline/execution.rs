@@ -818,7 +818,11 @@ pub(super) async fn pipeline(
                 )?;
                 if result.ball_reused {
                     status["ball_reused"] = json!(true);
-                    if let Some(source) = &reusable.ball {
+                    if let Some(source) = reusable
+                        .ball
+                        .as_ref()
+                        .filter(|_| !result.ball_from_checkpoint)
+                    {
                         status["ball_reused_from_job"] = source["gpu_jobs"]["ball"].clone();
                         let metrics = cached_stage_results(source, false);
                         if result.rallies_reused {

@@ -165,10 +165,12 @@ mod tests {
         );
         let checkpoint_root = root.join("native_studio_pipelines/phase1_checkpoints");
         let checkpoint = "a".repeat(64);
+        let versioned = "d".repeat(64);
         let shared_checkpoint = "b".repeat(64);
         let unrelated_checkpoint = "c".repeat(64);
         for (key, video) in [
             (&checkpoint, "match.mp4"),
+            (&versioned, "match.mp4"),
             (&shared_checkpoint, "other.mp4"),
             (&unrelated_checkpoint, "third.mp4"),
         ] {
@@ -177,7 +179,7 @@ mod tests {
             storage::write_json_atomic(
                 &path.join("identity.json"),
                 &json!({
-                    "schema":"volley-phase1-checkpoint/1","project":"123456abcdef","video":video
+                    "schema":if key == &versioned {"volley-phase1-checkpoint/2"} else {"volley-phase1-checkpoint/1"},"project":"123456abcdef","video":video
                 }),
             )
             .unwrap();
@@ -209,6 +211,7 @@ mod tests {
             assert!(!root.join(folder).join(id).exists(), "{folder}/{id}");
         }
         assert!(!checkpoint_root.join(&checkpoint).exists());
+        assert!(!checkpoint_root.join(&versioned).exists());
         assert!(checkpoint_root.join(&shared_checkpoint).is_dir());
         assert!(checkpoint_root.join(&unrelated_checkpoint).is_dir());
         assert!(root.join("native_gpu_fusions").join(shared_fusion).is_dir());
@@ -1621,8 +1624,10 @@ fn delete_launch(
             let Some(identity) = storage::read_json(&entry.path().join("identity.json"))? else {
                 continue;
             };
-            if identity["schema"] != "volley-phase1-checkpoint/1"
-                || identity["project"] != req.project_id
+            if !matches!(
+                identity["schema"].as_str(),
+                Some("volley-phase1-checkpoint/1" | "volley-phase1-checkpoint/2")
+            ) || identity["project"] != req.project_id
             {
                 continue;
             }

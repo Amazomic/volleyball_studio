@@ -229,6 +229,7 @@ pub(crate) struct JointPair {
     pub impacts_reused: bool,
     pub rallies_reused: bool,
     pub ball_reused: bool,
+    pub ball_from_checkpoint: bool,
     pub ball_job_id: String,
     pub player_job_id: String,
     pub backend: DecodeBackend,
@@ -344,6 +345,20 @@ fn pose_manifest_identities(
         original_provenance.clone(),
         json!({"bytes":source_stamp.0,"mtime_ns":source_stamp.1}),
     )
+}
+
+fn replay_checkpoint_windows(
+    ball_writer: &mut EvidenceWriter,
+    windows: Vec<Vec<RawDetection>>,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
+    for (index, rows) in windows.into_iter().enumerate() {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        ball_writer.push(index as u64 * 9, &rows)?;
+    }
+    Ok(())
 }
 
 fn replay_ball_windows(
@@ -603,7 +618,7 @@ fn run_joint_analysis(
     if cancelled.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
-    let ball_reused = cached.is_some();
+
     let trajectory_reused;
     let impacts_reused;
     let rallies_reused;
@@ -629,8 +644,25 @@ fn run_joint_analysis(
             "court_revision":court.as_ref().map(|c| &c.revision),
             "memory_mb":gpu_memory_limit_mb,"threads":cpu_threads,
         });
-        checkpoint::directory(root, &identity)
+        checkpoint::phase1_directory(root, &identity)
     }).transpose()?;
+    let restored = match &checkpoint_dir {
+        Some(directory)
+            if zero_copy
+                && directory
+                    .join("ball.jsonl.partial")
+                    .try_exists()
+                    .map_err(|e| e.to_string())? =>
+        {
+            checkpoint::DetectionJournal::open(directory, "ball.jsonl.partial", "ball")?
+                .complete_windows(total_frames, cancelled)?
+        }
+        _ => None,
+    };
+    let ball_from_checkpoint = restored.is_some();
+    let cached = cached.filter(|_| !ball_from_checkpoint);
+    let cached_ball = cached_ball.filter(|_| cached.is_some());
+    let ball_reused = ball_from_checkpoint || cached.is_some();
     if let Some(directory) = checkpoint_dir.as_ref().filter(|_| !ball_reused) {
         ball_writer.checkpoint = Some(checkpoint::DetectionJournal::open(
             directory,
@@ -648,13 +680,23 @@ fn run_joint_analysis(
     let player_target;
     ball_writer.ball_samples = Some(Vec::new());
     let summary = {
-        let ball_scan = if let Some(saved) = cached {
-            let windows = replay_ball_windows(&mut ball_writer, &saved, cancelled)?;
+        let saved_scan = if let Some(windows) = restored {
+            replay_checkpoint_windows(&mut ball_writer, windows, cancelled)?;
+            Some((ball_writer.count, total_frames))
+        } else if let Some(saved) = cached {
+            Some((
+                replay_ball_windows(&mut ball_writer, &saved, cancelled)?,
+                saved.frames,
+            ))
+        } else {
+            None
+        };
+        let ball_scan = if let Some((windows, decoded_frames)) = saved_scan {
             PrimaryDecodeSummary {
                 decode: DecodeSummary {
                     first_frame: 0,
                     windows,
-                    decoded_frames: saved.frames,
+                    decoded_frames,
                     stride: 9,
                 },
                 backend: if backend_tag == "software" {
@@ -1251,6 +1293,7 @@ fn run_joint_analysis(
     pending.committed = true;
     Ok(JointResult::Full(Box::new(JointPair {
         ball_reused,
+        ball_from_checkpoint,
         trajectory_reused,
         impacts_reused,
         rallies_reused,
@@ -1292,6 +1335,13 @@ mod tests {
             touch_probability: None,
             head_point_norm: None,
         };
+        let mut journal =
+            checkpoint::DetectionJournal::open(&folder, "ball.jsonl.partial", "ball").unwrap();
+        assert!(journal.cached(0).unwrap().is_none());
+        journal.commit(0, &[]).unwrap();
+        assert!(journal.cached(9).unwrap().is_none());
+        journal.commit(9, std::slice::from_ref(&raw)).unwrap();
+        drop(journal);
         writer.push(0, &[]).unwrap();
         writer.push(9, std::slice::from_ref(&raw)).unwrap();
         let (sha256, _) = writer.finish().unwrap();
@@ -1314,6 +1364,17 @@ mod tests {
         );
         writer.finish().unwrap();
         assert_eq!(bytes, fs::read(&file).unwrap());
+        fs::remove_file(&file).unwrap();
+        let windows = checkpoint::DetectionJournal::open(&folder, "ball.jsonl.partial", "ball")
+            .unwrap()
+            .complete_windows(22, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let mut writer = EvidenceWriter::create(&folder).unwrap();
+        replay_checkpoint_windows(&mut writer, windows, &AtomicBool::new(false)).unwrap();
+        assert_eq!(writer.finish().unwrap().1, 2);
+        assert_eq!(bytes, fs::read(&file).unwrap());
+        fs::remove_file(folder.join("ball.jsonl.partial")).unwrap();
         fs::remove_file(file).unwrap();
         fs::remove_dir(folder).unwrap();
     }
