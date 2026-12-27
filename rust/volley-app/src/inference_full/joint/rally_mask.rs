@@ -116,23 +116,38 @@ fn touch_timeout_end(
     max_gap: u64,
     trajectory: &StabilizedBallMotion,
 ) -> Option<u64> {
-    let mut last_touch = launch;
-    for &frame in &touch_frames[touch_frames.partition_point(|&f| f <= launch)..] {
-        if frame > end || frame - last_touch > max_gap {
+    let points = trajectory.points.get(launch as usize..=end as usize)?;
+    let mut anchor = launch;
+    for frame in touch_frames
+        .iter()
+        .copied()
+        .skip(touch_frames.partition_point(|&f| f <= launch))
+        .take_while(|&f| f <= end)
+        .chain(std::iter::once(end))
+    {
+        while frame > anchor + max_gap {
+            let Some(entry) = (anchor..=anchor + max_gap).find_map(|exit| {
+                crate::cpu_retrack::ball_track::camera_return(points, (exit - launch) as usize)
+            }) else {
+                break;
+            };
+            anchor = launch + entry as u64;
+        }
+        if frame > anchor + max_gap {
             break;
         }
-        last_touch = frame;
+        anchor = frame.max(anchor);
     }
-    let deadline = last_touch.saturating_add(max_gap);
+    let deadline = anchor.saturating_add(max_gap);
     if end <= deadline {
         return None;
     }
     let last_visible = trajectory
         .points
-        .get(last_touch as usize..=deadline as usize)?
+        .get(anchor as usize..=deadline as usize)?
         .iter()
         .rposition(Option::is_some)
-        .map_or(deadline, |offset| last_touch + offset as u64);
+        .map_or(deadline, |offset| anchor + offset as u64);
     Some(last_visible)
 }
 
@@ -1278,6 +1293,44 @@ mod tests {
             "local motion must not become a rally: {:?}",
             mask.merged
         );
+    }
+
+    #[test]
+    fn camera_return_renews_timeout_without_a_recorded_contact() {
+        let mut trajectory = StabilizedBallMotion {
+            points: vec![Some([0.3, 0.3]); 250],
+            interpolated: vec![false; 250],
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            observed_frames: 250,
+            confidence_frames: 250,
+        };
+        for i in 0..=10 {
+            trajectory.points[40 - i] = Some([i as f64 * 0.012, 0.3]);
+            trajectory.points[100 + i] = Some([i as f64 * 0.012, 0.3]);
+        }
+        trajectory.points[41..59].fill(None);
+        for i in 0..=15 {
+            trajectory.points[59 + i] = Some([0.003 + i as f64 * 0.0038, 0.3]);
+        }
+        assert_eq!(touch_timeout_end(0, 170, &[98], 90, &trajectory), None);
+        trajectory.points[41..100].fill(None);
+        assert_eq!(
+            touch_timeout_end(0, 210, &[115, 180], 90, &trajectory),
+            None
+        );
+        trajectory.points[41..100].fill(Some([0.003, 0.3]));
+        assert_eq!(
+            touch_timeout_end(0, 210, &[115, 180], 90, &trajectory),
+            None
+        );
+        trajectory.points[41..101].fill(None);
+        assert_eq!(
+            touch_timeout_end(0, 210, &[115, 180], 90, &trajectory),
+            Some(40)
+        );
+        trajectory.points[41..].fill(None);
+        assert_eq!(touch_timeout_end(0, 210, &[], 90, &trajectory), Some(40));
     }
 
     #[test]
