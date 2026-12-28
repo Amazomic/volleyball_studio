@@ -674,7 +674,10 @@ fn append_arc_candidates(
 }
 
 fn spatial_image_at_height(court: &CourtTransform, image: [f64; 2], z: f64) -> Option<[f64; 3]> {
-    let p = court.spatial_projection()?;
+    position_at_height(court.spatial_projection()?, image, z)
+}
+
+pub(crate) fn position_at_height(p: [[f64; 4]; 3], image: [f64; 2], z: f64) -> Option<[f64; 3]> {
     let a = p[0][0] - image[0] * p[2][0];
     let b = p[0][1] - image[0] * p[2][1];
     let c = p[1][0] - image[1] * p[2][0];

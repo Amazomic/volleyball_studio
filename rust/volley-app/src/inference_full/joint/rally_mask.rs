@@ -100,6 +100,13 @@ fn opening_strike(points: &[Option<[f64; 2]>], launch: u64, end: u64, touches: &
     };
     let travel = (start[0] - hit[0]).hypot(start[1] - hit[1]);
     let departure = (out[0] - hit[0]).hypot(out[1] - hit[1]);
+    if strike == launch + 1
+        && travel < 0.02
+        && (hit[1] - start[1]).abs() < 0.005
+        && hit[1] - out[1] >= 0.15
+    {
+        return launch;
+    }
     if (hit[1] - start[1] >= 0.01 && hit[1] - out[1] >= 0.01)
         || (travel < 0.04 && departure >= 0.005 && hit[1] >= start[1] - 0.01)
     {
@@ -1271,6 +1278,15 @@ mod tests {
 
     #[test]
     fn opening_strike_replaces_toss_without_swallowing_reception() {
+        let launch = [
+            Some([0.85, 0.86]),
+            Some([0.84, 0.86]),
+            Some([0.82, 0.77]),
+            Some([0.80, 0.70]),
+            Some([0.79, 0.63]),
+            Some([0.78, 0.57]),
+        ];
+        assert_eq!(opening_strike(&launch, 0, 5, &[1]), 0);
         for delay in [4, 7] {
             let mut points = vec![Some([0.4, 0.2]); 45];
             for (i, p) in points.iter_mut().enumerate() {

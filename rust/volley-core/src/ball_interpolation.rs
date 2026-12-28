@@ -487,7 +487,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v42";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v43";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -862,6 +862,77 @@ fn recent_motion_anchor(
             && dist(*a, predict(frame + 1)) < 0.03
             && dist(*b, predict(frame + 2)) < 0.035
     })
+}
+
+fn restore_rising_prefix(raw: &[Option<[f64; 2]>], motion: &mut StabilizedBallMotion, step: f64) {
+    let points = &mut motion.points;
+    let mut changed = false;
+    for anchor in 1..points.len().saturating_sub(3) {
+        let (Some(base), Some(next)) = (points[anchor], points[anchor + 3]) else {
+            continue;
+        };
+        if points[anchor - 1].is_some() || base[1] - next[1] < 0.03 {
+            continue;
+        }
+        let mut i = anchor;
+        let mut skipped = None;
+        while i > anchor.saturating_sub(12) && points[i - 1].is_none() {
+            let Some(p) = raw[i] else { break };
+            let follows = |j: usize| {
+                raw[j].is_some_and(|q| {
+                    let dy = q[1] - p[1];
+                    dy >= 0.005
+                        && (q[0] - p[0]).abs() <= dy + 0.01
+                        && (q[0] - p[0]).hypot(dy) <= step * (i - j) as f64
+                })
+            };
+            if follows(i - 1) {
+                i -= 1;
+            } else if skipped.is_none()
+                && i >= 2
+                && points[i - 2].is_none()
+                && raw[i - 1].is_some()
+                && follows(i - 2)
+            {
+                skipped = Some(i - 1);
+                i -= 2;
+            } else {
+                break;
+            }
+        }
+        if anchor - i < 5 || raw[i].is_none_or(|p| p[1] - base[1] < 0.15) {
+            if !points[anchor..=anchor + 3]
+                .windows(2)
+                .all(|pair| matches!(pair,[Some(a),Some(b)] if a[1]>b[1]))
+                || base[1] - next[1] < 0.15
+            {
+                continue;
+            }
+            i = anchor;
+            skipped = None;
+        }
+        if i > 0
+            && points[i - 1].is_none()
+            && raw[i - 1]
+                .zip(raw[i])
+                .is_some_and(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) <= step.min(0.02))
+        {
+            i -= 1;
+        }
+        points[i..anchor].copy_from_slice(&raw[i..anchor]);
+        changed |= i < anchor;
+        if let Some(j) = skipped {
+            let (a, b) = (points[j - 1].unwrap(), points[j + 1].unwrap());
+            points[j] = Some([(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]);
+            motion.interpolated[j] = true;
+        }
+    }
+    if changed {
+        motion
+            .rejected_frames
+            .retain(|&i| points[i].is_none() || motion.interpolated[i]);
+        motion.observed_frames = motion.observed_count();
+    }
 }
 
 fn restore_interrupted_launch(
@@ -3083,6 +3154,7 @@ fn finish_ball_motion(
     motion.flight_refined_frames.sort_unstable();
     motion.flight_refined_frames.dedup();
     motion.complete_segment_gaps(&intervals, settings)?;
+    restore_rising_prefix(raw, &mut motion, settings.max_step_fraction);
     Ok(motion)
 }
 
@@ -4299,6 +4371,46 @@ fn valid_point(point: [f64; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_rising_launch_keeps_supported_prefix_across_one_bad_detection() {
+        let samples = [
+            (0.91, 0.971),
+            (0.85, 0.861),
+            (0.84, 0.861),
+            (0.818, 0.774),
+            (0.795, 0.809),
+            (0.791, 0.632),
+            (0.783, 0.573),
+            (0.771, 0.535),
+            (0.760, 0.486),
+            (0.742, 0.462),
+            (0.725, 0.434),
+            (0.715, 0.413),
+            (0.713, 0.392),
+            (0.699, 0.368),
+            (0.682, 0.361),
+            (0.684, 0.351),
+            (0.676, 0.344),
+            (0.668, 0.337),
+            (0.664, 0.333),
+            (0.658, 0.330),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(frame, (x, y))| ScoredBallSample {
+            frame,
+            point: [x, y],
+            confidence: 0.4,
+        })
+        .collect::<Vec<_>>();
+        let result =
+            stabilize_ball_motion(&samples, samples.len(), BallStabilizerSettings::default())
+                .unwrap();
+        assert_eq!(result.points[1], Some(samples[1].point));
+        assert!(result.points[1..11].iter().all(Option::is_some));
+        assert!(result.interpolated[4]);
+    }
 
     #[test]
     fn nearby_candidates_contribute_without_counting_a_fitted_point_as_observed() {

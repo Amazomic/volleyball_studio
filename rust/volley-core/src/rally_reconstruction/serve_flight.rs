@@ -4,7 +4,8 @@ use crate::{
     court_geometry::{CourtSide, CourtTransform},
 };
 
-pub const SERVE_FLIGHT_VERSION: &str = "opening_strike_v9";
+pub const SERVE_FLIGHT_VERSION: &str = "opening_strike_v10";
+const MIN_SERVICE_DEPTH: f64 = crate::court_geometry::COURT_LENGTH_M / 2.0 - 1.5;
 const NET_HEIGHT_M: f64 = 2.43;
 const MIN_ARC_NET_SPAN_RATIO: f64 = 0.6;
 
@@ -106,6 +107,9 @@ pub fn serve_candidates(
             continue;
         }
         previous_motion = Some(frame);
+        if detector.is_some_and(|court| !court.possible_service_origin([x, y], points[i + 10])) {
+            continue;
+        }
         let next = launches.partition_point(|&launch| launch < frame.saturating_sub(QUIET_FRAMES));
         if quiet(frame)
             && launches
@@ -144,12 +148,10 @@ impl OpeningFlights {
     pub fn select(&self, start: u64, end: u64, earliest: u64) -> Option<(u64, CourtSide, u64)> {
         let first = start.saturating_sub(150).max(earliest);
         let last = start.saturating_add(45).min(end.saturating_sub(24));
-        let regular = self.regular.iter().find(|f| {
-            f.launch >= first
-                && f.launch <= last
-                && (f.launch - first).is_multiple_of(3)
-                && f.finish <= end
-        });
+        let regular = self
+            .regular
+            .iter()
+            .find(|f| f.launch >= first && f.launch <= last && f.finish <= end);
         let high = self.high.iter().find(|(exit, f)| {
             f.launch >= first
                 && f.launch <= last
@@ -368,6 +370,16 @@ impl ServeFlightDetector {
         flights
     }
 
+    fn possible_service_origin(&self, image: [f64; 2], later: Option<[f64; 2]>) -> bool {
+        let edge = (image[0] - 0.5).abs();
+        let entering = edge >= 0.4 && later.is_some_and(|p| edge - (p[0] - 0.5).abs() >= 0.05);
+        let max_height = if entering { 5.5 } else { 3.5 };
+        [1.5, max_height].into_iter().any(|height| {
+            crate::ball_flight::position_at_height(self.projection, image, height)
+                .is_some_and(|[x, _, _]| x.abs() >= MIN_SERVICE_DEPTH)
+        })
+    }
+
     fn flight_origin(
         &self,
         points: &[Option<[f64; 2]>],
@@ -404,7 +416,11 @@ impl ServeFlightDetector {
             }),
         )?;
         let duration = (points.len() - 1) as f64 / 30.0;
-        if x.abs() > 17.0 || !(0.3..=4.0).contains(&z) || y.abs() > 8.0 || vx.abs() < 1.0 {
+        if !(MIN_SERVICE_DEPTH..=17.0).contains(&x.abs())
+            || !(0.3..=4.0).contains(&z)
+            || y.abs() > 8.0
+            || vx.abs() < 1.0
+        {
             return None;
         }
         let crossing = -x / vx;
@@ -609,6 +625,14 @@ mod tests {
     }
 
     #[test]
+    fn opening_keeps_first_valid_frame_between_three_frame_steps() {
+        let mut flight = trajectory([-9.0, 0.0, 2.2], [12.0, 1.0, 5.5]);
+        flight.points.insert(0, None);
+        flight.interpolated.insert(0, false);
+        assert_eq!(detector().opening_origin(&flight, (1, 40), 0).unwrap().0, 1);
+    }
+
+    #[test]
     fn short_spatial_arc_is_not_a_confirmed_opening() {
         let detector = detector();
         let mut motion = trajectory([1.5, 0.0, 2.6], [-3.2, 0.4, 4.9]);
@@ -661,14 +685,15 @@ mod tests {
         assert!(detector().supports_opening(&motion, (45, 84), 0));
     }
     #[test]
-    fn local_toss_and_below_net_flight_are_rejected_but_in_court_crossing_is_allowed() {
+    fn local_toss_low_flight_and_midcourt_crossing_are_rejected() {
         let detector = detector();
         let toss = trajectory([8.5, 0.0, 1.8], [-0.5, 0.5, 5.5]);
         assert!(!detector.supports_opening(&toss, (0, 39), 0));
         let low = trajectory([9.0, 0.0, 1.0], [-12.0, 0.0, 3.2]);
         assert!(!detector.supports_opening(&low, (0, 39), 0));
         let in_court = trajectory([3.0, 0.0, 2.2], [-8.0, 0.0, 5.5]);
-        assert!(detector.supports_opening(&in_court, (0, 39), 0));
+        assert!(!detector.supports_opening(&in_court, (0, 39), 0));
+        assert!(serve_candidates(&in_court, &[], &[], Some(&detector), &[]).is_empty());
     }
 
     #[test]
