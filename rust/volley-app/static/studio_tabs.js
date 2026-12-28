@@ -524,6 +524,7 @@
   const rallyStageHistory=(stages,run)=>window.VolleyStudioChain.call(6,{kind:"history",stages,blocks:run?.rally_stage_progress,now:Date.now()});
   const stageResultText=(id,entry,run,now,done,running)=>{
     if(done&&!running){
+      if(id==="ball"&&!entry&&run?.reused_stages?.ball)return window.VolleyballUi.translate("Из кэша");
       if(id==="video")return "Видео подготовлено";
       if(["serve_detector","net_detector","sand_detector","under_net_detector","ball_hold_detector"].includes(id)){
         const counts=run?.rally_event_counts??run?.gpu_rally_mask?.rally_events?.counts;
@@ -1208,7 +1209,9 @@
       const stats=node.nextElementSibling;
       if(stats?.classList.contains("analysis-flow-node-stats")){
         const pending=!running&&!done&&!reused&&(id==="tracking"&&beforeTracking||id==="identity"&&pendingStage==="Ожидание очереди ReID");
-        const statusText=pending&&pendingStage?window.VolleyballUi.translate(pendingStage):
+        const checkingBall=id==="ball"&&!running&&pendingStage&&current.stage_id==="ball_cache";
+        const statusText=checkingBall?window.VolleyballUi.translate("Проверка кэша"):
+          pending&&pendingStage?window.VolleyballUi.translate(pendingStage):
           (id==="touch_detector"||id==="touches"||id==="rally_score")?stageResultText(id,entry,run,Date.now(),done||reused,running):
           inputFrames?stageResultText(id,{...(focused?entry:null),...inputFrames},run,Date.now(),false,true):
           running&&!focused&&!parallelReid?

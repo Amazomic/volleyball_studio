@@ -520,6 +520,16 @@ assert.equal(videoCard.nextElementSibling.textContent,"Видео подгото
 assert.equal(trackingCard.nextElementSibling.textContent,"402 ID после Rally Roster");
 assert.match(trackingCard.nextElementSibling.title,/405 Track ID/);
 assert.equal(publishCard.nextElementSibling.textContent,"67 розыгрышей опубликовано");
+render({status:"running",stage_id:"ball_cache",stage:"Проверка кэша VBallNet"});
+assert.equal(ballCard.nextElementSibling.textContent,"Проверка кэша");
+assert.equal(ballCard.classList["is-active"],false);
+assert.equal(ballCard.classList["is-reused"],false);
+render({status:"running",stage_id:"ball",stages:[{id:"ball",frames_processed:12,frames_total:120}]});
+assert.equal(ballCard.classList["is-active"],true);
+assert.match(ballCard.nextElementSibling.textContent,/10%/);
+render({status:"running",stage_id:"ball_stabilizer",reused_stages:{ball:true}});
+assert.equal(ballCard.nextElementSibling.textContent,"Из кэша");
+assert.equal(ballCard.classList["is-reused"],true);
 render(cachedRun);
 assert.equal(ballCard.classList["is-reused"],true);
 assert.equal(ballCard.nextElementSibling.textContent,"120 / 120 кадров");

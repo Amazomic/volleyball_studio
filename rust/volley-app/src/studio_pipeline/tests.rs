@@ -393,6 +393,7 @@ fn shared_pose_reports_published_counts_and_shared_gpu_stage_duration() {
 
 #[test]
 fn pipeline_stage_ids_are_stable() {
+    assert_eq!(pipeline_stage_id("Проверка кэша VBallNet"), "ball_cache");
     assert_eq!(pipeline_stage_id("Проверка исходного видео"), "video");
     assert_eq!(pipeline_stage_id("Ожидание очереди RTMPose"), "other");
     assert_eq!(pipeline_stage_id("Ожидание очереди ReID"), "other");
@@ -1089,6 +1090,30 @@ fn completed_pipeline_status_over_32_kib_is_readable() {
     save(&path, &expected).unwrap();
     assert!(fs::metadata(&path).unwrap().len() > 32 * 1024);
     assert_eq!(read(&path).unwrap(), expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn joint_progress_distinguishes_cache_replay_from_inference() {
+    let dir = std::env::temp_dir().join(format!("studio-cache-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("status.json");
+    let mut status = json!({});
+    joint_progress(&path, &mut status, true, 0.0, 0, 900).unwrap();
+    assert_eq!(status["stage_id"], "ball_cache");
+    assert!(status["stages"][0]["frames_processed"].is_null());
+    let mut fallback = status.clone();
+    joint_progress(&path, &mut status, true, 0.399999, 900, 900).unwrap();
+    assert_eq!(status["stage_id"], "ball_stabilizer");
+    assert!(!fs::read_to_string(dir.join("events.jsonl"))
+        .unwrap()
+        .contains("GPU · VBallNet"));
+    joint_progress(&path, &mut fallback, true, 0.04, 90, 900).unwrap();
+    assert_eq!(fallback["stage_id"], "ball");
+    assert_eq!(fallback["stages"][1]["frames_processed"], 90);
+    let mut fresh = json!({});
+    joint_progress(&path, &mut fresh, false, 0.0, 0, 900).unwrap();
+    assert_eq!(fresh["stage_id"], "ball");
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -587,23 +587,12 @@ pub(super) async fn pipeline(
                     cancel,
                 )
                 .await?;
-                let total = status["gpu_total_frames"].as_u64().unwrap_or(0);
-                progress_with_frames(
-                    path,
-                    status,
-                    if reusable.ball.is_some() {
-                        "Проверка сохранённых детекций мяча"
-                    } else {
-                        "GPU · VBallNet: траектория мяча и розыгрыши"
-                    },
-                    8.0,
-                    Some((0, total)),
-                )?;
                 let rally_progress = Arc::new(std::sync::Mutex::new(
                     crate::rally_handoff::RallyStageProgress::default(),
                 ));
                 let block_mode = rally_pipeline_enabled(request);
                 let ball_cache = cached_ball(app, request, status, reusable.ball.as_ref());
+                let checking_ball = ball_cache.is_some();
                 let result = tokio::task::block_in_place(|| {
                     inference_full::run_joint_pair(
                         app,
@@ -688,20 +677,7 @@ pub(super) async fn pipeline(
                                 }
                                 None => {}
                             }
-                            let label = if fraction == 0.399999 {
-                                "ball_stabilizer"
-                            } else if fraction < 0.4 {
-                                "GPU · VBallNet: траектория мяча и розыгрыши"
-                            } else {
-                                "GPU · RF-DETR: игровые интервалы"
-                            };
-                            progress_with_frames(
-                                path,
-                                status,
-                                label,
-                                8.0 + 72.0 * fraction,
-                                Some((processed, total)),
-                            )
+                            joint_progress(path, status, checking_ball, fraction, processed, total)
                         },
                     )
                 })?;

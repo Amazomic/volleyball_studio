@@ -1,5 +1,34 @@
 use super::*;
 
+const BALL_CACHE_STAGE: &str = "Проверка кэша VBallNet";
+
+pub(super) fn joint_progress(
+    path: &Path,
+    status: &mut Value,
+    checking_ball: bool,
+    fraction: f64,
+    processed: u64,
+    total: u64,
+) -> Result<(), String> {
+    if checking_ball && fraction == 0.0 && processed == 0 {
+        return progress(path, status, BALL_CACHE_STAGE, 8.0);
+    }
+    let label = if fraction == 0.399999 {
+        "ball_stabilizer"
+    } else if fraction < 0.4 {
+        "GPU · VBallNet: траектория мяча и розыгрыши"
+    } else {
+        "GPU · RF-DETR: игровые интервалы"
+    };
+    progress_with_frames(
+        path,
+        status,
+        label,
+        8.0 + 72.0 * fraction,
+        Some((processed, total)),
+    )
+}
+
 pub(super) fn finish_timed_stage(status: &mut Value) {
     let now = epoch_ms();
     if let Some(last) = status["stages"]
@@ -44,6 +73,8 @@ pub(super) fn pipeline_stage_id(name: &str) -> &'static str {
         "touch_detector"
     } else if name.contains("Поиск розыгрышей") {
         "rallies"
+    } else if name == BALL_CACHE_STAGE {
+        "ball_cache"
     } else if name.contains("VBallNet") && name.contains("GPU") {
         "ball"
     } else if name.contains("Связывание рамок игроков") {

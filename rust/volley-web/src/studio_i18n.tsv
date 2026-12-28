@@ -723,6 +723,8 @@ ReID · сопоставление на CPU	ReID · matching on CPU
 Фотографии игроков	Player photos
 Отключено	Disabled
 При наличии	When available
+Проверка кэша	Checking cache
+Проверка кэша VBallNet	Checking VBallNet cache
 Из кэша	From cache
 Пропущено	Skipped
 Публикация розыгрышей	Publish rallies
