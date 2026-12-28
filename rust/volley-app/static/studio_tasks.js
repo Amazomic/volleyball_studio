@@ -27,7 +27,7 @@
   const tasks=new Map(),rows=new Map();
   let pollTimer=null,pollDelay=null;
   const preparationProjects=new Set();
-  const labels={analysis:"Полный анализ",gpu:"1 фаза",cpu:"2 фаза",quick:"Быстрый рилс",montage:"Монтаж"};
+  const labels={analysis:"Анализ",gpu:"Детекция",cpu:"Обработка",quick:"Быстрый рилс",montage:"Монтаж"};
   let trackedGpuProject="",trackedAnalysisProject="",trackedAnalysisQueue="",trackedAnalysisRun="",polling=false,refreshPending=false;
   const clamp=p=>Math.max(0,Math.min(100,p));
   const create=(tag,css,text)=>{

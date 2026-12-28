@@ -1198,3 +1198,23 @@ Track ID · Среднее сходство ID:	Track ID · Average ID similarit
 Новых:	New:
 Сбросить все привязки Track ID к игрокам в проекте? Игроки и фотографии сохранятся.	Reset all Track ID assignments in the project? Players and photos will be retained.
 Удалить эту фотографию из альбома игрока?	Delete this photo from the player's album?
+▶ Запустить анализ	▶ Run analysis
+02 · Анализ	02 · Analysis
+Выберите анализ	Select analysis
+Выберите анализ в шапке.	Select an analysis in the header.
+Выберите видео и анализ.	Select a video and an analysis.
+Анализ запущен.	Analysis started.
+Детекция	Detection
+Нет выбранного анализа	No analysis selected
+Загрузка анализов…	Loading analyses…
+Выберите видео и параметры. Совпадающие стадии выбранного анализа будут использованы повторно.	Choose a video and settings. Matching stages from the selected analysis will be reused.
+О детекции	About detection
+Трекинг · касания · розыгрыши.	Tracking · contacts · rallies.
+Максимум кадров без детекций мяча	Maximum frames without ball detections
+Сколько кадров подряд без детекций мяча можно восстановить до поиска касаний. Если детекции есть, Ball Stabilizer оценивает усреднённую траекторию.	Maximum consecutive frames without ball detections to fill before touch detection. When detections exist, Ball Stabilizer estimates an averaged trajectory.
+Загрузка…	Loading…
+Анализ удалён из каталога.	Analysis removed from the catalog.
+Для обработанного режима выберите завершённый анализ.	Select a completed analysis for processed playback.
+Список файлов недоступен	File list unavailable
+Дождитесь загрузки списка анализов.	Wait for the analysis list to load.
+Совпадающие стадии выбранного анализа будут использованы повторно.	Matching stages of the selected analysis will be reused.

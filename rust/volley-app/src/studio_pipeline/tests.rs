@@ -26,6 +26,7 @@ fn queue_focus_does_not_hide_running_or_failed_video() {
 fn project_queue_profiles_are_independent_and_validated() {
     let input = json!({
         "project_id":"abc123def456","video":"a.mp4",
+        "baseline":{"launch":"a".repeat(32)},
         "gpu":{"pose_stride":1},
         "video_profiles":{
             "a.mp4":{"gpu":{"pose_stride":1}},
@@ -40,6 +41,7 @@ fn project_queue_profiles_are_independent_and_validated() {
     let b = request.scoped_to_video("b.mp4");
     assert_eq!(a.gpu.pose_stride, 1);
     assert_eq!(b.gpu.pose_stride, 5);
+    assert_eq!(json!(b.baseline), input["baseline"]);
     assert_eq!(b.gpu.person_detector, DetectorVariant::RfDetrLarge);
     assert!(a.post.interpolate_players);
     assert!(!b.post.interpolate_players);

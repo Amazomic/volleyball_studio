@@ -118,6 +118,18 @@ async fn start_batch(
             "GPU-источник указывается только при CPU-пересчёте",
         ));
     }
+    if let Some(base) = &request.baseline {
+        let valid = match base {
+            AnalysisBaseline::Fresh => true,
+            AnalysisBaseline::Launch(id)
+            | AnalysisBaseline::Run(id)
+            | AnalysisBaseline::Fusion(id)
+            | AnalysisBaseline::Gpu(id) => valid_id(id),
+        };
+        if !valid || request.mode != PipelineMode::Full {
+            return Err(storage::bad_request("Некорректный исходный анализ"));
+        }
+    }
     validate_start_profile(&request)?;
     let project = projects::existing_project(&state, &request.project_id)?;
     if !project["videos"].as_array().is_some_and(|videos| {
@@ -156,6 +168,7 @@ async fn start_batch(
                             previous["video"] != request.video || !previous["queue_id"].is_null()
                         })
                         || previous["queue_profiles_sha256"] != json!(queue_profiles_sha256)
+                        || previous["baseline"] != json!(request.baseline)
                         || previous["mode"] != json!(request.mode)
                         || previous["source_analysis_id"] != json!(request.source_analysis_id)
                         || previous["source_launch_id"] != json!(request.source_launch_id)
@@ -266,6 +279,7 @@ async fn start_batch(
             "queued_court_revision":queue_snapshot["court"]
         });
         status["queue_profiles_sha256"] = json!(queue_profiles_sha256);
+        status["baseline"] = json!(scoped.baseline);
         status["source_launch_id"] = json!(scoped.source_launch_id);
         jobs.push(QueuedRun {
             id: run_id.clone(),

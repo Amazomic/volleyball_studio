@@ -199,7 +199,23 @@
     return node;
   };
   const pickers=new Map();
-  const refreshPicker=select=>pickers.get(select)?.refresh();
+  const analysisChoice=$("studio-analysis-choice");
+  const selectedAnalysis=()=>s.chain?.analyses.find(entry=>entry.analysis===ui.analysis.value&&
+    (entry.runs.includes(ui.run.value)||!entry.runs.length&&!ui.run.value));
+  window.VolleyballAnalysisBaseline=()=>s.chain?selectedAnalysis()?.baseline??"fresh":null;
+  const refreshPicker=select=>{
+    if(select===ui.run){
+      const entries=s.chain?.analyses||[];
+      const selected=selectedAnalysis();
+      const items=entries.map((entry,index)=>({...entry,index}));
+      options(analysisChoice,items,"index",entry=>entry.label,
+        s.chain?"Нет выбранного анализа":ui.analysis.selectedOptions[0]?.textContent||"Загрузка…",!selected);
+      analysisChoice.disabled=!items.length;
+      analysisChoice.value=selected?String(entries.indexOf(selected)):"";
+      pickers.get(analysisChoice)?.refresh();
+    }
+    pickers.get(select)?.refresh();
+  };
   const makeAnalysisPicker=(select,primary)=>{
     const isProject=primary==="project";
     const host=make("div","analysis-picker");
@@ -226,55 +242,6 @@
       trigger.textContent=select.selectedOptions[0]?.textContent||"Выберите результат";
       if(isProject&&select.value)trigger.setAttribute("translate","no");else trigger.removeAttribute("translate");
       wipe(list);
-      const group=!primary&&s.chain?.choices.find(item=>item.value===s.analysis&&item.kind==="launch");
-      if(group){
-        const rows=s.chain.byAnalysis.get(group.value)||[];
-        const batches=new Map();
-        for(const row of rows){
-          const key=row.post_launch_id||group.id;
-          if(!batches.has(key))batches.set(key,[]);
-          batches.get(key).push(row);
-        }
-        const selected=rows.find(row=>row.rally_run_id===select.value);
-        const selectedBatch=selected?.post_launch_id||group.id;
-        const count=items=>items.reduce((total,row)=>total+(Number(row.candidate_count)||0),0)+" розыгрышей"+
-          (items.some(row=>row.post_launch_partial)?" · "+items.length+"/"+(group.members?.length||items.length)+" видео":"");
-        trigger.disabled=batches.size===0;
-        trigger.textContent=rows.length?count(batches.get(selectedBatch)||[]):"Нет розыгрышей";
-        for(const [key,items] of [...batches].reverse()){
-          const representative=items.find(row=>row.video===s.video)||items[0];
-          const row=make("div","analysis-picker-row");
-          const date=window.VolleyStudioChain.stamp(representative.post_launch_created_at||representative.created_at);
-          const choose=make("button","analysis-picker-choice",(date?date+" · ":"")+count(items));
-          choose.type="button";choose.setAttribute("aria-pressed",String(key===selectedBatch));
-          choose.addEventListener("click",()=>{
-            select.value=representative.rally_run_id;
-            select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();
-          });
-          const button=make("button","analysis-picker-action analysis-picker-delete","×");
-          button.type="button";button.title="Удалить: "+choose.textContent;
-          button.setAttribute("aria-label",button.title);
-          button.addEventListener("click",async()=>{
-            if(editing)return;
-            editing=true;button.disabled=true;
-            const project=s.project,analysis=group.value;
-            try{
-              await post("/api/studio/analysis-edit",{project_id:project,video:representative.video,
-                kind:"post_batch",id:key,action:"delete",name:null});
-              invalidateCatalog();
-              if(project!==s.project)return;
-              await animateRemoval(row);
-              const active=s.analysis===analysis&&items.some(item=>item.rally_run_id===s.run);
-              await loadChain(s.analysis,active?"":s.run,!active,true);
-              message("Версия второй фазы удалена. Первая фаза сохранена.","ok");
-            }catch(error){failed(error);}
-            finally{editing=false;button.disabled=false;}
-          });
-          row.append(choose,button);list.append(row);
-        }
-        if(trigger.disabled)close();
-        return;
-      }
       for(const option of select.options){
         if(!option.value)continue;
         const row=make("div","analysis-picker-row");
@@ -284,6 +251,7 @@
         choose.addEventListener("click",()=>{select.value=option.value;select.dispatchEvent(new Event("change",{bubbles:true}));close();refresh();});
         row.append(choose);
         for(const [action,label,symbol] of [["rename","Переименовать","✎"],["delete","Удалить","×"]]){
+          if(!isProject&&action==="rename")continue;
           const button=make("button","analysis-picker-action analysis-picker-"+action,symbol);
           button.type="button";
           button.title=label+": "+option.textContent;
@@ -341,44 +309,24 @@
               }finally{editing=false;button.disabled=false;}
               return;
             }
-            const source=primary?s.chain?.choices.find(item=>item.value===option.value):s.chain?.choices.find(item=>item.value===s.analysis);
+            const entry=s.chain?.analyses[Number(option.value)];
+            const source=s.chain?.choices.find(item=>item.value===entry?.analysis);
             if(!source)return;
-            const id=primary?source.id:option.value,kind=primary?source.kind:"rallies";
             const project=s.project;
-            let name=null;
-            if(action==="rename"){
-              name=window.prompt(uiText("Новое название результата"),primary?source.display_name:(s.chain?.byAnalysis.get(s.analysis)||[]).find(item=>item.rally_run_id===id)?.display_name||"");
-              if(name===null)return;
-            }
-            const deleting=action==="delete";
+            const run=(s.chain.byAnalysis.get(source.value)||[]).find(item=>entry.runs.includes(item.rally_run_id));
+            const kind=entry.baseline.launch&&run?"post_batch":run?"rallies":source.kind;
+            const id=entry.baseline.launch||run?.rally_run_id||source.id;
             editing=true;button.disabled=true;
-            // Remove from the visible selector immediately; server atomically
-            // commits the linked tree before its background disk cleanup.
-            const removal=deleting?animateRemoval(row):Promise.resolve();
-            if(deleting)option.remove();
             try{
-              await post(deleting?"/api/studio/analysis-edit":"/api/studio/analysis-rename",
-                {project_id:project,video:primary?source.video:(s.chain?.byAnalysis.get(s.analysis)||[]).find(item=>item.rally_run_id===id)?.video||source.video,kind,id,action,name});
+              await post("/api/studio/analysis-edit",{project_id:project,video:run?.video||source.video,kind,id,action,name:null});
               invalidateCatalog();
               if(project!==s.project)return;
-              await removal;
-              const deletesActiveAnalysis=deleting&&primary&&s.analysis===source.value;
-              const deletesActiveRun=deleting&&!primary&&s.run===id;
-              const analysis=deletesActiveAnalysis?"":s.analysis;
-              const run=deletesActiveAnalysis||deletesActiveRun?"":s.run;
-              if(!deleting)close();
-              await loadChain(analysis,run,!deletesActiveAnalysis&&!deletesActiveRun);
-              message(deleting?(kind==="launch"?"Анализ удалён из каталога; исходные данные сохранены.":"Результат и связанные данные удалены из каталога."):"Название сохранено.","ok");
-            }catch(error){
-              if(deleting){
-                invalidateCatalog();
-                await removal;
-                if(project===s.project){
-                  try{await loadChain(s.analysis,s.run,true);}catch(refreshError){console.warn(refreshError);}
-                }
-              }
-              failed(error);
-            }finally{editing=false;button.disabled=false;}
+              await animateRemoval(row);
+              const active=select.value===option.value;
+              await loadChain(active?"":s.analysis,active?"":s.run,!active,true);
+              message("Анализ удалён из каталога.","ok");
+            }catch(error){failed(error);}
+            finally{editing=false;button.disabled=false;}
           });
           row.append(button);
         }
@@ -2647,7 +2595,7 @@
     if(!training.active||!project||!run||!video){
       comparison.data=null;comparison.sourceKey="";comparison.simulated=false;
       window.VolleyballTasks?.clear("training-simulation");
-      comparison.status.textContent="Выберите видео и CPU-постобработку.";
+      comparison.status.textContent="Выберите видео и анализ.";
       renderComparison();cards();return;
     }
     const key=project+":"+run+":"+video;
@@ -3002,7 +2950,7 @@
       setOverlaySource(raw||s.run?{}:null);
       if(raw&&s.video){ensurePreviewVideo();prefetchOverlayAtFrame(0);}
       if(raw&&!rawFusion())overlayMessage("У выбранного GPU-источника нет сохранённого объединённого fusion.");
-      if(!raw&&!s.run)overlayMessage("Для обработанного режима выберите CPU-постобработку.");
+      if(!raw&&!s.run)overlayMessage("Для обработанного режима выберите завершённый анализ.");
       if(raw)timeline.status.title=timeline.status.textContent="Сырые GPU-данные · без CPU-разметки";
       else if(!s.run)timeline.status.title=timeline.status.textContent="Выберите CPU-версию";
       else if(timeline.data)timeline.status.title=timeline.status.textContent=
@@ -3055,7 +3003,7 @@
       overlay.debugBefore.setAttribute("aria-pressed",String(variant==="before"));
       overlay.debugAfter.setAttribute("aria-pressed",String(variant==="after"));
       overlayMessage(variant==="after"?
-        "После стабилизации · используется сохранённая траектория 2-й фазы":
+        "После стабилизации · используется сохранённая траектория анализа":
         "До стабилизации · исходные точки VBallNet из CPU replay");
       drawOverlay();
     };
@@ -3956,9 +3904,9 @@
       void loadPage().catch(failed);
       void loadTimeline().catch(failed);
     }
-    else message(!s.analysis?(s.video?"Для этого видео пока нет результатов анализа.":"Выберите первичный GPU-анализ."):
+    else message(!s.analysis?(s.video?"Для этого видео пока нет результатов анализа.":"Выберите анализ."):
       overlay.raw&&rawFusion()?"Сырые GPU-данные доступны без CPU-постобработки.":
-      rows.length?"Выберите версию постобработки.":
+      rows.length?"Выберите анализ.":
       "У выбранного анализа пока нет связанной CPU-постобработки.");
     if(overlay.raw&&rawFusion())prefetchOverlayAtFrame(0);
   };
@@ -4065,7 +4013,7 @@
     const rawVideo=!exact&&!preferredAnalysis&&s.projectVideos.includes(s.previewVideoWithoutAnalysis)?s.previewVideoWithoutAnalysis:"";
     if(rawVideo)preferredAnalysis=newestPrimaryAnalysis(chain.choices.filter(row=>row.video===rawVideo||row.members?.some(member=>member.video===rawVideo)));
     options(ui.analysis,chain.choices,"value",item=>item.label,
-      chain.choices.length?"Выберите 1 фазу":"Нет результатов 1 фазы",
+      chain.choices.length?"Выберите анализ":"Нет анализов",
       !chain.choices.length||!preferredAnalysis&&(exact||!!rawVideo));
     ui.analysis.disabled=!chain.choices.length;
     // Restore a valid explicit choice; otherwise select the most recently
@@ -4149,7 +4097,7 @@
         retainCurrent?s.run:preferredRun,retainCurrent,exact);
       if(token!==s.chainEpoch||s.project!==project)return;
     }else{
-      message("Первичная загрузка списка GPU- и CPU-версий…");
+      message("Загрузка анализов…");
     }
     try{
       const runs=await previewCache.load(
@@ -4896,7 +4844,7 @@
           " · Выбранная CPU-версия не удалена.":
         !s.run?(overlay.raw&&rawFusion()?
           "Сырые GPU-данные доступны в плеере. Розыгрыши появятся после CPU-постобработки.":
-          "Выберите версию CPU-постобработки.") :
+          "Выберите завершённый анализ.") :
         ui.filter.value==="marked"&&s.filtered===0?
           "В этой версии пока нет избранных розыгрышей. Выберите «Все».":
         ui.filter.value==="unmarked"&&s.filtered===0?
@@ -5406,11 +5354,21 @@
       if(project===s.project&&reference.active)void refreshReferenceCatalog();
     }catch(e){if(project===s.project)failed(e);}
   });
+  analysisChoice.addEventListener("change",()=>{
+    if(!analysisChoice.value)return;
+    const entry=s.chain?.analyses[Number(analysisChoice.value)];
+    if(!entry)return;
+    ui.analysis.value=entry.analysis;
+    const rows=s.chain.byAnalysis.get(entry.analysis)||[];
+    const run=rows.find(row=>row.video===s.video&&entry.runs.includes(row.rally_run_id));
+    setAnalysis(run?.rally_run_id||entry.runs[0]||"",true).catch(failed);
+  });
   ui.analysis.addEventListener("change",()=>setAnalysis().catch(failed));
   ui.run.addEventListener("change",async()=>{
     const id=ui.run.value;reset();
     if(!(s.chain?.byAnalysis.get(s.analysis)||[]).some(row=>row.rally_run_id===id))return;
     s.run=id;
+    refreshPicker(ui.run);
     s.video=(s.chain.byAnalysis.get(s.analysis)||[]).find(row=>row.rally_run_id===id)?.video||"";
     sourceSelection.save(s.project,s.analysis,s.run);
     window.dispatchEvent(new CustomEvent("volley:postprocessing-change",{
@@ -5869,7 +5827,7 @@
     }catch(e){failed(e);}
   });
   request("/api/studio/analysis-capabilities").then(value=>{
-    if(value.analysis_edit){makeAnalysisPicker(ui.analysis,true);makeAnalysisPicker(ui.run,false);}
+    if(value.analysis_edit)makeAnalysisPicker(analysisChoice,false);
   }).catch(()=>{});
   makeAnalysisPicker(ui.project,"project");
   loadRustSelection().catch(e=>{

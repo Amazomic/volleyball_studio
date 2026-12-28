@@ -57,37 +57,35 @@ const pickerCtx={uiText:String,s:state,ui,make:element,wipe:x=>{x.children=[];},
   loadChain:async(...args)=>calls.push(args),pickers:new Map()};
 runInNewContext(slice("  const makeAnalysisPicker=","  // Shared by the analysis tab")+
   "\nthis.makeAnalysisPicker=makeAnalysisPicker;",pickerCtx);
-pickerCtx.makeAnalysisPicker(ui.analysis,true);
-// Capture the picker hosts that are inserted next to their native selects.
 let hosts=[];
 parent.insertBefore=(node)=>hosts.push(node);
-pickerCtx.makeAnalysisPicker(ui.run,false);
-const cpuHost=hosts[0];
-assert.equal(cpuHost.children[1].children[0].children.length,3,
-  "Every row needs choice, delete and rename buttons");
+const resultPicker=(entries,active)=>{
+  state.chain.analyses=entries;
+  const target=select();
+  target.options=entries.map((item,index)=>({value:String(index),textContent:"Дата · 2 розыгрыша"}));
+  target.value=String(active);
+  pickerCtx.makeAnalysisPicker(target,false);
+  return hosts.at(-1);
+};
+const cpuHost=resultPicker([{analysis:primaryA,baseline:{run:runA},runs:[runA]},{analysis:primaryA,baseline:{run:runB},runs:[runB]}],0);
+assert.equal(cpuHost.children[1].children[0].children.length,2);
 const actionButton=(row,action)=>row.children.find(item=>item.cls?.includes("analysis-picker-"+action));
 assert.ok(actionButton(cpuHost.children[1].children[0],"delete").title.startsWith("Удалить:"));
 assert.doesNotMatch(slice("  const makeAnalysisPicker=","  // Shared by the analysis tab"),
   /window\.confirm\(/,"Picker deletion must never show a confirmation");
-await actionButton(cpuHost.children[1].children[1],"delete").click(); // delete a nonselected CPU run
-assert.equal(calls.length,1);
-assert.deepEqual(Array.from(calls.pop()),[primaryA,runA,true],
-  "Deleting another CPU version must retain the active source");
-await actionButton(cpuHost.children[1].children[0],"delete").click(); // delete active CPU run
-assert.deepEqual(Array.from(calls.pop()),[primaryA,"",false],
-  "Deleting active CPU should reset only dependent selection");
-await actionButton(cpuHost.children[1].children[1],"rename").click(); // rename another CPU run
-assert.deepEqual(Array.from(calls.pop()),[primaryA,runA,true]);
-assert.equal(posts.at(-1).path,"/api/studio/analysis-rename");
-
-pickerCtx.makeAnalysisPicker(ui.analysis,true);
-const gpuHost=hosts.at(-1);
-await actionButton(gpuHost.children[1].children[1],"delete").click(); // delete other GPU version
-assert.deepEqual(Array.from(calls.pop()),[primaryA,runA,true],
-  "Deleting another primary analysis must not blank current analysis");
-await actionButton(gpuHost.children[1].children[0],"delete").click(); // delete selected GPU
-assert.deepEqual(Array.from(calls.pop()),["","",false],
-  "Deleting selected GPU correctly clears the affected selections");
+await actionButton(cpuHost.children[1].children[1],"delete").click();
+assert.deepEqual(Array.from(calls.pop()),[primaryA,runA,true,true]);
+assert.equal(posts.at(-1).body.id,runB);
+assert.equal(posts.at(-1).body.kind,"rallies");
+await actionButton(cpuHost.children[1].children[0],"delete").click();
+assert.deepEqual(Array.from(calls.pop()),["","",false,true]);
+assert.equal(actionButton(cpuHost.children[1].children[1],"rename"),undefined);
+const gpuHost=resultPicker([primaryA,primaryB].map(analysis=>({analysis,baseline:{fusion:analysis},runs:[]})),0);
+await actionButton(gpuHost.children[1].children[1],"delete").click();
+assert.deepEqual(Array.from(calls.pop()),[primaryA,runA,true,true]);
+assert.equal(posts.at(-1).body.kind,"fusion");
+await actionButton(gpuHost.children[1].children[0],"delete").click();
+assert.deepEqual(Array.from(calls.pop()),["","",false,true]);
 assert.equal(src.includes('make("details","analysis-picker-actions")'),false,
   "Nested menu must not be reintroduced");
 
@@ -101,7 +99,9 @@ state.chain={choices:[{value:groupKey,id:groupId,kind:"launch",video:"match.mp4"
     {...run(batchId),post_launch_id:batchId,candidate_count:22}]]])};
 pickerCtx.window.VolleyStudioChain={stamp:()=>""};
 ui.run.value=runA;
-pickerCtx.makeAnalysisPicker(ui.run,false);
+resultPicker([{analysis:groupKey,baseline:{launch:batchId},runs:[batchId]},
+  {analysis:groupKey,baseline:{run:legacyId},runs:[legacyId]},
+  {analysis:groupKey,baseline:{launch:groupId},runs:[runA,runB]}],2);
 const groupHost=hosts.at(-1),groupRows=groupHost.children[1].children;
 assert.equal(groupRows.length,3,"One row per CPU batch");
 assert.ok(groupRows.every(row=>actionButton(row,"delete")),"Every grouped CPU version must have a delete button");
@@ -111,9 +111,9 @@ assert.equal(posts.at(-1).body.id,batchId);
 assert.deepEqual(Array.from(calls.pop()),[groupKey,runA,true,true]);
 await actionButton(groupRows[2],"delete").click();
 assert.equal(posts.at(-1).body.id,groupId);
-assert.deepEqual(Array.from(calls.pop()),[groupKey,"",false,true]);
+assert.deepEqual(Array.from(calls.pop()),["","",false,true]);
 state.chain.byAnalysis.set(groupKey,[{...run(runA),post_launch_id:groupId,candidate_count:12}]);
-pickerCtx.makeAnalysisPicker(ui.run,false);
+resultPicker([{analysis:groupKey,baseline:{launch:groupId},runs:[runA]}],0);
 assert.equal(hosts.at(-1).children[0].disabled,false,"The final CPU version must remain deletable");
 // Test metadata refresh without destroying the running preview.
 const counters={reset:0,page:0,timeline:0,events:0};

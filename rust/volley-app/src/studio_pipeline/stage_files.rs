@@ -100,6 +100,101 @@ fn record_files(files: Value, status: &mut Value) {
     let cards = card_files(files);
     status["stage_files"] = names(&cards);
     record_cards(&cards, GRAPH, status);
+    status["stage_settings_version"] = Value::Null;
+    include_settings(status);
+}
+
+pub(super) fn include_settings(status: &mut Value) {
+    if !status["stage_cache_keys"].is_object()
+        || !status["profile"].is_object()
+        || !status["stage_settings_version"].is_null()
+    {
+        return;
+    }
+    let gpu = &status["profile"]["gpu"];
+    let post = &status["profile"]["post"];
+    let settings = [
+        ("video", json!([status["analysis_range"]])),
+        (
+            "ball",
+            json!([
+                gpu["stride"],
+                gpu["gpu_memory_limit_mb"],
+                gpu["cpu_threads"]
+            ]),
+        ),
+        ("ball_stabilizer", post["ball_stabilizer"].clone()),
+        (
+            "rallies",
+            json!([gpu["primary_rallies"], status["court_revision"]]),
+        ),
+        (
+            "players",
+            json!([
+                gpu["person_detector"],
+                gpu["pose_stride"],
+                gpu["touch_pose_stride"],
+                gpu["background_pose_stride"]
+            ]),
+        ),
+        (
+            "boxes",
+            json!([post["tracking"], post["interpolate_players"]]),
+        ),
+        (
+            "pose",
+            json!([
+                gpu["pose_enabled"],
+                gpu["pose_mode"],
+                post["interpolate_pose"],
+                gpu["parallel_rally_poses"]
+            ]),
+        ),
+        (
+            "tracking",
+            json!([post["tracking"], post["interpolate_players"]]),
+        ),
+        (
+            "touches",
+            json!([
+                post["touches"],
+                post["pose_classification"],
+                post["rallies"]
+            ]),
+        ),
+        ("rally_score", post["rallies"].clone()),
+        (
+            "identity",
+            json!([
+                post["auto_assign_threshold_percent"],
+                post["reid_device"],
+                post["reid_buffer_mib"]
+            ]),
+        ),
+    ];
+    for (stage, params) in settings {
+        for field in ["stage_cache_keys", "stage_checksums"] {
+            if let Some(hash) = status[field][stage].as_str() {
+                status[field][stage] = json!(format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&(hash, &params)).unwrap())
+                ));
+            }
+        }
+    }
+    let keys = &mut status["stage_cache_keys"];
+    for &(id, parents, _) in STAGES {
+        if parents.is_empty() || !keys[id].is_string() {
+            continue;
+        }
+        let inputs = parents
+            .split_whitespace()
+            .map(|parent| &keys[parent])
+            .collect::<Vec<_>>();
+        let digest = Sha256::digest(serde_json::to_vec(&(&keys[id], inputs)).unwrap());
+        keys[id] = json!(format!("{digest:x}"));
+    }
+    status["stage_settings_version"] = json!(1);
 }
 
 fn record_cards(cards: &Value, graph: &[(&str, u8, &str)], status: &mut Value) {
@@ -212,6 +307,58 @@ pub(crate) fn spatial_key() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_invalidate_only_dependent_stages() {
+        let mut status =
+            json!({"profile":{"gpu":GpuProfile::default(),"post":PostProfile::default()}});
+        record_files(sources(), &mut status);
+        let mut changed = status.clone();
+        changed["profile"]["post"]["interpolate_players"] = json!(false);
+        record_files(sources(), &mut changed);
+        assert!(matches_stage(&status, &changed, "players"));
+        assert_ne!(
+            status["stage_checksums"]["boxes"],
+            changed["stage_checksums"]["boxes"]
+        );
+        assert_ne!(
+            status["stage_cache_keys"]["publish"],
+            changed["stage_cache_keys"]["publish"]
+        );
+        assert!(!matches_stage(&status, &changed, "publish"));
+        changed = status.clone();
+        changed["profile"]["post"]["auto_assign_threshold_percent"] = json!(80);
+        record_files(sources(), &mut changed);
+        assert!(matches_stage(&status, &changed, "publish"));
+        assert!(!matches_stage(&status, &changed, "identity"));
+    }
+
+    #[test]
+    fn legacy_settings_and_all_profile_fields_are_checked() {
+        let mut current =
+            json!({"profile":{"gpu":GpuProfile::default(),"post":PostProfile::default()}});
+        record_files(sources(), &mut current);
+        let mut legacy = json!({});
+        record_files(sources(), &mut legacy);
+        legacy["profile"] = current["profile"].clone();
+        include_settings(&mut legacy);
+        assert!(matches_stage(&legacy, &current, "identity"));
+        for group in ["gpu", "post"] {
+            for field in current["profile"][group].as_object().unwrap().keys() {
+                let mut changed = current.clone();
+                changed["profile"][group][field] = Value::Null;
+                record_files(sources(), &mut changed);
+                assert_ne!(
+                    changed["stage_checksums"], current["stage_checksums"],
+                    "{group}.{field}"
+                );
+                assert!(
+                    !matches_stage(&changed, &current, "identity"),
+                    "{group}.{field}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn one_checksum_per_card_without_internal_operations() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());

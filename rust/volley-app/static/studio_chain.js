@@ -1,6 +1,7 @@
 "use strict";
 ((root)=>{
   let engine=null;
+  const plural=new Intl.PluralRules("ru");
   const stamp=seconds=>Number.isFinite(Number(seconds))&&Number(seconds)>0?
     new Date(Number(seconds)*1000).toLocaleString("ru-RU",{
       day:"2-digit",month:"2-digit",year:"2-digit",hour:"2-digit",minute:"2-digit"
@@ -25,16 +26,13 @@
   };
   const build=(videos,overviews,runs,launches=[])=>{
     const result=call(1,{videos,overviews:Object.fromEntries(overviews||[]),runs,launches});
-    for(const choice of result.choices){
-      const stage=(overviews?.get(choice.video)?.stages||[]).find(row=>row.key===(choice.kind==="unlinked"?"tracking":choice.kind));
-      const saved=stage?.items?.find(row=>row.id===choice.id)?.display_name||
-        (choice.kind==="unlinked"?(result.byAnalysis[choice.value]||[])[0]?.unlinked_display_name:null);
-      if(saved)choice.display_name=saved;
-      const date=stamp(choice.created_at)||"Без даты";
-      choice.label=date+" · "+choice.display_name+
-        (choice.kind==="unlinked"?" · GPU-источник не установлен":
-          choice.kind==="gpu"?" · не объединён":"");
+    const labels=new Map();
+    for(const entry of result.analyses){
+      const noun={one:"розыгрыш",few:"розыгрыша",many:"розыгрышей"}[plural.select(entry.count)]||"розыгрышей";
+      entry.label=(stamp(entry.created_at)||"Без даты")+" · "+entry.count+" "+noun;
+      if(!labels.has(entry.analysis))labels.set(entry.analysis,entry.label);
     }
+    for(const choice of result.choices)choice.label=labels.get(choice.value);
     result.byAnalysis=new Map(Object.entries(result.byAnalysis));
     result.runToAnalysis=new Map(Object.entries(result.runToAnalysis));
     return result;

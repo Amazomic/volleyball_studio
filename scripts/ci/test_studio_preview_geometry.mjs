@@ -311,7 +311,8 @@ try{
     const quick=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};return {button:box("#studio-quick-open"),brand:box(".brand"),text:box(".brand strong"),sidebar:box(".sidebar"),sourceColumns:getComputedStyle(q(".studio-source-chain")).gridTemplateColumns.split(" ").length};})()`);
     assert.ok(quick.button.left>=quick.text.right-1&&quick.button.right<=quick.brand.right+1&&quick.button.right<=quick.sidebar.right+1,"Quick Reel fits to the right of the brand at "+width+": "+JSON.stringify(quick));
     assert.ok(Math.abs((quick.button.top+quick.button.bottom)/2-(quick.text.top+quick.text.bottom)/2)<15,"Quick Reel aligns with brand at "+width);
-    assert.equal(quick.sourceColumns,width<=1080?2:3,"No empty Quick Reel column at "+width);
+    assert.equal(quick.sourceColumns,2,"Project and analysis columns at "+width);
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".studio-source-chain select")].filter(node=>node.getBoundingClientRect().width>0).map(node=>node.id)'),["studio-project","studio-analysis-choice"]);
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
     await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-manual-key").hidden=true;`);
 
@@ -407,8 +408,8 @@ try{
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     await evaluate("window.drawTestGraph()");
-    const buttons=await evaluate(`(()=>["gpu","cpu","full"].map(phase=>{const b=document.getElementById("analysis-flow-"+phase+"-start"),r=b.getBoundingClientRect(),h=b.parentElement.getBoundingClientRect();return {phase,owner:b.closest(".analysis-flow-phase")?.dataset.phase??"toolbar",visible:r.width>0&&r.height>0,aligned:Math.abs(r.right-h.right)<1,unique:document.querySelectorAll("#"+b.id).length===1}}))()`);
-    assert.deepEqual(buttons,["gpu","cpu","full"].map(phase=>({phase,owner:phase==="full"?"toolbar":phase,visible:true,aligned:true,unique:true})),width+" phase start button placement");
+    const buttons=await evaluate(`(()=>["full"].map(phase=>{const b=document.getElementById("analysis-flow-"+phase+"-start"),r=b.getBoundingClientRect(),h=b.parentElement.getBoundingClientRect();return {phase,owner:b.closest(".analysis-flow-phase")?.dataset.phase??"toolbar",visible:r.width>0&&r.height>0,aligned:Math.abs(r.right-h.right)<1,unique:document.querySelectorAll("#"+b.id).length===1}}))()`);
+    assert.deepEqual(buttons,[{phase:"full",owner:"toolbar",visible:true,aligned:true,unique:true}],width+" single analysis start button placement");
     const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
     assert.equal(result.length,19);
     assert.deepEqual(result.filter(n=>n.phase==="cpu").map(n=>n.id),["tracking","touches","rally_score","publish","identity","spatial_reconstruction"]);

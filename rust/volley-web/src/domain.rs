@@ -374,7 +374,48 @@ fn chain(input: &Value) -> Value {
         by.get(key)
             .is_some_and(|rows| rows.iter().any(|row| row["rally_run_id"] == id.as_str()))
     });
-    json!({"choices":choices,"byAnalysis":by,"runToAnalysis":run_to})
+    let mut analyses = Vec::new();
+    for choice in &choices {
+        let key = choice["value"].as_str().unwrap_or_default();
+        let mut batches = BTreeMap::<&str, Vec<&Value>>::new();
+        for row in by.get(key).into_iter().flatten() {
+            let batch = row["post_launch_id"]
+                .as_str()
+                .unwrap_or_else(|| row["rally_run_id"].as_str().unwrap_or_default());
+            batches.entry(batch).or_default().push(row);
+        }
+        if batches.is_empty() {
+            batches.insert(choice["id"].as_str().unwrap_or_default(), Vec::new());
+        }
+        for (batch, rows) in batches {
+            let first = rows.first().copied().unwrap_or(&Value::Null);
+            let launch = choice["kind"] == "launch" && first["post_launch_partial"] != true;
+            let baseline = if launch {
+                json!({"launch":batch})
+            } else if !rows.is_empty() {
+                json!({"run":batch})
+            } else if choice["kind"] == "fusion" {
+                json!({"fusion":batch})
+            } else {
+                json!({"gpu":batch})
+            };
+            let created = if launch {
+                first["post_launch_created_at"].as_u64()
+            } else {
+                first["created_at"].as_u64()
+            }
+            .or_else(|| choice["created_at"].as_u64())
+            .unwrap_or_default();
+            let count: u64 = rows
+                .iter()
+                .filter_map(|row| row["candidate_count"].as_u64())
+                .sum();
+            let runs: Vec<_> = rows.iter().map(|row| &row["rally_run_id"]).collect();
+            analyses.push(json!({"analysis":key,"baseline":baseline,"runs":runs,"count":count,"created_at":created}));
+        }
+    }
+    analyses.sort_by_key(|row| std::cmp::Reverse(row["created_at"].as_u64().unwrap_or_default()));
+    json!({"choices":choices,"byAnalysis":by,"runToAnalysis":run_to,"analyses":analyses})
 }
 
 fn montage(input: &Value) -> Value {
@@ -637,6 +678,12 @@ mod tests {
         assert_eq!(choices.len(), 2);
         let first_key = json!(["", "launch", first]).to_string();
         let second_key = json!(["", "launch", second]).to_string();
+        assert_eq!(result["analyses"].as_array().unwrap().len(), 2);
+        assert!(result["analyses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["baseline"]["launch"] == first && entry["runs"] == json!([at, bt])));
         assert_eq!(result["byAnalysis"][&first_key][0]["rally_run_id"], at);
         assert_eq!(result["byAnalysis"][&first_key][1]["rally_run_id"], bt);
         assert_eq!(result["byAnalysis"][&second_key][0]["rally_run_id"], ct);

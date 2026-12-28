@@ -9,8 +9,7 @@
     analysis:$("studio-analysis-view"),
     players:$("studio-players-view"),report:$("studio-report-view"),quick:$("studio-quick-view"),
     project:$("studio-project"),video:$("studio-analysis-video"),
-    note:$("studio-analysis-note"),start:$("studio-analysis-start"),
-    gpuOnly:$("studio-analysis-gpu-only"),postOnly:$("studio-analysis-post-only"),
+    note:$("studio-analysis-note"),start:$("analysis-flow-full-start"),
     reset:$("studio-analysis-reset"),
     progress:$("studio-analysis-progress"),profileDelta:$("studio-analysis-profile-delta"),
     logPanel:$("studio-analysis-log-panel"),logOutput:$("studio-analysis-log-output"),
@@ -27,7 +26,7 @@
     pipelineId:"",pipelineProject:"",pipelineQueue:"",pipelineTimer:null,
     starting:false,stopRequested:false,polling:false,pollErrors:0,completedId:"",completionNotice:null,
     logKey:"",logOffset:0,logBusy:false,logLastCall:"",logPending:null,
-    historyRows:[],historyFilter:"all",historyEpoch:0,historyOffset:0,historyProject:"",latestPipeline:null,lastPipelineStatusAt:null,
+    historyRows:[],historyEpoch:0,historyOffset:0,historyProject:"",latestPipeline:null,lastPipelineStatusAt:null,
     revision:"absent",players:[],mutating:false,playersLoaded:false,playersLoading:null,playersProject:null,
     projectMemberIds:new Set(),trackCoverScope:"",trackCovers:new Map(),playerTrackCounts:null
   };
@@ -310,17 +309,6 @@
     }
     return typeof saved?.video==="string"?saved.video:"";
   };
-  const selectedGpuSource=()=>{
-    const grouped=window.VolleyballStudioSelectedFusion?.(ui.video.value);
-    if(grouped)return grouped;
-    const raw=$("studio-inference")?.value;
-    if(!raw)return "";
-    try{
-      const tuple=JSON.parse(raw);
-      return Array.isArray(tuple)&&tuple.length===3&&tuple[0]===ui.video.value&&
-        tuple[1]==="fusion"&&/^[a-f0-9]{32}$/.test(tuple[2])?tuple[2]:"";
-    }catch{return "";}
-  };
   const updateProfile=()=>{
     refreshPersonSamplingRate();
     let gpuValid=true,postValid=true,invalid="";
@@ -332,55 +320,16 @@
       const changed=allProfileFields().filter(item=>fieldValue(item)!==item.dataset.default);
       ui.profileDelta.textContent=changed.length?
         "Изменено параметров: "+changed.length+
-        ". Изменения детекции, стабилизации рамок и поз требуют 1 фазы; остальные — 2 фазы.":
+        ". Совпадающие стадии выбранного анализа будут использованы повторно.":
         "Эталонный профиль активен. Совпадающие готовые версии используются повторно.";
     }
     const running=Boolean(state.pipelineId);
     ui.start.textContent=running?
       (state.stopRequested?"Остановка анализа…":"■ Остановить анализ"):
-      Array.from(ui.video.options||[]).filter(option=>option.value).length>1?"▶ Полный анализ проекта":"▶ Полный анализ";
+      "▶ Запустить анализ";
     ui.start.classList.toggle("is-stop",running);
     ui.start.disabled=state.starting||(running?state.stopRequested:
       (!valid||!projectId()||!ui.video.value));
-    const blocked=running||state.starting||!projectId()||!ui.video.value;
-    // Primary analysis starts above the history panel. Show live progress on
-    // that very button so large FFmpeg preparations do not look like a no-op.
-    const live=state.latestPipeline;
-    const primaryRunning=running&&state.pipelineProject===projectId()&&
-      live?.id===state.pipelineId&&live.mode==="gpu"&&
-      ["queued","running","cancelling"].includes(live.status);
-    if(state.starting&&!running){
-      ui.gpuOnly.textContent="… Создание задачи";
-    }else if(primaryRunning){
-      const total=Number(live.progress_percent);
-      const measured=Number.isFinite(total)?Math.max(0,Math.min(100,total)):null;
-      const preparing=live.stage==="Подготовка исходного видео";
-      const phase=preparing?"Подготовка":
-        /V[Bb]allNet/.test(live.stage||"")?"Мяч":
-        /RF-DETR|RTMPose|RTMDet/.test(live.stage||"")?"Игроки":"1 фаза";
-      const shown=measured===null?"…":
-        (preparing?Math.min(100,measured/8*100):measured).toFixed(1)+"%";
-      ui.gpuOnly.textContent="◌ "+phase+" · "+shown;
-      ui.gpuOnly.title=String(live.stage||"Выполняется")+
-        (measured===null?"":" · "+measured.toFixed(1)+"% всего");
-    }else{
-      ui.gpuOnly.textContent="▶ Начать анализ";
-      ui.gpuOnly.title="Запустить 1 фазу: детекция, рамки и позы";
-    }
-    ui.gpuOnly.disabled=blocked||!valid;
-    ui.postOnly.disabled=blocked||!postValid||!selectedGpuSource();
-    for(const [id,button] of [["analysis-flow-gpu-start",ui.gpuOnly],
-      ["analysis-flow-cpu-start",ui.postOnly],["analysis-flow-full-start",ui.start]]){
-      const node=$(id);
-      node.disabled=button.disabled;
-      if(id==="analysis-flow-full-start"){
-        node.textContent=ui.start.textContent;
-        node.classList.toggle("is-stop",running);
-      }
-    }
-    ui.postOnly.title=selectedGpuSource()?
-      "Создать новый CPU-вариант выбранного GPU-анализа без повторного GPU":
-      "Сначала выберите объединённый GPU-анализ в шапке";
   };
   const saveMessage=(message,error=false)=>{
     ui.note.textContent=message;
@@ -799,7 +748,7 @@
     touches:"Определяет игрока и тип касания мяча.",
     rally_score:"Определяет команду, получившую очко.",
     publish:"Сохраняет розыгрыши и их события для просмотра.",
-    spatial_reconstruction:"Вторая фаза: независимое восстановление пространственных координат и сравнение с касаниями.",
+    spatial_reconstruction:"Независимое восстановление пространственных координат и сравнение с касаниями.",
     identity:"Сравнивает фотографии и связывает треки с известными игроками."
   };
   const graphDevices={video:"CPU",ball:"GPU",ball_stabilizer:"CPU",serve_detector:"CPU",net_detector:"CPU",sand_detector:"CPU",under_net_detector:"CPU",ball_hold_detector:"CPU",rallies:"CPU",
@@ -1095,13 +1044,12 @@
   };
   let graphId=0;
   const createPipelineGraph=(target,run)=>{
-    const phaseStarts=new Map(["gpu","cpu"].map(phase=>[phase,$("analysis-flow-"+phase+"-start")]));
     clear(target);
     const grid=make("div","analysis-flow-grid");
     const phases=new Map();
     for(const [phase,label,row] of [
-      ["gpu","1 фаза · Первичный анализ",1],
-      ["cpu","2 фаза · Постобработка",2]
+      ["gpu","Детекция",1],
+      ["cpu","Обработка",2]
     ]){
       const panel=make("section","analysis-flow-phase");
       panel.dataset.phase=phase;
@@ -1109,7 +1057,7 @@
       graphText(title,label);
       const cards=make("div","analysis-flow-cards");
       const header=make("div","analysis-flow-phase-header");
-      header.append(title,phaseStarts.get(phase));
+      header.append(title);
       panel.append(header,cards);
       phases.set(row,cards);
       grid.append(panel);
@@ -1377,10 +1325,6 @@
       updatePipelineGraph(mainGraph,mainGraph._graphRun);
     });
   }
-  for(const [id,button] of [["analysis-flow-gpu-start",ui.gpuOnly],
-    ["analysis-flow-cpu-start",ui.postOnly],["analysis-flow-full-start",ui.start]]){
-    $(id).addEventListener("click",()=>button.click());
-  }
   if(mainGraph&&typeof mainGraph.querySelector==="function")ui.analysis.classList.add("analysis-flow-ready");
   const historyDuration=ms=>{
     if(!Number.isFinite(ms)||ms<0)return "—";
@@ -1417,7 +1361,7 @@
         "После анализа здесь будет виден последний результат."));
       return;
     }
-    const mode=source.mode==="gpu"?"1 фаза":source.mode==="post"?"2 фаза":"Полный анализ";
+    const mode=source.mode==="gpu"?"Детекция":source.mode==="post"?"Обработка":"Анализ";
     const statuses={queued:"В очереди",running:"В процессе",cancelling:"Останавливается",
       complete:"Завершён",failed:"Ошибка",cancelled:"Отменён",interrupted:"Прерван"};
     const activeQueue=queue?.active===true;
@@ -1541,9 +1485,8 @@
     const active=latest&&(latest.project_queue?.active||["queued","running","cancelling"].includes(latest.status));
     const activeId=active?(latest.queue_id||latest.id):null;
     const rows=projectHistoryRows().filter(row=>
-      ["complete","failed","cancelled","interrupted"].includes(row.status)&&row.id!==activeId&&
-      (state.historyFilter==="all"||row.mode===state.historyFilter||!row.mode||row.mode==="full"));
-    const labels={gpu:"1 фаза",post:"2 фаза",full:"Полный анализ"};
+      ["complete","failed","cancelled","interrupted"].includes(row.status)&&row.id!==activeId);
+    const labels={gpu:"Детекция",post:"Обработка",full:"Анализ"};
     const statuses={complete:"Завершён",failed:"Ошибка",cancelled:"Отменён",interrupted:"Прерван"};
     const statusLabel=row=>row.status==="complete"&&row.completion_quality==="identity_failed"?
       "Ошибка автопривязки":
@@ -1643,14 +1586,6 @@
     if(current&&["queued","running","cancelling"].includes(current.status))
       updateLiveHistory(current);
   },1000);
-  for(const button of document.querySelectorAll("[data-history-filter]")){
-    button.addEventListener("click",()=>{
-      state.historyFilter=button.dataset.historyFilter;
-      for(const tab of document.querySelectorAll("[data-history-filter]"))
-        tab.setAttribute("aria-selected",String(tab===button));
-      renderHistory();
-    });
-  }
   const syncCompletionNotice=()=>{
     const notice=state.completionNotice;
     if(!notice||notice.status.project_id!==projectId())return;
@@ -1673,8 +1608,8 @@
     const stage=concurrentStageLabel(status)||String(status.stage||"Обработка");
     const project=String(status.project_id||"");
     const mode=["full","gpu","post"].includes(status.mode)?status.mode:"full";
-    const runLabel=mode==="gpu"?"1 фаза · GPU":
-      mode==="post"?"2 фаза · CPU":"Полный анализ · GPU/CPU";
+    const runLabel=mode==="gpu"?"Детекция · GPU":
+      mode==="post"?"Обработка · CPU":"Анализ · GPU/CPU";
     if(active){
       if(selectedProject)state.completionNotice=null;
       window.dispatchEvent(new CustomEvent("volley:pipeline-status",{detail:status}));
@@ -1694,12 +1629,12 @@
             ". Проверьте вкладку «Игроки» и повторите обновление признаков.":
          identityReview?
           "Анализ сохранён. Остались непривязанные Track ID — проверьте вкладку «Игроки».":
-         mode==="gpu"?"Первая фаза сохранена. Версия доступна в шапке.":
+         mode==="gpu"?"Результат сохранён. Версия доступна в шапке.":
          mode==="post"?"Создан новый вариант CPU-постобработки для выбранного GPU.":
          status.result_reused===true?
           "Настройки совпали: выбраны готовые версии GPU и CPU.":
           status.gpu_reused===true?
-          "GPU использован повторно. Новая 2 фаза доступна в шапке.":
+          "GPU использован повторно. Новый анализ доступен в шапке.":
           "GPU и CPU завершены. Новые версии доступны в шапке страницы."):
         status.status==="cancelled"?"Анализ отменён. Частичные версии не выбраны.":
         status.status==="failed"||status.status==="interrupted"?
@@ -1841,38 +1776,24 @@
         throw Error("Сохраните разметку четырёх углов площадки: "+(option.textContent||option.value));
     }
   };
-  const launchPipeline=async(mode="full")=>{
+  const launchPipeline=async()=>{
     if(state.pipelineId||state.starting)return;
     const project=projectId(),video=ui.video.value;
     if(!project||!video){saveMessage("Выберите проект и исходное видео.",true);return;}
-    const source=mode==="post"?selectedGpuSource():"";
-    let sourceLaunch="";
-    if(mode==="post"){
-      try{
-        const tuple=JSON.parse($("studio-inference")?.value||"");
-        if(Array.isArray(tuple)&&tuple[1]==="launch"&&/^[a-f0-9]{32}$/.test(tuple[2]))sourceLaunch=tuple[2];
-      }catch{}
-    }
-    if(mode!=="post"&&window.VolleyballEditor?.hasUnsavedChanges?.(project,video)){
+    const baseline=window.VolleyballAnalysisBaseline?.();
+    if(!baseline){saveMessage("Дождитесь загрузки списка анализов.",true);return;}
+    if(window.VolleyballEditor?.hasUnsavedChanges?.(project,video)){
       saveMessage("Сохраните начало и конец отрезка перед запуском анализа.",true);
       return;
     }
-    if(mode!=="post"&&window.VolleyballEditor?.isLoading?.(project,video)){
+    if(window.VolleyballEditor?.isLoading?.(project,video)){
       saveMessage("Настройки отрезка этого видео ещё загружаются.",true);
-      return;
-    }
-    if(mode==="post"&&!source){
-      saveMessage("Для постобработки выберите объединённый GPU-анализ в шапке.",true);
       return;
     }
     state.starting=true;updateProfile();
     try{
-      const payload={project_id:project,video,mode,client_request_id:requestId()};
-      if(mode!=="post")payload.gpu=gpuProfile();
-      payload.post=postProfile();
-      if(mode==="post")payload.source_analysis_id=source;
-      const allVideos=(mode==="full"||mode==="post"&&sourceLaunch)&&Array.from(ui.video.options||[]).filter(option=>option.value).length>1;
-      if(allVideos&&sourceLaunch)payload.source_launch_id=sourceLaunch;
+      const payload={project_id:project,video,mode:"full",baseline,client_request_id:requestId(),gpu:gpuProfile(),post:postProfile()};
+      const allVideos=Array.from(ui.video.options||[]).filter(option=>option.value).length>1;
       const selectedOptions=Array.from(ui.video.options||[]).filter(option=>option.value&&(allVideos||option.value===video));
       await requireAnalysisCourts(project,selectedOptions);
       if(project!==projectId()||video!==ui.video.value)return;
@@ -1882,7 +1803,7 @@
         try{
           for(const option of Array.from(ui.video.options||[]).filter(item=>item.value)){
             restoreAnalysisSettings(project,option.value);
-            profiles[option.value]={...(mode==="post"?{}:{gpu:gpuProfile()}),post:postProfile()};
+            profiles[option.value]={gpu:gpuProfile(),post:postProfile()};
           }
         }finally{restoreAnalysisSettings(project,video);}
         payload.video_profiles=profiles;
@@ -1900,9 +1821,7 @@
       renderHistory();
       loadHistory();
       ui.progress.value=0;state.stopRequested=false;
-      saveMessage(mode==="gpu"?"Запущена 1 фаза: VBallNet → Rally Detector → Touch Detector → детектор игроков → Rally Roster → RTMPose.":
-        mode==="post"?"Запущена 2 фаза для выбранного результата 1 фазы.":
-        "Запущен полный анализ: VBallNet → "+(window.VolleyballPersonDetector?.label||"детектор игроков + RTMPose")+" → CPU.");
+      saveMessage("Анализ запущен.");
       stopPipelinePolling();
       await pollPipeline();
       if(state.pipelineId)state.pipelineTimer=setInterval(pollPipeline,1800);
@@ -2111,8 +2030,6 @@
   });
   ui.reset.addEventListener("click",event=>{event.preventDefault();resetProfile();});
   ui.start.addEventListener("click",()=>state.pipelineId?cancelPipeline():launchPipeline());
-  ui.gpuOnly.addEventListener("click",()=>launchPipeline("gpu"));
-  ui.postOnly.addEventListener("click",()=>launchPipeline("post"));
   ui.video.addEventListener("change",()=>{
     restoreAnalysisSettings(projectId(),ui.video.value);
     saveAnalysisSettings();

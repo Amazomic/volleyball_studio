@@ -23,7 +23,7 @@ const inputs=[
 const ui={analysis:{querySelectorAll:()=>inputs},video:{value:"match.mp4"}};
 const env={ui,localStorage,$:id=>inputs.find(x=>x.id===id),projectId:()=>project};
 runInNewContext(extract("  const analysisFormCache=(()=>{","  const make=(tag,klass,text)=>")+ "\nthis.cache=analysisFormCache;",env);
-runInNewContext(extract("  const allProfileFields=()=>","  const selectedGpuSource=()=>")+
+runInNewContext(extract("  const allProfileFields=()=>","  const updateProfile=()=>")+
   "\nthis.restore=restoreAnalysisSettings;this.save=saveAnalysisSettings;",env);
 
 for(const version of [1,2]){

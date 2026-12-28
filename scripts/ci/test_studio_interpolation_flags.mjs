@@ -32,7 +32,7 @@ const context={
     read:()=>({video:state.saved?.video,fields:state.saved?.fields})}
 };
 runInNewContext(slice("  const gpuProfile=()","  const allProfileFields=()")+
-  slice("  const allProfileFields=()","  const selectedGpuSource=()")+
+  slice("  const allProfileFields=()","  const updateProfile=()")+
   "\nthis.api={gpuProfile,postProfile,saveAnalysisSettings,restoreAnalysisSettings,fieldValue,applyFieldValue};",context);
 const api=context.api;
 assert.equal(api.postProfile().interpolate_players,true);

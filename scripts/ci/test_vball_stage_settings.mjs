@@ -50,7 +50,7 @@ const profile={
   analysisFormCache:{read:()=>saved,write:(_,video,fields)=>{saved={video,fields};}},
   projectId:()=>"project"
 };
-runInNewContext(js.slice(js.indexOf("  const allProfileFields="),js.indexOf("  const selectedGpuSource="))+"this.save=saveAnalysisSettings;this.restore=restoreAnalysisSettings;",profile);
+runInNewContext(js.slice(js.indexOf("  const allProfileFields="),js.indexOf("  const updateProfile="))+"this.save=saveAnalysisSettings;this.restore=restoreAnalysisSettings;",profile);
 profile.restore("project","clip");
 assert.equal(field.value,"10");
 field.value="12";

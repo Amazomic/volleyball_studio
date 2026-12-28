@@ -98,7 +98,7 @@
     </dialog>
     <main class="main">
       <header class="topbar studio-chain-topbar">
-        <div class="studio-source-chain" role="group" aria-label="Связанные версии проекта, анализа и постобработки">
+        <div class="studio-source-chain" role="group" aria-label="Проект и анализ">
           <div class="studio-chain-step">
             <label class="field-label" for="studio-project">01 · Проект</label>
             <div class="studio-project-picker">
@@ -107,12 +107,10 @@
             </div>
           </div>
           <div class="studio-chain-step">
-            <label class="field-label" for="studio-inference">02 · 1 фаза</label>
-            <select id="studio-inference" aria-label="Выберите результат 1 фазы" disabled><option value="">Сначала выберите проект</option></select>
-          </div>
-          <div class="studio-chain-step">
-            <label class="field-label" for="studio-run">03 · 2 фаза</label>
-            <select id="studio-run" aria-label="Выберите результат 2 фазы" disabled><option value="">Сначала выберите анализ</option></select>
+            <label class="field-label" for="studio-analysis-choice">02 · Анализ</label>
+            <select id="studio-analysis-choice" aria-label="Выберите анализ" disabled><option value="">Сначала выберите проект</option></select>
+            <select id="studio-inference" class="hidden" hidden disabled></select>
+            <select id="studio-run" class="hidden" hidden disabled></select>
           </div>
         </div>
       </header>
@@ -267,7 +265,7 @@
                       <button type="button" class="secondary" id="studio-comparison-calibrate" title="Подбирает параметры только по подтверждённой разметке этого видео. Не изменяет CPU-анализ и не оценивает качество на других видео." disabled>Подобрать по эталону</button>
                     </div>
                   </div>
-                  <p id="studio-comparison-status" role="status" aria-live="polite">Выберите видео и CPU-постобработку.</p>
+                  <p id="studio-comparison-status" role="status" aria-live="polite">Выберите видео и анализ.</p>
                   <div id="studio-comparison-metrics" class="studio-training-compare-metrics" aria-live="polite"></div>
                   <div id="studio-comparison-touches" class="studio-training-simulated-touches" aria-live="polite"></div>
                   <div class="studio-training-compare-review" hidden>
@@ -657,9 +655,7 @@
             <div class="analysis-flow-toolbar">
               <strong>Конвейер анализа</strong>
               <div class="analysis-flow-actions">
-                <button id="analysis-flow-gpu-start" type="button" class="secondary">▶ 1 фаза</button>
-                <button id="analysis-flow-cpu-start" type="button" class="secondary">▶ 2 фаза</button>
-                <button id="analysis-flow-full-start" type="button" class="primary">▶ Полный анализ</button>
+                <button id="analysis-flow-full-start" type="button" class="primary">▶ Запустить анализ</button>
               </div>
             </div>
             <div id="analysis-flow-result" class="analysis-flow-result" aria-live="polite">После анализа здесь будет виден последний результат.</div>
@@ -670,9 +666,8 @@
             <section class="analysis-profile-card analysis-primary" aria-labelledby="studio-primary-heading">
               <div class="analysis-profile-heading">
                 <span class="analysis-profile-number">01</span>
-                <div class="analysis-primary-title"><h2 id="studio-primary-heading">1 фаза</h2>
-                  <button class="analysis-help" type="button" aria-label="О 1 фазе" aria-describedby="studio-primary-help">i<span id="studio-primary-help" class="analysis-tooltip" role="tooltip">VBallNet определяет мяч. Выбранный RF-DETR и RTMPose определяют игроков и скелеты. Результат сохраняется для повторной постобработки.</span></button></div>
-                <button id="studio-analysis-gpu-only" class="primary analysis-stage-launch" type="button" title="Запустить отдельно 1 фазу (GPU) и сохранить её результат">▶ Начать анализ</button>
+                <div class="analysis-primary-title"><h2 id="studio-primary-heading">Детекция</h2>
+                  <button class="analysis-help" type="button" aria-label="О детекции" aria-describedby="studio-primary-help">i<span id="studio-primary-help" class="analysis-tooltip" role="tooltip">VBallNet определяет мяч. Выбранный RF-DETR и RTMPose определяют игроков и скелеты. Результат сохраняется для повторной постобработки.</span></button></div>
               </div>
               <div class="analysis-profile-fields analysis-profile-core">
                 <div class="analysis-profile-source">
@@ -789,9 +784,8 @@
               <section class="analysis-profile-card" aria-labelledby="studio-post-heading">
               <div class="analysis-profile-heading">
                 <span class="analysis-profile-number">02</span>
-                <div><h2 id="studio-post-heading">2 фаза</h2>
-                  <p>Трекинг · касания · розыгрыши. Повторный GPU-анализ не требуется.</p></div>
-                <button id="studio-analysis-post-only" class="primary analysis-stage-launch" type="button" title="Запустить отдельно 2 фазу (CPU) на выбранных GPU-данных">▶ Начать анализ</button>
+                <div><h2 id="studio-post-heading">Обработка</h2>
+                  <p>Трекинг · касания · розыгрыши.</p></div>
               </div>
               <details class="analysis-profile-advanced">
                 <summary>Параметры постобработки</summary>
@@ -852,11 +846,8 @@
                 <p class="analysis-profile-hint"><a href="#" id="studio-analysis-reset" class="analysis-reset-link">↺ Вернуть эталонные настройки</a></p>
               </details>
               </section>
-              <div class="analysis-run-actions">
-                <button id="studio-analysis-start" type="button" class="primary">▶ Полный анализ</button>
-              </div>
               <p id="studio-analysis-profile-delta" class="panel-note">Эталонный профиль активен.</p>
-              <p id="studio-analysis-note" class="panel-note" role="status" aria-live="polite">Выберите видео и параметры. При совпадении GPU используется существующая версия; CPU-настройки создают отдельную постобработку.</p>
+              <p id="studio-analysis-note" class="panel-note" role="status" aria-live="polite">Выберите видео и параметры. Совпадающие стадии выбранного анализа будут использованы повторно.</p>
             </div>
           </div>
           <div id="analysis-flow-dialog" class="analysis-flow-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="analysis-flow-dialog-title">
@@ -880,11 +871,6 @@
           <section class="analysis-history" aria-labelledby="studio-history-heading">
             <div class="section-bar"><h2 id="studio-history-heading">История</h2></div>
             <div class="analysis-history-toolbar">
-              <div class="analysis-history-tabs" role="tablist" aria-label="Тип запусков">
-                <button type="button" role="tab" aria-selected="true" data-history-filter="all">Все</button>
-                <button type="button" role="tab" aria-selected="false" data-history-filter="gpu">1 фаза</button>
-                <button type="button" role="tab" aria-selected="false" data-history-filter="post">2 фаза</button>
-              </div>
               <div class="analysis-history-actions"><button id="studio-history-refresh" class="secondary" type="button">↻ Обновить</button><button id="studio-history-clear" class="secondary" type="button" title="Скрыть записи истории текущего проекта; результаты анализа сохраняются">Очистить историю</button></div>
             </div>
             <div id="studio-history-list" class="analysis-history-list" aria-live="polite">Выберите проект.</div>
@@ -906,7 +892,7 @@
             <p class="panel-note">ID предварительные. Привязка к игроку выполняется вручную для выбранной CPU-версии. Фото доступно для предпросмотра; ReID-группы требуют проверки, без автоматической идентификации.</p>
             <div class="track-controls track-controls-header">
               <div><label class="field-label">Источник из верхней цепочки</label>
-                <p id="studio-track-source" class="panel-note">Выберите анализ и постобработку в шапке.</p></div>
+                <p id="studio-track-source" class="panel-note">Выберите анализ в шапке.</p></div>
               <select id="studio-track-video" class="sr-only" tabindex="-1" aria-hidden="true"><option value="">—</option></select>
               <select id="studio-track-replay" class="sr-only" tabindex="-1" aria-hidden="true"><option value="">—</option></select>
               <button id="studio-track-refresh" type="button" class="secondary">↻ Обновить данные</button>

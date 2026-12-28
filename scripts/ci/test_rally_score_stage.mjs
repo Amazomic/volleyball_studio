@@ -20,7 +20,7 @@ const element=(tag,text)=>({tag,text,children:[],append(...children){this.childr
 const elements=new Map();
 const get=id=>{if(!elements.has(id))elements.set(id,element("div"));return elements.get(id);};
 const dialog=vm.createContext({
-  closeGraphSettings(){},graphFocus:null,document:{activeElement:null},mainGraph:null,
+  showStageFiles(id){assert.equal(id,"rally_score");},closeGraphSettings(){},graphFocus:null,document:{activeElement:null},mainGraph:null,
   graphLabel:id=>id,graphDescriptions:{},graphSettings:{},$:get,clear:node=>{node.children=[];},
   make:(tag,klass,text)=>element(tag,text)
 });

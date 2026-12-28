@@ -308,7 +308,7 @@
     reset();state.project=project;state.video="";state.replay="";
     state.loadingKey=loadingKey;
     if(project)void loadLibraryRoster();
-    get("studio-track-source").textContent="Выберите постобработку в шапке.";
+    get("studio-track-source").textContent="Выберите анализ в шапке.";
     options(ui.video,[],"name",x=>x,"Источник из шапки");
     options(ui.replay,[],"id",x=>x,"Источник из шапки");
     if(!project){

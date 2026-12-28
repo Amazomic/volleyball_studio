@@ -98,7 +98,7 @@ const ids=[
   "studio-preview-view","studio-montage-view","studio-analysis-view","studio-players-view","studio-report-view",
   "studio-quick-view",
   "studio-project","studio-analysis-video","studio-analysis-note",
-  "studio-analysis-start","studio-analysis-gpu-only","studio-analysis-post-only",
+  "analysis-flow-full-start",
   "studio-inference","studio-analysis-reset","studio-analysis-progress",
   "studio-analysis-profile-delta","studio-analysis-log-panel",
   "studio-analysis-log-output","studio-analysis-log-current","studio-analysis-log-count",
@@ -128,7 +128,7 @@ function createTestEnvironment(initialHash="#preview",flags={}){
     nodes.set(attrs.id,select);
     byId("studio-analysis-view").append(select);
   }
-  byId("studio-analysis-start").parentElement=byId("studio-analysis-view");
+  byId("analysis-flow-full-start").parentElement=byId("studio-analysis-view");
   byId("studio-analysis-note").parentElement=byId("studio-analysis-view");
   byId("studio-project").value="1234abcdef01";
   byId("studio-analysis-video").value="";
@@ -322,8 +322,9 @@ await tick();
 assert.equal(a.nodes.get("studio-analysis-video").value,"rally.mp4");
 assert.ok(a.nodes.get("studio-analysis-profile-delta").textContent.includes("Эталонный профиль активен"),
   "Golden reference profile must be reported as active");
+a.window.VolleyballAnalysisBaseline=()=>"fresh";
 const pipelineStarts=()=>a.requests.filter(x=>x.path==="/api/studio/pipeline/start");
-a.nodes.get("studio-analysis-start").dispatch("click");
+a.nodes.get("analysis-flow-full-start").dispatch("click");
 await tick();
 assert.equal(pipelineStarts().length,1,"One explicit full-pipeline launch");
 const golden=JSON.parse(pipelineStarts()[0].options.body);
@@ -346,7 +347,7 @@ assert.equal(golden.post.touches.min_ball_score,0.35);
 assert.equal(golden.post.rallies.min_ball_score,0.35);
 assert.equal(golden.post.rallies.min_rally_frames,45);
 assert.equal(golden.post.rallies.min_touch_candidates,3,"Rally Detector includes the serve in the minimum");
-assert.equal(a.nodes.get("studio-analysis-start").textContent,"▶ Полный анализ",
+assert.equal(a.nodes.get("analysis-flow-full-start").textContent,"▶ Запустить анализ",
   "Completed pipeline must release the start button");
 a.nodes.get("studio-gpu-stride").value="3";
 a.nodes.get("studio-gpu-stride").dispatch("input");
@@ -371,7 +372,7 @@ a.nodes.get("studio-post-reid-buffer").dispatch("input");
 assert.match(a.nodes.get("studio-analysis-profile-delta").textContent,/Изменено параметров: 10/);
 a.nodes.get("studio-post-min-touches").value="2";
 a.nodes.get("studio-post-min-touches").dispatch("input");
-a.nodes.get("studio-analysis-start").dispatch("click");
+a.nodes.get("analysis-flow-full-start").dispatch("click");
 await tick();
 assert.equal(pipelineStarts().length,2,"Second explicit pipeline launch only");
 const override=JSON.parse(pipelineStarts()[1].options.body);
@@ -383,7 +384,7 @@ assert.equal(override.post.rallies.min_touch_candidates,2);
 a.nodes.get("studio-gpu-memory").value="-1";
 a.nodes.get("studio-gpu-memory").dispatch("input");
 assert.match(a.nodes.get("studio-analysis-profile-delta").textContent,/недопустимое значение/);
-a.nodes.get("studio-analysis-start").dispatch("click");
+a.nodes.get("analysis-flow-full-start").dispatch("click");
 await tick();
 assert.equal(pipelineStarts().length,2,"Invalid GPU settings cannot launch pipeline");
 a.nodes.get("studio-analysis-reset").dispatch("click");
@@ -398,42 +399,41 @@ assert.equal(a.nodes.get("studio-gpu-touch-pose-stride").value,"1");
 assert.equal(a.nodes.get("studio-gpu-background-pose-stride").value,"10");
 assert.ok(a.nodes.get("studio-analysis-profile-delta").textContent.includes("Эталонный профиль активен"),
   "Reset must restore the reference profile");
-// Each card starts only its own stage, with the CPU source taken from
-// the explicitly selected header fusion and no implied GPU rerun.
-assert.equal(a.nodes.get("studio-analysis-post-only").disabled,true,
-  "CPU-only cannot start without a selected fusion");
+assert.equal(golden.baseline,"fresh");
+a.window.VolleyballAnalysisBaseline=()=>({run:"b".repeat(32)});
 a.nodes.get("studio-post-player-score").value="0.35";
 a.nodes.get("studio-gpu-interpolate-players").checked=false;
-a.nodes.get("studio-analysis-gpu-only").dispatch("click");
+a.nodes.get("analysis-flow-full-start").dispatch("click");
 await tick();
-assert.equal(pipelineStarts().length,3,"GPU-only button must launch the pipeline");
-const gpuOnly=JSON.parse(pipelineStarts()[2].options.body);
-assert.equal(gpuOnly.mode,"gpu");
-assert.deepEqual(gpuOnly.post,{...golden.post,interpolate_players:false,tracking:{...golden.post.tracking,min_player_score:0.35}},"Primary phase must receive the actual box and pose settings");
+assert.equal(pipelineStarts().length,3,"Launch with selected result");
+const selectedRun=JSON.parse(pipelineStarts()[2].options.body);
+assert.equal(selectedRun.mode,"full");
+assert.deepEqual(selectedRun.baseline,{run:"b".repeat(32)});
+assert.deepEqual(selectedRun.post,{...golden.post,interpolate_players:false,tracking:{...golden.post.tracking,min_player_score:0.35}},"Primary phase must receive the actual box and pose settings");
 a.nodes.get("studio-post-player-score").value="0.28";
-assert.deepEqual(gpuOnly.gpu,{stride:9,parallel_rally_poses:true,person_detector:"rfdetr-medium",gpu_memory_limit_mb:0,cpu_threads:0,pose_enabled:true,pose_mode:"photo",pose_stride:1,touch_pose_stride:1,background_pose_stride:10,primary_rallies:{min_trajectory_seconds:1.5,merge_gap_seconds:4,stationary_ball_ms:1000,padding_before_ms:500,padding_after_ms:500}});
+assert.deepEqual(selectedRun.gpu,{stride:9,parallel_rally_poses:true,person_detector:"rfdetr-medium",gpu_memory_limit_mb:0,cpu_threads:0,pose_enabled:true,pose_mode:"photo",pose_stride:1,touch_pose_stride:1,background_pose_stride:10,primary_rallies:{min_trajectory_seconds:1.5,merge_gap_seconds:4,stationary_ball_ms:1000,padding_before_ms:500,padding_after_ms:500}});
 a.nodes.get("studio-inference").value=JSON.stringify([
   "rally.mp4","fusion","b".repeat(32)]);
 a.window.dispatchEvent({type:"volley:chain-change",
   detail:{project_id:"1234abcdef01",video:"rally.mp4"}});
 await tick();
-assert.equal(a.nodes.get("studio-analysis-post-only").disabled,false);
+a.window.VolleyballAnalysisBaseline=()=>({launch:"c".repeat(32)});
 a.nodes.get("studio-gpu-interpolate-players").checked=false;
 a.nodes.get("studio-gpu-interpolate-pose").checked=false;
-a.nodes.get("studio-analysis-post-only").dispatch("click");
+a.nodes.get("analysis-flow-full-start").dispatch("click");
 await tick();
-assert.equal(pipelineStarts().length,4,"CPU-only button starts a separate pipeline");
-const postOnly=JSON.parse(pipelineStarts()[3].options.body);
-assert.equal(postOnly.mode,"post");
-assert.equal(postOnly.source_analysis_id,"b".repeat(32));
-assert.equal(postOnly.gpu,undefined,"CPU-only must not request a new GPU run");
-assert.equal(postOnly.post.interpolate_players,false);
-assert.equal(postOnly.post.interpolate_pose,false);
-assert.equal(postOnly.post.tracking.max_gap_frames,120);
-assert.equal(postOnly.post.tracking.lost_low_confidence_max_gap_frames,30);
-assert.equal(postOnly.post.tracking.lost_low_confidence_min_iou,0.30);
-assert.equal(postOnly.post.tracking.min_track_observations,12);
-assert.match(postOnly.client_request_id,/^[a-f0-9]{32}$/,
+assert.equal(pipelineStarts().length,4,"Launch with selected queue");
+const selectedLaunch=JSON.parse(pipelineStarts()[3].options.body);
+assert.equal(selectedLaunch.mode,"full");
+assert.deepEqual(selectedLaunch.baseline,{launch:"c".repeat(32)});
+assert.deepEqual(selectedLaunch.gpu,golden.gpu);
+assert.equal(selectedLaunch.post.interpolate_players,false);
+assert.equal(selectedLaunch.post.interpolate_pose,false);
+assert.equal(selectedLaunch.post.tracking.max_gap_frames,120);
+assert.equal(selectedLaunch.post.tracking.lost_low_confidence_max_gap_frames,30);
+assert.equal(selectedLaunch.post.tracking.lost_low_confidence_min_iou,0.30);
+assert.equal(selectedLaunch.post.tracking.min_track_observations,12);
+assert.match(selectedLaunch.client_request_id,/^[a-f0-9]{32}$/,
   "Pipeline requests must carry a unique idempotency token");
 const recovered=createTestEnvironment("#analysis",{failStartOnce:true});
 await recovered.runtime.ready;await tick();
@@ -444,7 +444,8 @@ recovered.nodes.get("studio-inference").value=JSON.stringify([
 recovered.window.dispatchEvent({type:"volley:chain-change",
   detail:{project_id:"1234abcdef01",video:"rally.mp4"}});
 await tick();
-recovered.nodes.get("studio-analysis-post-only").dispatch("click");
+recovered.window.VolleyballAnalysisBaseline=()=>({run:"b".repeat(32)});
+recovered.nodes.get("analysis-flow-full-start").dispatch("click");
 await tick();
 assert.equal(recovered.requests.filter(req=>req.path==="/api/studio/pipeline/start").length,1,
   "A lost response must recover the accepted CPU run without a duplicate POST");

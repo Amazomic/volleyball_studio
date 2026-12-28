@@ -565,6 +565,10 @@ pub(super) fn find_reusable(
     current: &Value,
 ) -> ExistingVersions {
     let mut matches = ExistingVersions::default();
+    let baseline = request.baseline.as_ref();
+    if matches!(baseline, Some(AnalysisBaseline::Fresh)) {
+        return matches;
+    }
     let Ok(root) = folder(state, &request.project_id, false) else {
         return matches;
     };
@@ -617,6 +621,21 @@ pub(super) fn find_reusable(
         {
             continue;
         }
+        let selected = match baseline {
+            None => true,
+            Some(AnalysisBaseline::Launch(key)) => saved["queue_id"] == key.as_str(),
+            Some(AnalysisBaseline::Run(key)) => saved["postprocessing_id"] == key.as_str(),
+            Some(AnalysisBaseline::Fusion(key)) => saved["analysis_id"] == key.as_str(),
+            Some(AnalysisBaseline::Gpu(key)) => ["ball", "players"]
+                .iter()
+                .any(|&stage| saved["gpu_jobs"][stage] == key.as_str()),
+            Some(AnalysisBaseline::Fresh) => false,
+        };
+        if !selected {
+            continue;
+        }
+        let mut saved = saved;
+        stage_files::include_settings(&mut saved);
         let keys = current;
         if saved["id"] != id
             || saved["schema"] != SCHEMA

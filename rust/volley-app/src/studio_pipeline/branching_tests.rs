@@ -240,6 +240,25 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     };
+    let with_baseline = |baseline| {
+        let mut selected = request.clone();
+        selected.baseline = Some(baseline);
+        find_reusable(
+            &state,
+            &selected,
+            &identity,
+            &"2".repeat(32),
+            false,
+            &current,
+        )
+    };
+    assert!(with_baseline(AnalysisBaseline::Fresh).ball.is_none());
+    assert!(with_baseline(AnalysisBaseline::Launch("3".repeat(32)))
+        .ball
+        .is_none());
+    assert!(with_baseline(AnalysisBaseline::Run(rally.clone()))
+        .full
+        .is_some());
     let mut changed = current.clone();
     changed["stage_checksums"]["fusion"] = json!("new");
     let partial = find_reusable(
@@ -339,6 +358,8 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     head["video"] = json!("other.mp4");
     storage::write_json_atomic(&head_dir.join("status.json"), &head).unwrap();
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
+    let selected = with_baseline(AnalysisBaseline::Launch(queue.clone()));
+    assert_eq!(selected.full.unwrap()["id"], run_id);
     storage::write_json_atomic(&names, &json!({format!("hidden_launch:{queue}"):true})).unwrap();
     let deleted = find_reusable(
         &state,

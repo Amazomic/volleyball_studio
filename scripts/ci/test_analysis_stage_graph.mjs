@@ -264,10 +264,11 @@ assert.doesNotMatch(timeline,/updatePipelineGraph|analysis-flow-grid|analysis-fl
 assert.match(timeline,/analysis-history-stage-duration/);
 assert.doesNotMatch(timeline,/analysis-history-stage-rail|analysis-history-stage-frames/);
 assert.match(html,/id="analysis-flow-result"/);
-assert.match(html,/id="studio-primary-heading">1 фаза/);
-assert.match(html,/id="studio-post-heading">2 фаза/);
-assert.match(html,/data-history-filter="gpu">1 фаза/);
-assert.match(html,/data-history-filter="post">2 фаза/);
+assert.match(html,/id="studio-primary-heading">Детекция/);
+assert.match(html,/id="studio-post-heading">Обработка/);
+assert.doesNotMatch(html,/analysis-flow-(gpu|cpu)-start|studio-analysis-(gpu|post)-only|data-history-filter/);
+assert.match(html,/id="analysis-flow-full-start"[^>]*>▶ Запустить анализ/);
+assert.match(html,/for="studio-analysis-choice">02 · Анализ/);
 assert.match(js,/recordHistoryRun\(project,response\.id\)/);
 assert.match(js,/recordHistoryRun\(project,status\.id\)/);
 assert.match(js,/sessionStorage\?\.setItem\("volley:analysis-session-runs:v1:"/);
@@ -330,7 +331,7 @@ assert.ok(pipelineBody.indexOf("commit_primary_reid(")>pipelineBody.indexOf("cpu
 assert.ok(detectorStart>=0&&detectorStart<pipelineBody.indexOf("cpu_touches::attribute_primary_with_progress_cancel"));
 assert.match(pipelineBody,/progress\(path, status, "Touch Attribution", 91\.5\)/);
 assert.match(pipelineBody,/request\.mode\.allows_gpu_execution\(\) && request\.gpu\.pose_enabled/);
-assert.match(js,/payload\.post=postProfile\(\);/);
+assert.match(js,/mode:"full",baseline,client_request_id:requestId\(\),gpu:gpuProfile\(\),post:postProfile\(\)/);
 assert.doesNotMatch(js,/if\(mode!=="gpu"\)payload\.post/);
 assert.equal(stages.find(item=>item[0]==="touch_detector")[3],1);
 assert.deepEqual(actualInputs("touch_detector"),["ball_stabilizer","serve_detector"]);

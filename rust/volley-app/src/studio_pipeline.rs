@@ -250,12 +250,24 @@ pub struct StartRequest {
     #[serde(default)]
     source_launch_id: Option<String>,
     #[serde(default)]
+    baseline: Option<AnalysisBaseline>,
+    #[serde(default)]
     client_request_id: Option<String>,
     #[serde(default)]
     analysis_range: Option<volley_media::raw_decoder::AnalysisRange>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     video_profiles: BTreeMap<String, VideoAnalysisProfile>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AnalysisBaseline {
+    Launch(String),
+    Run(String),
+    Fusion(String),
+    Gpu(String),
+    Fresh,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartRequestWire {
@@ -271,6 +283,8 @@ struct StartRequestWire {
     source_analysis_id: Option<String>,
     #[serde(default)]
     source_launch_id: Option<String>,
+    #[serde(default)]
+    baseline: Option<AnalysisBaseline>,
     #[serde(default)]
     client_request_id: Option<String>,
     #[serde(default)]
@@ -412,6 +426,7 @@ impl TryFrom<StartRequestWire> for StartRequest {
             mode: wire.mode,
             source_analysis_id: wire.source_analysis_id,
             source_launch_id: wire.source_launch_id,
+            baseline: wire.baseline,
             client_request_id: wire.client_request_id,
             analysis_range: None,
             video_profiles,

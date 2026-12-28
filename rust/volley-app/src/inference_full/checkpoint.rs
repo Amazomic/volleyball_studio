@@ -10,6 +10,38 @@ fn directory_key(identity: &Value) -> Result<String, String> {
 
 pub(super) fn phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf, String> {
     storage::safe_folder(root)?;
+    if let Some(run) = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| volley_core::contracts::job_id(name))
+    {
+        let status = storage::read_json(&root.join("status.json"))
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("Missing checkpoint owner")?;
+        if status["id"] != run
+            || status["project_id"] != identity["project"]
+            || status["video"] != identity["video"]
+        {
+            return Err("Invalid checkpoint owner".into());
+        }
+        let mut scoped = identity.clone();
+        if !status["baseline"].is_null() {
+            scoped["baseline"] = status["baseline"].clone();
+            scoped["pose_inputs"] = status["stage_cache_keys"]["pose"].clone();
+            if !scoped["pose_inputs"].is_string() {
+                scoped["uncached_run"] = json!(run);
+            }
+        }
+        return shared_phase1_directory(
+            root.parent().ok_or("Missing project pipeline root")?,
+            &scoped,
+        );
+    }
+    shared_phase1_directory(root, identity)
+}
+
+fn shared_phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf, String> {
+    storage::safe_folder(root)?;
     let parent = root.join("phase1_checkpoints");
     if crate::cpu_retrack::TRACK_ASSOCIATION_VERSION == "direct_rally_roster_v44"
         && matches!(
@@ -372,6 +404,26 @@ mod tests {
         assert_eq!(phase1_directory(&root, &identity).unwrap(), new);
         identity["stamp"] = json!([42, 10]);
         assert_ne!(phase1_directory(&root, &identity).unwrap(), new);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unified_checkpoints_require_selected_result_and_pose_inputs() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let identity = json!({"schema":"volley-phase1-checkpoint/1","build":"a".repeat(40),"project":"abc123def456","video":"match.mp4"});
+        let resolve = |baseline: &str, key: &str| {
+            let id = Uuid::new_v4().simple().to_string();
+            let dir = root.join(&id);
+            fs::create_dir_all(&dir).unwrap();
+            let status = json!({"id":id,"project_id":identity["project"],"video":identity["video"],"baseline":{"run":baseline.repeat(32)},"stage_cache_keys":{"pose":key.repeat(64)}});
+            storage::write_json_atomic(&dir.join("status.json"), &status).unwrap();
+            phase1_directory(&dir, &identity).unwrap()
+        };
+        let original = resolve("a", "b");
+        assert_eq!(original.parent().unwrap(), root.join("phase1_checkpoints"));
+        assert_eq!(original, resolve("a", "b"));
+        assert_ne!(original, resolve("c", "b"));
+        assert_ne!(original, resolve("a", "d"));
         fs::remove_dir_all(root).unwrap();
     }
 

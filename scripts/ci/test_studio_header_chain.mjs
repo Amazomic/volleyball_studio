@@ -1,3 +1,4 @@
+import {runInNewContext} from "node:vm";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
@@ -36,7 +37,7 @@ const a1=chain.key(videoA,"fusion",i(1));
 const a2=chain.key(videoA,"fusion",i(2));
 const b1=chain.key(videoB,"fusion",i(5));
 const named=result.choices.find(item=>item.value===a1);
-assert.match(named.label,/^\d{2}\.\d{2}\.\d{2},? \d{2}:\d{2} · \S+ \S+$/u);
+assert.match(named.label,/^\d{2}\.\d{2}\.\d{2},? \d{2}:\d{2} · 6 розыгрышей$/u);
 assert.equal(named.id,i(1));
 assert.equal(chain.build([videoA,videoB],overviews,runs).choices.find(item=>item.value===a1).label,named.label);
 assert.deepEqual(result.byAnalysis.get(a1).map(r=>r.rally_run_id),[i(9)]);
@@ -48,7 +49,7 @@ assert.equal(result.byAnalysis.has(chain.key(videoA,"gpu",i(7))),false,
   "GPU sources already used in fusion must not appear as unmerged");
 const orphan=result.runToAnalysis.get(i(12));
 assert.equal(JSON.parse(orphan)[1],"unlinked");
-assert.match(result.choices.find(item=>item.value===orphan).label,/не установлен/);
+assert.match(result.choices.find(item=>item.value===orphan).label,/2 розыгрыша$/);
 assert.equal(result.byAnalysis.get(orphan).length,1);
 const launchId=i(101),secondLaunch=i(102);
 const grouped=chain.build([videoA,videoB],overviews,runs,[
@@ -66,15 +67,38 @@ assert.deepEqual(grouped.byAnalysis.get(groupKey).map(row=>row.rally_run_id),[i(
 assert.deepEqual(grouped.byAnalysis.get(nextGroupKey).map(row=>row.rally_run_id),[i(10),i(11)]);
 assert.equal(grouped.choices.find(row=>row.value===groupKey).members.length,2);
 assert.equal(grouped.runToAnalysis.get(i(11)),nextGroupKey,"Reused CPU evidence does not merge separate launches");
+assert.deepEqual(grouped.analyses.filter(row=>row.baseline.launch).map(row=>[row.baseline.launch,row.count]),[[secondLaunch,13],[launchId,11]]);
+assert.match(grouped.analyses.find(row=>row.baseline.launch===launchId).label,/ · 11 розыгрышей$/);
+assert.deepEqual(result.analyses.find(row=>row.analysis===a1).baseline,{run:i(9)});
 const none=chain.build([videoA],new Map(),[]);
 assert.equal(none.choices.length,0);
+const app=readFileSync(join(root,"rust/volley-app/static/studio.js"),"utf8");
+const selection={value:"",addEventListener(type,fn){assert.equal(type,"change");this.change=fn;}};
+const ui={analysis:{value:""},run:{value:""}},state={chain:none,video:videoB};
+const context={s:state,ui,window:{},$:()=>selection,failed:assert.fail,
+  setAnalysis:async id=>{ui.run.value=id;}};
+runInNewContext(app.slice(app.indexOf("  const analysisChoice="),app.indexOf("  const makeAnalysisPicker="))+
+  app.slice(app.indexOf('  analysisChoice.addEventListener("change"'),app.indexOf('  ui.analysis.addEventListener("change"')),context);
+assert.equal(context.window.VolleyballAnalysisBaseline(),"fresh");
+state.chain=grouped;
+for(const launch of [launchId,secondLaunch]){
+  selection.value=String(grouped.analyses.findIndex(row=>row.baseline.launch===launch));
+  selection.change();
+  assert.equal(ui.run.value,i(11));
+  assert.deepEqual(context.window.VolleyballAnalysisBaseline(),{launch});
+}
+state.chain=result;
+selection.value=String(result.analyses.findIndex(row=>row.analysis===a1));
+selection.change();
+assert.deepEqual(context.window.VolleyballAnalysisBaseline(),{run:i(9)});
 const html=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8");
 const header=html.split('<header class="topbar studio-chain-topbar">')[1]?.split("</header>")[0];
 assert.ok(header,"Expected source chain in application header");
 for(const stale of [/class="breadcrumbs"/,/id="studio-ui-settings"/,/class="dev-chip"/,/id="studio-section-name"/]){
   assert.doesNotMatch(header,stale,"Removed header chrome must not reappear");
 }
-for(const id of ["studio-project","studio-inference","studio-run"]){
+assert.equal((header.match(/<select (?![^>]*hidden)/g)||[]).length,2);
+for(const id of ["studio-project","studio-analysis-choice","studio-inference","studio-run"]){
   assert.match(header,new RegExp('id="'+id+'"'),id);
   assert.equal((html.match(new RegExp('id="'+id+'"',"g"))||[]).length,1);
 }
@@ -90,4 +114,4 @@ assert.doesNotMatch(header,/id="studio-refresh"/);
 assert.doesNotMatch(html,/id="studio-nav-quick"|id="studio-quick-summary"/);
 const routes=readFileSync(join(root,"rust/volley-app/src/main.rs"),"utf8");
 assert.match(routes,/route\("\/studio\/chain\.js"/);
-console.log("PASS: header has project -> GPU inference -> matching CPU versions, including isolation across videos.");
+console.log("PASS: header groups results by analysis, including isolation across videos.");

@@ -363,7 +363,8 @@ pub(super) async fn pipeline(
             .source_analysis_id
             .as_deref()
             .ok_or("Не выбран первичный GPU-анализ в верхней панели")?;
-        let source = selected_gpu(app, request, &identity, source_id)?;
+        let mut source = selected_gpu(app, request, &identity, source_id)?;
+        stage_files::include_settings(&mut source);
         let mut scope_source = source.clone();
         scope_source["original_source"] = original_source.clone();
         let (primary, primary_mask) =
@@ -385,7 +386,7 @@ pub(super) async fn pipeline(
                 Some(&primary.sha256),
                 court_revision.as_deref(),
             )? {
-                return Err("Для пересчёта нужны позы RTMPose, измеренные по стабильным рамкам. Выполните первую фазу анализа.".into());
+                return Err("Для пересчёта нужны позы RTMPose, измеренные по стабильным рамкам. Запустите анализ повторно.".into());
             }
         }
         status["gpu_rally_mask_sha256"] = json!(primary.sha256);
@@ -396,9 +397,9 @@ pub(super) async fn pipeline(
         status["shared_pose"] = source["shared_pose"].clone();
         status["rally_block_pipeline"] = source["rally_block_pipeline"].clone();
         status["pose_frame_progress"] = source["pose_frame_progress"].clone();
+        status["profile"]["gpu"] = json!(gpu);
         tokio::task::block_in_place(|| stage_files::record(&app.repository_root, &gpu, status));
         stage_files::inherit_primary(status, &source);
-        status["profile"]["gpu"] = json!(gpu);
         status["gpu_model_stack"] = source["gpu_model_stack"].clone();
         status["gpu_reused"] = json!(true);
         status["cached_stage_results"] = cached_stage_results(&source, false);
@@ -718,10 +719,7 @@ pub(super) async fn pipeline(
                             threads: request.gpu.cpu_threads,
                             cancelled: cancel.clone(),
                             progress: rally_progress.clone(),
-                            checkpoint_root: path
-                                .parent()
-                                .and_then(Path::parent)
-                                .map(Path::to_path_buf),
+                            checkpoint_root: path.parent().map(Path::to_path_buf),
                             reid_crops: (request.mode == PipelineMode::Full
                                 && request.post.reid_buffer_mib > 0)
                                 .then(|| shared_reid_crops.clone()),
@@ -1012,7 +1010,7 @@ pub(super) async fn pipeline(
         && !pose_ready
     {
         return Err(
-            "Для выбранных настроек трекинга нет совместимых поз RTMPose. Выполните первую фазу анализа."
+            "Для выбранных настроек трекинга нет совместимых поз RTMPose. Запустите анализ повторно."
                 .into(),
         );
     }

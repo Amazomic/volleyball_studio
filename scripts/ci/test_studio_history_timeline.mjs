@@ -154,9 +154,9 @@ const showGraphResult=runInNewContext(registry+graphLabel+activity+source.slice(
   window:{...previewWasmWindow(),VolleyballUi:{translate:text=>text}},historyDuration:ms=>Math.floor(ms/1000)+" с"
 });
 showGraphResult({...finished,elapsed_ms:91000});
-assert.match(resultPanel.textContent,/Последний запуск · 1 фаза.*Завершён · 91 с/);
+assert.match(resultPanel.textContent,/Последний запуск · Детекция.*Завершён · 91 с/);
 assert.equal(resultPanel.querySelector(".analysis-flow-result-title").textContent,
-  "Последний запуск · 1 фаза · game.mp4");
+  "Последний запуск · Детекция · game.mp4");
 showGraphResult({...finished,status:"running",stage_id:"fusion",stage:"Объединение · VBallNet и рамки игроков"});
 assert.equal(resultPanel.dataset.activity,"running");
 assert.match(resultPanel.textContent,/Объединение · VBallNet и рамки игроков/);
