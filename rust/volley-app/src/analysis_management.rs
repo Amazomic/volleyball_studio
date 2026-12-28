@@ -927,6 +927,51 @@ mod tests {
     }
 
     #[test]
+    fn standalone_analysis_removes_source_only_with_last_version() {
+        let root = std::env::temp_dir().join(format!("volley-single-{}", Uuid::new_v4()));
+        let fusion = "1".repeat(32);
+        record(&root, "native_gpu_fusions", &fusion, json!({}));
+        for (replay, run) in [('2', '3'), ('4', '5')] {
+            let replay = replay.to_string().repeat(32);
+            record(
+                &root,
+                "native_cpu_replays",
+                &replay,
+                json!({"source_fusion_id":fusion}),
+            );
+            record(
+                &root,
+                "native_cpu_rallies",
+                &run.to_string().repeat(32),
+                json!({"source_replay_id":replay}),
+            );
+        }
+        for (run, shared) in [("3", true), ("5", false)] {
+            let request = EditRequest {
+                project_id: "123456abcdef".into(),
+                video: "match.mp4".into(),
+                kind: "analysis_run".into(),
+                id: run.repeat(32),
+                action: "delete".into(),
+                name: None,
+            };
+            edit(&root, &request).unwrap();
+            assert!(!root.join("native_cpu_rallies").join(&request.id).exists());
+            assert_eq!(
+                root.join("native_gpu_fusions").join(&fusion).exists(),
+                shared
+            );
+            assert_eq!(
+                root.join("native_cpu_rallies")
+                    .join("5".repeat(32))
+                    .exists(),
+                shared
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn secondary_deletion_keeps_primary_tracking_and_removes_owned_touch_data() {
         let root = std::env::temp_dir().join(format!("volley-secondary-owners-{}", Uuid::new_v4()));
         let fusion = "1".repeat(32);
@@ -1330,7 +1375,7 @@ const STAGES: [(&str, &str); 7] = [
     ("stabilizer", "native_cpu_ball_stabilizer"),
 ];
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditRequest {
     project_id: String,
@@ -1925,6 +1970,43 @@ fn finish_launch_deletion(root: &Path, journal: &Value) -> Result<(), ApiError> 
     })
 }
 
+fn standalone_target(
+    all: &[(String, String, Value)],
+    req: &EditRequest,
+) -> Result<EditRequest, ApiError> {
+    if req.action != "delete" || !opaque_id(&req.id) {
+        return Err(storage::bad_request("Некорректное удаление анализа"));
+    }
+    let find = |kind: &str, key: &Value| {
+        all.iter().find(|(stage, id, row)| {
+            stage == kind
+                && key == id.as_str()
+                && row["project_id"] == req.project_id
+                && row["video"] == req.video
+        })
+    };
+    let (_, fusion, _) = find("rallies", &json!(req.id))
+        .and_then(|(_, _, run)| find("tracking", &run["source_replay_id"]))
+        .and_then(|(_, _, replay)| find("fusion", &replay["source_fusion_id"]))
+        .ok_or_else(|| storage::conflict("Источник анализа изменился"))?;
+    let mut owned = HashSet::from([("fusion", fusion.as_str())]);
+    extend_descendants(all, &mut owned, &HashSet::new())?;
+    if !owned.contains(&("rallies", req.id.as_str())) {
+        return Err(storage::conflict("Нарушена связь анализа с источником"));
+    }
+    let mut target = req.clone();
+    if owned
+        .iter()
+        .any(|&(stage, id)| stage == "rallies" && id != req.id)
+    {
+        target.kind = "rallies".into();
+    } else {
+        target.kind = "fusion".into();
+        target.id = fusion.clone();
+    }
+    Ok(target)
+}
+
 fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, ApiError> {
     recover(root)?;
     if req.kind == "launch" {
@@ -1933,6 +2015,14 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
     if req.kind == "post_batch" {
         return delete_post_batch(root, req);
     }
+    let all = entries(root)?;
+    let target_request;
+    let req = if req.kind == "analysis_run" {
+        target_request = standalone_target(&all, req)?;
+        &target_request
+    } else {
+        req
+    };
     if !opaque_id(&req.id)
         || !matches!(req.kind.as_str(), "gpu" | "fusion" | "unlinked" | "rallies")
     {
@@ -1962,7 +2052,6 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
             "Result belongs to a project analysis launch",
         ));
     }
-    let all = entries(root)?;
     let target_kind = if req.kind == "unlinked" {
         "tracking"
     } else {
@@ -2253,7 +2342,7 @@ pub async fn change(
     projects::existing_project(&state, &req.project_id)?;
     let _lock = project_guard::write_guard(&state, &req.project_id)?;
     let _catalog_lock = catalog_guard(&state, &req.project_id)?;
-    if (matches!(req.kind.as_str(), "launch" | "post_batch")
+    if (matches!(req.kind.as_str(), "launch" | "post_batch" | "analysis_run")
         && crate::studio_pipeline::has_active_for_project(&req.project_id).await)
         || crate::studio_pipeline::uses_analysis(&state, &req.project_id, &req.video, &req.id)
             .await?

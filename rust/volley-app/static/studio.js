@@ -315,7 +315,8 @@
             if(!source)return;
             const project=s.project;
             const run=(s.chain.byAnalysis.get(source.value)||[]).find(item=>entry.runs.includes(item.rally_run_id));
-            const kind=entry.baseline.launch&&run?"post_batch":run?"rallies":source.kind;
+            const kind=!run?source.kind:entry.baseline.launch?"post_batch":
+              source.kind==="fusion"?"analysis_run":"rallies";
             const id=entry.baseline.launch||run?.rally_run_id||source.id;
             editing=true;button.disabled=true;
             try{

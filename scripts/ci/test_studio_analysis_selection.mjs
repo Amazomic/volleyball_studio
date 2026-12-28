@@ -76,8 +76,10 @@ assert.doesNotMatch(slice("  const makeAnalysisPicker=","  // Shared by the anal
 await actionButton(cpuHost.children[1].children[1],"delete").click();
 assert.deepEqual(Array.from(calls.pop()),[primaryA,runA,true,true]);
 assert.equal(posts.at(-1).body.id,runB);
-assert.equal(posts.at(-1).body.kind,"rallies");
+assert.equal(posts.at(-1).body.kind,"analysis_run");
 await actionButton(cpuHost.children[1].children[0],"delete").click();
+assert.equal(posts.at(-1).body.kind,"analysis_run");
+assert.equal(posts.at(-1).body.id,runA);
 assert.deepEqual(Array.from(calls.pop()),["","",false,true]);
 assert.equal(actionButton(cpuHost.children[1].children[1],"rename"),undefined);
 const gpuHost=resultPicker([primaryA,primaryB].map(analysis=>({analysis,baseline:{fusion:analysis},runs:[]})),0);
