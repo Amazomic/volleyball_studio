@@ -1186,6 +1186,8 @@
         (id==="pose"&&hasPose&&Number.isSafeInteger(poseProgress?.total)&&poseProgress.total>0&&poseProgress.processed===poseProgress.total));
       const resultEntry=entry||(reused?cacheEntry:null);
       node.classList.toggle("is-active",!!running);
+      node.classList.toggle("is-waiting",id==="boxes"&&blockState==="waiting"&&!running&&!done&&!reused&&
+        current?.status==="running"&&!run.live_stale&&!current.live_stale);
       node.classList.toggle("is-complete",done);
       node.classList.toggle("is-reused",reused);
       node.classList.toggle("is-skipped",
@@ -1250,6 +1252,10 @@
       const transition=edgeTarget==="tracking"||edgeCondition==="sequence"||edgeSource==="publish"&&edgeTarget==="identity";
       const running=destination.classList.contains("is-active")&&
         (transition?state!=="disabled":ready&&(input||!active||active.includes(edgeTarget)||edgeTarget==="rallies"&&edgeSource==="ball_stabilizer"));
+      const waiting=state!=="disabled"&&(
+        edgeSource==="players"&&edgeTarget==="boxes"&&destination.classList.contains("is-waiting")||
+        edgeSource==="boxes"&&edgeTarget==="pose"&&source.classList.contains("is-waiting"));
+      edge.classList.toggle("is-waiting",waiting);
       edge.classList.toggle("is-input-active",input&&running);
       edge.dataset.state=state;
       edge.classList.toggle("is-complete",!!ready);

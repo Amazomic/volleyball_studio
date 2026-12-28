@@ -449,6 +449,31 @@ vm.runInContext('updatePipelineGraph(graph,{status:"failed",stage_id:"ball",stag
 assert.equal(ballCard.dataset.status,"failed");
 assert.equal(poseCard.dataset.status,"idle");
 const render=run=>{stageContext.testRun=run;vm.runInContext("updatePipelineGraph(graph,testRun)",stageContext);};
+const waitingRun={status:"running",stage_id:"players",profile:{gpu:{pose_enabled:true}},rally_stage_progress:{
+  detector_rallies_ready:72,boxes:{state:"waiting",rallies_total:147,rallies_completed:72,tracks:433},
+  pose:{state:"running",rallies_total:147,rallies_completed:71}
+}};
+const rosterLinks=[["players","boxes",""],["boxes","pose","pose"],["ball","boxes",""]].map(([edgeSource,edgeTarget,edgeCondition])=>({
+  dataset:{edgeSource,edgeTarget,edgeCondition},classList:card("edge").classList
+}));
+const mainGraph=stageContext.graph;
+stageContext.graph={querySelector:()=>true,querySelectorAll:selector=>selector===".analysis-flow-node"?
+  [...mainGraph.querySelectorAll(selector),card("players")]:rosterLinks};
+render(waitingRun);
+assert.match(rosterCard.nextElementSibling.textContent,/Ожидание/);
+assert.equal(rosterCard.classList.contains("is-active"),false);
+assert.equal(rosterCard.classList.contains("is-waiting"),true);
+assert.deepEqual(rosterLinks.map(link=>link.classList.contains("is-waiting")),[true,true,false]);
+render({...waitingRun,profile:{gpu:{pose_enabled:false}}});
+assert.equal(rosterLinks[1].classList.contains("is-waiting"),false);
+for(const run of [{...waitingRun,live_stale:true},{...waitingRun,status:"cancelled"},blockRun,
+  {...waitingRun,rally_stage_progress:{boxes:{state:"running",rallies_total:147}}}]){
+  render(run);
+  assert.equal(rosterCard.classList.contains("is-waiting"),false);
+  assert.ok(rosterLinks.every(link=>!link.classList.contains("is-waiting")));
+}
+assert.equal(rosterCard.classList.contains("is-active"),true);
+stageContext.graph=mainGraph;
 const rosterStats={association:"direct_rally_roster_v1",total_track_ids:719};
 render({status:"complete",primary_tracking:{replay_id:"roster"},player_tracking_stats:rosterStats});
 assert.equal(rosterCard.nextElementSibling.textContent,"719 Track ID");

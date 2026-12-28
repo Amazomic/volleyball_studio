@@ -415,6 +415,21 @@ try{
     const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-cards").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
     assert.equal(result.length,19);
     assert.deepEqual(result.filter(n=>n.phase==="cpu").map(n=>n.id),["tracking","touches","rally_score","publish","identity","spatial_reconstruction"]);
+    const rosterPulse=await evaluate(`(()=>{
+      const roster=document.querySelector('[data-stage-id="boxes"]');
+      const links=[document.querySelector('[data-edge-source="players"][data-edge-target="boxes"]'),document.querySelector('[data-edge-source="boxes"][data-edge-target="pose"]')];
+      const rect=roster.getBoundingClientRect();
+      roster.classList.add("is-waiting");
+      window.drawTestGraph();
+      const names=[roster,...links].map(node=>getComputedStyle(node).animationName);
+      const visible=links.every(link=>link.getTotalLength()>0&&getComputedStyle(link).visibility==="visible");
+      const stable=rect.width===roster.getBoundingClientRect().width&&rect.height===roster.getBoundingClientRect().height;
+      roster.classList.remove("is-waiting");
+      window.drawTestGraph();
+      return {names,visible,stable,reduced:matchMedia("(prefers-reduced-motion: reduce)").matches};
+    })()`);
+    assert.ok(rosterPulse.visible&&rosterPulse.stable,width+" Rally Roster waiting layout");
+    assert.deepEqual(rosterPulse.names,rosterPulse.reduced?["none","none","none"]:["roster-wait","roster-link-wait","roster-link-wait"]);
     const handoff=await evaluate(`(()=>{const arrow=document.querySelector('[data-edge-source="pose"][data-edge-target="tracking"]');return [arrow.getTotalLength()>0,getComputedStyle(arrow).visibility,arrow.classList.contains("is-active"),matchMedia("(prefers-reduced-motion: reduce)").matches||getComputedStyle(arrow).animationName==="analysis-flow-pulse"]})()`);
     assert.deepEqual(handoff,[true,"visible",true,true],width+" Finalize arrow");
     const group=await evaluate(`(()=>{const group=document.querySelector("#analysis-flow-diagram .analysis-flow-rally"),r=group.getBoundingClientRect();return [...group.querySelectorAll(".analysis-flow-node")].map(n=>{const b=n.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom?n.dataset.stageId:null})})()`);

@@ -2142,6 +2142,11 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-card:#fff
 .analysis-flow-edge[data-state="disabled"]{visibility:hidden}
 .analysis-flow-edge.is-complete{stroke:var(--flow-edge);opacity:.58}
 .analysis-flow-edge.is-active{stroke:var(--flow-active);stroke-width:2.2;opacity:1;animation:analysis-flow-pulse .8s ease-in-out infinite}
+.analysis-flow-node.is-waiting{border-color:color-mix(in srgb,var(--flow-active) 45%,var(--flow-border));animation:roster-wait 1.8s ease-in-out infinite}
+.analysis-flow-edge.is-waiting{stroke:var(--flow-active);stroke-width:1.9;opacity:.65;animation:roster-link-wait 1.8s ease-in-out infinite}
+@keyframes roster-wait{50%{border-color:color-mix(in srgb,var(--flow-active) 85%,var(--flow-border));box-shadow:0 0 9px color-mix(in srgb,var(--flow-active) 25%,transparent)}}
+@keyframes roster-link-wait{0%,100%{opacity:.45}50%{opacity:.95}}
+@media(prefers-reduced-motion:reduce){.analysis-flow-node.is-waiting,.analysis-flow-edge.is-waiting{animation:none}}
 .analysis-flow-edge.is-input-active{stroke-width:3}
 @keyframes analysis-flow-pulse{0%,100%{opacity:1}50%{opacity:.6}}
 .analysis-flow-result{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 15px;min-height:32px;position:relative;padding:0 2px 10px 24px;margin-bottom:10px;border-bottom:1px solid var(--flow-border);font-size:12px}
