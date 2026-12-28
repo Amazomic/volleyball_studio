@@ -1782,6 +1782,7 @@
       saveMessage("Настройки отрезка этого видео ещё загружаются.",true);
       return;
     }
+    forecastHover=false;
     state.starting=true;updateProfile();
     try{
       const payload={project_id:project,video,mode:"full",baseline,client_request_id:requestId(),gpu:gpuProfile(),post:postProfile()};
@@ -1821,8 +1822,8 @@
       saveMessage("Запрошена отмена. Ожидаем остановки текущего GPU/CPU-вызова.");
     }catch(e){state.stopRequested=false;updateProfile();saveMessage(String(e.message||e),true);}
   };
-  let forecastEpoch=0,forecastTimer=null,forecast=null,forecastError=false,forecastHover=false,forecastFocus=false;
-  const forecastVisible=()=>!state.pipelineId&&!state.starting&&!ui.start.disabled&&(forecastHover||forecastFocus);
+  let forecastEpoch=0,forecastTimer=null,forecast=null,forecastError=false,forecastHover=false;
+  const forecastVisible=()=>!state.pipelineId&&!state.starting&&!ui.start.disabled&&forecastHover;
   const paintForecast=()=>{
     if(!mainGraph?.querySelectorAll)return;
     const visible=forecastVisible();
@@ -1867,8 +1868,6 @@
   const showForecast=()=>{if(forecastError)scheduleForecast();else paintForecast();};
   ui.start.addEventListener("pointerenter",()=>{forecastHover=true;showForecast();});
   ui.start.addEventListener("pointerleave",()=>{forecastHover=false;paintForecast();});
-  ui.start.addEventListener("focus",()=>{forecastFocus=!!ui.start.matches?.(":focus-visible");showForecast();});
-  ui.start.addEventListener("blur",()=>{forecastFocus=false;paintForecast();});
   window.addEventListener("volley:court-calibration-updated",scheduleForecast);
   window.addEventListener("volley:postprocessing-change",scheduleForecast);
   window.addEventListener("volley:tab-change",scheduleForecast);

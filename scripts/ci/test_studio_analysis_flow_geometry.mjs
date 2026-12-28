@@ -207,6 +207,9 @@ console.log("PASS: stage footer uses saved or current files and ignores stale re
   pending[0].resolve(result);
   await first;
   assert.equal(nodes[0].dataset.plan,undefined);
+  ctx.ui.start.matches=()=>true;
+  handlers.focus?.();
+  assert.ok(nodes.every(node=>node.dataset.plan===undefined));
   handlers.pointerenter();
   assert.deepEqual(nodes.map(node=>node.dataset.plan),["reuse","compute","compute","reuse"]);
   assert.equal(nodes[2].badge.textContent,"↻");
@@ -225,7 +228,15 @@ console.log("PASS: stage footer uses saved or current files and ignores stale re
   assert.equal(nodes[0].dataset.plan,"compute");
   handlers.pointerleave();
   assert.equal(nodes[0].dataset.plan,undefined);
+  handlers.pointerenter();
+  state.starting=true;
+  ctx.schedule();
+  assert.ok(nodes.every(node=>node.dataset.plan===undefined));
+  state.starting=false;
   state.pipelineId="running";
+  handlers.pointerenter();
+  assert.ok(nodes.every(node=>node.dataset.plan===undefined));
+  assert.ok(!css.includes('[data-stage-id="video"].is-reused[data-status="complete"]:not([data-plan])'));
   ctx.schedule();
   assert.equal(timer,null);
   console.log("PASS: analysis hover previews the selected baseline and ignores stale profile responses");
