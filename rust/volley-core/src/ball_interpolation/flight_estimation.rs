@@ -138,11 +138,104 @@ impl Arc {
             self.a[k] + t * (self.b[k] - self.a[k]) + self.basis(i) * self.bend[k]
         })
     }
+    fn refine(self, raw: &[Option<Point>], scores: &[f32]) -> Self {
+        let mut arc = self;
+        let chord = Self {
+            bend: [0.0; 2],
+            ..self
+        };
+        let Self { start, end, .. } = self;
+        for _ in 0..2 {
+            let mut sum = [0.0; 2];
+            let mut weight = 0.0;
+            for (i, &sample) in raw.iter().enumerate().take(end).skip(start + 1) {
+                let Some(p) = sample else { continue };
+                let residual = distance(p, arc.at(i));
+                if residual >= 0.03 {
+                    continue;
+                }
+                let w = (1.0 - (residual / 0.03).powi(2)).powi(2)
+                    * (0.5 + f64::from(scores[i].clamp(0.0, 1.0)));
+                let basis = arc.basis(i);
+                let q = chord.at(i);
+                for k in 0..2 {
+                    sum[k] += w * basis * (p[k] - q[k]);
+                }
+                weight += w * basis * basis;
+            }
+            if weight > 0.0 {
+                arc.bend = sum.map(|s| s / weight);
+            }
+        }
+        arc
+    }
     fn plausible(self) -> bool {
         let scale = 8.0 / ((self.end - self.start) as f64).powi(2);
         (self.bend[0] * scale).abs() <= 0.0015
             && (-0.004..=0.0004).contains(&(self.bend[1] * scale))
     }
+}
+
+pub(super) fn estimate_gap(
+    motion: &mut StabilizedBallMotion,
+    raw: &[Option<Point>],
+    scores: &[f32],
+    left: usize,
+    right: usize,
+    settings: BallStabilizerSettings,
+) -> bool {
+    let (Some(a), Some(b)) = (motion.points[left], motion.points[right]) else {
+        return false;
+    };
+    let chord = Arc {
+        start: left,
+        end: right,
+        a,
+        b,
+        bend: [0.; 2],
+    };
+    let arc = chord.refine(raw, scores);
+    let mut support = 0;
+    let mut previous = a;
+    for (i, p) in raw.iter().enumerate().take(right + 1).skip(left + 1) {
+        let q = arc.at(i);
+        if !valid_point(q)
+            || distance(previous, q) > settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME)
+        {
+            return false;
+        }
+        previous = q;
+        if i < right && p.is_some_and(|p| distance(p, q) <= 0.022) {
+            support += 1;
+        }
+    }
+    let missing = right - left - 1;
+    if missing > 2 * FLIGHT_FIT_WINDOW && arc.bend[1] > -0.015 {
+        return false;
+    }
+    if support < 3 || support * 3 < missing || !arc.plausible() {
+        if let Some((before, after)) = left
+            .checked_sub(1)
+            .and_then(|i| motion.points[i])
+            .zip(motion.points.get(right + 1).copied().flatten())
+        {
+            let incoming = a[0] - before[0];
+            let outgoing = after[0] - b[0];
+            let step = (b[0] - a[0]) / (right - left) as f64;
+            if incoming * outgoing >= 0.0
+                && (step - incoming).abs().min((step - outgoing).abs()) > 0.012
+            {
+                return false;
+            }
+        }
+        return missing <= MAX_MISSING_BALL_FRAMES;
+    }
+    for i in left + 1..right {
+        motion.points[i] = Some(arc.at(i));
+        motion.interpolated[i] = true;
+        motion.flight_refined_frames.push(i);
+    }
+    true
 }
 
 fn best_arc(
@@ -190,28 +283,7 @@ fn best_arc(
                 if !arc.plausible() {
                     continue;
                 }
-                for _ in 0..2 {
-                    let mut sum = [0.0; 2];
-                    let mut weight = 0.0;
-                    for (i, &sample) in raw.iter().enumerate().take(end).skip(start + 1) {
-                        let Some(p) = sample else { continue };
-                        let residual = distance(p, arc.at(i));
-                        if residual >= 0.03 {
-                            continue;
-                        }
-                        let w = (1.0 - (residual / 0.03).powi(2)).powi(2)
-                            * (0.5 + f64::from(scores[i].clamp(0.0, 1.0)));
-                        let basis = arc.basis(i);
-                        let q = chord.at(i);
-                        for k in 0..2 {
-                            sum[k] += w * basis * (p[k] - q[k]);
-                        }
-                        weight += w * basis * basis;
-                    }
-                    if weight > 0.0 {
-                        arc.bend = sum.map(|s| s / weight);
-                    }
-                }
+                arc = arc.refine(raw, scores);
                 if !arc.plausible()
                     || (end - start > 2 * settings.max_gap_frames && arc.bend[1] > -0.015)
                     || distance(a, b).max(distance(a, arc.at((start + end) / 2))) < 0.035
@@ -429,6 +501,47 @@ pub(super) fn smooth_flights(
     for center in R..points.len().saturating_sub(R) {
         let start = center - R;
         let end = center + R;
+        if !protected[center] {
+            let window = center - 5..=center + 5;
+            let samples = || {
+                window.clone().filter_map(|i| {
+                    let p = raw[i]?;
+                    (distance(p, points[i]?) < 0.02).then_some((
+                        i as f64 - center as f64,
+                        p,
+                        0.5 + f64::from(scores[i].clamp(0., 1.)),
+                    ))
+                })
+            };
+            if samples().count() == 11
+                && distance(raw[center - 5].unwrap(), raw[center + 5].unwrap()) > 0.025
+            {
+                if let Some(fit) = weighted_quadratic(samples()) {
+                    let mut previous = [0.; 2];
+                    let mut reversals = 0;
+                    let smooth = samples().all(|(t, p, _)| {
+                        let q = evaluate_projected_flight(fit, t);
+                        let error = [p[0] - q[0], p[1] - q[1]];
+                        if error[0] * previous[0] + error[1] * previous[1] < -0.003_f64.powi(2) {
+                            reversals += 1;
+                        }
+                        previous = error;
+                        valid_point(q) && distance(p, q) < 0.013
+                    });
+                    if smooth
+                        && reversals >= 7
+                        && fit[2][0].abs() <= 0.00055
+                        && (-0.0002..=0.00175).contains(&fit[2][1])
+                        && [center - 1, center + 1].iter().all(|&i| {
+                            distance(points[i].unwrap(), fit[0]) <= settings.max_step_fraction
+                        })
+                    {
+                        updates.push((center, fit[0]));
+                        continue;
+                    }
+                }
+            }
+        }
         if protected[center - 4..=center + 4].iter().any(|&v| v)
             || synthetic[center]
             || points[start..=end].iter().any(Option::is_none)
@@ -523,7 +636,7 @@ pub(super) fn refine_inferred_flights(
         let start = left;
         left = end;
         if end - start < 7
-            || end - start > settings.max_gap_frames + 1
+            || end - start > FLIGHT_FIT_WINDOW + 1
             || points[start..=end]
                 .iter()
                 .chain(&raw[start..=end])

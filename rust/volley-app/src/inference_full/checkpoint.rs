@@ -12,8 +12,10 @@ pub(super) fn phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf,
     storage::safe_folder(root)?;
     let parent = root.join("phase1_checkpoints");
     if crate::cpu_retrack::TRACK_ASSOCIATION_VERSION == "direct_rally_roster_v44"
-        && volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
-            == "ball_stabilizer_v40"
+        && matches!(
+            volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+            "ball_stabilizer_v40" | "ball_stabilizer_v41"
+        )
         && parent.try_exists().map_err(|e| e.to_string())?
     {
         storage::safe_folder(&parent)?;

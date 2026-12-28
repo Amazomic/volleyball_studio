@@ -1403,6 +1403,73 @@ mod tests {
     }
 
     #[test]
+    fn primary_stabilizer_completes_two_frame_reversal_before_touch_detection() {
+        let coords = [
+            (1300, 660),
+            (1330, 690),
+            (1355, 725),
+            (1380, 760),
+            (1405, 800),
+            (1430, 840),
+            (1450, 880),
+            (1470, 925),
+            (1490, 970),
+            (1510, 1020),
+            (1530, 1070),
+            (1550, 1125),
+            (1570, 1180),
+            (1580, 1230),
+            (1580, 1270),
+            (1590, 1285),
+            (1610, 1300),
+            (1615, 1300),
+            (1625, 1310),
+            (1640, 1340),
+            (0, 0),
+            (0, 0),
+            (1450, 1060),
+            (1420, 1030),
+            (1390, 1000),
+            (1380, 990),
+            (1350, 965),
+            (1345, 965),
+            (1310, 950),
+            (1280, 940),
+            (1250, 935),
+            (1220, 935),
+            (1190, 940),
+            (1160, 950),
+            (1130, 965),
+            (1100, 985),
+        ];
+        let samples = moving_samples(0, coords.len() as u64 - 1)
+            .into_iter()
+            .zip(coords)
+            .filter_map(|(mut sample, (x, y))| {
+                if x == 0 {
+                    return None;
+                }
+                let (x, y) = (x as f32 / 2160., y as f32 / 3840.);
+                sample.bbox_xyxy_norm = [x - 0.005, y - 0.005, x + 0.005, y + 0.005];
+                Some(sample)
+            })
+            .collect::<Vec<_>>();
+        let motion =
+            RallyMask::stabilize(&samples, coords.len() as u64, Default::default()).unwrap();
+        assert!(motion.points[20..22].iter().all(Option::is_some));
+        assert!(motion.interpolated[20..22].iter().all(|v| *v));
+        let impacts =
+            crate::cpu_touches::trajectory_breaks(&motion, (2160, 3840), &AtomicBool::new(false))
+                .unwrap();
+        assert!(
+            impacts
+                .iter()
+                .any(|b| b.frame == 19 && b.motion.angle > 150.),
+            "{impacts:?}"
+        );
+    }
+
+    #[test]
     fn primary_stabilizer_keeps_coherent_low_score_samples() {
         let samples = (0..20)
             .map(|frame| {

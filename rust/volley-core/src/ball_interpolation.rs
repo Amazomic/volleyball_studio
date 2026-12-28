@@ -142,7 +142,7 @@ impl From<BallStabilizerSettingsInput> for BallStabilizerSettings {
 impl Default for BallStabilizerSettings {
     fn default() -> Self {
         Self {
-            max_gap_frames: 15,
+            max_gap_frames: 10,
             max_step_fraction: 0.12,
         }
     }
@@ -243,22 +243,12 @@ impl StabilizedBallMotion {
         Ok(self)
     }
 
-    /// Completes every internal detection gap between observed anchors inside
-    /// the given confirmed rally intervals, so the rally trajectory stays
-    /// continuous. `rally_gap_frames` is the caller's touch timeout and is
-    /// validated for consistency; internal completion itself is unconditional.
-    pub fn complete_rally_gaps(
+    fn complete_segment_gaps(
         &mut self,
         intervals: &[(u64, u64)],
         settings: BallStabilizerSettings,
-        rally_gap_frames: u64,
     ) -> Result<usize, &'static str> {
         self.rally_continuity(intervals, settings)?;
-        if !usize::try_from(rally_gap_frames)
-            .is_ok_and(|n| (settings.max_gap_frames..=900).contains(&n))
-        {
-            return Err("Invalid rally gap limit");
-        }
         let max_step = settings.max_step_fraction.min(MAX_DISPLACEMENT_PER_FRAME);
         let mut completed = 0;
         for &(start, end) in intervals {
@@ -272,6 +262,9 @@ impl StabilizedBallMotion {
                 let left = left_observed.replace(right);
                 let Some(left) = left else { continue };
                 let missing = right - left - 1;
+                if missing == 0 {
+                    continue;
+                }
                 let previous = (start.max(left.saturating_sub(3))..left)
                     .find(|&i| self.points[i].is_some() && !self.interpolated[i]);
                 let following = (right + 1..=end.min(right + 3))
@@ -364,9 +357,6 @@ impl StabilizedBallMotion {
                     let Some(b) = self.points[next] else { continue };
                     let a = self.points[anchor].expect("Ball anchor must exist");
                     let span = next - anchor;
-                    // Within a confirmed rally the trajectory must stay
-                    // continuous: every internal gap is completed even when
-                    // the chord speed exceeds the per-frame displacement cap.
                     if span > 1 && valid_point(a) && valid_point(b) {
                         let duration = span as f64;
                         let delta = [b[0] - a[0], b[1] - a[1]];
@@ -497,7 +487,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v40";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v41";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -3028,16 +3018,87 @@ fn restore_supported_apex_gaps(
     }
 }
 mod flight_estimation;
+const FLIGHT_FIT_WINDOW: usize = 15;
+
+fn finish_ball_motion(
+    mut motion: StabilizedBallMotion,
+    raw: &[Option<[f64; 2]>],
+    scores: &[f32],
+    settings: BallStabilizerSettings,
+) -> Result<StabilizedBallMotion, &'static str> {
+    let frames = raw.len();
+    let mut unobserved = 0;
+    for (frame, sample) in raw.iter().enumerate() {
+        if sample.is_some() {
+            unobserved = 0;
+            continue;
+        }
+        unobserved += 1;
+        if unobserved == settings.max_gap_frames + 1 {
+            let gap = frame - settings.max_gap_frames..=frame;
+            motion.points[gap.clone()].fill(None);
+            motion.interpolated[gap].fill(false);
+        } else if unobserved > settings.max_gap_frames {
+            motion.points[frame] = None;
+            motion.interpolated[frame] = false;
+        }
+    }
+    let mut intervals = Vec::new();
+    let mut start = 0;
+    let mut cursor = 0;
+    while cursor < frames {
+        if motion.points[cursor].is_some() {
+            cursor += 1;
+            continue;
+        }
+        let gap = cursor;
+        let mut missing = 0;
+        let mut longest = 0;
+        while cursor < frames && motion.points[cursor].is_none() {
+            missing = if raw[cursor].is_none() {
+                missing + 1
+            } else {
+                0
+            };
+            longest = longest.max(missing);
+            cursor += 1;
+        }
+        if gap == 0
+            || cursor == frames
+            || longest > settings.max_gap_frames
+            || !flight_estimation::estimate_gap(&mut motion, raw, scores, gap - 1, cursor, settings)
+        {
+            if gap > start {
+                intervals.push((start as u64, gap as u64 - 1));
+            }
+            start = cursor;
+        }
+    }
+    if start < frames {
+        intervals.push((start as u64, frames as u64 - 1));
+    }
+    motion
+        .flight_refined_frames
+        .retain(|&i| motion.interpolated[i]);
+    motion.flight_refined_frames.sort_unstable();
+    motion.flight_refined_frames.dedup();
+    motion.complete_segment_gaps(&intervals, settings)?;
+    Ok(motion)
+}
 
 pub fn stabilize_ball_motion(
     samples: &[ScoredBallSample],
     frames: usize,
-    settings: BallStabilizerSettings,
+    requested: BallStabilizerSettings,
 ) -> Result<StabilizedBallMotion, &'static str> {
-    settings.validate()?;
+    requested.validate()?;
     if frames == 0 || frames > 48 * 3600 * 30 {
         return Err("Invalid Ball Stabilizer frame count");
     }
+    let settings = BallStabilizerSettings {
+        max_gap_frames: FLIGHT_FIT_WINDOW,
+        ..requested
+    };
     let mut points = vec![None; frames];
     let mut scores = vec![f32::NEG_INFINITY; frames];
     let blended = flight_estimation::select_observations(samples, &mut points, &mut scores)?;
@@ -3181,7 +3242,9 @@ pub fn stabilize_ball_motion(
             interpolated[frame] = true;
         }
     }
+    let mut flight_refined_frames = Vec::new();
     for (frame, point) in reception_repairs {
+        flight_refined_frames.push(frame);
         points[frame] = Some(point);
         interpolated[frame] = true;
     }
@@ -3211,8 +3274,11 @@ pub fn stabilize_ball_motion(
         &mut interpolated,
         settings,
     );
-    let mut flight_refined_frames =
-        repair_noisy_free_flights(&mut points, &mut interpolated, settings);
+    flight_refined_frames.extend(repair_noisy_free_flights(
+        &mut points,
+        &mut interpolated,
+        settings,
+    ));
     flight_refined_frames.extend(repair_lateral_sampling_steps(
         &mut points,
         &mut interpolated,
@@ -3251,8 +3317,7 @@ pub fn stabilize_ball_motion(
     }
     flight_refined_frames.extend(estimated);
     flight_refined_frames.extend(gap_repairs);
-    flight_refined_frames.sort_unstable();
-    flight_refined_frames.dedup();
+
     let rejected_frames: Vec<_> = raw_points
         .iter()
         .enumerate()
@@ -3261,14 +3326,19 @@ pub fn stabilize_ball_motion(
         })
         .collect();
     let observed_frames = confidence_frames - rejected_frames.len();
-    Ok(StabilizedBallMotion {
-        points,
-        interpolated,
-        rejected_frames,
-        flight_refined_frames,
-        confidence_frames,
-        observed_frames,
-    })
+    finish_ball_motion(
+        StabilizedBallMotion {
+            points,
+            interpolated,
+            rejected_frames,
+            flight_refined_frames,
+            confidence_frames,
+            observed_frames,
+        },
+        &raw_points,
+        &scores,
+        requested,
+    )
 }
 
 fn recover_supported_contact_gaps(
@@ -4879,7 +4949,7 @@ mod tests {
         }
         let mut completed = result.clone();
         completed
-            .complete_rally_gaps(&[(0, 49)], BallStabilizerSettings::default(), 90)
+            .complete_segment_gaps(&[(0, 49)], BallStabilizerSettings::default())
             .unwrap();
         assert_eq!(completed.points, result.points);
         let clean = samples
@@ -5036,8 +5106,15 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let motion =
-            stabilize_ball_motion(&samples, 50, BallStabilizerSettings::default()).unwrap();
+        let motion = stabilize_ball_motion(
+            &samples,
+            50,
+            BallStabilizerSettings {
+                max_gap_frames: 27,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(motion.points[24].is_some_and(|p| p[1] < -0.07));
         assert!(motion.interpolated[24]);
         for sample in samples {
@@ -6338,15 +6415,13 @@ mod tests {
         let settings = BallStabilizerSettings::default();
         assert_eq!(
             motion
-                .complete_rally_gaps(&[(0, 7), (11, 19)], settings, 15)
+                .complete_segment_gaps(&[(0, 7), (11, 19)], settings)
                 .unwrap(),
             0
         );
         assert_eq!(motion.points, before.points);
         assert_eq!(
-            motion
-                .complete_rally_gaps(&[(0, 19)], settings, 15)
-                .unwrap(),
+            motion.complete_segment_gaps(&[(0, 19)], settings).unwrap(),
             3
         );
         assert!(motion.points.iter().all(Option::is_some));
@@ -6379,20 +6454,20 @@ mod tests {
         };
         assert_eq!(
             motion
-                .complete_rally_gaps(&[(0, 11)], BallStabilizerSettings::default(), 15)
+                .complete_segment_gaps(&[(0, 11)], BallStabilizerSettings::default())
                 .unwrap(),
             4
         );
         assert_eq!(
             motion
-                .complete_rally_gaps(&[(0, 11)], BallStabilizerSettings::default(), 15)
+                .complete_segment_gaps(&[(0, 11)], BallStabilizerSettings::default())
                 .unwrap(),
             0
         );
         motion.points[5] = Some([flight(5)[0] + 0.035, flight(5)[1]]);
         assert_eq!(
             motion
-                .complete_rally_gaps(&[(0, 11)], BallStabilizerSettings::default(), 15)
+                .complete_segment_gaps(&[(0, 11)], BallStabilizerSettings::default())
                 .unwrap(),
             1
         );
@@ -6425,15 +6500,11 @@ mod tests {
         };
         let settings = BallStabilizerSettings::default();
         assert_eq!(
-            motion
-                .complete_rally_gaps(&[(0, 99)], settings, 15)
-                .unwrap(),
+            motion.complete_segment_gaps(&[(0, 99)], settings).unwrap(),
             38
         );
         assert_eq!(
-            motion
-                .complete_rally_gaps(&[(0, 99)], settings, 90)
-                .unwrap(),
+            motion.complete_segment_gaps(&[(0, 99)], settings).unwrap(),
             0
         );
         assert_eq!(
@@ -6476,7 +6547,7 @@ mod tests {
             ..BallStabilizerSettings::default()
         };
         assert_eq!(
-            motion.complete_rally_gaps(&[(0, 10)], settings, 2).unwrap(),
+            motion.complete_segment_gaps(&[(0, 10)], settings).unwrap(),
             5
         );
         assert!(motion.points[0].is_none());
@@ -6487,7 +6558,7 @@ mod tests {
         }
         assert_eq!(motion.points[2], Some([0.5, 0.5]));
         assert_eq!(
-            motion.complete_rally_gaps(&[(0, 10)], settings, 2).unwrap(),
+            motion.complete_segment_gaps(&[(0, 10)], settings).unwrap(),
             0
         );
     }
@@ -6606,8 +6677,15 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let result =
-            stabilize_ball_motion(&samples, 40, BallStabilizerSettings::default()).unwrap();
+        let result = stabilize_ball_motion(
+            &samples,
+            40,
+            BallStabilizerSettings {
+                max_gap_frames: 15,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(result.points[15..30].iter().all(Option::is_some));
         assert!(result.interpolated[15..30].iter().all(|&v| v));
     }
@@ -6630,8 +6708,15 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let result =
-            stabilize_ball_motion(&samples, 60, BallStabilizerSettings::default()).unwrap();
+        let result = stabilize_ball_motion(
+            &samples,
+            60,
+            BallStabilizerSettings {
+                max_gap_frames: 15,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(result.interpolated[20..35].iter().all(|&v| v));
         assert!(result.points[20..35].iter().all(Option::is_some));
         assert!(result.points[27].unwrap()[1] > 0.57);
@@ -6714,7 +6799,7 @@ mod tests {
         let mut result =
             stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
         result
-            .complete_rally_gaps(&[(0, 60)], Default::default(), 90)
+            .complete_segment_gaps(&[(0, 60)], Default::default())
             .unwrap();
         assert_eq!(result.points[30], Some(samples[30].point));
         assert!(!result.interpolated[30]);
@@ -6939,6 +7024,61 @@ mod tests {
             .observations
             .iter()
             .all(|p| ![0, 22, 23, 24, 43].contains(&p.frame)));
+    }
+
+    #[test]
+    fn primary_gap_limit_counts_only_consecutive_frames_without_detections() {
+        let settings = BallStabilizerSettings::default();
+        assert_eq!(settings.max_gap_frames, 10);
+        let samples = |missing: usize| {
+            (0..64)
+                .filter(|i| !(20..20 + missing).contains(i))
+                .map(|frame| ScoredBallSample {
+                    frame,
+                    point: [0.2 + frame as f64 * 0.005, 0.3],
+                    confidence: 0.9,
+                })
+                .collect::<Vec<_>>()
+        };
+        let accepted = stabilize_ball_motion(&samples(10), 64, settings).unwrap();
+        assert!(accepted.interpolated[20..30].iter().all(|v| *v));
+        let blocked = stabilize_ball_motion(&samples(11), 64, settings).unwrap();
+        assert!(blocked.points[20..31].iter().all(Option::is_none));
+        assert!(blocked.interpolated[20..31].iter().all(|v| !*v));
+        let custom = BallStabilizerSettings {
+            max_gap_frames: 11,
+            ..settings
+        };
+        let allowed = stabilize_ball_motion(&samples(11), 64, custom).unwrap();
+        assert!(allowed.interpolated[20..31].iter().all(|v| *v));
+    }
+
+    #[test]
+    fn primary_estimates_noisy_flight_across_weak_detections_despite_small_gap_limit() {
+        let samples = (0..96)
+            .map(|frame| {
+                let weak = (30..66).contains(&frame);
+                let noise = if frame % 2 == 0 { 0.005 } else { -0.005 };
+                ScoredBallSample {
+                    frame,
+                    point: [
+                        0.2 + frame as f64 * 0.003,
+                        if weak { 0.3 + noise } else { 0.3 },
+                    ],
+                    confidence: if weak { 0.09 } else { 0.9 },
+                }
+            })
+            .collect::<Vec<_>>();
+        let settings = BallStabilizerSettings {
+            max_gap_frames: 2,
+            ..Default::default()
+        };
+        let result = stabilize_ball_motion(&samples, 96, settings).unwrap();
+        assert!(result.points[36..60]
+            .iter()
+            .all(|p| p.is_some_and(|p| (p[1] - 0.3).abs() < 0.004)));
+        assert!(result.interpolated[36..60].iter().all(|v| *v));
+        assert_eq!(result.observed_count(), result.observed_frames);
     }
 
     #[test]

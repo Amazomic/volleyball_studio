@@ -378,6 +378,16 @@ pub(crate) fn load_primary_replay(
         return Err("cancelled".into());
     }
     let project = projects::project_root(state).join(project_id);
+    load_project_replay(project, project_id, video, replay_id, cancel)
+}
+
+pub(super) fn load_project_replay(
+    project: PathBuf,
+    project_id: &str,
+    video: &str,
+    replay_id: &str,
+    cancel: &AtomicBool,
+) -> Result<StabilizedReplay, String> {
     safe_folder(&project)?;
     let replay = project.join("native_cpu_replays").join(replay_id);
     safe_folder(&replay)?;
@@ -417,29 +427,15 @@ pub(crate) fn load_primary_replay(
                     .ok_or("Missing primary rally frame count")?;
                 let intervals: Vec<(u64, u64)> = serde_json::from_value(intervals.clone())
                     .map_err(|_| "Invalid primary rally continuity intervals")?;
-                let intervals = align_primary_intervals(&intervals, source_frames, frames)?;
-                let timeout = mask["max_without_touch_frames"].as_u64().unwrap_or(
-                    volley_core::rally_reconstruction::RallySettings::default()
-                        .max_without_touch_frames,
-                );
-                Ok::<_, String>((intervals, timeout))
+                align_primary_intervals(&intervals, source_frames, frames)
             })
         })
         .transpose()?;
-    let (mut computed, settings, algorithm_version) =
+    let (computed, settings, algorithm_version) =
         load_primary_ball_trajectory(&project, &manifest, frames)?;
-    if let Some((intervals, timeout)) = &scope {
-        // Inside confirmed rallies the ball trajectory must be continuous:
-        // complete every detection gap so touches are not lost on missing frames.
-        computed.complete_rally_gaps(
-            intervals,
-            settings,
-            (*timeout).max(settings.max_gap_frames as u64),
-        )?;
-    }
     let continuity = scope
         .as_ref()
-        .map(|(intervals, _)| computed.rally_continuity(intervals, settings))
+        .map(|intervals| computed.rally_continuity(intervals, settings))
         .transpose()?;
     let (artifact_id, trajectory_sha256) = persist_stabilized_replay(
         &project,

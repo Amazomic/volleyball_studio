@@ -301,6 +301,7 @@
       if(Array.isArray(row)&&row.length===2&&
           (row[0]===input.dataset.default||
            (input.id==="studio-gpu-threads"&&row[0]==="8"&&input.dataset.default==="0")||
+           (input.id==="studio-post-ball-stabilizer-gap"&&row[0]==="15"&&input.dataset.default==="10")||
            (input.id==="studio-post-max-gap"&&row[0]==="90"&&input.dataset.default==="120"))&&typeof row[1]==="string"&&
           row[1].length<=64){
         applyFieldValue(input,row[1]);

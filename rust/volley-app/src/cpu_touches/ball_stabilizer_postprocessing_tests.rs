@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn primary_replay_preserves_published_coordinates_even_inside_confirmed_rallies() {
+    let project = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let job = "a".repeat(32);
+    let id = "b".repeat(32);
+    let folder = project.join("native_gpu_runs").join(&job);
+    let replay = project.join("native_cpu_replays").join(&id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(&replay).unwrap();
+    let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+        points: vec![
+            Some([0.2, 0.5]),
+            None,
+            Some([0.35, 0.6]),
+            Some([0.40123456789012345, 0.7]),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+        interpolated: vec![false, false, false, true, false, false, false, false, false],
+        rejected_frames: vec![1],
+        flight_refined_frames: Vec::new(),
+        confidence_frames: 3,
+        observed_frames: 2,
+    };
+    let cancel = AtomicBool::new(false);
+    let checksum = write_ball_trajectory(&folder, &motion, &cancel).unwrap();
+    let evidence = serde_json::to_vec(&json!({
+        "ball_job_id":job, "mask":{"source_frame_count":9,"merged":[[0,3]],
+        "ball_stabilizer":{"algorithm":"ball_stabilizer_v40",
+        "settings":volley_core::ball_interpolation::BallStabilizerSettings::default(),
+        "trajectory_sha256":checksum,"confidence_frames":3,"observed_frames":2}}
+    }))
+    .unwrap();
+    fs::write(folder.join("rally_mask.json"), &evidence).unwrap();
+    fs::write(replay.join("tracked_frames.jsonl"), b"").unwrap();
+    storage::write_json_atomic(&replay.join("manifest.json"),&json!({
+        "schema":"volley-native-cpu-tracking/1","state":"provisional_tracklets_rebuilt",
+        "project_id":"abc123def456","video":"match.mp4","replay_id":id,
+        "file":"tracked_frames.jsonl","fps":30,"frames":9,"sha256":format!("{:x}",Sha256::digest(b"")),
+        "touches_confirmed":false,"track_ids_provisional":true,
+        "player_frame_scope_ball_job_id":job,
+        "player_frame_scope_sha256":format!("{:x}",Sha256::digest(&evidence))
+    })).unwrap();
+    let saved =
+        load_project_replay(project.clone(), "abc123def456", "match.mp4", &id, &cancel).unwrap();
+    assert_eq!(saved.motion.points, motion.points);
+    assert_eq!(saved.motion.interpolated, motion.interpolated);
+    assert_eq!(saved.motion.rejected_frames, motion.rejected_frames);
+    assert_eq!(saved.trajectory_sha256, checksum);
+    assert_eq!(saved.continuity.unwrap().internal_gap_count, 1);
+    fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
 fn upper_frame_flight_remains_synthetic_and_not_a_visible_touch_box() {
     let row = CanonicalBallFrame {
         frame: 0,
@@ -56,7 +112,15 @@ fn upper_frame_flight_does_not_create_stationary_interval() {
             })
         })
         .collect::<Vec<_>>();
-    let motion = stabilize_ball_motion(&samples, 49, BallStabilizerSettings::default()).unwrap();
+    let motion = stabilize_ball_motion(
+        &samples,
+        49,
+        BallStabilizerSettings {
+            max_gap_frames: 27,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let intervals =
         crate::cpu_retrack::ball_track::analyze_moving_ball(&motion.points, 1.5, 4.0, 1000)
             .unwrap();
