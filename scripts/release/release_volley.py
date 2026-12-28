@@ -935,7 +935,7 @@ def finish_release(repo, tag, work, deployment_root, evidence, progress=None):
     git(candidate,"push","origin","HEAD:refs/heads/develop")
     progress.complete()
     progress.begin("Deploy Studio")
-    powershell(candidate/"scripts/deploy-volley-queue.ps1","-DeploymentRoot",deployment_root,cwd=candidate)
+    run(candidate/"start-volley-ui.cmd","/deploy",deployment_root,cwd=candidate)
     progress.complete()
 
 def resume_release(repo, tag, work, deployment_root, progress=None):

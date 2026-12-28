@@ -5,11 +5,11 @@ This is the **only active application** on develop. Rust migration is complete (
 motion and rally logic, `volley-inference` loads native ONNX Runtime,
 `volley-media` invokes FFmpeg, and `volley-web` provides actual WASM state.
 
-Launch from repository root via `start-volley-ui.cmd` (Windows),
-or `scripts/start-volley-rust-dev.ps1` (PowerShell). Default
+Launch from the main checkout via `start-volley-ui.cmd` on Windows.
+Use `/deploy` to update from `origin/develop` without opening a browser. Default
 `127.0.0.1:8875`, with homepage redirect to `/studio`.
-Use the Windows CMD actions /status, /stop, /restart, /doctor and /check,
-or PowerShell -Action Status/Stop/Restart/Doctor/Check. WSL Rust uses
+Use `/status` to check the running SHA, PID, jobs and deferred launches.
+Use `/restart` to restart even on the same SHA. Busy updates wait automatically. WSL Rust uses
 127.0.0.1:8875 by default, NOT the Python legacy port 8765. A second Rust
 process is prevented by a canonical-checkout lock, even on another port;
 stop/restart refuses to signal Rust while GPU/CPU/montage/Quick Reel is

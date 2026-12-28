@@ -300,6 +300,34 @@ function Stop-Windows {
     }
     throw "Windows Studio did not exit gracefully; no forced termination was attempted"
 }
+function Show-LaunchStatus {
+    $directory=Join-Path $runtime "launches"
+    $pending=0
+    $latest=$null
+    if(Test-Path -LiteralPath $directory -PathType Container){
+        foreach($file in (Get-ChildItem -LiteralPath $directory -Filter "*.log" -File | Sort-Object LastWriteTimeUtc -Descending)){
+            $lines=@(Get-Content -LiteralPath $file.FullName -Encoding utf8)
+            if(-not $lines.Count -or $lines[0] -notmatch '^PID (\d+) (\d+)$'){continue}
+            $launchPid=[int]$Matches[1]
+            $started=[long]$Matches[2]
+            if($lines[-1] -like 'DEFERRED:*'){continue}
+            $proc=Get-Process -Id $launchPid -ErrorAction SilentlyContinue
+            $active=$proc -and $proc.StartTime -and $proc.StartTime.ToUniversalTime().Ticks -eq $started
+            $result=$lines[-1]
+            if($result -eq 'DONE' -and $lines.Count -gt 2){$result=$lines[-2]}
+            if($active -and $lines[-1] -ne 'DONE' -and $result -notlike 'FAILED:*'){
+                $pending++
+                Write-Output "ACTIVE: PID $launchPid $result LOG $($file.FullName)"
+            }elseif(-not $latest){
+                if($lines[-1] -ne 'DONE' -and $result -notlike 'FAILED:*'){$result="INTERRUPTED: $result"}
+                $latest="LAST: $result LOG $($file.FullName)"
+            }
+        }
+    }
+    if(-not $pending){Write-Output "No active Studio launch"}
+    if($latest){Write-Output $latest}
+}
+
 switch($Action){
     "Doctor" {Test-NativeDependencies}
     "Check" {
@@ -311,6 +339,7 @@ switch($Action){
     }
     "Build" {Build-Windows}
     "Status" {
+        Show-LaunchStatus
         $live=Read-Status
         if($null -eq $live){
             if(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue){
@@ -318,8 +347,9 @@ switch($Action){
             }
             Write-Output "Windows Studio not running at $Bind"
         }else{
-            Assert-Owner (Read-Owner) $live
-            Write-Output "Windows Studio $bindUrl/studio, PID $($live.pid); idle=$($live.shutdown_safe)"
+            $owner=Read-Owner
+            Assert-Owner $owner $live
+            Write-Output "Windows Studio $bindUrl/studio PID $($live.pid) SHA $($owner.sha) shutdown_safe=$($live.shutdown_safe) jobs=$(@($live.active_jobs).Count)"
         }
     }
     "Stop" {Stop-Windows}

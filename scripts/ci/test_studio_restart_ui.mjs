@@ -18,8 +18,8 @@ assert.match(routes,/\.route\("\/api\/studio\/restart", post\(studio_restart::re
 assert.match(backend,/runtime::active_job_types/);
 assert.match(backend,/storage::validate_origin/);
 assert.match(backend,/\#\[cfg\(windows\)\]/);
-assert.match(backend,/deploy-volley-queue\.ps1/);
-assert.match(backend,/\.arg\("-RestartFromPid"\)/);
+assert.match(backend,/start-volley-ui\.cmd/);
+assert.match(backend,/\.arg\("\/restart"\)/);
 assert.match(backend,/\#\[cfg\(target_os = "linux"\)\]/);
 assert.match(backend,/\.arg\("-f"\)/);
 

@@ -1,6 +1,6 @@
 # Volleyball Studio — действующее развёртывание из исходников
 
-**Актуальная ветка — `develop`.** Для HOME-PC используется нативный Windows Rust, отдельный чистый deployment-клон и единая очередь `scripts/deploy-volley-queue.ps1`. Начинайте с разделов Windows ниже. Linux/Docker — отдельные способы развёртывания, а не запасной путь запуска HOME-PC. Модели и GPU-зависимости предоставляются отдельно. Историческая бета не отражает текущий код и не является критериями готовности.
+**Актуальная ветка — `develop`.** Для HOME-PC используется нативный Windows Rust, отдельный чистый deployment-клон и единая команда `start-volley-ui.cmd`. Начинайте с разделов Windows ниже. Linux/Docker — отдельные способы развёртывания, а не запасной путь запуска HOME-PC. Модели и GPU-зависимости предоставляются отдельно. Историческая бета не отражает текущий код и не является критериями готовности.
 
 ## Исторический релиз (не текущая инструкция)
 
@@ -23,17 +23,19 @@ Download both formats from [GitHub Releases](https://github.com/Amazomic/volleyb
 `master` не изменять без прямого указания пользователя. Если активен другой агент, не использовать его дерево. Если `/internal/rewrite-status` сообщает активные задания, запуск небезопасен или скомпилированный SHA отличается — не прерывать Studio и сообщить «Не завершено» вместо заявления о готовом результате. Только после успешной проверки дать ссылку [на локальную Studio](http://127.0.0.1:8875/studio), указав commit SHA. Ссылка предназначена для компьютера с запущенной Studio.
 
 ## Build from source on Windows (developer workflow)
-### Очередь финальной сборки Studio
+### Запуск Studio и автоматическое ожидание
 
-После каждого push в `origin/develop` **вместо самостоятельного перезапуска** используйте одну команду (из любого отдельного task-worktree):
+После push в `origin/develop` выполните из рабочей копии задачи команду с абсолютным путём к чистому клону основного репозитория.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-volley-queue.ps1 -DeploymentRoot 'C:/Users/amazomic/Desktop/github/fast-volleyball-tracking-inference/.studio/deploy'
+.\start-volley-ui.cmd /deploy "C:\Users\amazomic\Desktop\github\fast-volleyball-tracking-inference\.studio\deploy"
 ```
 
-`DeploymentRoot` — путь к выделенному чистому клону с веткой `develop`. Используйте .studio/deploy внутри основного репозитория. Одновременные вызовы сериализуются через OS mutex, берут только свежий `origin/develop` и пропускают сборку, если точный SHA уже обслуживается. Скрипт сначала собирает `/build`, затем при отсутствии активных задач использует штатные `/stop` и `/daemon` и сверяет SHA на `/studio`. При ошибке не останавливает неизвестные процессы. Прямой `/restart` остаётся аварийной ручной командой, не механизмом штатного завершения задач.
+Из основного репозитория запустите `start-volley-ui.cmd`. Команда проверит последний `origin/develop` в чистом клоне `.studio/deploy` и откроет браузер после успешного запуска. `start-volley-ui.cmd /deploy` обновляет Studio без открытия браузера. `/restart` запрашивает перезапуск даже при совпадении SHA.
 
-Double-clicking `start-volley-ui.cmd` (without arguments) uses the local .studio/deploy clone, synchronizes and starts Studio through the deployment queue, and opens `http://127.0.0.1:8875/studio` in the default browser only after successful deployment. The console remains open on failure. Explicit maintenance arguments do not open the browser.
+Если для обновления нужно дождаться окончания задания или другого запуска, команда вернёт `QUEUED`, причину, PID процесса ожидания и путь к журналу в `.studio/deploy/.studio-runtime/launches/`. После освобождения Studio процесс повторно проверит `origin/develop`. Для проверки выполните `start-volley-ui.cmd /status`. Строка `ACTIVE` показывает текущий этап и PID процесса запуска. `LAST` показывает последний результат. Отдельная строка содержит PID и SHA работающей Studio, `shutdown_safe` и число заданий. Отложенный запуск действует, пока работает процесс ожидания.
+
+При совпадении SHA обычный запуск пропускает сборку. При изменении версии во время сборки команда повторяет проверку и выбирает свежий коммит. Перед итоговым ответом сообщите в чате фактическое состояние по `/status`, журналу, `/internal/rewrite-status` и SHA в HTML `/studio`. Для отложенного обновления укажите причину и PID. См. [правила проверки](AGENT_DELIVERY_POLICY.md) и [руководство на английском](en/WINDOWS_STORAGE.md).
 
 The following `start-volley-ui.cmd` commands apply to a **repository checkout**, not a downloaded beta ZIP. Starting, detaching or restarting the source Studio is allowed only from an independent clean Git clone with checked-out `develop` at the exact `origin/develop` SHA. The Rust native entrypoint also enforces develop, origin/develop and clean tracked content plus staged changes for source checkouts, with platform-native Git validation, preventing direct-binary bypass. Standalone release archives without Git metadata remain supported. Feature branches, `master`, detached HEAD and outdated develop are rejected before a build or shutdown; `status`, `stop`, `doctor` and `check` remain available for diagnosis and safe recovery. A separate clone avoids disturbing an existing dirty `develop` worktree. The source launcher builds and runs a native Windows executable using an isolated Windows data root; data from the old WSL sandbox must be migrated and verified separately.
 
@@ -55,8 +57,8 @@ system copy of ONNX Runtime may expose an older API. Models must be populated
 in the clean deployment clone.
 
 The Windows source launcher no longer invokes `wsl.exe` or a Linux ELF.
-Invoke it only from a clean, separate `develop` checkout with HEAD equal to
-`origin/develop`. The queue remains the sole final deployment mechanism.
+Use `start-volley-ui.cmd /deploy` to synchronize the clean `develop` clone with
+`origin/develop`. The following lower-level commands are for maintenance.
 
 ~~~powershell
 .\start-volley-ui.cmd /doctor
@@ -76,13 +78,13 @@ HTTP identity, Win32 executable and the absence of active jobs/streams,
 then sends an authenticated local request; no forced process termination.
 An unknown port owner, including the previous WSL instance, blocks the switch.
 
-The Windows deployment queue verifies the previous executable and its data
+The Windows launcher verifies the previous executable and its data
 directory before stopping a running Studio. If the candidate fails to start
-or fails its live SHA check, the queue attempts to restart the verified
+or fails its live SHA check, the launcher attempts to restart the verified
 previous executable with its embedded UI and prior data directory. The
 deployment request still reports failure. For a running writable Studio
-whose legacy owner record lacks the data directory, pass the verified
-existing directory as the queue's `-RuntimeDataRoot`. The queue leaves the
+whose legacy owner record lacks the data directory, the launcher needs
+the verified original data directory for rollback. It leaves the
 running process untouched if it cannot verify a rollback target.
 
 Writable data defaults to `.studio/data` or

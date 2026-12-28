@@ -40,39 +40,28 @@ fn windows_path(path: &std::path::Path) -> PathBuf {
 fn restart_command(state: &AppState) -> io::Result<Command> {
     use std::os::windows::process::CommandExt;
     let root = windows_path(&state.repository_root);
-    let script = root.join("scripts/deploy-volley-queue.ps1");
+    let script = root.join("start-volley-ui.cmd");
     if !script.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Studio deployment queue is missing",
+            "Studio launcher is missing",
         ));
     }
-    let system = env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is missing"))?;
-    let mut command =
-        Command::new(PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    let mut command = Command::new(script);
     command
         .creation_flags(0x08000000)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(script)
-        .arg("-DeploymentRoot")
-        .arg(&root)
-        .arg("-RestartFromPid")
-        .arg(std::process::id().to_string())
-        .arg("-Bind")
-        .arg(env::var("VOLLEY_RUST_BIND").unwrap_or_else(|_| "127.0.0.1:8875".into()));
+        .arg("/restart")
+        .env("VOLLEY_LAUNCH_PID", std::process::id().to_string())
+        .env(
+            "VOLLEY_LAUNCH_BIND",
+            env::var("VOLLEY_RUST_BIND").unwrap_or_else(|_| "127.0.0.1:8875".into()),
+        )
+        .env_remove("VOLLEY_LAUNCH_DATA")
+        .env_remove("VOLLEY_LAUNCH_READONLY");
     if state.writes_enabled {
-        command
-            .arg("-RuntimeDataRoot")
-            .arg(windows_path(&state.data_root));
+        command.env("VOLLEY_LAUNCH_DATA", windows_path(&state.data_root));
     } else {
-        command.arg("-RuntimeReadOnly");
+        command.env("VOLLEY_LAUNCH_READONLY", "1");
     }
     Ok(command)
 }
@@ -194,7 +183,7 @@ mod tests {
     fn launch_never_accepts_user_defined_command_or_remote_target() {
         let source = include_str!("studio_restart.rs");
         assert!(source.contains("scripts/volley-rust.sh"));
-        assert!(source.contains("scripts/deploy-volley-queue.ps1"));
+        assert!(source.contains("start-volley-ui.cmd"));
         assert!(source.contains("active_job_types"));
         assert!(source.contains("storage::validate_origin"));
         assert!(source.contains("sleep 0.8; exec bash"));

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import {readFileSync,mkdtempSync,rmSync,existsSync,readFileSync as read,writeFileSync} from "node:fs";
+import {readFileSync,mkdirSync,mkdtempSync,rmSync,existsSync,readFileSync as read,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {spawn,spawnSync} from "node:child_process";
 
 const root=resolve(import.meta.dirname,"../..");
-const ps=join(root,"scripts","deploy-volley-queue.ps1");
+const ps=join(root,"scripts","open-volley-studio.ps1");
 const text=readFileSync(ps,"utf8");
 assert.match(text,/System\.Threading\.Mutex/);
 assert.match(text,/WaitOne\(/);
@@ -24,7 +24,7 @@ assert.match(text,/function Wait-For-Idle/);
 assert.match(text,/shutdown_safe/);
 assert.match(text,/active_jobs/);
 assert.match(text,/SUPERSEDED:/);
-assert.match(text,/\[int\]\$RestartFromPid=0/);
+assert.match(text,/\[int\]\$RestartFromPid/);
 assert.match(text,/if\(\(Restart-Satisfied\) -and \(Published-Sha\) -eq \$published\)/);
 assert.match(text,/if\(\$live -eq \$target -and \(Restart-Satisfied\)\)/);
 assert.match(text,/\$deployedPid -eq \$previousPid/);
@@ -178,20 +178,44 @@ if(process.platform==="win32"){
     child.on("close",code=>code===0?done(stdout):reject(new Error(`exit ${code}: ${stderr} ${stdout}`)));
   });
   try{
-    const copy=join(temp,"queue copy.ps1");
-    writeFileSync(copy,text);
-    const queued=spawnSync("powershell.exe",[
-      "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",copy,
-      "-Enqueue","-Action","Probe","-DeploymentRoot",join(temp,"fake-deploy"),
-      "-ProbeTrace",trace,"-ProbeState",state,"-ProbeVersion","async",
-      "-ProbeDelayMilliseconds","3000"
-    ],{encoding:"utf8",windowsHide:true});
+    const scripts=join(temp,"scripts"),deployment=join(temp,"fake deploy");
+    mkdirSync(scripts);
+    const copy=join(scripts,"open-volley-studio.ps1");
+    const mocks=[
+      'function Confirm-Checkout {}',
+      'function Published-Sha {return "candidate"}',
+      'function Git-Text {return "previous"}',
+      'function Invoke-Launcher($command) {if($command -ne "/status"){throw "unexpected $command"}}',
+      'function Invoke-RestMethod { $idle=Test-Path (Join-Path $root "idle"); [pscustomobject]@{name="Volleyball Studio - development instance";shutdown_safe=$idle;active_jobs=@(if(-not $idle){"busy"})} }',
+      'function Update-Checkout {Set-Content (Join-Path $root "updated") "candidate"; return "candidate"}',
+      'function Get-LiveSha {return "candidate"}'
+    ].join("\n");
+    writeFileSync(copy,text.replace("function Invoke-Queue {",()=>mocks+"\nfunction Invoke-Queue {"));
+    writeFileSync(join(temp,"start-volley-ui.cmd"),read(join(root,"start-volley-ui.cmd")));
+    const launcher=read(join(root,"scripts","start-volley-rust-dev.ps1"),"utf8");
+    const statusCode='$runtime=Join-Path $env:VOLLEY_TEST_DEPLOY_ROOT ".studio-runtime"\n'+launcher.slice(launcher.indexOf("function Show-LaunchStatus"),launcher.lastIndexOf("switch($Action)"))+"\nShow-LaunchStatus";
+    const status=()=>{
+      const result=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(statusCode,"utf16le").toString("base64")],{
+        env:{...process.env,VOLLEY_TEST_DEPLOY_ROOT:deployment},encoding:"utf8",windowsHide:true
+      });
+      assert.equal(result.status,0,result.stderr);
+      return result.stdout;
+    };
+    const queued=spawnSync("cmd.exe",["/d","/c","start-volley-ui.cmd","/deploy",deployment],{cwd:temp,encoding:"utf8",windowsHide:true,timeout:15000});
     assert.equal(queued.status,0,queued.stderr);
-    assert.match(queued.stdout,/QUEUED: PID \d+/);
+    assert.match(queued.stdout,/QUEUED: PID \d+.*busy, jobs=1/);
+    const [,pid,log]=queued.stdout.match(/QUEUED: PID (\d+).* LOG (.+)/);
     rmSync(copy);
-    assert.equal(existsSync(state),false,"request must return before build completion");
-    for(let i=0;i<100&&!existsSync(state);i++)await new Promise(resolve=>setTimeout(resolve,100));
-    assert.equal(read(state,"utf8").trim(),"async");
+    try{
+      for(let i=0;i<80&&!read(log,"utf8").includes("WAITING: Studio busy");i++)await new Promise(resolve=>setTimeout(resolve,100));
+      assert.ok(status().includes("ACTIVE: PID "+pid+" WAITING: Studio busy"));
+      assert.equal(existsSync(join(deployment,"updated")),false);
+    }finally{
+      writeFileSync(join(deployment,"idle"),"");
+      for(let i=0;i<100&&!read(log,"utf8").includes("DONE");i++)await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.match(read(log,"utf8"),/SKIPPED: Studio already serves candidate\s+DONE/);
+    assert.match(status(),/No active Studio launch\s+LAST: SKIPPED/);
     await Promise.all(Array.from({length:4},()=>run("v1")));
     let lines=read(trace,"utf8").trim().split(/\r?\n/);
     assert.equal(lines.filter(x=>x==="build:v1").length,1,"Concurrent identical requests must build only once");

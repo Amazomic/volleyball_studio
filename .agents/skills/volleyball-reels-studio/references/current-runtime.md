@@ -6,15 +6,16 @@ Agent discovery: GET /api/agent/v1/capabilities. See [HTTP API](agent-api.md) an
 
 ## Запуск и обнаружение
 
-Из выделенного чистого Windows deployment-клона на develop, HEAD == origin/develop (для обновления после публикации используй scripts/deploy-volley-queue.ps1):
+Из основного репозитория Windows с выделенным чистым клоном `.studio/deploy` на `develop` выполните
 
 ~~~bat
 start-volley-ui.cmd /status
 start-volley-ui.cmd /doctor
-start-volley-ui.cmd /daemon
+start-volley-ui.cmd /deploy
+start-volley-ui.cmd /status
 ~~~
 
-/status и /doctor не запускают анализ. /daemon запускает Studio при необходимости; действующие задания не прерывай. Интерфейс: http://127.0.0.1:8875/studio. Подробности: [развёртывание](../../../../docs/RUST_DEPLOYMENT.md).
+`/status` и `/doctor` не запускают анализ. `/deploy` проверяет последний `origin/develop` и при занятости автоматически откладывает обновление. Перед итоговым ответом сообщи в чате фактическое состояние, при ожидании укажи причину, PID и журнал. Не прерывай действующие задания. [Studio](http://127.0.0.1:8875/studio) · [Развёртывание](../../../../docs/RUST_DEPLOYMENT.md).
 
 Rust workspace: rust/Cargo.toml. Python-приложение доступно только в историческом Git-чекпойнте. Каталоги с оставшимися __pycache__ не содержат рабочего Python CLI.
 
