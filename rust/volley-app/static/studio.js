@@ -240,6 +240,7 @@
     const refresh=()=>{
       trigger.disabled=select.disabled;
       trigger.textContent=select.selectedOptions[0]?.textContent||"Выберите результат";
+      trigger.title=trigger.textContent;
       if(isProject&&select.value)trigger.setAttribute("translate","no");else trigger.removeAttribute("translate");
       wipe(list);
       for(const option of select.options){

@@ -35,6 +35,21 @@
               <path d="m12 9 6 4-6 4z" fill="currentColor" stroke="none"/>
             </svg>
           </button></div>
+      <header class="studio-source-chain" role="group" aria-label="Проект и анализ">
+        <div class="studio-chain-step">
+          <label class="sr-only" for="studio-project">01 · Проект</label>
+          <div class="studio-project-picker">
+            <button id="studio-project-new" class="secondary studio-project-new" type="button" aria-label="Создать новый проект" title="Создать новый проект">+</button>
+            <select id="studio-project" aria-label="Выберите проект"><option value="">Загрузка проектов…</option></select>
+          </div>
+        </div>
+        <div class="studio-chain-step">
+          <label class="sr-only" for="studio-analysis-choice">02 · Анализ</label>
+          <select id="studio-analysis-choice" aria-label="Выберите анализ" disabled><option value="">Сначала выберите проект</option></select>
+          <select id="studio-inference" class="hidden" hidden disabled></select>
+          <select id="studio-run" class="hidden" hidden disabled></select>
+        </div>
+      </header>
       <div class="sidebar-heading" aria-hidden="true">
         <svg class="sidebar-net" width="100%" height="42" display="block" fill="none" focusable="false">
           <defs>
@@ -97,23 +112,6 @@
       <video id="studio-video-player-media" controls playsinline preload="metadata"></video>
     </dialog>
     <main class="main">
-      <header class="topbar studio-chain-topbar">
-        <div class="studio-source-chain" role="group" aria-label="Проект и анализ">
-          <div class="studio-chain-step">
-            <label class="field-label" for="studio-project">01 · Проект</label>
-            <div class="studio-project-picker">
-              <button id="studio-project-new" class="secondary studio-project-new" type="button" aria-label="Создать новый проект" title="Создать новый проект">+</button>
-              <select id="studio-project" aria-label="Выберите проект"><option value="">Загрузка проектов…</option></select>
-            </div>
-          </div>
-          <div class="studio-chain-step">
-            <label class="field-label" for="studio-analysis-choice">02 · Анализ</label>
-            <select id="studio-analysis-choice" aria-label="Выберите анализ" disabled><option value="">Сначала выберите проект</option></select>
-            <select id="studio-inference" class="hidden" hidden disabled></select>
-            <select id="studio-run" class="hidden" hidden disabled></select>
-          </div>
-        </div>
-      </header>
       <dialog id="studio-project-dialog" class="studio-create-dialog" aria-labelledby="studio-project-dialog-title">
         <form id="studio-project-create-form">
           <div class="studio-dialog-heading">

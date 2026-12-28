@@ -91,7 +91,7 @@ try{
     const content=document.querySelector(".content");
     const rect=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);};
     return {scroll:content.scrollHeight-content.clientHeight,overflow:content.scrollWidth>content.clientWidth+1,
-      shell:rect(document.querySelector(".shell")),sidebar:rect(document.querySelector(".sidebar")),topbar:rect(document.querySelector(".topbar")),
+      shell:rect(document.querySelector(".shell")),sidebar:rect(document.querySelector(".sidebar")),sources:rect(document.querySelector(".studio-source-chain")),
       start:rect($("start")),preview:rect($("preview")),download:rect($("download")),
       fit:getComputedStyle($("preview")).objectFit};
   };
@@ -111,7 +111,7 @@ try{
     for(const metrics of result){
       assert.deepEqual(metrics.shell,result[0].shell);
       assert.deepEqual(metrics.sidebar,result[0].sidebar);
-      assert.deepEqual(metrics.topbar,result[0].topbar);
+      assert.deepEqual(metrics.sources,result[0].sources);
       if(width>=1280)assert.ok(metrics.scroll<=1,width+" "+height+" "+metrics.state+" workspace scroll "+metrics.scroll);
     }
   }

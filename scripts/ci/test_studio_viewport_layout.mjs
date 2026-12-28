@@ -14,8 +14,8 @@ assert.match(html, /<svg class="sidebar-net"[^>]*height="42"/, "Net height must 
 assert.match(html, /<svg class="sidebar-net" width="100%" height="42"[^>]*>\s*<defs>/, "The mesh viewport must not stretch with the sidebar width");
 assert.match(html, /<pattern id="sidebar-net-mesh"[^>]*width="7" height="7" patternUnits="userSpaceOnUse"/, "Net mesh must use square seven-pixel cells");
 assert.match(html, /<rect[^>]*fill="url\(#sidebar-net-mesh\)"/, "The square mesh must fill the net");
-assert.match(css, /\.studio-chain-topbar\{min-height:var\(--studio-chain-height\)\}/, "Header and net use the same height reference");
-assert.match(css, /\.sidebar>\.sidebar-heading\{margin-top:calc\(var\(--studio-chain-height\)/, "Net placement follows the header height");
+assert.ok(/<aside class="sidebar"[^>]*>[\s\S]*?<header class="studio-source-chain"[^>]*>[\s\S]*?id="studio-project-new"[\s\S]*?id="studio-project"[\s\S]*?id="studio-analysis-choice"[\s\S]*?<\/header>\s*<div class="sidebar-heading"/.test(html),"Project and analysis must precede the sidebar net");
+assert.doesNotMatch(html,/class="topbar\b/);
 assert.match(css, /\.sidebar>\.sidebar-heading>\.sidebar-net\{position:relative;top:5px\}/, "Net is shifted down by five pixels without changing navigation layout");
 assert.match(css,/#studio-preview-view:not\(\.hidden\):not\(\.training-workspace\)\s*~\s*\.footer\{display:none\}/,"The visible preview must remove the footer and its border from layout");
 assert.match(css,/#studio-preview-view:not\(\.training-workspace\) \.viewer-layout\{height:100%;grid-template-rows:minmax\(0,1fr\) auto\}/,"Desktop preview must budget the player row against the timeline and available content height");

@@ -92,8 +92,8 @@ selection.value=String(result.analyses.findIndex(row=>row.analysis===a1));
 selection.change();
 assert.deepEqual(context.window.VolleyballAnalysisBaseline(),{run:i(9)});
 const html=readFileSync(join(root,"rust/volley-app/static/studio.html"),"utf8");
-const header=html.split('<header class="topbar studio-chain-topbar">')[1]?.split("</header>")[0];
-assert.ok(header,"Expected source chain in application header");
+const header=html.split('<header class="studio-source-chain"')[1]?.split("</header>")[0];
+assert.ok(header,"Expected source chain in sidebar header");
 for(const stale of [/class="breadcrumbs"/,/id="studio-ui-settings"/,/class="dev-chip"/,/id="studio-section-name"/]){
   assert.doesNotMatch(header,stale,"Removed header chrome must not reappear");
 }
@@ -104,7 +104,7 @@ for(const id of ["studio-project","studio-analysis-choice","studio-inference","s
 }
 assert.ok(html.indexOf("/studio/chain.js")<html.indexOf("/studio/app.js"),
   "Chain model must load before the app");
-const brand=html.split('<div class="brand">')[1]?.split('<div class="sidebar-heading">')[0]??"";
+const brand=html.split('<div class="brand">')[1]?.split('<header class="studio-source-chain"')[0]??"";
 assert.match(brand,/<strong>VOLLEYBALL<\/strong><span>STUDIO<\/span><\/div>\s*<button id="studio-quick-open"[^>]*data-studio-tab="quick"/);
 assert.match(brand,/studio-quick-reel-icon[\s\S]*?class="quick-reel-stopwatch"/);
 assert.doesNotMatch(header,/id="studio-quick-open"/);

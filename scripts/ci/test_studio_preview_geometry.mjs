@@ -55,7 +55,7 @@ try{
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor,mobile:false});
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
     await evaluate('document.querySelector(".content").scrollTop=0;document.querySelector("#studio-preview-view").style.marginBottom="2px";document.querySelector("#studio-rallies").scrollTop=0');
-    const fixedGeometry=()=>Object.fromEntries([".topbar",".sidebar",".content","#studio-preview-view",".viewer-layout",".viewer-head",".video-wrap","#studio-video","#studio-video-overlay",".viewer-playback-controls",".rallies-panel-head",".video-timeline"].map(selector=>{
+    const fixedGeometry=()=>Object.fromEntries([".studio-source-chain",".sidebar",".content","#studio-preview-view",".viewer-layout",".viewer-head",".video-wrap","#studio-video","#studio-video-overlay",".viewer-playback-controls",".rallies-panel-head",".video-timeline"].map(selector=>{
       const r=document.querySelector(selector).getBoundingClientRect();
       return [selector,[r.x,r.y,r.width,r.height]];
     }));
@@ -308,10 +308,12 @@ try{
   }
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
-    const quick=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};return {button:box("#studio-quick-open"),brand:box(".brand"),text:box(".brand strong"),sidebar:box(".sidebar"),sourceColumns:getComputedStyle(q(".studio-source-chain")).gridTemplateColumns.split(" ").length};})()`);
+    const quick=await evaluate(`(()=>{const q=s=>document.querySelector(s),box=s=>{const r=q(s).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};return {button:box("#studio-quick-open"),brand:box(".brand"),text:box(".brand strong"),sidebar:box(".sidebar"),project:box("#studio-project"),add:box("#studio-project-new"),analysis:box("#studio-analysis-choice"),net:box(".sidebar-net"),sourceColumns:getComputedStyle(q(".studio-source-chain")).gridTemplateColumns.split(" ").length};})()`);
     assert.ok(quick.button.left>=quick.text.right-1&&quick.button.right<=quick.brand.right+1&&quick.button.right<=quick.sidebar.right+1,"Quick Reel fits to the right of the brand at "+width+": "+JSON.stringify(quick));
     assert.ok(Math.abs((quick.button.top+quick.button.bottom)/2-(quick.text.top+quick.text.bottom)/2)<15,"Quick Reel aligns with brand at "+width);
-    assert.equal(quick.sourceColumns,2,"Project and analysis columns at "+width);
+    assert.ok(quick.add.right<=quick.project.left&&quick.add.top===quick.project.top&&quick.project.right<=quick.sidebar.right&&quick.analysis.right<=quick.sidebar.right&&quick.project.bottom<=quick.analysis.top,"Sidebar selectors fit and stack at "+width);
+    assert.ok(quick.analysis.bottom<=quick.net.top&&quick.net.bottom>quick.net.top,"Net below selectors at "+width);
+    assert.equal(quick.sourceColumns,1,"Project and analysis columns at "+width);
     assert.deepEqual(await evaluate('[...document.querySelectorAll(".studio-source-chain select")].filter(node=>node.getBoundingClientRect().width>0).map(node=>node.id)'),["studio-project","studio-analysis-choice"]);
     await call("Input.dispatchMouseEvent",{type:"mouseMoved",x:0,y:0});
     await evaluate(`document.querySelector(".content").scrollTop=0;document.querySelector("#studio-rallies").innerHTML=fixtureCard.repeat(30);document.querySelector("#studio-video-time").textContent="—";document.querySelector("#studio-rally-total").textContent="—";document.querySelector("#studio-rally-favorite-total").textContent="0";document.querySelector("#studio-timeline-status").textContent="Выберите CPU-версию";document.querySelector("#studio-timeline-manual-key").hidden=true;`);
