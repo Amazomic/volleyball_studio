@@ -183,6 +183,7 @@ fn chain(input: &Value) -> Value {
         .flatten()
         .filter(|launch| id(&launch["id"]))
         .collect();
+    let mut deleted_batches = BTreeSet::new();
     launches.sort_by_key(|launch| launch["created_at"].as_u64().unwrap_or_default());
     for launch in launches
         .iter()
@@ -255,6 +256,7 @@ fn chain(input: &Value) -> Value {
             }
         }
         if launch["post_hidden"] == true {
+            deleted_batches.insert(key.clone());
             rally_runs.clear();
         }
         for run in &rally_runs {
@@ -368,6 +370,10 @@ fn chain(input: &Value) -> Value {
     }
     choices.retain(|choice| {
         let key = choice["value"].as_str().unwrap_or_default();
+        if deleted_batches.contains(key) && by.get(key).is_none_or(Vec::is_empty) {
+            by.remove(key);
+            return false;
+        }
         !claimed_sources.contains(key) || by.contains_key(key)
     });
     run_to.retain(|id, key| {
@@ -756,6 +762,19 @@ mod tests {
         assert_eq!(result["choices"].as_array().unwrap().len(), 1);
         assert_eq!(result["byAnalysis"][&key].as_array().unwrap().len(), 2);
         assert!(result["runToAnalysis"][at2].is_null());
+        let mut deleted = hidden.clone();
+        deleted["runs"].as_array_mut().unwrap().clear();
+        let empty = chain(&deleted);
+        assert_eq!(empty["analyses"], json!([]));
+        assert_eq!(empty["choices"], json!([]));
+        assert_eq!(empty["byAnalysis"], json!({}));
+        deleted["launches"][1]["post_hidden"] = json!(false);
+        deleted["runs"] = json!([input["runs"][2], input["runs"][3]]);
+        let repeated = chain(&deleted);
+        assert_eq!(repeated["analyses"].as_array().unwrap().len(), 1);
+        assert_eq!(repeated["analyses"][0]["baseline"]["launch"], post);
+        assert_eq!(repeated["analyses"][0]["runs"], json!([at2, bt2]));
+        assert_eq!(repeated["analyses"][0]["count"], 0);
         for legacy in [legacy1, legacy2] {
             let row = rows
                 .iter()
