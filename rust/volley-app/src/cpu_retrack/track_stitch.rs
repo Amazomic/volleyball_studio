@@ -1640,6 +1640,142 @@ fn roster_fragment_link(
     scores.into_iter().reduce(f64::min)
 }
 
+fn remap_roster_ids(
+    plan: &mut [Vec<Option<u64>>],
+    diagnostics: &mut [Vec<Value>],
+    canonical: impl Fn(u64) -> Option<u64>,
+) {
+    for owner in plan.iter_mut().flatten() {
+        *owner = owner.and_then(&canonical);
+    }
+    for record in diagnostics.iter_mut().flatten() {
+        let update = |entry: &mut Value| {
+            if let Some(id) = entry["candidate_track_id"].as_u64() {
+                entry["candidate_track_id"] = json!(canonical(id));
+            }
+        };
+        update(record);
+        if let Some(candidates) = record["candidates"].as_array_mut() {
+            candidates.iter_mut().for_each(update);
+        }
+    }
+}
+
+fn recover_roster_pair(
+    frames: &[DirectFrame],
+    plan: &[Vec<Option<u64>>],
+    at: usize,
+    ids: [u64; 2],
+    config: TrackingOptions,
+) -> Option<Vec<(usize, usize)>> {
+    let [missing, continuous] = ids;
+    let tracked = |frame: usize, id| {
+        let i = plan[frame].iter().position(|&owner| owner == Some(id))?;
+        Some(frames[frame].strong.get(i)?.bbox)
+    };
+    let matching = |frame: usize, bbox| {
+        let row = &frames[frame].strong;
+        let (i, overlap) = row
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (i, volley_core::bbox_iou(o.bbox, bbox)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        if overlap < 0.60
+            || row.iter().enumerate().any(|(j, other)| {
+                j != i
+                    && volley_core::bbox_iou(other.bbox, bbox) >= overlap - config.ambiguity_margin
+            })
+        {
+            return None;
+        }
+        Some(i)
+    };
+    let a = tracked(at, continuous)?;
+    let b = tracked(at, missing)?;
+    if volley_core::bbox_iou(a, b) < 0.20 {
+        return None;
+    }
+    let mut returning_box = tracked(at + 1, continuous)?;
+    let mut other_box = tracked(at + 1, missing)?;
+    let aligned = |x, y| {
+        let first = volley_core::bbox_iou(a, x);
+        let second = volley_core::bbox_iou(b, y);
+        let swapped = volley_core::bbox_iou(a, y) + volley_core::bbox_iou(b, x);
+        first.min(second) >= 0.40 && first + second > swapped + config.ambiguity_margin
+    };
+    if !aligned(returning_box, other_box) {
+        return None;
+    }
+    let mut gap = Vec::new();
+    for frame in (at.saturating_sub(config.max_gap_frames.min(30) as usize)..at).rev() {
+        let i = matching(frame, returning_box)?;
+        let j = matching(frame, other_box)?;
+        if i == j || plan[frame][j] != Some(continuous) {
+            return None;
+        }
+        returning_box = frames[frame].strong[i].bbox;
+        other_box = frames[frame].strong[j].bbox;
+        if frame + 1 == at && !aligned(returning_box, other_box) {
+            return None;
+        }
+        if plan[frame][i] == Some(missing) {
+            return (!gap.is_empty()).then_some(gap);
+        }
+        if plan[frame][i].is_some() || plan[frame].contains(&Some(missing)) {
+            return None;
+        }
+        gap.push((frame, i));
+    }
+    None
+}
+
+fn reconcile_roster_swaps(
+    frames: &[DirectFrame],
+    plan: &mut [Vec<Option<u64>>],
+    diagnostics: &mut [Vec<Value>],
+    config: TrackingOptions,
+) {
+    let mut repair = None;
+    for at in 2..frames.len().saturating_sub(1) {
+        if !plan[at - 1][..frames[at - 1].strong.len()].contains(&None) {
+            continue;
+        }
+        let current = &plan[at][..frames[at].strong.len()];
+        for &missing in current.iter().flatten() {
+            if plan[at - 1].contains(&Some(missing)) {
+                continue;
+            }
+            for &continuous in current.iter().flatten().filter(|&&id| id != missing) {
+                let Some(gap) =
+                    recover_roster_pair(frames, plan, at, [missing, continuous], config)
+                else {
+                    continue;
+                };
+                if repair.is_some() {
+                    return;
+                }
+                repair = Some((at, missing, continuous, gap));
+            }
+        }
+    }
+    let Some((at, missing, continuous, gap)) = repair else {
+        return;
+    };
+    for (frame, i) in gap {
+        plan[frame][i] = Some(missing);
+        diagnostics[frame].retain(|d| d["observation_index"].as_u64() != Some(i as u64));
+    }
+    remap_roster_ids(&mut plan[at..], &mut diagnostics[at..], |id| {
+        Some(if id == missing {
+            continuous
+        } else if id == continuous {
+            missing
+        } else {
+            id
+        })
+    });
+}
+
 fn reconcile_roster_fragments(
     frames: &[DirectFrame],
     plan: &mut DirectPlan,
@@ -1727,25 +1863,7 @@ fn reconcile_roster_fragments(
         }
         remap.get(&id).copied()
     };
-    for row in plan.iter_mut() {
-        for owner in row.iter_mut().flatten() {
-            *owner = remap[owner];
-        }
-    }
-    for row in diagnostics {
-        for record in row {
-            if let Some(id) = record["candidate_track_id"].as_u64() {
-                record["candidate_track_id"] = json!(canonical(id));
-            }
-            if let Some(candidates) = record["candidates"].as_array_mut() {
-                for candidate in candidates {
-                    if let Some(id) = candidate["candidate_track_id"].as_u64() {
-                        candidate["candidate_track_id"] = json!(canonical(id));
-                    }
-                }
-            }
-        }
-    }
+    remap_roster_ids(plan, diagnostics, canonical);
     *next_id = first_id + remap.len() as u64;
     Ok(())
 }
@@ -1901,6 +2019,7 @@ fn plan_grouped_roster(
                 "seed_offset":seed,"direction":"seed"}));
         }
     }
+    reconcile_roster_swaps(frames, &mut plan, &mut diagnostics, config);
     reconcile_roster_fragments(
         frames,
         &mut plan,
@@ -3419,6 +3538,108 @@ mod tests {
         )
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn roster_swap_requires_an_unambiguous_chain_of_observed_boxes() {
+        let a = RosterObservation {
+            id: 1,
+            bbox: [0.40, 0.30, 0.46, 0.40],
+            score: 0.9,
+        };
+        let b = RosterObservation {
+            id: 2,
+            bbox: [0.40, 0.35, 0.46, 0.45],
+            score: 0.9,
+        };
+        let mut frames = (0..4)
+            .map(|_| DirectFrame {
+                strong: vec![a, b],
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let mut plan = vec![
+            vec![Some(1), Some(2)],
+            vec![None, Some(2)],
+            vec![Some(2), Some(1)],
+            vec![Some(2), Some(1)],
+        ];
+        let config = TrackingOptions::default();
+        assert_eq!(
+            recover_roster_pair(&frames, &plan, 2, [1, 2], config),
+            Some(vec![(1, 0)])
+        );
+        frames[1].strong[0].bbox = [0.39, 0.30, 0.45, 0.40];
+        frames[1].strong.push(RosterObservation {
+            id: 3,
+            bbox: [0.41, 0.30, 0.47, 0.40],
+            ..a
+        });
+        plan[1].push(None);
+        assert!(recover_roster_pair(&frames, &plan, 2, [1, 2], config).is_none());
+        frames[1].strong = vec![b];
+        plan[1] = vec![Some(2)];
+        assert!(recover_roster_pair(&frames, &plan, 2, [1, 2], config).is_none());
+    }
+
+    #[test]
+    fn rally_roster_keeps_early_ids_across_a_distorted_pair_at_the_net() {
+        let pair = |far, near, a, b| {
+            vec![
+                RosterObservation {
+                    id: 1,
+                    bbox: far,
+                    score: a,
+                },
+                RosterObservation {
+                    id: 2,
+                    bbox: near,
+                    score: b,
+                },
+            ]
+        };
+        let far = [0.45636, 0.33148, 0.52020, 0.39655];
+        let near = [0.45969, 0.37157, 0.49881, 0.42091];
+        let mut frames = vec![
+            pair(
+                [0.468, 0.330, 0.524, 0.397],
+                [0.454, 0.380, 0.488, 0.427],
+                0.88,
+                0.73
+            );
+            5
+        ];
+        frames.extend(vec![
+            pair(
+                [0.461, 0.329, 0.522, 0.395],
+                [0.456, 0.378, 0.492, 0.423],
+                0.80,
+                0.68
+            );
+            6
+        ]);
+        frames.push(pair(far, near, 0.75, 0.45));
+        frames.push(pair(
+            [0.46309, 0.35582, 0.51884, 0.41029],
+            [0.46019, 0.37177, 0.50319, 0.45050],
+            0.66,
+            0.34,
+        ));
+        frames.extend(vec![
+            pair(
+                [0.45955, 0.33105, 0.51799, 0.40039],
+                [0.46297, 0.37192, 0.49944, 0.41470],
+                0.91,
+                0.88,
+            );
+            12
+        ]);
+        let plan = fixture_direct_plan(&frames, None);
+        assert_eq!(plan[0], [Some(2), Some(1)]);
+
+        for (frame, row) in plan.iter().enumerate() {
+            assert_eq!(row, &plan[0], "frame {frame}");
+        }
     }
 
     #[test]

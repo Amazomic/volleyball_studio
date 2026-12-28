@@ -45,6 +45,7 @@ fn shared_phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf, Str
         root,
         identity,
         volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+        crate::cpu_retrack::TRACK_ASSOCIATION_VERSION,
     )
 }
 
@@ -52,10 +53,11 @@ fn phase1_directory_for_version(
     root: &Path,
     identity: &Value,
     stabilizer_version: &str,
+    tracking_version: &str,
 ) -> Result<PathBuf, String> {
     storage::safe_folder(root)?;
     let parent = root.join("phase1_checkpoints");
-    if crate::cpu_retrack::TRACK_ASSOCIATION_VERSION == "direct_rally_roster_v44"
+    if tracking_version == "direct_rally_roster_v44"
         && matches!(
             stabilizer_version,
             "ball_stabilizer_v40" | "ball_stabilizer_v41"
@@ -87,7 +89,7 @@ fn phase1_directory_for_version(
     }
     let mut stable = identity.clone();
     stable["schema"] = json!("volley-phase1-checkpoint/2");
-    stable["tracking_version"] = json!(crate::cpu_retrack::TRACK_ASSOCIATION_VERSION);
+    stable["tracking_version"] = json!(tracking_version);
     stable["stabilizer_version"] = json!(stabilizer_version);
     stable["build"] = Value::Null;
     let key = directory_key(&stable)?;
@@ -408,7 +410,18 @@ mod tests {
         identity["build"] = json!("a".repeat(40));
         for version in ["ball_stabilizer_v40", "ball_stabilizer_v41"] {
             assert_eq!(
-                phase1_directory_for_version(&root, &identity, version).unwrap(),
+                phase1_directory_for_version(&root, &identity, version, "direct_rally_roster_v44")
+                    .unwrap(),
+                saved
+            );
+            assert_ne!(
+                phase1_directory_for_version(
+                    &root,
+                    &identity,
+                    version,
+                    crate::cpu_retrack::TRACK_ASSOCIATION_VERSION
+                )
+                .unwrap(),
                 saved
             );
         }
@@ -416,7 +429,13 @@ mod tests {
         assert_ne!(current, saved);
         assert_ne!(
             saved,
-            phase1_directory_for_version(&root, &identity, "ball_stabilizer_v42").unwrap()
+            phase1_directory_for_version(
+                &root,
+                &identity,
+                "ball_stabilizer_v42",
+                "direct_rally_roster_v44"
+            )
+            .unwrap()
         );
         assert_eq!(fs::read(saved.join("identity.json")).unwrap(), manifest);
         identity["range"] = json!([1, 3]);
