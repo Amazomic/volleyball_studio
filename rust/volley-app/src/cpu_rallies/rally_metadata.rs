@@ -153,7 +153,7 @@ pub(crate) fn include_initial_serve(
     }
 }
 
-pub(crate) fn deflection_winner(
+pub(crate) fn missing_floor_winner(
     surfaces: &std::collections::VecDeque<volley_core::rally_reconstruction::SurfaceEventProposal>,
     observed: &[(u64, Option<u64>, &str)],
     sides: &BTreeMap<u64, CourtSide>,
@@ -172,7 +172,9 @@ pub(crate) fn deflection_winner(
     let points = motion
         .points
         .get(usize::try_from(frame).ok()?..=usize::try_from(end).ok()?)?;
-    volley_core::rally_score::terminal_deflection_winner(court, points, side).map(team_label)
+    volley_core::rally_score::terminal_deflection_winner(court, points, side)
+        .or_else(|| volley_core::rally_score::projected_landing_winner(court, points, side))
+        .map(team_label)
 }
 
 pub(crate) fn net_return_winner(
@@ -310,6 +312,43 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projected_landing_only_replaces_the_missing_floor_fallback() {
+        let court = CourtTransform::new([[-0.45, 1.0], [0.23, 0.34], [0.67, 0.33], [1.4, 0.94]])
+            .unwrap()
+            .with_net(Some([[0.01, 0.35], [0.86, 0.33]]))
+            .unwrap()
+            .with_camera_dimensions([2160, 3840]);
+        let motion = volley_core::ball_interpolation::StabilizedBallMotion {
+            points: (0..=60)
+                .map(|i| {
+                    let t = i as f64 / 30.0;
+                    court.project_world([2.0 - 4.0 * t, 1.0 - t, 1.5 + 9.5 * t - 4.905 * t * t])
+                })
+                .collect(),
+            interpolated: vec![false; 61],
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 61,
+            observed_frames: 61,
+        };
+        let observed = [(0, Some(16), "dig")];
+        let sides = BTreeMap::from([(16, CourtSide::Far)]);
+        let mut events = std::collections::VecDeque::new();
+        let score =
+            |events: &_| missing_floor_winner(events, &observed, &sides, &court, &motion, 60);
+        assert_eq!(score(&events), Some("team_2"));
+        events.push_back(volley_core::rally_reconstruction::SurfaceEventProposal {
+            frame_index: 60,
+            surface: "floor",
+            outcome: "out",
+            evidence: "trajectory_ground_contact_after_net_v1",
+            position: None,
+            provisional: true,
+        });
+        assert_eq!(score(&events), None);
+    }
+
     #[test]
     fn net_return_awards_opponent_only_without_intervening_touch() {
         use volley_core::{

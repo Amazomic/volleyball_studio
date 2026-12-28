@@ -1,6 +1,6 @@
 use crate::court_geometry::{CourtSide, CourtTransform};
 
-pub const RALLY_SCORE_VERSION: &str = "terminal_deflection_v15";
+pub const RALLY_SCORE_VERSION: &str = "projected_landing_v16";
 
 pub fn scoring_landing<'a>(
     landing: &'a str,
@@ -411,6 +411,96 @@ pub fn terminal_deflection_winner(
     Some(side)
 }
 
+pub fn projected_landing_winner(
+    court: &CourtTransform,
+    points: &[Option<[f64; 2]>],
+    side: CourtSide,
+) -> Option<CourtSide> {
+    use crate::ball_flight::{fit_projected_ballistic_flight, GRAVITY_HALF};
+    use crate::court_geometry::{COURT_LENGTH_M, COURT_WIDTH_M};
+    let projection = court.spatial_projection()?;
+    let end = points.iter().rposition(Option::is_some)?;
+    let path = &points[..=end];
+    let last = path[end]?;
+    let mut start = end.checked_sub(6)?;
+    if last[1] - path[start]?[1] < 0.02 {
+        return None;
+    }
+    let mut top = path[start]?[1];
+    let mut bottom = start;
+    for i in (0..=start).rev() {
+        let y = path[i]?[1];
+        if y < top {
+            top = y;
+            bottom = i;
+        } else if y >= path[bottom]?[1] {
+            bottom = i;
+        } else if path[bottom]?[1] - top > 0.04 && path[bottom]?[1] - y > 0.015 {
+            break;
+        }
+        start = i;
+    }
+    if path[bottom]?[1] - top > 0.04 {
+        start = bottom;
+    }
+    let arc = &path[start..];
+    if !(22..=100).contains(&arc.len()) {
+        return None;
+    }
+    let direction = if side == CourtSide::Far { 1.0 } else { -1.0 };
+    let fit = |n: usize| {
+        let samples = || {
+            arc[..n]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| Some((i as f64 / 30.0, (*p)?)))
+        };
+        let [x, y, z, vx, vy, vz] = fit_projected_ballistic_flight(&projection, samples())?;
+        if !(0.25..=3.9).contains(&z)
+            || x * direction < 0.1
+            || vx * direction >= -0.5
+            || vx.hypot(vy) > 35.0
+            || vz.abs() > 16.0
+        {
+            return None;
+        }
+        let height = |t: f64| z + vz * t - GRAVITY_HALF * t * t;
+        let impact =
+            (vz + (vz * vz + 4.0 * GRAVITY_HALF * (z - 0.105)).sqrt()) / (2.0 * GRAVITY_HALF);
+        let remaining = impact * 30.0 - (arc.len() - 1) as f64;
+        let crossing = -x / vx;
+        if !(-1.0..=9.0).contains(&remaining)
+            || crossing >= impact
+            || height(crossing) < court.estimated_net_height()? + 0.105
+            || (y + vy * crossing).abs() > COURT_WIDTH_M / 2.0
+        {
+            return None;
+        }
+        let mut error = 0.0;
+        for (t, p) in samples() {
+            let q = court.project_world([x + vx * t, y + vy * t, height(t)])?;
+            let residual = (p[0] - q[0]).hypot(p[1] - q[1]);
+            if residual > 0.045 {
+                return None;
+            }
+            error += residual * residual;
+        }
+        if (error / n as f64).sqrt() > 0.018 {
+            return None;
+        }
+        let a = x + vx * impact;
+        let b = y + vy * impact;
+        let margin = (COURT_LENGTH_M / 2.0 - a.abs()).min(COURT_WIDTH_M / 2.0 - b.abs());
+        if a.abs() < 0.45 || margin.abs() < 0.45 {
+            return None;
+        }
+        Some((a, b, if margin > 0.0 { side } else { opponent(side) }))
+    };
+    let (a, b, winner) = fit(arc.len())?;
+    let (c, d, other) = fit(arc.len() - 4)?;
+    (winner == other && (a - c).hypot(b - d) < 0.6).then_some(winner)
+}
+
 pub fn opponent(side: CourtSide) -> CourtSide {
     match side {
         CourtSide::Near => CourtSide::Far,
@@ -428,6 +518,58 @@ pub fn winning_side(landing: Option<&str>, last_touch: Option<CourtSide>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hidden_floor_uses_the_final_arc_and_respects_boundaries() {
+        let court = CourtTransform::new([[-0.45, 1.0], [0.23, 0.34], [0.67, 0.33], [1.4, 0.94]])
+            .unwrap()
+            .with_net(Some([[0.01, 0.35], [0.86, 0.33]]))
+            .unwrap()
+            .with_camera_dimensions([2160, 3840]);
+        let flight = |sign: f64, target: f64, lateral: f64| {
+            (0..=45)
+                .map(|i| {
+                    let t = i as f64 / 30.0;
+                    let duration = 1.65;
+                    let vz = (0.105 - 2.0) / duration + 4.905 * duration;
+                    court.project_world([
+                        sign * (3.0 - (3.0 + target) * t / duration),
+                        lateral * t / duration,
+                        2.0 + vz * t - 4.905 * t * t,
+                    ])
+                })
+                .collect::<Vec<_>>()
+        };
+        for (side, sign) in [(CourtSide::Far, 1.0), (CourtSide::Near, -1.0)] {
+            let points = flight(sign, 6.0, 1.0);
+            let predict = |p: &[_]| projected_landing_winner(&court, p, side);
+            assert_eq!(predict(&points), Some(side));
+            assert_eq!(predict(&flight(sign, 10.5, 0.0)), Some(opponent(side)));
+            assert_eq!(predict(&flight(sign, 5.0, 5.5)), Some(opponent(side)));
+            assert_eq!(predict(&flight(sign, 9.05, 0.0)), None);
+            assert_eq!(predict(&points[..28]), None);
+            assert_eq!(
+                projected_landing_winner(&court, &points, opponent(side)),
+                None
+            );
+            let low = (0..=28)
+                .map(|i| {
+                    let t = i as f64 / 30.0;
+                    court.project_world([
+                        sign * (3.0 - 6.0 * t),
+                        0.0,
+                        1.0 + 4.0 * t - 4.905 * t * t,
+                    ])
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(predict(&low), None);
+            let mut gap = points.clone();
+            gap[31] = None;
+            assert_eq!(predict(&gap), None);
+            let mut turn = vec![Some([0.3, 0.25]); 20];
+            turn.extend_from_slice(&points);
+            assert_eq!(predict(&turn), Some(side));
+        }
+    }
     #[test]
     fn failed_net_return_requires_continuous_downward_below_tape_flight() {
         let court = crate::court_geometry::CourtTransform::new([
