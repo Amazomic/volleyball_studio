@@ -487,7 +487,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v44";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v45";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -7005,6 +7005,54 @@ mod tests {
                 points.reverse();
             }
         }
+    }
+
+    #[test]
+    fn unsupported_remote_turn_does_not_connect_two_slow_tracks() {
+        let mut points = vec![None; 45];
+        points[..5].fill(Some([0.15, 0.32]));
+        points[32] = Some([0.46, 0.45]);
+        points[39..].fill(Some([0.26, 0.36]));
+        let mut raw = points.clone();
+        raw[5..18].fill(points[4]);
+        raw[18..32].fill(points[32]);
+        raw[33..39].fill(points[39]);
+        let motion = StabilizedBallMotion {
+            points: points.clone(),
+            interpolated: vec![false; 45],
+            rejected_frames: (5..32).chain(33..39).collect(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 45,
+            observed_frames: 12,
+        };
+        let result = finish_ball_motion(motion, &raw, &[0.3; 45], Default::default()).unwrap();
+        assert_eq!(result.points, points);
+        assert!(result.interpolated.iter().all(|v| !v));
+    }
+
+    #[test]
+    fn fast_flight_with_matching_boundary_speed_can_span_a_large_distance() {
+        let points = vec![
+            Some([0.11, 0.4]),
+            Some([0.15, 0.4]),
+            None,
+            None,
+            None,
+            None,
+            Some([0.35, 0.4]),
+            Some([0.39, 0.4]),
+        ];
+        let motion = StabilizedBallMotion {
+            points: points.clone(),
+            interpolated: vec![false; 8],
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 4,
+            observed_frames: 4,
+        };
+        let result = finish_ball_motion(motion, &points, &[0.8; 8], Default::default()).unwrap();
+        assert!(result.interpolated[2..6].iter().all(|v| *v));
+        assert!(result.points.iter().all(Option::is_some));
     }
 
     #[test]

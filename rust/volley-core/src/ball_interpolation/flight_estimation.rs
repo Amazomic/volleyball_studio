@@ -286,6 +286,14 @@ pub(super) fn estimate_gap(
             .copied()
             .flatten()
             .map(|p| [p[0] - b[0], p[1] - b[1]]);
+        if distance(a, b) > MAX_DISPLACEMENT_PER_FRAME
+            && !incoming
+                .into_iter()
+                .chain(outgoing)
+                .any(|v| distance(v, step) <= MAX_ENDPOINT_VELOCITY_MISMATCH.min(speed * 0.5))
+        {
+            return false;
+        }
         if speed > MAX_SHORT_FLIGHT_SPEED
             && incoming.into_iter().chain(outgoing).all(|v| {
                 v[0] * step[0] + v[1] * step[1] < speed * (speed - MAX_ENDPOINT_VELOCITY_MISMATCH)
