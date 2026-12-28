@@ -216,6 +216,7 @@ async fn start_batch(
         .map(|video| crate::video_edits::require_court_revision(&state, &project_id, video))
         .collect::<Result<Vec<_>, _>>()?;
     let root = folder(&state, &project_id, true)?;
+    let changed = stage_files::project_changes(&root, &request)?;
     let ids: Vec<String> = videos
         .iter()
         .map(|_| Uuid::new_v4().simple().to_string())
@@ -279,6 +280,7 @@ async fn start_batch(
             "queued_court_revision":queue_snapshot["court"]
         });
         status["queue_profiles_sha256"] = json!(queue_profiles_sha256);
+        status["project_changed_stages"] = changed.clone();
         status["baseline"] = json!(scoped.baseline);
         status["source_launch_id"] = json!(scoped.source_launch_id);
         jobs.push(QueuedRun {

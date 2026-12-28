@@ -114,16 +114,10 @@ fn record_files(files: Value, status: &mut Value) {
     include_settings(status);
 }
 
-pub(super) fn include_settings(status: &mut Value) {
-    if !status["stage_cache_keys"].is_object()
-        || !status["profile"].is_object()
-        || !status["stage_settings_version"].is_null()
-    {
-        return;
-    }
+fn stage_settings(status: &Value) -> [(&'static str, Value); 11] {
     let gpu = &status["profile"]["gpu"];
     let post = &status["profile"]["post"];
-    let settings = [
+    [
         ("video", json!([status["analysis_range"]])),
         (
             "ball",
@@ -181,7 +175,35 @@ pub(super) fn include_settings(status: &mut Value) {
                 post["reid_buffer_mib"]
             ]),
         ),
-    ];
+    ]
+}
+
+pub(super) fn project_changes(root: &Path, request: &StartRequest) -> Result<Value, ApiError> {
+    let Some(AnalysisBaseline::Launch(id)) = &request.baseline else {
+        return Ok(json!([]));
+    };
+    let rows = read_queue_rows(root, &request.project_id, id)?;
+    let current = stage_settings(&json!({"profile":{"gpu":request.gpu,"post":request.post}}));
+    let mut changed = BTreeSet::new();
+    for row in rows {
+        let previous = stage_settings(&json!({"profile":row["profile"]}));
+        for ((stage, params), (_, saved)) in current.iter().zip(previous) {
+            if params != &saved {
+                changed.insert(*stage);
+            }
+        }
+    }
+    Ok(json!(changed))
+}
+
+pub(super) fn include_settings(status: &mut Value) {
+    if !status["stage_cache_keys"].is_object()
+        || !status["profile"].is_object()
+        || !status["stage_settings_version"].is_null()
+    {
+        return;
+    }
+    let settings = stage_settings(status);
     for (stage, params) in settings {
         for field in ["stage_cache_keys", "stage_checksums"] {
             if let Some(hash) = status[field][stage].as_str() {
@@ -277,6 +299,12 @@ fn checksums(files: &Value) -> Value {
 }
 
 pub(super) fn matches_stage(saved: &Value, current: &Value, stage: &str) -> bool {
+    if current["project_changed_stages"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id == stage))
+    {
+        return false;
+    }
     let keys = cache_keys(current);
     let card = GRAPH
         .iter()

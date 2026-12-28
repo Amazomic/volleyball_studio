@@ -23,7 +23,7 @@ fn queue_focus_does_not_hide_running_or_failed_video() {
 }
 
 #[test]
-fn project_queue_profiles_are_independent_and_validated() {
+fn project_queue_profiles_are_shared_and_validated() {
     let input = json!({
         "project_id":"abc123def456","video":"a.mp4",
         "baseline":{"launch":"a".repeat(32)},
@@ -36,15 +36,19 @@ fn project_queue_profiles_are_independent_and_validated() {
     });
     let request: StartRequest = serde_json::from_value(input.clone()).unwrap();
     let videos = vec!["a.mp4".to_owned(), "b.mp4".to_owned()];
+    assert!(validate_queue_profiles(&request, &videos, true).is_err());
+    let mut input = input;
+    input["video_profiles"]["b.mp4"] = input["video_profiles"]["a.mp4"].clone();
+    let request: StartRequest = serde_json::from_value(input.clone()).unwrap();
     assert!(validate_queue_profiles(&request, &videos, true).is_ok());
     let a = request.scoped_to_video("a.mp4");
     let b = request.scoped_to_video("b.mp4");
     assert_eq!(a.gpu.pose_stride, 1);
-    assert_eq!(b.gpu.pose_stride, 5);
+    assert_eq!(b.gpu.pose_stride, 1);
     assert_eq!(json!(b.baseline), input["baseline"]);
-    assert_eq!(b.gpu.person_detector, DetectorVariant::RfDetrLarge);
+    assert_eq!(json!(a.gpu), json!(b.gpu));
     assert!(a.post.interpolate_players);
-    assert!(!b.post.interpolate_players);
+    assert_eq!(json!(a.post), json!(b.post));
     assert!(a.video_profiles.is_empty() && b.video_profiles.is_empty());
     assert!(validate_queue_profiles(&request, &videos, false).is_err());
     let mut missing = input.clone();
@@ -668,7 +672,7 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
         "video_profiles":{
             "first.mp4":{"gpu":{"pose_stride":1,"parallel_rally_poses":false,"primary_rallies":{"min_trajectory_seconds":1.0}},
                 "post":{"reid_device":reid,"reid_buffer_mib":0}},
-            "second.mp4":{"gpu":{"pose_stride":3,"primary_rallies":{"min_trajectory_seconds":1.0}},
+            "second.mp4":{"gpu":{"pose_stride":1,"parallel_rally_poses":false,"primary_rallies":{"min_trajectory_seconds":1.0}},
                 "post":{"reid_device":reid,"reid_buffer_mib":0}}
         }
     })).unwrap();
@@ -776,9 +780,9 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
         );
     }
     assert_eq!(rows[0]["profile"]["gpu"]["parallel_rally_poses"], false);
-    assert_eq!(rows[1]["profile"]["gpu"]["parallel_rally_poses"], true);
+    assert_eq!(rows[1]["profile"]["gpu"]["parallel_rally_poses"], false);
     assert_eq!(rows[0]["profile"]["gpu"]["pose_stride"], 1);
-    assert_eq!(rows[1]["profile"]["gpu"]["pose_stride"], 3);
+    assert_eq!(rows[1]["profile"]["gpu"]["pose_stride"], 1);
     assert_ne!(
         rows[0]["phase1_checkpoint_key"],
         rows[1]["phase1_checkpoint_key"]
@@ -798,7 +802,7 @@ async fn project_queue_two_videos_cuda_stage_handoff() {
             assert_eq!(manifest["video"], video);
         }
     }
-    println!("PROJECT STAGE HANDOFF: independent profiles, checkpoints, artifacts and overlapping video execution with an ordered GPU handoff");
+    println!("PROJECT STAGE HANDOFF: shared profile, checkpoints, artifacts and overlapping video execution with an ordered GPU handoff");
 }
 
 fn write_test_court(base: &Path, project_id: &str, video: &str, geometry: &Value) {

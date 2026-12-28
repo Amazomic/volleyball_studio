@@ -189,7 +189,7 @@ console.log("PASS: stage footer uses saved or current files and ignores stale re
   let timer,threshold=1;
   const state={tab:"analysis"};
   const ctx={
-    state,ui:{start:{addEventListener:(name,fn)=>handlers[name]=fn},video:{value:"clip",options:[{value:"clip"}]}},
+    state,ui:{start:{addEventListener:(name,fn)=>handlers[name]=fn},video:{value:"clip",options:[{value:"clip"},{value:"second"}]}},
     mainGraph:{querySelectorAll:()=>nodes},
     $:()=>({classList:{toggle(){}},querySelectorAll:()=>[]}),
     window:{addEventListener:(name,fn)=>handlers[name]=fn,VolleyballAnalysisBaseline:()=>({run:"chosen"})},
@@ -198,17 +198,18 @@ console.log("PASS: stage footer uses saved or current files and ignores stale re
     post:(path,payload)=>new Promise(resolve=>pending.push({path,payload,resolve}))
   };
   vm.runInNewContext(flow.slice(flow.indexOf("  let forecastEpoch="),flow.indexOf("  const resetProfile="))+"\nthis.schedule=scheduleForecast;",ctx);
-  const result={videos:2,stages:{ball:{action:"reuse"},rallies:{action:"compute"},players:{action:"partial",hits:1},pose:{action:"skip"}}};
+  const result={videos:2,stages:{ball:{action:"reuse"},rallies:{action:"compute"},players:{action:"compute"},pose:{action:"reuse"}}};
   ctx.schedule();
   const first=timer();
   assert.equal(pending[0].path,"/api/studio/pipeline/forecast");
   assert.equal(pending[0].payload.baseline.run,"chosen");
+  assert.equal(pending[0].payload.video_profiles,undefined);
   pending[0].resolve(result);
   await first;
   assert.equal(nodes[0].dataset.plan,undefined);
   handlers.pointerenter();
-  assert.deepEqual(nodes.map(node=>node.dataset.plan),["reuse","compute","partial","skip"]);
-  assert.equal(nodes[2].badge.textContent,"1/2");
+  assert.deepEqual(nodes.map(node=>node.dataset.plan),["reuse","compute","compute","reuse"]);
+  assert.equal(nodes[2].badge.textContent,"↻");
   threshold=2;
   handlers["volley:postprocessing-change"]();
   assert.equal(nodes[0].dataset.plan,undefined);

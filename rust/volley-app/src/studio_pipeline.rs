@@ -325,10 +325,6 @@ impl StartRequest {
     fn scoped_to_video(&self, video: &str) -> Self {
         let mut scoped = self.clone();
         scoped.video = video.to_owned();
-        if let Some(profile) = self.video_profiles.get(video) {
-            scoped.gpu = profile.gpu.clone();
-            scoped.post = profile.post.clone();
-        }
         scoped.video_profiles.clear();
         scoped
     }
@@ -358,21 +354,16 @@ fn validate_queue_profiles(
             .any(|video| !request.video_profiles.contains_key(video))
     {
         return Err(storage::bad_request(
-            "Укажите отдельный профиль каждого видео проекта",
+            "Передайте единый профиль проекта без списка настроек по видео",
         ));
     }
-    let primary = request
-        .video_profiles
-        .get(&request.video)
-        .ok_or_else(|| storage::bad_request("Нет профиля выбранного видео"))?;
-    if json!(primary.gpu) != json!(request.gpu) || json!(primary.post) != json!(request.post) {
-        return Err(storage::bad_request(
-            "Профиль выбранного видео не совпадает с профилем запроса",
-        ));
-    }
-    for video in videos {
-        let scoped = request.scoped_to_video(video);
-        validate_start_profile(&scoped)?;
+    let project_profile = json!({"gpu":request.gpu,"post":request.post});
+    for profile in request.video_profiles.values() {
+        if json!({"gpu":profile.gpu,"post":profile.post}) != project_profile {
+            return Err(storage::bad_request(
+                "Настройки анализа должны быть одинаковыми для всех видео проекта",
+            ));
+        }
     }
     Ok(())
 }

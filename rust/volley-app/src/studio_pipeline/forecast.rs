@@ -50,7 +50,7 @@ impl Reuse {
     }
 }
 
-fn estimate(app: &AppState, mut request: StartRequest) -> Result<Reuse, ApiError> {
+fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Result<Reuse, ApiError> {
     if matches!(request.baseline, Some(AnalysisBaseline::Fresh)) {
         return Ok(Reuse::default());
     }
@@ -72,6 +72,7 @@ fn estimate(app: &AppState, mut request: StartRequest) -> Result<Reuse, ApiError
     stage_files::record_with(&app.repository_root, &request.gpu, &mut status, |file| {
         preview_digest(&app.repository_root, file)
     });
+    status["project_changed_stages"] = changed.clone();
     let versions = reusable_versions(app, &request, &status);
     if let Some(saved) = versions.gpu.as_ref() {
         let full = versions.full.is_some();
@@ -114,20 +115,18 @@ fn estimate(app: &AppState, mut request: StartRequest) -> Result<Reuse, ApiError
     Ok(result)
 }
 
-fn summary(rows: &[(Reuse, bool)]) -> Value {
+fn summary(rows: &[Reuse], pose_enabled: bool) -> Value {
     let mut stages = json!({});
     for &(id, _, _) in stage_files::GRAPH {
-        let hits = rows.iter().filter(|(row, _)| row.hit(id)).count();
-        let action = if id == "pose" && rows.iter().all(|(_, enabled)| !*enabled) {
-            "skip"
-        } else if hits == 0 {
-            "compute"
-        } else if hits == rows.len() {
+        if id == "pose" && !pose_enabled {
+            continue;
+        }
+        let action = if rows.iter().all(|row| row.hit(id)) {
             "reuse"
         } else {
-            "partial"
+            "compute"
         };
-        stages[id] = json!({"action":action,"hits":hits});
+        stages[id] = json!({"action":action});
     }
     json!({"stages":stages,"videos":rows.len()})
 }
@@ -148,13 +147,16 @@ pub(crate) async fn preview(
     let videos = queue_video_order(&project, &request.video)?;
     validate_queue_profiles(&request, &videos, videos.len() > 1)?;
     tokio::task::spawn_blocking(move || {
+        let changed = if matches!(request.baseline, Some(AnalysisBaseline::Launch(_))) {
+            stage_files::project_changes(&folder(&app, &request.project_id, false)?, &request)?
+        } else {
+            json!([])
+        };
         let mut rows = Vec::new();
         for video in videos {
-            let scoped = request.scoped_to_video(&video);
-            let enabled = scoped.gpu.pose_enabled;
-            rows.push((estimate(&app, scoped)?, enabled));
+            rows.push(estimate(&app, request.scoped_to_video(&video), &changed)?);
         }
-        Ok(Json(summary(&rows)))
+        Ok(Json(summary(&rows, request.gpu.pose_enabled)))
     })
     .await
     .map_err(|e| storage::internal(e.to_string()))?
@@ -164,32 +166,30 @@ pub(crate) async fn preview(
 mod tests {
     use super::*;
     #[test]
-    fn forecast_distinguishes_partial_reuse_and_disabled_pose() {
-        let fresh = summary(&[(Reuse::default(), false)]);
-        assert_eq!(fresh["stages"]["pose"]["action"], "skip");
+    fn forecast_requires_reuse_for_the_whole_project() {
+        let fresh = summary(&[Reuse::default()], false);
+        assert!(fresh["stages"].get("pose").is_none());
         assert_eq!(fresh["stages"]["ball"]["action"], "compute");
-        let grouped = summary(&[
-            (
+        let grouped = summary(
+            &[
                 Reuse {
                     ball: true,
                     trajectory: true,
                     ..Default::default()
                 },
-                true,
-            ),
-            (
                 Reuse {
                     ball: true,
                     ..Default::default()
                 },
-                true,
-            ),
-        ]);
-        assert_eq!(grouped["stages"]["ball"]["action"], "reuse");
-        assert_eq!(
-            grouped["stages"]["ball_stabilizer"],
-            json!({"action":"partial","hits":1})
+            ],
+            true,
         );
-        assert_eq!(grouped["stages"]["rallies"]["action"], "compute");
+        assert_eq!(grouped["stages"]["ball"]["action"], "reuse");
+        assert_eq!(grouped["stages"]["ball_stabilizer"]["action"], "compute");
+        assert!(grouped["stages"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|stage| matches!(stage["action"].as_str(), Some("reuse" | "compute"))));
     }
 }

@@ -34,24 +34,20 @@
   // defaults. A changed native default never gets silently overwritten.
   const analysisFormCache=(()=>{
     const prefix="volley:studio-analysis-form:v1:";
-    const read=(project,video)=>{
+    const read=project=>{
       if(!/^[a-f0-9]{12}$/.test(project||""))return null;
       try{
-        const raw=(video?localStorage.getItem(prefix+project+":"+encodeURIComponent(video)):null)||
-          localStorage.getItem(prefix+project);
+        const raw=localStorage.getItem(prefix+project);
         if(!raw||raw.length>8192)return null;
         const data=JSON.parse(raw);
-        if(!data||![1,2,3].includes(data.version)||!data.fields||typeof data.fields!=="object"||(video&&data.video!==video))return null;
+        if(!data||![1,2,3].includes(data.version)||!data.fields||typeof data.fields!=="object")return null;
         if(data.version!==3){
           const fields={...data.fields};
           delete fields["studio-post-require-pose"];
           const migrated={version:3,video:data.video,fields};
           localStorage.setItem(prefix+project,JSON.stringify(migrated));
-          if(migrated.video)localStorage.setItem(prefix+project+":"+encodeURIComponent(migrated.video),JSON.stringify(migrated));
           return migrated;
         }
-        if(data.video&&!localStorage.getItem(prefix+project+":"+encodeURIComponent(data.video)))
-          localStorage.setItem(prefix+project+":"+encodeURIComponent(data.video),JSON.stringify(data));
         return data;
       }catch{return null;}
     };
@@ -59,7 +55,6 @@
       if(!/^[a-f0-9]{12}$/.test(project||""))return;
       try{
         const snapshot=JSON.stringify({version:3,video,fields});
-        if(video)localStorage.setItem(prefix+project+":"+encodeURIComponent(video),snapshot);
         localStorage.setItem(prefix+project,snapshot);
       }catch{}
     };
@@ -292,8 +287,8 @@
     }
     analysisFormCache.write(projectId(),ui.video.value,fields);
   };
-  const restoreAnalysisSettings=(project,video)=>{
-    const saved=analysisFormCache.read(project,video);
+  const restoreAnalysisSettings=project=>{
+    const saved=analysisFormCache.read(project);
     for(const input of allProfileFields()){
       applyFieldValue(input,input.dataset.default);
       const row=saved?.fields?.[input.id];
@@ -1764,7 +1759,6 @@
       videos[0]||"");
     state.formProject=project;
     void refreshPreparationCount();
-    restoreAnalysisSettings(project,ui.video.value);
     window.VolleyballEditor?.load(project,ui.video.value,true);
     updateProfile();
     renderGraphSummary();
@@ -1798,10 +1792,7 @@
       const selectedOptions=Array.from(ui.video.options||[]).filter(option=>option.value&&(allVideos||option.value===video));
       await requireAnalysisCourts(project,selectedOptions);
       if(project!==projectId()||video!==ui.video.value)return;
-      if(allVideos){
-        saveAnalysisSettings();
-        attachVideoProfiles(payload);
-      }
+      saveAnalysisSettings();
       const response=await startWithRecovery(payload,allVideos);
       if(response.schema!=="volley-studio-pipeline/1"||
           !/^[a-f0-9]{32}$/.test(String(response.id||"")))
@@ -1833,21 +1824,6 @@
       saveMessage("Запрошена отмена. Ожидаем остановки текущего GPU/CPU-вызова.");
     }catch(e){state.stopRequested=false;updateProfile();saveMessage(String(e.message||e),true);}
   };
-  const attachVideoProfiles=payload=>{
-    const fields=allProfileFields().map(input=>[input,fieldValue(input)]);
-    const profiles=Object.create(null);
-    try{
-      for(const option of Array.from(ui.video.options||[]).filter(item=>item.value)){
-        if(option.value===payload.video){
-          profiles[option.value]={gpu:payload.gpu,post:payload.post};
-          continue;
-        }
-        restoreAnalysisSettings(payload.project_id,option.value);
-        profiles[option.value]={gpu:gpuProfile(),post:postProfile()};
-      }
-    }finally{for(const [input,value] of fields)applyFieldValue(input,value);}
-    payload.video_profiles=profiles;
-  };
   let forecastEpoch=0,forecastTimer=null,forecast=null,forecastError=false,forecastHover=false,forecastFocus=false;
   const forecastVisible=()=>!state.pipelineId&&!state.starting&&!ui.start.disabled&&(forecastHover||forecastFocus);
   const paintForecast=()=>{
@@ -1858,15 +1834,14 @@
     legend.classList.toggle("hidden",!visible);
     $("analysis-flow-title").classList.toggle("hidden",visible);
     $("analysis-forecast-note").textContent=result?"":forecastError?"Прогноз недоступен":"Проверяем стадии…";
-    const labels={reuse:"✓",compute:"↻",partial:"◐",skip:"–"};
+    const labels={reuse:"✓",compute:"↻"};
     const active=new Set();
     for(const node of mainGraph.querySelectorAll(".analysis-flow-node")){
       const stage=result?.stages?.[node.dataset.stageId];
       if(!stage){delete node.dataset.plan;continue;}
       active.add(stage.action);
       node.dataset.plan=stage.action;
-      node.querySelector(".analysis-forecast-badge").textContent=stage.action==="partial"?
-        stage.hits+"/"+result.videos:labels[stage.action];
+      node.querySelector(".analysis-forecast-badge").textContent=labels[stage.action];
     }
     for(const item of legend.querySelectorAll("[data-plan]"))item.classList.toggle("hidden",!active.has(item.dataset.plan));
   };
@@ -1882,7 +1857,6 @@
         const baseline=window.VolleyballAnalysisBaseline?.();
         if(!baseline)throw Error();
         const payload={project_id:projectId(),video:ui.video.value,mode:"full",baseline,gpu:gpuProfile(),post:postProfile()};
-        if(Array.from(ui.video.options).filter(item=>item.value).length>1)attachVideoProfiles(payload);
         const result=await post("/api/studio/pipeline/forecast",payload);
         if(epoch!==forecastEpoch)return;
         forecast=result;
@@ -2093,7 +2067,6 @@
   ui.reset.addEventListener("click",event=>{event.preventDefault();resetProfile();});
   ui.start.addEventListener("click",()=>state.pipelineId?cancelPipeline():launchPipeline());
   ui.video.addEventListener("change",()=>{
-    restoreAnalysisSettings(projectId(),ui.video.value);
     saveAnalysisSettings();
     window.VolleyballEditor?.load(projectId(),ui.video.value);
     updateProfile();
@@ -2110,7 +2083,6 @@
     if([...ui.video.options].some(option=>option.value===detail.video)&&
         ui.video.value!==detail.video){
       ui.video.value=detail.video;
-      restoreAnalysisSettings(projectId(),ui.video.value);
       saveAnalysisSettings();
       window.VolleyballEditor?.load(projectId(),ui.video.value);
       renderGraphSummary();

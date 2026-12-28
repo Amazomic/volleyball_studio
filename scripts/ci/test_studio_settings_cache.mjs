@@ -53,23 +53,25 @@ stride.value="9";touch.value="0.5";ui.video.value="";
 assert.equal(context.restoreAnalysisSettings(project),"match.mp4");
 assert.equal(stride.value,"7");
 assert.equal(touch.value,"0.75");
-// Switching videos must not inherit another camera's analysis settings.
+localStorage.setItem("volley:studio-analysis-form:v1:"+project+":other.mp4",JSON.stringify({
+  version:3,video:"other.mp4",fields:{"studio-gpu-stride":["9","2"]}
+}));
 ui.video.value="other.mp4";
 context.restoreAnalysisSettings(project,"other.mp4");
-assert.equal(stride.value,"9");
-assert.equal(touch.value,"0.5");
+assert.equal(stride.value,"7");
+assert.equal(touch.value,"0.75");
 stride.value="3";touch.value="0.65";
 context.saveAnalysisSettings();
 ui.video.value="match.mp4";
 context.restoreAnalysisSettings(project,"match.mp4");
-assert.equal(stride.value,"7");
-assert.equal(touch.value,"0.75");
+assert.equal(stride.value,"3");
+assert.equal(touch.value,"0.65");
 context.saveAnalysisSettings();
 assert.equal(refreshed.analysisFormCache.read(project,"other.mp4").fields["studio-gpu-stride"][1],"3");
 stride.dataset.default="10";stride.value="0";
 context.restoreAnalysisSettings(project);
 assert.equal(stride.value,"10","A new gold default must override an old snapshot");
-assert.equal(touch.value,"0.75","Unchanged defaults must restore user overrides");
+assert.equal(touch.value,"0.65","Unchanged defaults must restore user overrides");
 assert.equal(refreshed.analysisFormCache.read("b".repeat(12)),null,
   "Settings are isolated by project");
 assert.match(studio,/VolleyballStudioProjectCatalog=\(\)=>request\("\/api\/projects"\)/);

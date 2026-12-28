@@ -2417,8 +2417,6 @@ body[data-ui-theme="light"] #studio-preview-view .rally-team-point{color:#216b47
 .analysis-forecast [data-plan]{border-radius:6px;padding:4px 8px}
 [data-plan="reuse"]{--plan-color:#118358;--plan-bg:#d5faeb;--plan-text:#065239}
 [data-plan="compute"]{--plan-color:#de8b14;--plan-bg:#ffedc5;--plan-text:#784100}
-[data-plan="partial"]{--plan-color:#8870e8;--plan-bg:#eee7ff;--plan-text:#44348d}
-[data-plan="skip"]{--plan-color:#8794a5;--plan-bg:#e1e7ef;--plan-text:#344054}
 .analysis-forecast [data-plan],.analysis-forecast-badge{background:var(--plan-bg);color:var(--plan-text)}
 .analysis-forecast-badge{display:none;position:absolute;right:5px;top:4px;line-height:16px;min-width:16px;padding:0 3px;border-radius:6px;font-size:12px;font-weight:800;pointer-events:none}
 #analysis-flow-diagram .analysis-flow-node[data-plan]{border-color:var(--plan-color);box-shadow:inset 0 0 0 1px var(--plan-color);background:color-mix(in srgb,var(--plan-color) 20%,var(--flow-card));opacity:1}

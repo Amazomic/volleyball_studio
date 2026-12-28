@@ -360,6 +360,26 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     let selected = with_baseline(AnalysisBaseline::Launch(queue.clone()));
     assert_eq!(selected.full.unwrap()["id"], run_id);
+    let mut shared = request.clone();
+    shared.baseline = Some(AnalysisBaseline::Launch(queue.clone()));
+    let root = project_dir.join("native_studio_pipelines");
+    head["court_revision"] = json!("other court");
+    head["analysis_range"] = json!({"start_sec":5,"end_sec":7});
+    storage::write_json_atomic(&head_dir.join("status.json"), &head).unwrap();
+    assert_eq!(
+        stage_files::project_changes(&root, &shared).unwrap(),
+        json!([])
+    );
+    head["profile"]["post"]["interpolate_players"] = json!(!request.post.interpolate_players);
+    storage::write_json_atomic(&head_dir.join("status.json"), &head).unwrap();
+    let mut plan = current.clone();
+    plan["project_changed_stages"] = stage_files::project_changes(&root, &shared).unwrap();
+    assert_eq!(plan["project_changed_stages"], json!(["boxes", "tracking"]));
+    assert!(stage_files::matches_stage(&saved, &plan, "ball"));
+    assert!(!stage_files::matches_stage(&saved, &plan, "tracking"));
+    assert!(!stage_files::matches_stage(&saved, &plan, "publish"));
+    head["profile"] = saved["profile"].clone();
+    storage::write_json_atomic(&head_dir.join("status.json"), &head).unwrap();
     storage::write_json_atomic(&names, &json!({format!("hidden_launch:{queue}"):true})).unwrap();
     let deleted = find_reusable(
         &state,
