@@ -180,3 +180,52 @@ resolveCatalog({rallies:["volley-app/src/inference_full/joint/rally_mask.rs"]});
 await fresh;
 assert.equal(fileList.items[1].text,"rally_mask.rs");
 console.log("PASS: stage footer uses saved or current files and ignores stale responses");
+
+{
+  const handlers={},pending=[],nodes=["ball","rallies","players","pose"].map(stageId=>{
+    const badge={};
+    return {dataset:{stageId},badge,querySelector:()=>badge};
+  });
+  let timer,threshold=1;
+  const state={tab:"analysis"};
+  const ctx={
+    state,ui:{start:{addEventListener:(name,fn)=>handlers[name]=fn},video:{value:"clip",options:[{value:"clip"}]}},
+    mainGraph:{querySelectorAll:()=>nodes},
+    $:()=>({classList:{toggle(){}},querySelectorAll:()=>[]}),
+    window:{addEventListener:(name,fn)=>handlers[name]=fn,VolleyballAnalysisBaseline:()=>({run:"chosen"})},
+    gpuProfile:()=>({}),postProfile:()=>({threshold}),projectId:()=>"project",
+    setTimeout:fn=>{timer=fn;},clearTimeout:()=>{timer=null;},
+    post:(path,payload)=>new Promise(resolve=>pending.push({path,payload,resolve}))
+  };
+  vm.runInNewContext(flow.slice(flow.indexOf("  let forecastEpoch="),flow.indexOf("  const resetProfile="))+"\nthis.schedule=scheduleForecast;",ctx);
+  const result={videos:2,stages:{ball:{action:"reuse"},rallies:{action:"compute"},players:{action:"partial",hits:1},pose:{action:"skip"}}};
+  ctx.schedule();
+  const first=timer();
+  assert.equal(pending[0].path,"/api/studio/pipeline/forecast");
+  assert.equal(pending[0].payload.baseline.run,"chosen");
+  pending[0].resolve(result);
+  await first;
+  assert.equal(nodes[0].dataset.plan,undefined);
+  handlers.pointerenter();
+  assert.deepEqual(nodes.map(node=>node.dataset.plan),["reuse","compute","partial","skip"]);
+  assert.equal(nodes[2].badge.textContent,"1/2");
+  threshold=2;
+  handlers["volley:postprocessing-change"]();
+  assert.equal(nodes[0].dataset.plan,undefined);
+  const stale=timer();
+  threshold=3;
+  handlers["volley:postprocessing-change"]();
+  const latest=timer();
+  assert.equal(pending[2].payload.post.threshold,3);
+  pending[2].resolve({stages:{ball:{action:"compute"}}});
+  await latest;
+  pending[1].resolve(result);
+  await stale;
+  assert.equal(nodes[0].dataset.plan,"compute");
+  handlers.pointerleave();
+  assert.equal(nodes[0].dataset.plan,undefined);
+  state.pipelineId="running";
+  ctx.schedule();
+  assert.equal(timer,null);
+  console.log("PASS: analysis hover previews the selected baseline and ignores stale profile responses");
+}

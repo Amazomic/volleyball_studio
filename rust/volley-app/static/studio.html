@@ -653,7 +653,14 @@
         <section id="studio-analysis-view" class="hidden tab-workspace" aria-label="Анализ">
           <section id="studio-analysis-flow" class="analysis-flow" aria-label="Граф стадий анализа">
             <div class="analysis-flow-toolbar">
-              <strong>Конвейер анализа</strong>
+              <strong id="analysis-flow-title">Конвейер анализа</strong>
+              <div id="analysis-forecast" class="analysis-forecast hidden" role="status">
+                <span id="analysis-forecast-note"></span>
+                <span data-plan="reuse">✓ Из анализа</span>
+                <span data-plan="compute">↻ Пересчёт</span>
+                <span data-plan="partial">◐ Часть видео</span>
+                <span data-plan="skip">– Отключено</span>
+              </div>
               <div class="analysis-flow-actions">
                 <button id="analysis-flow-full-start" type="button" class="primary">▶ Запустить анализ</button>
               </div>

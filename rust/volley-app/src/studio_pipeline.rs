@@ -56,6 +56,7 @@ mod lineage;
 pub(crate) use lineage::unfinished_pipeline_videos;
 use lineage::*;
 mod execution;
+pub(crate) mod forecast;
 use execution::*;
 mod queue;
 use queue::*;

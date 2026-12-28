@@ -7,7 +7,7 @@ type Stage = (
 );
 const STAGES: &[Stage] = include!(concat!(env!("OUT_DIR"), "/stages.rs"));
 
-const GRAPH: &[(&str, u8, &str)] = include!(concat!(env!("OUT_DIR"), "/graph.rs"));
+pub(super) const GRAPH: &[(&str, u8, &str)] = include!(concat!(env!("OUT_DIR"), "/graph.rs"));
 
 fn model_files(gpu: &GpuProfile) -> [(&'static str, &'static str); 7] {
     let memory = gpu.gpu_memory_limit_mb / if gpu.pose_enabled { 3 } else { 2 };
@@ -71,6 +71,17 @@ fn names(files: &Value) -> Value {
 }
 
 pub(super) fn record(repo: &Path, gpu: &GpuProfile, status: &mut Value) {
+    record_with(repo, gpu, status, |file| {
+        inference_full::model_digest(repo, file).ok()
+    })
+}
+
+pub(super) fn record_with(
+    repo: &Path,
+    gpu: &GpuProfile,
+    status: &mut Value,
+    digest: impl Fn(&str) -> Option<String>,
+) {
     let mut files = sources();
     for (stage, file) in model_files(gpu) {
         if stage == "pose" && !gpu.pose_enabled {
@@ -79,8 +90,7 @@ pub(super) fn record(repo: &Path, gpu: &GpuProfile, status: &mut Value) {
         if file.ends_with("batch16.onnx") && !repo.join("models").join(file).exists() {
             continue;
         }
-        files[stage][format!("models/{file}")] =
-            json!(inference_full::model_digest(repo, file).ok());
+        files[stage][format!("models/{file}")] = json!(digest(file));
     }
     record_files(files, status);
 }

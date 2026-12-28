@@ -327,37 +327,13 @@ pub(super) async fn pipeline(
         });
         save(path, status)?;
     }
-    let current_id = status["id"].as_str().unwrap_or_default();
     log_event(
         path,
         "Выбор версии",
         "info",
         "Проверка GPU/CPU профилей, подготовленного видео и подписанных идентификаторов источника",
     )?;
-    let project = projects::project_root(app).join(&request.project_id);
-    let reusable = if request.mode.allows_gpu_execution() {
-        let reusable = find_reusable(
-            app,
-            request,
-            &identity,
-            current_id,
-            rally_pipeline_enabled(request),
-            status,
-        );
-        let matches = |saved: &Value| {
-            saved["original_source"] == original_source
-                && load_primary_rally_scope(app, &request.project_id, saved).is_ok_and(
-                    |(_, mask)| mask == saved["gpu_rally_mask"] && primary_mask_current(&mask),
-                )
-        };
-        ExistingVersions {
-            ball: reusable.ball,
-            full: reusable.full.filter(|saved| matches(saved)),
-            gpu: reusable.gpu.filter(|saved| matches(saved)),
-        }
-    } else {
-        ExistingVersions::default()
-    };
+    let reusable = reusable_versions(app, request, status);
     if request.mode == PipelineMode::Post {
         let source_id = request
             .source_analysis_id
@@ -417,42 +393,7 @@ pub(super) async fn pipeline(
             "Выбран сохранённый GPU-анализ · новый CPU-пересчёт",
             82.0,
         )?;
-    } else if let Some(existing) = reusable.full.filter(|v| {
-        request.mode == PipelineMode::Full
-            && v["touch_detector_count"].as_u64().is_some()
-            && (v["primary_tracking"]["pose_ready"] != true
-                || v["pose_frame_progress"]["basis"] == "stable_crop_frames_v1")
-            && v["automatic_identity"]["decision_policy"] == "track_photo_consensus_v1"
-            && reusable_tracking(&project, request, v).is_some()
-            && v["analysis_id"].as_str().is_some_and(|fusion| {
-                v["cpu_runs"]["touches"]
-                    .as_str()
-                    .and_then(|id| {
-                        saved_stage(
-                            &project,
-                            "native_cpu_touch_runs",
-                            id,
-                            "touch_candidates.jsonl",
-                        )
-                    })
-                    .is_some_and(|touches| {
-                        touch_inputs_current(app, &project, request, fusion, &touches)
-                    })
-            })
-            && v["cpu_runs"]["tracking"]
-                .as_str()
-                .and_then(|replay| {
-                    crate::native_player_tracks::automatic_links_revision(
-                        app,
-                        &request.project_id,
-                        &request.video,
-                        replay,
-                    )
-                    .ok()
-                    .flatten()
-                })
-                .is_some_and(|current| v["automatic_identity"]["identity_revision"] == current)
-    }) {
+    } else if let Some(existing) = reusable.full {
         status["analysis_id"] = existing["analysis_id"].clone();
         status["gpu_jobs"] = existing["gpu_jobs"].clone();
         status["shared_pose"] = existing["shared_pose"].clone();
@@ -508,24 +449,8 @@ pub(super) async fn pipeline(
         if let Some(existing) = reusable.gpu {
             let hit = |stage: &str| stage_files::matches_stage(&existing, status, stage);
             let rebuild_fusion = !hit("fusion");
-            cached_tracking =
-                reusable_tracking(&project, request, &existing).filter(|_| hit("tracking"));
-            if request.mode == PipelineMode::Full {
-                if let Some(track) = &cached_tracking {
-                    cached_touches = reusable_touches(&project, request, &existing, track)
-                        .filter(|_| hit("touches"))
-                        .filter(|touches| {
-                            existing["analysis_id"].as_str().is_some_and(|fusion| {
-                                touch_inputs_current(app, &project, request, fusion, touches)
-                            })
-                        });
-                    if let Some(touches) = &cached_touches {
-                        cached_rallies =
-                            reusable_rallies(&project, request, &existing, track, touches)
-                                .filter(|_| hit("publish"));
-                    }
-                }
-            }
+            (cached_tracking, cached_touches, cached_rallies) =
+                cached_cpu(app, request, status, &existing);
             status["analysis_id"] = existing["analysis_id"].clone();
             status["gpu_jobs"] = existing["gpu_jobs"].clone();
             status["gpu_rally_mask"] = existing["gpu_rally_mask"].clone();
@@ -668,30 +593,7 @@ pub(super) async fn pipeline(
                     crate::rally_handoff::RallyStageProgress::default(),
                 ));
                 let block_mode = rally_pipeline_enabled(request);
-                let ball_cache = reusable.ball.as_ref().and_then(|source| {
-                    let hit = |stage| stage_files::matches_stage(source, status, stage);
-                    Some(inference_full::BallCache {
-                        job: source["gpu_jobs"]["ball"].as_str()?,
-                        mask_sha: source["gpu_rally_mask_sha256"]
-                            .as_str()
-                            .filter(|_| hit("ball_stabilizer")),
-                        touches: hit("touch_detector"),
-                        rallies: if hit("rallies")
-                            && source["rally_block_pipeline"].as_bool().unwrap_or(false)
-                                == block_mode
-                            && source["profile"]["gpu"]["primary_rallies"]
-                                == json!(request.gpu.primary_rallies)
-                            && source["court_revision"] == status["court_revision"]
-                        {
-                            load_primary_rally_scope(app, &request.project_id, source)
-                                .ok()
-                                .map(|(_, m)| m)
-                                .filter(primary_mask_current)
-                        } else {
-                            None
-                        },
-                    })
-                });
+                let ball_cache = cached_ball(app, request, status, reusable.ball.as_ref());
                 let result = tokio::task::block_in_place(|| {
                     inference_full::run_joint_pair(
                         app,
@@ -1616,4 +1518,136 @@ pub(super) async fn supervise_pipeline_worker(
     if !retain_slot {
         *slot = None;
     }
+}
+
+pub(super) fn reusable_versions(
+    app: &AppState,
+    request: &StartRequest,
+    status: &Value,
+) -> ExistingVersions {
+    let identity = &status["source_identity"];
+    let current_id = status["id"].as_str().unwrap_or_default();
+    let project = projects::project_root(app).join(&request.project_id);
+    if request.mode.allows_gpu_execution() {
+        let reusable = find_reusable(
+            app,
+            request,
+            identity,
+            current_id,
+            rally_pipeline_enabled(request),
+            status,
+        );
+        let matches = |saved: &Value| {
+            saved["original_source"] == status["original_source"]
+                && load_primary_rally_scope(app, &request.project_id, saved).is_ok_and(
+                    |(_, mask)| mask == saved["gpu_rally_mask"] && primary_mask_current(&mask),
+                )
+        };
+        ExistingVersions {
+            ball: reusable.ball,
+            full: reusable.full.filter(|saved| matches(saved)).filter(|v| {
+                request.mode == PipelineMode::Full
+                    && v["touch_detector_count"].as_u64().is_some()
+                    && (v["primary_tracking"]["pose_ready"] != true
+                        || v["pose_frame_progress"]["basis"] == "stable_crop_frames_v1")
+                    && v["automatic_identity"]["decision_policy"] == "track_photo_consensus_v1"
+                    && reusable_tracking(&project, request, v).is_some()
+                    && v["analysis_id"].as_str().is_some_and(|fusion| {
+                        v["cpu_runs"]["touches"]
+                            .as_str()
+                            .and_then(|id| {
+                                saved_stage(
+                                    &project,
+                                    "native_cpu_touch_runs",
+                                    id,
+                                    "touch_candidates.jsonl",
+                                )
+                            })
+                            .is_some_and(|touches| {
+                                touch_inputs_current(app, &project, request, fusion, &touches)
+                            })
+                    })
+                    && v["cpu_runs"]["tracking"]
+                        .as_str()
+                        .and_then(|replay| {
+                            crate::native_player_tracks::automatic_links_revision(
+                                app,
+                                &request.project_id,
+                                &request.video,
+                                replay,
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                        .is_some_and(|current| {
+                            v["automatic_identity"]["identity_revision"] == current
+                        })
+            }),
+            gpu: reusable.gpu.filter(|saved| matches(saved)),
+        }
+    } else {
+        ExistingVersions::default()
+    }
+}
+
+pub(super) fn cached_cpu(
+    app: &AppState,
+    request: &StartRequest,
+    status: &Value,
+    existing: &Value,
+) -> (Option<Value>, Option<Value>, Option<Value>) {
+    let project = projects::project_root(app).join(&request.project_id);
+    let hit = |stage| stage_files::matches_stage(existing, status, stage);
+    let mut cached_touches = None;
+    let mut cached_rallies = None;
+    let cached_tracking =
+        reusable_tracking(&project, request, existing).filter(|_| hit("tracking"));
+    if request.mode == PipelineMode::Full {
+        if let Some(track) = &cached_tracking {
+            cached_touches = reusable_touches(&project, request, existing, track)
+                .filter(|_| hit("touches"))
+                .filter(|touches| {
+                    existing["analysis_id"].as_str().is_some_and(|fusion| {
+                        touch_inputs_current(app, &project, request, fusion, touches)
+                    })
+                });
+            if let Some(touches) = &cached_touches {
+                cached_rallies = reusable_rallies(&project, request, existing, track, touches)
+                    .filter(|_| hit("publish"));
+            }
+        }
+    }
+
+    (cached_tracking, cached_touches, cached_rallies)
+}
+
+pub(super) fn cached_ball<'a>(
+    app: &AppState,
+    request: &StartRequest,
+    status: &Value,
+    source: Option<&'a Value>,
+) -> Option<inference_full::BallCache<'a>> {
+    let block_mode = rally_pipeline_enabled(request);
+    source.and_then(|source| {
+        let hit = |stage| stage_files::matches_stage(source, status, stage);
+        Some(inference_full::BallCache {
+            job: source["gpu_jobs"]["ball"].as_str()?,
+            mask_sha: source["gpu_rally_mask_sha256"]
+                .as_str()
+                .filter(|_| hit("ball_stabilizer")),
+            touches: hit("touch_detector"),
+            rallies: if hit("rallies")
+                && source["rally_block_pipeline"].as_bool().unwrap_or(false) == block_mode
+                && source["profile"]["gpu"]["primary_rallies"] == json!(request.gpu.primary_rallies)
+                && source["court_revision"] == status["court_revision"]
+            {
+                load_primary_rally_scope(app, &request.project_id, source)
+                    .ok()
+                    .map(|(_, m)| m)
+                    .filter(primary_mask_current)
+            } else {
+                None
+            },
+        })
+    })
 }

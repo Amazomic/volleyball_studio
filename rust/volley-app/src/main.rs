@@ -172,6 +172,10 @@ fn app_with_gate(state: Arc<AppState>, gate: Arc<runtime::ShutdownGate>) -> Rout
             "/api/studio/analysis-edit",
             post(analysis_management::change),
         )
+        .route(
+            "/api/studio/pipeline/forecast",
+            post(studio_pipeline::forecast::preview),
+        )
         .route("/api/studio/pipeline/start", post(studio_pipeline::start))
         .route(
             "/api/studio/pipeline/start-project",

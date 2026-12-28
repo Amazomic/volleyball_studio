@@ -330,6 +330,7 @@
     ui.start.classList.toggle("is-stop",running);
     ui.start.disabled=state.starting||(running?state.stopRequested:
       (!valid||!projectId()||!ui.video.value));
+    scheduleForecast();
   };
   const saveMessage=(message,error=false)=>{
     ui.note.textContent=message;
@@ -1077,7 +1078,7 @@
       const indicator=make("span","analysis-flow-node-status");
       indicator.setAttribute("aria-hidden","true");
       const cacheLabel=make("span","analysis-flow-node-cache","cache");
-      node.append(device,cacheLabel,headingRow,indicator);
+      node.append(device,cacheLabel,headingRow,indicator,make("span","analysis-forecast-badge"));
       node.dataset.status="idle";
       node.title=graphHoverDescriptions[id]||graphLabel(id,run);
       node.addEventListener("click",()=>openGraphSettings(id));
@@ -1799,14 +1800,7 @@
       if(project!==projectId()||video!==ui.video.value)return;
       if(allVideos){
         saveAnalysisSettings();
-        const profiles=Object.create(null);
-        try{
-          for(const option of Array.from(ui.video.options||[]).filter(item=>item.value)){
-            restoreAnalysisSettings(project,option.value);
-            profiles[option.value]={gpu:gpuProfile(),post:postProfile()};
-          }
-        }finally{restoreAnalysisSettings(project,video);}
-        payload.video_profiles=profiles;
+        attachVideoProfiles(payload);
       }
       const response=await startWithRecovery(payload,allVideos);
       if(response.schema!=="volley-studio-pipeline/1"||
@@ -1839,6 +1833,74 @@
       saveMessage("Запрошена отмена. Ожидаем остановки текущего GPU/CPU-вызова.");
     }catch(e){state.stopRequested=false;updateProfile();saveMessage(String(e.message||e),true);}
   };
+  const attachVideoProfiles=payload=>{
+    const fields=allProfileFields().map(input=>[input,fieldValue(input)]);
+    const profiles=Object.create(null);
+    try{
+      for(const option of Array.from(ui.video.options||[]).filter(item=>item.value)){
+        if(option.value===payload.video){
+          profiles[option.value]={gpu:payload.gpu,post:payload.post};
+          continue;
+        }
+        restoreAnalysisSettings(payload.project_id,option.value);
+        profiles[option.value]={gpu:gpuProfile(),post:postProfile()};
+      }
+    }finally{for(const [input,value] of fields)applyFieldValue(input,value);}
+    payload.video_profiles=profiles;
+  };
+  let forecastEpoch=0,forecastTimer=null,forecast=null,forecastError=false,forecastHover=false,forecastFocus=false;
+  const forecastVisible=()=>!state.pipelineId&&!state.starting&&!ui.start.disabled&&(forecastHover||forecastFocus);
+  const paintForecast=()=>{
+    if(!mainGraph?.querySelectorAll)return;
+    const visible=forecastVisible();
+    const result=visible?forecast:null;
+    const legend=$("analysis-forecast");
+    legend.classList.toggle("hidden",!visible);
+    $("analysis-flow-title").classList.toggle("hidden",visible);
+    $("analysis-forecast-note").textContent=result?"":forecastError?"Прогноз недоступен":"Проверяем стадии…";
+    const labels={reuse:"✓",compute:"↻",partial:"◐",skip:"–"};
+    const active=new Set();
+    for(const node of mainGraph.querySelectorAll(".analysis-flow-node")){
+      const stage=result?.stages?.[node.dataset.stageId];
+      if(!stage){delete node.dataset.plan;continue;}
+      active.add(stage.action);
+      node.dataset.plan=stage.action;
+      node.querySelector(".analysis-forecast-badge").textContent=stage.action==="partial"?
+        stage.hits+"/"+result.videos:labels[stage.action];
+    }
+    for(const item of legend.querySelectorAll("[data-plan]"))item.classList.toggle("hidden",!active.has(item.dataset.plan));
+  };
+  const scheduleForecast=()=>{
+    const epoch=++forecastEpoch;
+    clearTimeout(forecastTimer);
+    forecast=null;forecastError=false;
+    paintForecast();
+    if(state.tab!=="analysis"||state.pipelineId||state.starting||ui.start.disabled||!mainGraph?.querySelectorAll)return;
+    forecastTimer=setTimeout(async()=>{
+      if(epoch!==forecastEpoch)return;
+      try{
+        const baseline=window.VolleyballAnalysisBaseline?.();
+        if(!baseline)throw Error();
+        const payload={project_id:projectId(),video:ui.video.value,mode:"full",baseline,gpu:gpuProfile(),post:postProfile()};
+        if(Array.from(ui.video.options).filter(item=>item.value).length>1)attachVideoProfiles(payload);
+        const result=await post("/api/studio/pipeline/forecast",payload);
+        if(epoch!==forecastEpoch)return;
+        forecast=result;
+      }catch{
+        if(epoch!==forecastEpoch)return;
+        forecastError=true;
+      }
+      paintForecast();
+    },forecastVisible()?0:120);
+  };
+  const showForecast=()=>{if(forecastError)scheduleForecast();else paintForecast();};
+  ui.start.addEventListener("pointerenter",()=>{forecastHover=true;showForecast();});
+  ui.start.addEventListener("pointerleave",()=>{forecastHover=false;paintForecast();});
+  ui.start.addEventListener("focus",()=>{forecastFocus=!!ui.start.matches?.(":focus-visible");showForecast();});
+  ui.start.addEventListener("blur",()=>{forecastFocus=false;paintForecast();});
+  window.addEventListener("volley:court-calibration-updated",scheduleForecast);
+  window.addEventListener("volley:postprocessing-change",scheduleForecast);
+  window.addEventListener("volley:tab-change",scheduleForecast);
   const resetProfile=()=>{
     for(const input of allProfileFields())applyFieldValue(input,input.dataset.default);
     saveAnalysisSettings();
