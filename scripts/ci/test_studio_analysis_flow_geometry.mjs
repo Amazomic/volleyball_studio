@@ -23,14 +23,14 @@ for(const selector of [".analysis-flow-node-title",".analysis-flow-node-stats"])
   assert.doesNotMatch(style,/white-space:nowrap|text-overflow:ellipsis|overflow:hidden/);
   assert.match(style,/overflow-wrap:anywhere/);
 }
-assert.match(css,/@container \(max-width:330px\)\{\.analysis-flow-phase\[data-phase\] \.analysis-flow-cards\{grid-template-columns:minmax\(0,1fr\)/);
+assert.match(css,/@container \(max-width:330px\)\{\.analysis-flow-cards\[data-phase\]\{grid-template-columns:minmax\(0,1fr\)/);
 assert.doesNotMatch(css,/\.analysis-flow-diagram\{[^}]*min-width:950px/);
-assert.match(flow,/phases\.get\(row\)\.append\(cell\)/);
+assert.match(flow,/rows\.get\(row\)\.append\(cell\)/);
 assert.doesNotMatch(flow,/phaseStarts|analysis-flow-(?:gpu|cpu)-start/);
-assert.match(flow,/header\.append\(title\)/);
+assert.match(flow,/grid\.append\(cards\)/);
 assert.match(rule(".analysis-flow-actions button"),/padding:8px 12px/);
-assert.match(rule('.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cards'),/direction:rtl/);
-assert.match(rule('.analysis-flow-phase[data-phase="cpu"] .analysis-flow-cell'),/direction:ltr/);
+assert.match(rule('.analysis-flow-cards[data-phase="cpu"]'),/direction:rtl/);
+assert.match(rule('.analysis-flow-cards[data-phase="cpu"] .analysis-flow-cell'),/direction:ltr/);
 
 const start=flow.indexOf("const graphRoutes=");
 const end=flow.indexOf("const drawGraphEdges=",start);
@@ -40,7 +40,7 @@ const definition=(begin,end)=>flow.slice(flow.indexOf(begin),flow.indexOf(end,fl
 const stages=vm.runInNewContext(definition("const pipelineStages=","const pipelineNames=")+"pipelineStages;");
 for(const [phase,row] of [["gpu",1],["cpu",2]]){
   const stageCount=stages.filter(stage=>stage[3]===row&&!stage[4]).length;
-  assert.ok(rule('.analysis-flow-phase[data-phase="'+phase+'"] .analysis-flow-cards').includes("grid-template-columns:repeat("+stageCount+",minmax(0,1fr))"),phase+" fills available width");
+  assert.ok(rule('.analysis-flow-cards[data-phase="'+phase+'"]').includes("grid-template-columns:repeat("+stageCount+",minmax(0,1fr))"),phase+" fills available width");
   assert.match(css,new RegExp('@container \\(max-width:'+(phase==='gpu'?710:1070)+'px\\)\\{[^\\n]*data-phase="'+phase+'"[^{}]*\\{grid-template-columns:repeat\\('+3+',minmax\\(0,1fr\\)\\)'));
 }
 const links=vm.runInNewContext(definition("const pipelineEdges=","const graphLinkState=")+"pipelineEdges;");

@@ -405,12 +405,14 @@ try{
     'const view=document.querySelector("#studio-analysis-view");for(const child of view.parentElement.children)if(child!==view)child.classList.add("hidden");view.classList.remove("hidden");const diagram=document.querySelector("#analysis-flow-diagram");createPipelineGraph(diagram,{});window.drawTestGraph=()=>{diagram.querySelector("[data-stage-id=tracking]").classList.add("is-active");paintGraphEdges(diagram,{},["tracking"]);drawGraphEdges(diagram);};'
   ].join("\n");
   await evaluate("(()=>{"+graphFixture+"})()");
+  assert.equal(await evaluate('document.querySelectorAll("#analysis-flow-diagram .analysis-flow-phase,#analysis-flow-diagram h3").length'),0);
+  assert.equal(await evaluate('document.querySelectorAll("#analysis-flow-diagram .analysis-flow-grid > .analysis-flow-cards").length'),2);
   for(const [width,height] of [[1920,1080],[1440,900],[1100,700],[800,900],[480,812]]){
     await call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     await evaluate("window.drawTestGraph()");
     const buttons=await evaluate(`(()=>["full"].map(phase=>{const b=document.getElementById("analysis-flow-"+phase+"-start"),r=b.getBoundingClientRect(),h=b.parentElement.getBoundingClientRect();return {phase,owner:b.closest(".analysis-flow-phase")?.dataset.phase??"toolbar",visible:r.width>0&&r.height>0,aligned:Math.abs(r.right-h.right)<1,unique:document.querySelectorAll("#"+b.id).length===1}}))()`);
     assert.deepEqual(buttons,[{phase:"full",owner:"toolbar",visible:true,aligned:true,unique:true}],width+" single analysis start button placement");
-    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-phase").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
+    const result=await evaluate(`(()=>{const nodes=[...document.querySelectorAll("#analysis-flow-diagram .analysis-flow-node")];return nodes.map(n=>{const r=n.getBoundingClientRect(),h=n.querySelector(".analysis-flow-node-heading-row").getBoundingClientRect(),g=n.closest(".analysis-flow-rally,.analysis-flow-cards").getBoundingClientRect(),pad=n.closest(".analysis-flow-rally")?9:0;return {id:n.dataset.stageId,w:r.width,h:r.height,x:r.left,y:r.top,right:r.right,gridLeft:g.left+pad,gridRight:g.right-pad,phase:n.closest(".analysis-flow-cards").dataset.phase,inside:h.top>=r.top&&h.bottom<=r.bottom};});})()`);
     assert.equal(result.length,19);
     assert.deepEqual(result.filter(n=>n.phase==="cpu").map(n=>n.id),["tracking","touches","rally_score","publish","identity","spatial_reconstruction"]);
     const handoff=await evaluate(`(()=>{const arrow=document.querySelector('[data-edge-source="pose"][data-edge-target="tracking"]');return [arrow.getTotalLength()>0,getComputedStyle(arrow).visibility,arrow.classList.contains("is-active"),matchMedia("(prefers-reduced-motion: reduce)").matches||getComputedStyle(arrow).animationName==="analysis-flow-pulse"]})()`);
@@ -453,7 +455,7 @@ try{
       }
     }
   }
-  console.log("Analysis stage geometry: equal widths within each row, full rows, compact rally stages and second-phase Spatial Reconstruction across five viewports: PASS");
+  console.log("Analysis stage geometry: equal widths within each row, full rows, compact rally stages and Spatial Reconstruction in the unified graph across five viewports: PASS");
   console.log("Preview geometry: real pointer hover, duration/status updates and list changes across five viewports: PASS");
   await evaluate(`document.querySelector("#studio-nav-analysis").classList.add("active");document.querySelector("#studio-build-commit-slot").outerHTML='<small class="studio-build-commit">Commit · <code>12345678</code></small>'`);
   for(const [width,height] of [[1920,1080],[1440,900],[800,900],[480,812]]){

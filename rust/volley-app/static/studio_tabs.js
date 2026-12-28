@@ -1042,21 +1042,12 @@
   const createPipelineGraph=(target,run)=>{
     clear(target);
     const grid=make("div","analysis-flow-grid");
-    const phases=new Map();
-    for(const [phase,label,row] of [
-      ["gpu","Детекция",1],
-      ["cpu","Обработка",2]
-    ]){
-      const panel=make("section","analysis-flow-phase");
-      panel.dataset.phase=phase;
-      const title=make("h3","analysis-flow-phase-label");
-      graphText(title,label);
+    const rows=new Map();
+    for(const [row,phase] of [[1,"gpu"],[2,"cpu"]]){
       const cards=make("div","analysis-flow-cards");
-      const header=make("div","analysis-flow-phase-header");
-      header.append(title);
-      panel.append(header,cards);
-      phases.set(row,cards);
-      grid.append(panel);
+      cards.dataset.phase=phase;
+      rows.set(row,cards);
+      grid.append(cards);
     }
     const rallyGroup=make("section","analysis-flow-rally");
     rallyGroup.setAttribute("aria-label","Rally Detector");
@@ -1079,10 +1070,10 @@
       node.addEventListener("click",()=>openGraphSettings(id));
       const stats=make("small","analysis-flow-node-stats","—");
       cell.append(node,stats);
-      if(parent==="rallies"&&!rallyGroup.parentElement)phases.get(row).append(rallyGroup);
+      if(parent==="rallies"&&!rallyGroup.parentElement)rows.get(row).append(rallyGroup);
       if(id==="rallies")cell.classList.add("analysis-flow-rally-result");
       if(parent==="rallies")rallyGroup.append(cell);
-      else phases.get(row).append(cell);
+      else rows.get(row).append(cell);
     }
     const svg=graphSvg("svg",{class:"analysis-flow-arrows","aria-hidden":"true"});
     const arrowId="analysis-flow-arrow-"+(++graphId);

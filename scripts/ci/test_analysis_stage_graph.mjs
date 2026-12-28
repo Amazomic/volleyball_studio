@@ -115,7 +115,7 @@ assert.doesNotMatch(html,/analysis-flow-legend|analysis-flow-focus/);
 assert.ok(html.indexOf('id="analysis-flow-result"')<html.indexOf('id="analysis-flow-diagram"'));
 assert.doesNotMatch(js,/analysis-flow-phase-summary|graphPhaseSummary|focusSelect|_graphFocusSelect/);
 assert.match(js,/const id=hoveredStage\|\|keyboardStage;/);
-assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(6,minmax\(0,1fr\)\);direction:rtl/);
+assert.match(css,/\.analysis-flow-cards\[data-phase="cpu"\]\{grid-template-columns:repeat\(6,minmax\(0,1fr\)\);direction:rtl/);
 assert.match(js,/edge\.classList\.toggle\("is-active",!!running\)/);
 
 const extract=(begin,end)=>{
@@ -174,7 +174,7 @@ assert.equal(new Set(ids).size,ids.length);
 assert.equal(stages.length,19);
 assert.deepEqual(Array.from(stages.filter(item=>item[3]===2).map(item=>item[0])),["tracking","touches","rally_score","publish","identity","spatial_reconstruction"]);
 assert.ok(!ids.includes("fusion"));
-assert.match(css,/\.analysis-flow-phase\[data-phase="gpu"\] \.analysis-flow-cards\{grid-template-columns:repeat\(7,minmax\(0,1fr\)\)/);
+assert.match(css,/\.analysis-flow-cards\[data-phase="gpu"\]\{grid-template-columns:repeat\(7,minmax\(0,1fr\)\)/);
 assert.ok(!ids.includes("photos"));
 assert.ok(!ids.includes("touch_types"));
 assert.ok(!ids.includes("ground_detector"));
@@ -231,7 +231,7 @@ assert.equal(pctContext.percent({progress_percent:42.5},true,false),42.5);
 assert.equal(pctContext.percent(null,false,true),100);
 assert.equal(pctContext.percent(null,true,false),null);
 assert.equal(pctContext.percent({frames_processed:50,frames_total:100},false,false),0);
-assert.match(js,/analysis-flow-phase/);
+assert.doesNotMatch(js,/analysis-flow-phase/);
 const examples=[
   ["Проверка исходного видео","video"],
   ["GPU · VBallNet: траектория мяча и розыгрыши","ball"],
@@ -567,8 +567,8 @@ render({mode:"post",status:"running",stage_id:"touches",gpu_reused:true,gpu_jobs
 assert.equal(ballCard.classList["is-active"],false);
 assert.equal(poseCard.classList["is-active"],false);
 assert.equal(touchCard.classList["is-active"],true);
-assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node::before,\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node::after\{[^}]*left:auto;right:0/);
-assert.match(css,/\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node\.is-active\.is-progress-unknown::before,\.analysis-flow-phase\[data-phase="cpu"\] \.analysis-flow-node\.is-active\.is-progress-unknown::after\{[^}]*animation-name:analysis-stage-indeterminate-rtl/);
+assert.match(css,/\.analysis-flow-cards\[data-phase="cpu"\] \.analysis-flow-node::before,\.analysis-flow-cards\[data-phase="cpu"\] \.analysis-flow-node::after\{[^}]*left:auto;right:0/);
+assert.match(css,/\.analysis-flow-cards\[data-phase="cpu"\] \.analysis-flow-node\.is-active\.is-progress-unknown::before,\.analysis-flow-cards\[data-phase="cpu"\] \.analysis-flow-node\.is-active\.is-progress-unknown::after\{[^}]*animation-name:analysis-stage-indeterminate-rtl/);
 assert.match(css,/@keyframes analysis-stage-indeterminate-rtl\{[^\n]*translateX\(-200%\)/);
 assert.match(js,/analysis-flow-node-device/);
 assert.match(js,/identity:"GPU\/CPU"/);
