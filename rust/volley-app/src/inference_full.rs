@@ -237,7 +237,7 @@ fn update_progress(
 }
 
 struct EvidenceWriter {
-    writer: BufWriter<File>,
+    writer: Option<BufWriter<File>>,
     digest: Sha256,
     count: usize,
     checkpoint: Option<checkpoint::DetectionJournal>,
@@ -255,7 +255,7 @@ impl EvidenceWriter {
             .open(folder.join("detections.jsonl.partial"))
             .map_err(|e| format!("Create evidence output: {e}"))?;
         Ok(Self {
-            writer: BufWriter::new(file),
+            writer: Some(BufWriter::new(file)),
             digest: Sha256::new(),
             count: 0,
             checkpoint: None,
@@ -291,6 +291,8 @@ impl EvidenceWriter {
         .map_err(|e| format!("Serialize raw detections: {e}"))?;
         line.push(b'\n');
         self.writer
+            .as_mut()
+            .ok_or("Immutable cached detections")?
             .write_all(&line)
             .map_err(|e| format!("Write model evidence: {e}"))?;
         self.digest.update(&line);
@@ -310,13 +312,15 @@ impl EvidenceWriter {
         if let Some((handoff, _)) = self.rally_handoff.take() {
             handoff.finish()?;
         }
-        self.writer
-            .flush()
-            .map_err(|e| format!("Flush model evidence: {e}"))?;
-        self.writer
-            .get_ref()
-            .sync_all()
-            .map_err(|e| format!("Sync model evidence: {e}"))?;
+        if let Some(mut writer) = self.writer {
+            writer
+                .flush()
+                .map_err(|e| format!("Flush model evidence: {e}"))?;
+            writer
+                .get_ref()
+                .sync_all()
+                .map_err(|e| format!("Sync model evidence: {e}"))?;
+        }
         Ok((format!("{:x}", self.digest.finalize()), self.count))
     }
 }

@@ -1342,6 +1342,22 @@ fn touch_count_regression_saved_counts_are_complete_and_unambiguous() {
 }
 
 #[test]
+fn primary_rally_mask_reuse_skips_detector_progress() {
+    let dir = std::env::temp_dir().join(format!("studio-rally-hit-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("status.json");
+    let mut status = json!({"reused_stages":{"rallies":true}});
+    joint_progress(&path, &mut status, true, 0.0, 0, 900).unwrap();
+    let mask = json!({"detected":[[50,100]],"merged":[[50,100]],"selected_frames":51});
+    publish_primary_rally_mask(&path, &mut status, &mask, 900).unwrap();
+    joint_progress(&path, &mut status, true, 0.4, 0, 51).unwrap();
+    assert_eq!(status["gpu_rally_mask"], mask);
+    assert_eq!(status["stages"].as_array().unwrap().len(), 2);
+    assert_eq!(status["stage_id"], "players");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn primary_rally_mask_is_logged_before_person_inference() {
     let dir = std::env::temp_dir().join(format!("studio-rally-log-{}", Uuid::new_v4()));
     fs::create_dir_all(&dir).unwrap();

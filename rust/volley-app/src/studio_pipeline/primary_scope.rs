@@ -19,13 +19,15 @@ pub(super) fn publish_primary_rally_mask(
         .filter(|frames| *frames <= decoded_frames)
         .ok_or("GPU rally mask has invalid selected frame count")?;
     let fallback = mask["fallback_reason"].as_str().unwrap_or("none");
-    progress_with_frames(
-        path,
-        status,
-        "Поиск розыгрышей",
-        8.0 + 72.0 * 0.3999995,
-        Some((decoded_frames, decoded_frames)),
-    )?;
+    if status["reused_stages"]["rallies"] != true {
+        progress_with_frames(
+            path,
+            status,
+            "Поиск розыгрышей",
+            8.0 + 72.0 * 0.3999995,
+            Some((decoded_frames, decoded_frames)),
+        )?;
+    }
     status["gpu_rally_mask"] = mask.clone();
     normalize_rally_touch_count(status);
     status["analysis_frames_processed"] = json!(decoded_frames);

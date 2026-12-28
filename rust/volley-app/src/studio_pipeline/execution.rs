@@ -635,6 +635,14 @@ pub(super) async fn pipeline(
                                     .map_err(|e| e.to_string())?;
                             }
                             match data {
+                                Some(inference_full::JointProgressData::Timing(name, ms)) => {
+                                    return log_event(
+                                        path,
+                                        "Подготовка анализа",
+                                        "info",
+                                        &format!("{name} — {ms} мс"),
+                                    );
+                                }
                                 Some(inference_full::JointProgressData::RallyMask(
                                     mask,
                                     decoded_frames,
@@ -646,8 +654,27 @@ pub(super) async fn pipeline(
                                         decoded_frames,
                                     );
                                 }
+                                Some(inference_full::JointProgressData::ReusedContacts {
+                                    rallies,
+                                }) => {
+                                    status["reused_stages"]["touch_detector"] = json!(true);
+                                    if rallies {
+                                        for id in [
+                                            "serve_detector",
+                                            "net_detector",
+                                            "sand_detector",
+                                            "under_net_detector",
+                                            "ball_hold_detector",
+                                            "rallies",
+                                        ] {
+                                            status["reused_stages"][id] = json!(true);
+                                        }
+                                    }
+                                    return save(path, status);
+                                }
                                 Some(inference_full::JointProgressData::BallFinished {
                                     reused,
+                                    trajectory_reused,
                                 }) => {
                                     if reused {
                                         status["reused_stages"]["ball"] = json!(true);
@@ -660,6 +687,10 @@ pub(super) async fn pipeline(
                                     }
                                     if independent.is_some() {
                                         turn.finish_detector();
+                                    }
+                                    if trajectory_reused {
+                                        status["reused_stages"]["ball_stabilizer"] = json!(true);
+                                        return save(path, status);
                                     }
                                 }
                                 Some(inference_full::JointProgressData::RallyStage(stage)) => {
