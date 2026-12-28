@@ -321,19 +321,21 @@ pub(super) async fn pipeline(
         }
         Ok(())
     };
-    if request.mode.allows_gpu_execution() {
-        tokio::task::block_in_place(|| {
-            stage_files::record(&app.repository_root, &request.gpu, status)
-        });
-        save(path, status)?;
-    }
     log_event(
         path,
         "Выбор версии",
         "info",
         "Проверка GPU/CPU профилей, подготовленного видео и подписанных идентификаторов источника",
     )?;
-    let reusable = reusable_versions(app, request, status);
+    let fresh = matches!(request.baseline, Some(AnalysisBaseline::Fresh))
+        .then(|| reusable_versions(app, request, status));
+    if request.mode.allows_gpu_execution() {
+        tokio::task::block_in_place(|| {
+            stage_files::record(&app.repository_root, &request.gpu, status)
+        });
+        save(path, status)?;
+    }
+    let reusable = fresh.unwrap_or_else(|| reusable_versions(app, request, status));
     if reusable.video {
         status["reused_stages"]["video"] = json!(true);
     }

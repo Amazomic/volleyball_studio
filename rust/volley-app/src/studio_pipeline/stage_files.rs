@@ -178,11 +178,62 @@ fn stage_settings(status: &Value) -> [(&'static str, Value); 11] {
     ]
 }
 
+pub(crate) fn clear_deleted(
+    project: &Path,
+    project_id: &str,
+    names: &Value,
+    detached: impl Fn(&Value) -> bool,
+) -> Result<(), ApiError> {
+    let root = project.join("native_studio_pipelines");
+    for id in history_ids(&root)? {
+        let path = status_path(&root, &id)?;
+        let Ok(Some(mut row)) = storage::read_json(&path) else {
+            continue;
+        };
+        if row["schema"] != SCHEMA
+            || row["project_id"] != project_id
+            || row["id"] != id
+            || !(lineage::deleted_launch(names, &id, &row)
+                || (row["queue_id"].is_null() && detached(&row)))
+        {
+            continue;
+        }
+        let fields = row.as_object_mut().unwrap();
+        let before = fields.len();
+        for key in [
+            "stage_checksums",
+            "stage_cache_keys",
+            "stage_settings_version",
+            "stage_files",
+            "stage_phases",
+        ] {
+            fields.remove(key);
+        }
+        if fields.len() != before {
+            storage::write_json_atomic(&path, &row)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn project_changes(root: &Path, request: &StartRequest) -> Result<Value, ApiError> {
     let Some(AnalysisBaseline::Launch(id)) = &request.baseline else {
         return Ok(json!([]));
     };
     let rows = read_queue_rows(root, &request.project_id, id)?;
+    let project = root
+        .parent()
+        .ok_or_else(|| storage::bad_request("Нет проекта"))?;
+    let names =
+        storage::read_json(&project.join("native_analysis_names.json"))?.unwrap_or_default();
+    if rows
+        .iter()
+        .any(|row| lineage::deleted_launch(&names, id, row))
+    {
+        return Err(storage::conflict(
+            "Выбранный анализ удалён. Обновите список анализов.",
+        ));
+    }
     let current = stage_settings(&json!({"profile":{"gpu":request.gpu,"post":request.post}}));
     let mut changed = BTreeSet::new();
     for row in rows {

@@ -32,11 +32,17 @@ fn collect_history_rows(
     project_id: &str,
 ) -> Result<(PathBuf, BTreeSet<String>), ApiError> {
     let root = folder(state, project_id, false)?;
+    let ids = history_ids(&root)?;
+    Ok((root, ids))
+}
+
+pub(super) fn history_ids(root: &Path) -> Result<BTreeSet<String>, ApiError> {
     if !root.exists() {
-        return Ok((root, BTreeSet::new()));
+        return Ok(BTreeSet::new());
     }
+    storage::safe_folder(root).map_err(storage::bad_request)?;
     let mut ids = BTreeSet::new();
-    for entry in fs::read_dir(&root).map_err(|e| storage::internal(format!("Read history: {e}")))? {
+    for entry in fs::read_dir(root).map_err(|e| storage::internal(format!("Read history: {e}")))? {
         let entry = entry.map_err(|e| storage::internal(format!("Read history entry: {e}")))?;
         let id = entry.file_name().to_string_lossy().into_owned();
         if !valid_id(&id) {
@@ -51,7 +57,7 @@ fn collect_history_rows(
             return Err(storage::bad_request("Слишком много запусков анализа"));
         }
     }
-    Ok((root, ids))
+    Ok(ids)
 }
 
 pub(super) fn persist_hidden_history(

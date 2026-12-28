@@ -484,11 +484,12 @@ pub(super) fn compatible_version(saved: &Value, request: &StartRequest, identity
         // the fusion and both GPU manifests are always validated separately.
         && (saved["source_identity"].is_null() || saved["source_identity"] == *identity)
 }
-fn deleted_launch(names: &Value, id: &str, saved: &Value) -> bool {
+pub(super) fn deleted_launch(names: &Value, id: &str, saved: &Value) -> bool {
     names[format!("hidden_launch:{id}")] == true
-        || saved["queue_id"]
-            .as_str()
-            .is_some_and(|queue| names[format!("hidden_launch:{queue}")] == true)
+        || saved["queue_id"].as_str().is_some_and(|queue| {
+            names[format!("hidden_launch:{queue}")] == true
+                || names[format!("hidden_post:{queue}")] == true
+        })
         || saved["source_launch_id"]
             .as_str()
             .is_some_and(|parent| names[format!("hidden_launch:{parent}")] == true)

@@ -251,6 +251,16 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         find_reusable(&state, &selected, &identity, "", false, snapshot).video
     };
     assert!(video_hit(&prepared, AnalysisBaseline::Fresh));
+    let mut without_keys = prepared.clone();
+    without_keys
+        .as_object_mut()
+        .unwrap()
+        .remove("stage_checksums");
+    without_keys
+        .as_object_mut()
+        .unwrap()
+        .remove("stage_cache_keys");
+    assert!(video_hit(&without_keys, AnalysisBaseline::Fresh));
     assert!(video_hit(&prepared, AnalysisBaseline::Run(rally.clone())));
     for boundary in ["start_sec", "end_sec"] {
         let mut trimmed = prepared.clone();
@@ -404,6 +414,16 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
     assert!(!stage_files::matches_stage(&saved, &plan, "publish"));
     head["profile"] = saved["profile"].clone();
     storage::write_json_atomic(&head_dir.join("status.json"), &head).unwrap();
+    storage::write_json_atomic(&names, &json!({format!("hidden_post:{queue}"):true})).unwrap();
+    assert!(with_baseline(AnalysisBaseline::Launch(queue.clone()))
+        .ball
+        .is_none());
+    assert!(stage_files::project_changes(&root, &shared).is_err());
+    shared.baseline = Some(AnalysisBaseline::Fresh);
+    assert_eq!(
+        stage_files::project_changes(&root, &shared).unwrap(),
+        json!([])
+    );
     storage::write_json_atomic(&names, &json!({format!("hidden_launch:{queue}"):true})).unwrap();
     let deleted = find_reusable(
         &state,

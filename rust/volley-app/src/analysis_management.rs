@@ -343,6 +343,7 @@ mod tests {
                 &path.join("status.json"),
                 &json!({
                     "schema":"volley-studio-pipeline/1","project_id":"123456abcdef",
+                    "stage_checksums":{"ball":"saved"},"stage_cache_keys":{"ball":"key"},
                     "id":id,"queue_id":id,"queue_runs":[id,second],"mode":mode,"source_launch_id":parent,
                     "video":"match.mp4","analysis_id":fusion,"postprocessing_id":result
                 }),
@@ -352,6 +353,7 @@ mod tests {
             fs::create_dir_all(&path).unwrap();
             storage::write_json_atomic(&path.join("status.json"), &json!({
                 "schema":"volley-studio-pipeline/1","project_id":"123456abcdef",
+                "stage_checksums":{"ball":"saved"},"stage_cache_keys":{"ball":"key"},
                 "id":second,"queue_id":id,"queue_runs":[id,second],"mode":mode,"source_launch_id":parent,
                 "video":"other.mp4","analysis_id":other_fusion,"postprocessing_id":shared
             })).unwrap();
@@ -375,6 +377,19 @@ mod tests {
                 && row["hidden"] != true
                 && row["post_hidden"] == true));
             assert!(root.join("native_gpu_fusions").join(&other_fusion).is_dir());
+            for queue in [&launch, &post] {
+                let rows = crate::studio_pipeline::read_queue_rows(
+                    &root.join("native_studio_pipelines"),
+                    "123456abcdef",
+                    queue,
+                )
+                .unwrap();
+                for row in rows {
+                    let retained = queue == &post && batch == &launch;
+                    assert_eq!(row["stage_checksums"].is_object(), retained);
+                    assert_eq!(row["stage_cache_keys"].is_object(), retained);
+                }
+            }
             if batch == &launch {
                 assert!(root.join("native_cpu_rallies").join(&shared).is_dir());
                 assert!(root.join("native_cpu_rallies").join(&updated).is_dir());
@@ -528,6 +543,18 @@ mod tests {
             second,
             json!({"source_replay_id":replay}),
         );
+        let history = root.join("native_studio_pipelines").join("a".repeat(32));
+        fs::create_dir_all(&history).unwrap();
+        let path = history.join("status.json");
+        storage::write_json_atomic(
+            &path,
+            &json!({
+                "schema":"volley-studio-pipeline/1","id":"a".repeat(32),
+                "project_id":"123456abcdef","video":"match.mp4",
+                "postprocessing_id":first,"stage_checksums":{"ball":"saved"}
+            }),
+        )
+        .unwrap();
         let request = EditRequest {
             project_id: "123456abcdef".into(),
             video: "match.mp4".into(),
@@ -537,6 +564,7 @@ mod tests {
             name: None,
         };
         edit(&root, &request).unwrap();
+        assert!(storage::read_json(&path).unwrap().unwrap()["stage_checksums"].is_null());
         assert!(!root.join("native_cpu_rallies").join(first).exists());
         assert!(root.join("native_cpu_rallies").join(second).exists());
         assert!(root.join("native_cpu_replays").join(replay).exists());
@@ -1225,7 +1253,7 @@ fn cleanup_detached_analysis(root: &Path, project: &str) -> Result<(), ApiError>
     paths.sort_unstable();
     paths.dedup();
     if !paths.is_empty() {
-        stage_deletion(root, &paths, None, None)?;
+        stage_deletion(root, &paths, None, None, project)?;
     }
     Ok(())
 }
@@ -1643,7 +1671,7 @@ fn delete_launch(
             }
         }
     }
-    let staged = stage_deletion(root, &paths, Some(&req.id), None)?;
+    let staged = stage_deletion(root, &paths, Some(&req.id), None, &req.project_id)?;
     Ok(Some(staged))
 }
 
@@ -1838,7 +1866,13 @@ fn delete_post_batch(
     }
     let selected = post_deletion_artifacts(root, &all, &selected)?;
     let paths = artifact_paths(root, &selected)?;
-    let staged = stage_deletion(root, &paths, None, launch.map(|_| req.id.as_str()))?;
+    let staged = stage_deletion(
+        root,
+        &paths,
+        None,
+        launch.map(|_| req.id.as_str()),
+        &req.project_id,
+    )?;
     Ok(Some(staged))
 }
 
@@ -1860,21 +1894,35 @@ fn finish_launch_deletion(root: &Path, journal: &Value) -> Result<(), ApiError> 
             markers.push((field, id));
         }
     }
-    if markers.is_empty() {
-        return Ok(());
-    }
     let path = root.join("native_analysis_names.json");
     let mut names = storage::read_json(&path)?.unwrap_or_else(|| json!({}));
-    let map = names
-        .as_object_mut()
-        .ok_or_else(|| storage::conflict("Invalid analysis names"))?;
-    for (field, id) in markers {
-        if field == "hidden_launch" {
-            map.remove(&format!("launch:{id}"));
+    if !markers.is_empty() {
+        let map = names
+            .as_object_mut()
+            .ok_or_else(|| storage::conflict("Invalid analysis names"))?;
+        for (field, id) in markers {
+            if field == "hidden_launch" {
+                map.remove(&format!("launch:{id}"));
+            }
+            map.insert(format!("{field}:{id}"), json!(true));
         }
-        map.insert(format!("{field}:{id}"), json!(true));
+        storage::write_json_atomic(&path, &names)?;
     }
-    storage::write_json_atomic(&path, &names)
+    let Some(project) = journal["project_id"].as_str() else {
+        return Ok(());
+    };
+    let removed: HashSet<_> = journal["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let stage = STAGES.iter().find(|(_, folder)| pair[0] == *folder)?.0;
+            Some((stage, pair[1].as_str()?))
+        })
+        .collect();
+    crate::studio_pipeline::stage_files::clear_deleted(root, project, &names, |row| {
+        artifact_refs(row).iter().any(|key| removed.contains(key))
+    })
 }
 
 fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, ApiError> {
@@ -2056,7 +2104,7 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
         }
     }
     let paths = artifact_paths(root, &selected)?;
-    let staged = stage_deletion(root, &paths, None, None)?;
+    let staged = stage_deletion(root, &paths, None, None, &req.project_id)?;
     for (stage, id) in &selected {
         names_map.remove(&format!("{stage}:{id}"));
     }
@@ -2147,8 +2195,9 @@ fn stage_deletion(
     paths: &[(String, String)],
     hidden_launch: Option<&str>,
     hidden_post: Option<&str>,
+    project: &str,
 ) -> Result<std::path::PathBuf, ApiError> {
-    let journal = json!({"paths":paths,"hidden_launch":hidden_launch,"hidden_post":hidden_post});
+    let journal = json!({"paths":paths,"hidden_launch":hidden_launch,"hidden_post":hidden_post,"project_id":project});
     let txn = root.join("native_analysis_deletion");
     fs::create_dir(&txn).map_err(|e| storage::internal(format!("Create deletion journal: {e}")))?;
     if let Err(error) = storage::write_json_atomic(&txn.join("journal.json"), &journal) {
