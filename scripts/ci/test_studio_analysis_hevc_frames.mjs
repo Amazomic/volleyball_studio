@@ -258,7 +258,7 @@ assert.equal(wheelCancelled,2);
 for(let i=0;i<20;i++)await stage.fire("wheel",wheel(150));
 assert.equal(zoomNow(),10,"Wheel-out cannot pass the 10% limit");
 for(let i=0;i<30;i++)await stage.fire("wheel",wheel(-150));
-assert.equal(zoomNow(),124,"Wheel-in cannot pass the 124% limit");
+assert.equal(zoomNow(),800,"Wheel-in cannot pass the 800% limit");
 assert.deepEqual(JSON.stringify(writes[0].court),JSON.stringify(limited.court),
   "Zoom gestures must not alter saved court coordinates");
 console.log("PASS: mouse wheel, two-finger trackpad gesture and touch pinch zoom without moving court points");

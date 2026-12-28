@@ -18,7 +18,8 @@
   const undoButton=$("studio-analysis-court-undo"),clearButton=$("studio-analysis-court-clear");
   const zoomOut=$("studio-analysis-zoom-out"),zoomIn=$("studio-analysis-zoom-in");
   const zoomLabel=$("studio-analysis-zoom-label");
-  const minZoom=0.10,maxZoom=1.24,zoomStep=0.08;
+  const scroller=$("studio-analysis-scroll");
+  const minZoom=0.10,maxZoom=8,zoomStep=0.08;
   let project="",source="",generation=0,corners=[],drag=-1,duration=0;
   let trimStart=0,trimEnd=0;
   let marking=false,zoom=0.84,settingsLoaded=false,settingsLoading=false,net=null,netDrag=-1,geometrySource="manual";
@@ -138,12 +139,26 @@
     zoomOut.disabled=!valid()||!marking||zoom<=minZoom+0.001;
     zoomIn.disabled=!valid()||!marking||zoom>=maxZoom-0.001;
   };
-  const setZoom=next=>{
+  const setZoom=(next,anchor)=>{
+    const before=frame.getBoundingClientRect(),box=scroller.getBoundingClientRect();
+    const x=anchor?.clientX??box.left+scroller.clientWidth/2;
+    const y=anchor?.clientY??box.top+scroller.clientHeight/2;
     zoom=clamp(Math.round(next*1000)/1000,minZoom,maxZoom);
+    const enlarged=marking&&zoom>1;
+    stage.classList.toggle("enlarged",enlarged);
     stage.style.setProperty("--editor-zoom",marking?String(zoom):"1");
+    if(enlarged&&before.width&&before.height){
+      const after=frame.getBoundingClientRect();
+      scroller.scrollLeft+=after.left+(x-before.left)*after.width/before.width-x;
+      scroller.scrollTop+=after.top+(y-before.top)*after.height/before.height-y;
+    }else{
+      scroller.scrollLeft=0;
+      scroller.scrollTop=0;
+    }
     updateZoomControls();
     draw();
   };
+  scroller.addEventListener("scroll",()=>draw());
   // Two-finger pinch must not accidentally create or move court markers.
   const touchPoints=new Map();
   let pinch=null,touchSnapshot=null,pinchBlocked=false;
@@ -163,9 +178,7 @@
     syncToolVisibility();
     modeButton.textContent=marking?"Завершить разметку":"Разметить поле";
     modeButton.setAttribute("aria-pressed",String(marking));
-    stage.style.setProperty("--editor-zoom",marking?String(zoom):"1");
-    updateZoomControls();
-    draw();
+    setZoom(zoom);
   };
   const syncControls=()=>{
     for(const node of wrapper.querySelectorAll("button,input"))node.disabled=!valid();
@@ -181,7 +194,7 @@
     event.preventDefault();
     const delta=event.deltaY*(event.deltaMode===1?16:
       event.deltaMode===2?stage.clientHeight||600:1);
-    setZoom(zoom*Math.exp(-clamp(delta,-180,180)*0.0025));
+    setZoom(zoom*Math.exp(-clamp(delta,-180,180)*0.0025),event);
   },{passive:false});
   const touchDistance=()=>{
     const [[ax,ay],[bx,by]]=[...touchPoints.values()];
@@ -276,8 +289,9 @@
     const rect=canvas.getBoundingClientRect(),image=frame.getBoundingClientRect();
     if(!rect.width||!rect.height)return;
     const dpr=Math.min(2,window.devicePixelRatio||1);
-    canvas.width=Math.round(rect.width*dpr);
-    canvas.height=Math.round(rect.height*dpr);
+    const width=Math.round(rect.width*dpr),height=Math.round(rect.height*dpr);
+    if(canvas.width!==width)canvas.width=width;
+    if(canvas.height!==height)canvas.height=height;
     context.setTransform(dpr,0,0,dpr,0,0);
     context.clearRect(0,0,rect.width,rect.height);
     legend.children[2].style.opacity=net?"1":".42";
@@ -439,8 +453,8 @@
     }catch(error){if(token===generation)message(error.message,true);}
     finally{button.disabled=!valid();}
   });  modeButton.addEventListener("click",()=>setMarking(!marking));
-  zoomOut.addEventListener("click",()=>{if(marking)setZoom(zoom-zoomStep);});
-  zoomIn.addEventListener("click",()=>{if(marking)setZoom(zoom+zoomStep);});
+  zoomOut.addEventListener("click",()=>{if(marking)setZoom(zoom>1?Math.max(1,zoom/1.25):zoom-zoomStep);});
+  zoomIn.addEventListener("click",()=>{if(marking)setZoom(zoom>=1?zoom*1.25:Math.min(1,zoom+zoomStep));});
 
   const updateClock=()=>{
     const position=cursor();

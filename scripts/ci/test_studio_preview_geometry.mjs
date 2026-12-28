@@ -487,6 +487,48 @@ try{
     }
   }
   console.log("Sidebar footer: aligned buttons and symmetric commit at four viewports and two densities: PASS");
+  await call("Emulation.setDeviceMetricsOverride",{width:1100,height:720,deviceScaleFactor:1,mobile:false});
+  await evaluate(`(()=>{
+    const editor=document.querySelector("#studio-analysis-editor");
+    document.body.replaceChildren(editor);
+    editor.open=true;
+    const stage=document.querySelector("#studio-analysis-stage");
+    stage.style.cssText="position:fixed;left:20px;top:20px;width:960px;height:540px;z-index:1000";
+    const video=stage.querySelector("video");
+    Object.defineProperties(video,{videoWidth:{value:1920},videoHeight:{value:1080},src:{value:"",writable:true}});
+    video.style.background="linear-gradient(130deg,#225583,#438658)";
+    window.VolleyballStudioActivity={fetch:async(path,options)=>{
+      if(options.body)window.savedEdit=JSON.parse(options.body);
+      return Response.json({trim_end_sec:60});
+    }};
+  })()`);
+  await evaluate(readFileSync(new URL("studio_editor.js",root),"utf8"));
+  const checkZoom=async()=>{
+    const el=name=>document.getElementById("studio-analysis-"+name);
+    await window.VolleyballEditor.load("fixture","zoom.mp4");
+    el("net-mode").click();
+    const scroll=el("scroll"),canvas=el("court"),frame=el("frame");
+    const box=node=>node.getBoundingClientRect();
+    for(let i=0;i<14;i++)el("zoom-in").click();
+    const start=box(canvas);
+    const points=[];
+    for(const limit of [0,100000]){
+      scroll.scrollLeft=scroll.scrollTop=limit;
+      await new Promise(requestAnimationFrame);
+      const image=box(frame),view=box(canvas);
+      if(view.left!==start.left||view.top!==start.top||view.width!==960||view.height!==540)throw Error("Canvas moved");
+      const x=limit?image.right-96:image.left+96,y=limit?image.bottom-54:image.top+54;
+      if(document.elementFromPoint(x,y)!==canvas)throw Error("Point inaccessible "+[x,y,document.elementFromPoint(x,y)?.outerHTML.slice(0,160),getComputedStyle(canvas).pointerEvents]);
+      canvas.dispatchEvent(new PointerEvent("pointerdown",{clientX:x,clientY:y}));
+      points.push([(x-image.left)/image.width,(y-image.top)/image.height]);
+    }
+    await window.VolleyballEditor.finish();
+    return {points,net:window.savedEdit.net,width:box(frame).width,height:box(frame).height};
+  };
+  const zoomResult=await evaluate("("+checkZoom+")()");
+  assert.deepEqual(zoomResult,{points:[[.0125,.0125],[.9875,.9875]],net:[[.0125,.0125],[.9875,.9875]],width:7680,height:4320});
+  if(process.env.VOLLEY_ZOOM_SCREENSHOT)writeFileSync(process.env.VOLLEY_ZOOM_SCREENSHOT,Buffer.from((await call("Page.captureScreenshot")).data,"base64"));
+  console.log("PASS: court canvas and saved net coordinates at opposite scroll limits at 800%");
 }finally{
   ws?.close();
   processHandle.kill();
