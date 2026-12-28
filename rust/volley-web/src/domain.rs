@@ -308,12 +308,10 @@ fn chain(input: &Value) -> Value {
         if let Some(rows) = by.get_mut(&key) {
             for run in runs {
                 let run_id = run["rally_run_id"].as_str().unwrap_or_default().to_owned();
-                if let Some(existing) = rows
-                    .iter_mut()
-                    .find(|row| row["rally_run_id"] == run["rally_run_id"])
-                {
-                    *existing = run;
-                } else {
+                if !rows.iter().any(|row| {
+                    row["rally_run_id"] == run["rally_run_id"]
+                        && row["post_launch_id"] == run["post_launch_id"]
+                }) {
                     rows.push(run);
                 }
                 run_to.insert(run_id, key.clone());
@@ -390,7 +388,7 @@ fn chain(input: &Value) -> Value {
                 .unwrap_or_else(|| row["rally_run_id"].as_str().unwrap_or_default());
             batches.entry(batch).or_default().push(row);
         }
-        if batches.is_empty() {
+        if batches.is_empty() && choice["kind"] == "launch" {
             batches.insert(choice["id"].as_str().unwrap_or_default(), Vec::new());
         }
         for (batch, rows) in batches {
@@ -398,12 +396,8 @@ fn chain(input: &Value) -> Value {
             let launch = choice["kind"] == "launch" && first["post_launch_partial"] != true;
             let baseline = if launch {
                 json!({"launch":batch})
-            } else if !rows.is_empty() {
-                json!({"run":batch})
-            } else if choice["kind"] == "fusion" {
-                json!({"fusion":batch})
             } else {
-                json!({"gpu":batch})
+                json!({"run":batch})
             };
             let created = if launch {
                 first["post_launch_created_at"].as_u64()
@@ -803,6 +797,7 @@ mod tests {
             2,
             "fused model jobs must not be separate GPU analyses"
         );
+        assert_eq!(result["analyses"], json!([]));
         assert_eq!(choices[0]["id"], fusion);
         assert_eq!(choices[0]["kind"], "fusion");
         assert_eq!(choices[1]["id"], orphan);

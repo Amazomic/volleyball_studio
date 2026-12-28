@@ -294,7 +294,16 @@ mod tests {
     }
 
     #[test]
+    fn deleting_one_analysis_preserves_other_launches() {
+        check_version_deletion(true);
+    }
+
+    #[test]
     fn deleting_cpu_batch_preserves_gpu_launch_and_other_cpu_versions() {
+        check_version_deletion(false);
+    }
+
+    fn check_version_deletion(unified: bool) {
         let root = std::env::temp_dir().join(format!("volley-cpu-delete-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let launch = "1".repeat(32);
@@ -361,7 +370,12 @@ mod tests {
         let request = |id: &str| EditRequest {
             project_id: "123456abcdef".into(),
             video: "match.mp4".into(),
-            kind: "post_batch".into(),
+            kind: if unified {
+                "analysis_run"
+            } else {
+                "post_batch"
+            }
+            .into(),
             id: id.into(),
             action: "delete".into(),
             name: None,
@@ -370,6 +384,12 @@ mod tests {
             let trash = edit(&root, &request(batch)).unwrap().unwrap();
             fs::remove_dir_all(trash).unwrap();
             assert!(!root.join("native_cpu_rallies").join(rally).exists());
+            if unified && batch == &legacy {
+                assert!(!root.join("native_gpu_fusions").join(&fusion).exists());
+                assert!(!root.join("native_gpu_fusions").join(&other_fusion).exists());
+                assert!(!root.join("native_cpu_replays").join(&replay).exists());
+                continue;
+            }
             assert!(root.join("native_gpu_fusions").join(&fusion).is_dir());
             assert!(root.join("native_cpu_replays").join(&replay).is_dir());
             let launches = crate::studio_pipeline::project_launches(&root, "123456abcdef").unwrap();
@@ -1970,7 +1990,8 @@ fn finish_launch_deletion(root: &Path, journal: &Value) -> Result<(), ApiError> 
     })
 }
 
-fn standalone_target(
+fn analysis_target(
+    launches: &[Value],
     all: &[(String, String, Value)],
     req: &EditRequest,
 ) -> Result<EditRequest, ApiError> {
@@ -1985,22 +2006,94 @@ fn standalone_target(
                 && row["video"] == req.video
         })
     };
-    let (_, fusion, _) = find("rallies", &json!(req.id))
+    let mut target = req.clone();
+    target.kind = "rallies".into();
+    let launch = launches.iter().find(|row| row["id"] == req.id);
+    if launch.is_some_and(|row| row["hidden"] == true || row["post_hidden"] == true) {
+        return Err(storage::not_found("Анализ уже удалён"));
+    }
+    let fusion = find("rallies", &json!(req.id))
         .and_then(|(_, _, run)| find("tracking", &run["source_replay_id"]))
         .and_then(|(_, _, replay)| find("fusion", &replay["source_fusion_id"]))
-        .ok_or_else(|| storage::conflict("Источник анализа изменился"))?;
+        .map(|(_, id, _)| id);
+    let parent = launch
+        .and_then(|row| row["source_launch_id"].as_str())
+        .unwrap_or(&req.id);
+    let owners: Vec<_> = launches
+        .iter()
+        .filter(|row| {
+            row["hidden"] != true
+                && !row["source_launch_id"].is_string()
+                && if launch.is_some() {
+                    row["id"] == parent
+                } else {
+                    fusion.is_some_and(|id| {
+                        row["members"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|member| {
+                                member["video"] == req.video && member["analysis_id"] == *id
+                            })
+                    })
+                }
+        })
+        .collect();
+    if owners.len() > 1 {
+        return Ok(target);
+    }
+    if let Some(owner) = owners.first() {
+        let family =
+            |row: &Value| row["id"] == owner["id"] || row["source_launch_id"] == owner["id"];
+        if launch.is_some() {
+            target.kind = "post_batch".into();
+        }
+        if launches.iter().any(|row| {
+            family(row)
+                && row["id"] != req.id
+                && row["hidden"] != true
+                && row["post_hidden"] != true
+        }) {
+            return Ok(target);
+        }
+        let mut owned: HashSet<_> = owner["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member["analysis_id"].as_str().filter(|id| opaque_id(id)))
+            .map(|id| ("fusion", id))
+            .collect();
+        extend_descendants(all, &mut owned, &HashSet::new())?;
+        let claimed: HashSet<_> = launches
+            .iter()
+            .flat_map(|row| row["members"].as_array().into_iter().flatten())
+            .filter_map(|member| member["postprocessing_id"].as_str())
+            .collect();
+        if owned
+            .iter()
+            .any(|&(stage, id)| stage == "rallies" && id != req.id && !claimed.contains(id))
+        {
+            return Ok(target);
+        }
+        target.kind = "launch".into();
+        target.id = owner["id"].as_str().unwrap_or_default().into();
+        return Ok(target);
+    }
+    if launch.is_some() {
+        return Err(storage::conflict("Источник анализа изменился"));
+    }
+    let Some(fusion) = fusion else {
+        return Ok(target);
+    };
     let mut owned = HashSet::from([("fusion", fusion.as_str())]);
     extend_descendants(all, &mut owned, &HashSet::new())?;
     if !owned.contains(&("rallies", req.id.as_str())) {
         return Err(storage::conflict("Нарушена связь анализа с источником"));
     }
-    let mut target = req.clone();
-    if owned
+    if !owned
         .iter()
         .any(|&(stage, id)| stage == "rallies" && id != req.id)
     {
-        target.kind = "rallies".into();
-    } else {
         target.kind = "fusion".into();
         target.id = fusion.clone();
     }
@@ -2018,7 +2111,13 @@ fn edit(root: &Path, req: &EditRequest) -> Result<Option<std::path::PathBuf>, Ap
     let all = entries(root)?;
     let target_request;
     let req = if req.kind == "analysis_run" {
-        target_request = standalone_target(&all, req)?;
+        let launches = crate::studio_pipeline::project_launches(root, &req.project_id)?;
+        target_request = analysis_target(&launches, &all, req)?;
+        match target_request.kind.as_str() {
+            "launch" => return delete_launch(root, &target_request, &launches),
+            "post_batch" => return delete_post_batch(root, &target_request),
+            _ => {}
+        }
         &target_request
     } else {
         req

@@ -200,8 +200,13 @@
   };
   const pickers=new Map();
   const analysisChoice=$("studio-analysis-choice");
-  const selectedAnalysis=()=>s.chain?.analyses.find(entry=>entry.analysis===ui.analysis.value&&
-    (entry.runs.includes(ui.run.value)||!entry.runs.length&&!ui.run.value));
+  const selectedAnalysis=()=>{
+    const entries=s.chain?.analyses||[];
+    const matches=entry=>entry.analysis===ui.analysis.value&&
+      (entry.runs.includes(ui.run.value)||!entry.runs.length&&!ui.run.value);
+    const selected=analysisChoice.value!==""&&entries[Number(analysisChoice.value)];
+    return selected&&matches(selected)?selected:entries.find(matches);
+  };
   window.VolleyballAnalysisBaseline=()=>s.chain?selectedAnalysis()?.baseline??"fresh":null;
   const refreshPicker=select=>{
     if(select===ui.run){
@@ -315,12 +320,11 @@
             if(!source)return;
             const project=s.project;
             const run=(s.chain.byAnalysis.get(source.value)||[]).find(item=>entry.runs.includes(item.rally_run_id));
-            const kind=!run?source.kind:entry.baseline.launch?"post_batch":
-              source.kind==="fusion"?"analysis_run":"rallies";
-            const id=entry.baseline.launch||run?.rally_run_id||source.id;
+            const id=entry.baseline.launch||entry.baseline.run;
+            if(!id)return;
             editing=true;button.disabled=true;
             try{
-              await post("/api/studio/analysis-edit",{project_id:project,video:run?.video||source.video,kind,id,action,name:null});
+              await post("/api/studio/analysis-edit",{project_id:project,video:run?.video||source.video,kind:"analysis_run",id,action,name:null});
               invalidateCatalog();
               if(project!==s.project)return;
               await animateRemoval(row);
@@ -4592,7 +4596,7 @@
     if(!rallies.length&&!unassigned.length)
       ui.list.append(make("div","empty-state","В этом эталоне нет размеченных розыгрышей и касаний."));
   };
-  const projectRallyRuns=(chain,videos,activeRun,selectedAnalysis)=>{
+  const projectRallyRuns=(chain,videos,activeRun,selectedAnalysis,launch)=>{
     const choices=new Map();
     const groups=chain?.byAnalysis;
     const analysis=selectedAnalysis||[...(groups||[])].find(([,rows])=>rows.some(row=>row.rally_run_id===activeRun))?.[0];
@@ -4600,7 +4604,7 @@
     const active=runs.find(row=>row.rally_run_id===activeRun);
     const fullRuns=runs.filter(row=>!row.post_launch_partial);
     const newestBatch=(fullRuns.length?fullRuns:runs).reduce((best,row)=>Number(row.post_launch_created_at||0)>Number(best?.post_launch_created_at||0)?row:best,null);
-    const batch=active?.post_launch_id||newestBatch?.post_launch_id||fullRuns[0]?.post_launch_id;
+    const batch=launch||active?.post_launch_id||newestBatch?.post_launch_id||fullRuns[0]?.post_launch_id;
     for(const row of runs){
       if(batch&&row.post_launch_id!==batch)continue;
       const current=choices.get(row.video);
@@ -4661,7 +4665,7 @@
       marked:marks?new Set(marks.candidate_ids||[]):null,writable:marks?.writable===true,revision:marks?.revision??"absent"};
   };
   const refreshProjectRallies=async()=>{
-    const project=s.project,choices=projectRallyRuns(s.chain,s.projectVideos,s.run,s.analysis);
+    const project=s.project,choices=projectRallyRuns(s.chain,s.projectVideos,s.run,s.analysis,window.VolleyballAnalysisBaseline?.()?.launch);
     const previous=s.projectRallyRequest;
     const signature=JSON.stringify([s.analysis,choices.map(({run})=>run)]);
     if(previous?.project===project&&previous.signature===signature)return;
@@ -5380,7 +5384,7 @@
     void loadTimeline().catch(failed);
     try{await loadPage();}catch(e){failed(e);}
   });
-  window.VolleyballMontageSources=()=>({project_id:s.project,sources:projectRallyRuns(s.chain,s.projectVideos,s.run,s.analysis)});
+  window.VolleyballMontageSources=()=>({project_id:s.project,sources:projectRallyRuns(s.chain,s.projectVideos,s.run,s.analysis,selectedAnalysis()?.baseline.launch)});
   window.addEventListener("volley:refresh-projects",()=>{invalidateCatalog();projects().catch(failed);});
   window.addEventListener("volley:refresh-chain",()=>{invalidateCatalog();projects().catch(failed);});
   const refreshQueueRallies=status=>{

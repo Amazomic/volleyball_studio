@@ -80,6 +80,20 @@ const context={s:state,ui,window:{},$:()=>selection,failed:assert.fail,
 runInNewContext(app.slice(app.indexOf("  const analysisChoice="),app.indexOf("  const makeAnalysisPicker="))+
   app.slice(app.indexOf('  analysisChoice.addEventListener("change"'),app.indexOf('  ui.analysis.addEventListener("change"')),context);
 assert.equal(context.window.VolleyballAnalysisBaseline(),"fresh");
+const reused=chain.build([videoA,videoB],overviews,runs,[launchId,secondLaunch].map((id,index)=>({
+  id,source_launch_id:index?launchId:null,created_at:1700000000+index,members:[
+    {video:videoA,analysis_id:i(1),postprocessing_id:i(9)},
+    {video:videoB,analysis_id:i(5),postprocessing_id:i(11)}]
+})));
+state.chain=reused;
+for(const launch of [launchId,secondLaunch]){
+  const index=reused.analyses.findIndex(row=>row.baseline.launch===launch);
+  assert.ok(index>=0);
+  assert.deepEqual(reused.analyses[index].runs,[i(9),i(11)]);
+  selection.value=String(index);
+  selection.change();
+  assert.deepEqual(context.window.VolleyballAnalysisBaseline(),{launch});
+}
 state.chain=grouped;
 for(const launch of [launchId,secondLaunch]){
   selection.value=String(grouped.analyses.findIndex(row=>row.baseline.launch===launch));
