@@ -487,7 +487,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v41";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v42";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -3227,6 +3227,11 @@ pub fn stabilize_ball_motion(
         recover_supported_reception_gaps(&raw_points, &mut points, &scores, settings);
     restore_supported_apex_gaps(&raw_points, &mut points, settings);
     restore_interrupted_launch(&raw_points, &mut points, &scores, settings);
+    flight_estimation::reject_isolated_anchors(
+        &mut points,
+        &raw_points,
+        settings.max_step_fraction,
+    );
 
     let mut interpolated = interpolate_short_gaps_bounded(&mut points, settings.max_gap_frames);
 
@@ -6744,6 +6749,89 @@ mod tests {
         assert!(result.points[15].is_some());
         assert!(result.points[40].is_none());
         assert!(result.points[20].is_some());
+    }
+
+    #[test]
+    fn isolated_clutter_cannot_launch_a_flight_into_a_distant_toss() {
+        let samples = (0..70)
+            .map(|frame| {
+                let (point, confidence) = match frame {
+                    0..=8 => ([0.59, 0.43], 0.12),
+                    10 => ([0.11, 0.656], 0.38),
+                    9..=17 => ([0.11, 0.632], 0.22),
+                    18 => ([0.58, 0.424], 0.15),
+                    19..=25 => ([0.19, 0.632], 0.14),
+                    26 => ([0.205, 0.628], 0.19),
+                    27..=55 => {
+                        let t = frame as f64 - 41.0;
+                        ([0.385 - 0.0007 * t, 0.274 + 0.00023 * t * t], 0.6)
+                    }
+                    _ => {
+                        let t = (frame - 55) as f64;
+                        ([0.375 - 0.003 * t, 0.319 - 0.007 * t + 0.0002 * t * t], 0.7)
+                    }
+                };
+                ScoredBallSample {
+                    frame,
+                    point,
+                    confidence,
+                }
+            })
+            .collect::<Vec<_>>();
+        let result = stabilize_ball_motion(&samples, samples.len(), Default::default()).unwrap();
+        assert!(
+            result.points[9..27].iter().all(Option::is_none),
+            "{:?}",
+            &result.points[9..27]
+        );
+        assert!(result.interpolated[9..27].iter().all(|v| !v));
+        assert!(result.rejected_frames.contains(&10));
+        assert!(result.rejected_frames.contains(&23));
+        assert!(result.points[27..].iter().all(Option::is_some));
+        assert_eq!(result.points[55], Some(samples[55].point));
+        assert_eq!(result.observed_count(), result.observed_frames);
+    }
+
+    #[test]
+    fn isolated_anchor_needs_a_consistent_approach_or_departure() {
+        for (x, speed, keep) in [(0.2, 0.06, true), (0.2, 0.01, true), (0.3, 0.01, false)] {
+            let mut points = vec![
+                Some([x, 0.4]),
+                None,
+                None,
+                Some([0.2 + 3.0 * speed, 0.4]),
+                Some([0.2 + 4.0 * speed, 0.4]),
+                Some([0.2 + 5.0 * speed, 0.4]),
+            ];
+            for frame in [0, 5] {
+                let mut filtered = points.clone();
+                flight_estimation::reject_isolated_anchors(&mut filtered, &points, 0.12);
+                assert_eq!(filtered[frame].is_some(), keep);
+                points.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn a_vertical_jump_between_slow_flights_cannot_be_filled_by_the_final_pass() {
+        let points = (0..15)
+            .map(|i| match i {
+                0..=5 => Some([0.4, 0.7 - 0.002 * i as f64]),
+                9.. => Some([0.4, 0.4 - 0.002 * i as f64]),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let motion = StabilizedBallMotion {
+            points: points.clone(),
+            interpolated: vec![false; 15],
+            rejected_frames: Vec::new(),
+            flight_refined_frames: Vec::new(),
+            confidence_frames: 12,
+            observed_frames: 12,
+        };
+        let result = finish_ball_motion(motion, &points, &[0.8; 15], Default::default()).unwrap();
+        assert_eq!(result.points, points);
+        assert!(!result.interpolated.iter().any(|&v| v));
     }
 
     #[test]

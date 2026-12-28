@@ -1,6 +1,7 @@
 use super::*;
 
 type Point = [f64; 2];
+const MAX_SHORT_FLIGHT_SPEED: f64 = 0.055;
 
 fn distance(a: Point, b: Point) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
@@ -176,6 +177,64 @@ impl Arc {
     }
 }
 
+pub(super) fn reject_isolated_anchors(
+    points: &mut [Option<Point>],
+    raw: &[Option<Point>],
+    max_step: f64,
+) {
+    let mut rejected = Vec::new();
+    for (i, &point) in points.iter().enumerate() {
+        let Some(p) = point else { continue };
+        if i > 0 && points[i - 1].is_some() || points.get(i + 1).is_some_and(Option::is_some) {
+            continue;
+        }
+        let velocity = |(a, u): (usize, Point), (b, v): (usize, Point)| {
+            let dt = b as f64 - a as f64;
+            [(v[0] - u[0]) / dt, (v[1] - u[1]) / dt]
+        };
+        let motion = |source: &[Option<Point>], radius: isize| {
+            let side = |direction: isize| {
+                let neighbor = |frame: usize| {
+                    (1..=radius).find_map(|offset| {
+                        let j = frame.checked_add_signed(direction * offset)?;
+                        Some((j, source.get(j).copied().flatten()?))
+                    })
+                };
+                let Some(near) = neighbor(i) else {
+                    return (None, None);
+                };
+                let next = neighbor(near.0).map(|far| velocity(near, far));
+                (Some(velocity((i, p), near)), next)
+            };
+            let (incoming, before) = side(-1);
+            let (outgoing, after) = side(1);
+            [before, incoming, outgoing, after]
+        };
+        let supported = |steps: [Option<Point>; 4]| {
+            steps.windows(2).any(|pair| {
+                pair[0].zip(pair[1]).is_some_and(|(a, b)| {
+                    a[0].hypot(a[1]).max(b[0].hypot(b[1])) <= max_step
+                        && distance(a, b) <= MAX_ENDPOINT_VELOCITY_MISMATCH
+                })
+            })
+        };
+        let steps = motion(points, FLIGHT_FIT_WINDOW as isize + 1);
+        if supported(steps) {
+            continue;
+        }
+        let fast = steps
+            .into_iter()
+            .flatten()
+            .any(|v| v[0].hypot(v[1]) > MAX_SHORT_FLIGHT_SPEED);
+        if fast || !supported(motion(raw, 4)) {
+            rejected.push(i);
+        }
+    }
+    for i in rejected {
+        points[i] = None;
+    }
+}
+
 pub(super) fn estimate_gap(
     motion: &mut StabilizedBallMotion,
     raw: &[Option<Point>],
@@ -214,16 +273,32 @@ pub(super) fn estimate_gap(
         return false;
     }
     if support < 3 || support * 3 < missing || !arc.plausible() {
-        if let Some((before, after)) = left
+        let span = (right - left) as f64;
+        let step = [(b[0] - a[0]) / span, (b[1] - a[1]) / span];
+        let speed = step[0].hypot(step[1]);
+        let incoming = left
             .checked_sub(1)
             .and_then(|i| motion.points[i])
-            .zip(motion.points.get(right + 1).copied().flatten())
+            .map(|p| [a[0] - p[0], a[1] - p[1]]);
+        let outgoing = motion
+            .points
+            .get(right + 1)
+            .copied()
+            .flatten()
+            .map(|p| [p[0] - b[0], p[1] - b[1]]);
+        if speed > MAX_SHORT_FLIGHT_SPEED
+            && incoming.into_iter().chain(outgoing).all(|v| {
+                v[0] * step[0] + v[1] * step[1] < speed * (speed - MAX_ENDPOINT_VELOCITY_MISMATCH)
+            })
         {
-            let incoming = a[0] - before[0];
-            let outgoing = after[0] - b[0];
-            let step = (b[0] - a[0]) / (right - left) as f64;
-            if incoming * outgoing >= 0.0
-                && (step - incoming).abs().min((step - outgoing).abs()) > 0.012
+            return false;
+        }
+        if let Some((incoming, outgoing)) = incoming.zip(outgoing) {
+            if incoming[0] * outgoing[0] >= 0.0
+                && (step[0] - incoming[0])
+                    .abs()
+                    .min((step[0] - outgoing[0]).abs())
+                    > 0.012
             {
                 return false;
             }
@@ -390,7 +465,7 @@ fn short_flight(
         bend: [0.0; 2],
     };
     let speed = distance(chord.a, chord.b) / (right - left) as f64;
-    if !(0.003..=settings.max_step_fraction.min(0.055)).contains(&speed) {
+    if !(0.003..=settings.max_step_fraction.min(MAX_SHORT_FLIGHT_SPEED)).contains(&speed) {
         return None;
     }
     let start = left - 3;

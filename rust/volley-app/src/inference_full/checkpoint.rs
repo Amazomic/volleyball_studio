@@ -41,11 +41,23 @@ pub(super) fn phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf,
 }
 
 fn shared_phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf, String> {
+    phase1_directory_for_version(
+        root,
+        identity,
+        volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+    )
+}
+
+fn phase1_directory_for_version(
+    root: &Path,
+    identity: &Value,
+    stabilizer_version: &str,
+) -> Result<PathBuf, String> {
     storage::safe_folder(root)?;
     let parent = root.join("phase1_checkpoints");
     if crate::cpu_retrack::TRACK_ASSOCIATION_VERSION == "direct_rally_roster_v44"
         && matches!(
-            volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION,
+            stabilizer_version,
             "ball_stabilizer_v40" | "ball_stabilizer_v41"
         )
         && parent.try_exists().map_err(|e| e.to_string())?
@@ -76,8 +88,7 @@ fn shared_phase1_directory(root: &Path, identity: &Value) -> Result<PathBuf, Str
     let mut stable = identity.clone();
     stable["schema"] = json!("volley-phase1-checkpoint/2");
     stable["tracking_version"] = json!(crate::cpu_retrack::TRACK_ASSOCIATION_VERSION);
-    stable["stabilizer_version"] =
-        json!(volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION);
+    stable["stabilizer_version"] = json!(stabilizer_version);
     stable["build"] = Value::Null;
     let key = directory_key(&stable)?;
     stable["build"] = identity["build"].clone();
@@ -395,11 +406,23 @@ mod tests {
         let saved = directory(&root, &identity).unwrap();
         let manifest = fs::read(saved.join("identity.json")).unwrap();
         identity["build"] = json!("a".repeat(40));
-        assert_eq!(phase1_directory(&root, &identity).unwrap(), saved);
+        for version in ["ball_stabilizer_v40", "ball_stabilizer_v41"] {
+            assert_eq!(
+                phase1_directory_for_version(&root, &identity, version).unwrap(),
+                saved
+            );
+        }
+        let current = phase1_directory(&root, &identity).unwrap();
+        assert_ne!(current, saved);
+        assert_ne!(
+            saved,
+            phase1_directory_for_version(&root, &identity, "ball_stabilizer_v42").unwrap()
+        );
         assert_eq!(fs::read(saved.join("identity.json")).unwrap(), manifest);
         identity["range"] = json!([1, 3]);
         let new = phase1_directory(&root, &identity).unwrap();
         assert_ne!(new, saved);
+        assert_ne!(new, current);
         identity["build"] = json!("b".repeat(40));
         assert_eq!(phase1_directory(&root, &identity).unwrap(), new);
         identity["stamp"] = json!([42, 10]);
