@@ -1,7 +1,7 @@
 use super::{BallObservation, TrajectoryBreak};
 use crate::{ball_flight::fit_projected_ballistic_flight, court_geometry::CourtTransform};
 
-pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v27";
+pub const GROUND_DETECTOR_VERSION: &str = "court_ball_roll_v28";
 pub const TERMINAL_NET_RETURN_VERSION: &str = "stabilized_tape_stall_independent_floor_v6";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -830,6 +830,36 @@ fn impact_tail(
         (a.x - b.x).hypot(a.y - b.y) / (b.frame - a.frame) as f64
     };
     let incoming = speed(first, &peak);
+    if (4..=8).contains(&elapsed)
+        && descent >= 0.25 * h
+        && peak.y >= 0.65 * h
+        && rally_end.saturating_sub(frame as u64) <= 10
+        && observation_end.saturating_sub(last.frame as u64) >= 20
+        && following
+            .get(n)
+            .is_none_or(|next| next.frame - last.frame >= 20)
+        && tail.len() >= 5
+        && tail[1..].iter().all(|p| p.y < peak.y)
+        && peak.y - last.y >= 0.02 * h
+        && speed(&peak, last) < incoming * 0.8
+    {
+        let position = [peak.x / w, peak.y / h];
+        let [x, y] = court.to_court(position)?;
+        let boundary = (x.abs() - crate::court_geometry::COURT_LENGTH_M / 2.0)
+            .max(y.abs() - crate::court_geometry::COURT_WIDTH_M / 2.0);
+        if boundary <= 0.0 {
+            return Some(ImpactTail::Damped(GroundContact {
+                frame: frame as u64,
+                position,
+                landing: if boundary >= -0.25 {
+                    "line_uncertain"
+                } else {
+                    court.tentative_landing(position)?
+                }
+                .to_owned(),
+            }));
+        }
+    }
     let early = tail
         .iter()
         .rev()
@@ -2294,6 +2324,30 @@ mod tests {
             contact_observed: true,
         };
         (points, impact)
+    }
+
+    #[test]
+    fn short_damped_rebound_after_steep_descent_requires_terminal_loss() {
+        let (points, impact) = impact_from_path(&[
+            (0, 400., 300.),
+            (16, 410., 760.),
+            (17, 400., 730.),
+            (19, 380., 710.),
+            (20, 360., 738.),
+        ]);
+        let classify = |end| {
+            classify_ground_contact_with_context(
+                &points,
+                &points,
+                &impact,
+                &court(),
+                1000,
+                1000,
+                (20, end),
+            )
+        };
+        assert_eq!(classify(60).unwrap().frame, 16);
+        assert!(classify(21).is_none());
     }
 
     #[test]

@@ -107,6 +107,8 @@ pub(super) fn gpu_lineage_valid(
         && (mask["min_trajectory_seconds"]
             != json!(request.gpu.primary_rallies.min_trajectory_seconds)
             || mask["merge_gap_seconds"] != json!(request.gpu.primary_rallies.merge_gap_seconds)
+            || mask["camera_return_seconds"]
+                != json!(request.gpu.primary_rallies.camera_return_seconds)
             || mask["stationary_ball_ms"] != json!(request.gpu.primary_rallies.stationary_ball_ms)
             || mask["padding_before_ms"] != json!(request.gpu.primary_rallies.padding_before_ms)
             || mask["padding_after_ms"] != json!(request.gpu.primary_rallies.padding_after_ms)

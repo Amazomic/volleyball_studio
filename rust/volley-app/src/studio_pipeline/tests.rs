@@ -1592,6 +1592,7 @@ fn primary_rally_gpu_settings_are_validated_versioned_and_defaulted() {
     .unwrap();
     assert_eq!(request.gpu.primary_rallies.min_trajectory_seconds, 1.5);
     assert_eq!(request.gpu.primary_rallies.merge_gap_seconds, 4.0);
+    assert_eq!(request.gpu.primary_rallies.camera_return_seconds, 2.0);
     assert_eq!(request.gpu.primary_rallies.stationary_ball_ms, 1000);
     assert_eq!(request.gpu.primary_rallies.padding_before_ms, 500);
     assert_eq!(request.gpu.primary_rallies.padding_after_ms, 500);
@@ -1611,6 +1612,9 @@ fn primary_rally_gpu_settings_are_validated_versioned_and_defaulted() {
     request.gpu.primary_rallies.merge_gap_seconds = 2.0;
     assert!(!compatible_version(&saved, &request, &identity));
     request.gpu.primary_rallies.merge_gap_seconds = 4.0;
+    request.gpu.primary_rallies.camera_return_seconds = 1.0;
+    assert!(!compatible_version(&saved, &request, &identity));
+    request.gpu.primary_rallies.camera_return_seconds = 2.0;
     request.gpu.primary_rallies.stationary_ball_ms = 1500;
     assert!(!compatible_version(&saved, &request, &identity));
     request.gpu.primary_rallies.stationary_ball_ms = 1000;
@@ -1620,6 +1624,8 @@ fn primary_rally_gpu_settings_are_validated_versioned_and_defaulted() {
     request.gpu.primary_rallies.padding_after_ms = 0;
     assert!(!compatible_version(&saved, &request, &identity));
     for invalid in [
+        json!({"camera_return_seconds":-0.1}),
+        json!({"camera_return_seconds":10.1}),
         json!({"padding_before_ms":60001}),
         json!({"padding_after_ms":-1}),
         json!({"min_trajectory_seconds":0.0,"merge_gap_seconds":4.0}),

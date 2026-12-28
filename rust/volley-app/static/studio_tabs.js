@@ -219,6 +219,7 @@
       primary_rallies:{
         min_trajectory_seconds:inputValue("studio-gpu-rally-min-seconds"),
         merge_gap_seconds:inputValue("studio-gpu-rally-merge-seconds"),
+        camera_return_seconds:inputValue("studio-gpu-rally-camera-return-seconds"),
         stationary_ball_ms:inputValue("studio-gpu-rally-stationary-ms"),
         padding_before_ms:inputValue("studio-gpu-rally-padding-before-ms"),
         padding_after_ms:inputValue("studio-gpu-rally-padding-after-ms")
@@ -696,7 +697,7 @@
     video:[".analysis-profile-source","#studio-analysis-editor"],
     ball:["#studio-gpu-stride","#studio-gpu-memory","#studio-gpu-threads"],
     ball_stabilizer:["#studio-post-ball-stabilizer-gap","#studio-post-ball-stabilizer-step"],
-    rallies:["#studio-gpu-rally-min-seconds","#studio-gpu-rally-merge-seconds","#studio-gpu-rally-stationary-ms","#studio-gpu-rally-padding-before-ms","#studio-gpu-rally-padding-after-ms","#studio-post-min-touches","#studio-post-no-touch"],
+    rallies:["#studio-gpu-rally-min-seconds","#studio-gpu-rally-merge-seconds","#studio-gpu-rally-camera-return-seconds","#studio-gpu-rally-stationary-ms","#studio-gpu-rally-padding-before-ms","#studio-gpu-rally-padding-after-ms","#studio-post-min-touches","#studio-post-no-touch"],
     players:["#studio-gpu-person-detector","#studio-gpu-person-stride","#studio-gpu-touch-pose-stride","#studio-gpu-background-pose-stride"],
     pose:["#studio-gpu-pose-enabled","#studio-gpu-interpolate-pose"],
     boxes:["#studio-gpu-interpolate-players","#studio-post-player-score","#studio-post-max-gap","#studio-post-nms"],

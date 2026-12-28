@@ -39,6 +39,7 @@ pub(crate) const GAMEPLAY_CONTACT_FILTER_VERSION: &str = "serve_plus_two_non_sur
 pub(crate) struct PrimaryRallySettings {
     pub min_trajectory_seconds: f64,
     pub merge_gap_seconds: f64,
+    pub camera_return_seconds: f64,
     pub stationary_ball_ms: u32,
     pub min_touch_candidates: u64,
     pub max_without_touch_frames: u64,
@@ -49,6 +50,7 @@ impl Default for PrimaryRallySettings {
     fn default() -> Self {
         Self {
             min_trajectory_seconds: crate::cpu_retrack::ball_track::CONTINUOUS_MIN_SECONDS,
+            camera_return_seconds: crate::cpu_retrack::ball_track::DEFAULT_CAMERA_RETURN_SECONDS,
             merge_gap_seconds: crate::cpu_retrack::ball_track::CONTINUOUS_MERGE_SECONDS,
             stationary_ball_ms: crate::cpu_retrack::ball_track::DEFAULT_STATIONARY_BALL_MS,
             min_touch_candidates: MIN_GAMEPLAY_CONTACTS as u64,
@@ -70,6 +72,9 @@ impl PrimaryRallySettings {
         }
         if !self.merge_gap_seconds.is_finite() || !(0.0..=60.0).contains(&self.merge_gap_seconds) {
             return Err("Объединение розыгрышей должно быть от 0 до 60 секунд".into());
+        }
+        if !(0.0..=10.0).contains(&self.camera_return_seconds) {
+            return Err("Invalid camera return window".into());
         }
         if !(1..=10).contains(&self.min_touch_candidates) {
             return Err("Invalid rally contact minimum".into());
@@ -121,6 +126,7 @@ fn touch_timeout_end(
     end: u64,
     touch_frames: &[u64],
     max_gap: u64,
+    return_frames: usize,
     trajectory: &StabilizedBallMotion,
 ) -> Option<u64> {
     let points = trajectory.points.get(launch as usize..=end as usize)?;
@@ -134,7 +140,11 @@ fn touch_timeout_end(
     {
         while frame > anchor + max_gap {
             let Some(entry) = (anchor..=anchor + max_gap).find_map(|exit| {
-                crate::cpu_retrack::ball_track::camera_return(points, (exit - launch) as usize)
+                crate::cpu_retrack::ball_track::camera_return(
+                    points,
+                    (exit - launch) as usize,
+                    return_frames,
+                )
             }) else {
                 break;
             };
@@ -219,6 +229,7 @@ pub(super) struct RallyMask {
     source_frame_count: u64,
     min_trajectory_seconds: f64,
     merge_gap_seconds: f64,
+    camera_return_seconds: f64,
     min_rally_seconds: f64,
     stationary_ball_ms: u32,
     max_without_touch_frames: u64,
@@ -735,8 +746,10 @@ impl RallyMask {
         let frames = trajectory.points.len() as u64;
         let observed_ball_frames = trajectory.observed_frames;
         let mut points = trajectory.points.clone();
-        let motion = crate::cpu_retrack::ball_track::analyze_moving_ball(
+        let return_frames = (settings.camera_return_seconds * 30.0).floor() as usize;
+        let motion = crate::cpu_retrack::ball_track::analyze_moving_ball_with_return(
             &points,
+            return_frames,
             settings.min_trajectory_seconds,
             settings.merge_gap_seconds,
             settings.stationary_ball_ms,
@@ -901,13 +914,25 @@ impl RallyMask {
                 );
             }
         }
+        let first_hold = |detector: &ServeFlightDetector, mut start, end| {
+            let points = &trajectory.points[..=end as usize];
+            loop {
+                let hold = detector.first_ball_hold(trajectory, start, end)?;
+                let Some(entry) = crate::cpu_retrack::ball_track::return_during_hold(
+                    points,
+                    hold as usize,
+                    HOLD_FRAMES,
+                    return_frames,
+                ) else {
+                    return Some(hold);
+                };
+                start = entry as u64;
+            }
+        };
         stage("Ball Hold Detector")?;
         if let Some(detector) = serve_detector {
             for (start, end) in probes {
-                holds.insert(
-                    (start, end),
-                    detector.first_ball_hold(trajectory, start, end),
-                );
+                holds.insert((start, end), first_hold(detector, start, end));
             }
         }
         let short_terminal_candidates = grounded_intervals
@@ -961,9 +986,7 @@ impl RallyMask {
                         detector
                             .first_under_net_crossing(trajectory, contact, visible_return_launch)
                             .is_none()
-                            && detector
-                                .first_ball_hold(trajectory, contact, visible_return_launch)
-                                .is_none()
+                            && first_hold(detector, contact, visible_return_launch).is_none()
                     })
                     .unwrap_or(launch);
                 let lead = launch.saturating_sub(30).max(limit);
@@ -977,6 +1000,7 @@ impl RallyMask {
                         end,
                         touches,
                         settings.max_without_touch_frames,
+                        return_frames,
                         trajectory,
                     )
                 });
@@ -992,9 +1016,7 @@ impl RallyMask {
                 let hold = holds
                     .get(&(serve_contact_cutoff, end))
                     .copied()
-                    .unwrap_or_else(|| {
-                        detector.first_ball_hold(trajectory, serve_contact_cutoff, end)
-                    })
+                    .unwrap_or_else(|| first_hold(detector, serve_contact_cutoff, end))
                     .filter(|&frame| {
                         frame <= end
                             && timeout.is_none_or(|deadline| frame < deadline)
@@ -1181,6 +1203,7 @@ impl RallyMask {
             source_frame_count: frames,
             min_trajectory_seconds: settings.min_trajectory_seconds,
             merge_gap_seconds: settings.merge_gap_seconds,
+            camera_return_seconds: settings.camera_return_seconds,
             min_rally_seconds: crate::cpu_retrack::ball_track::MIN_RALLY_FRAMES as f64 / 30.0,
             stationary_ball_ms: settings.stationary_ball_ms,
             max_without_touch_frames: settings.max_without_touch_frames,
@@ -1368,24 +1391,27 @@ mod tests {
         for i in 0..=15 {
             trajectory.points[59 + i] = Some([0.003 + i as f64 * 0.0038, 0.3]);
         }
-        assert_eq!(touch_timeout_end(0, 170, &[98], 90, &trajectory), None);
+        assert_eq!(touch_timeout_end(0, 170, &[98], 90, 60, &trajectory), None);
         trajectory.points[41..100].fill(None);
         assert_eq!(
-            touch_timeout_end(0, 210, &[115, 180], 90, &trajectory),
+            touch_timeout_end(0, 210, &[115, 180], 90, 60, &trajectory),
             None
         );
         trajectory.points[41..100].fill(Some([0.003, 0.3]));
         assert_eq!(
-            touch_timeout_end(0, 210, &[115, 180], 90, &trajectory),
+            touch_timeout_end(0, 210, &[115, 180], 90, 60, &trajectory),
             None
         );
         trajectory.points[41..101].fill(None);
         assert_eq!(
-            touch_timeout_end(0, 210, &[115, 180], 90, &trajectory),
+            touch_timeout_end(0, 210, &[115, 180], 90, 60, &trajectory),
             Some(40)
         );
         trajectory.points[41..].fill(None);
-        assert_eq!(touch_timeout_end(0, 210, &[], 90, &trajectory), Some(40));
+        assert_eq!(
+            touch_timeout_end(0, 210, &[], 90, 60, &trajectory),
+            Some(40)
+        );
     }
 
     #[test]
@@ -1400,22 +1426,22 @@ mod tests {
         };
         trajectory.points[212..260].fill(None);
         assert_eq!(
-            touch_timeout_end(30, 320, &[80, 120, 260], 90, &trajectory),
+            touch_timeout_end(30, 320, &[80, 120, 260], 90, 60, &trajectory),
             Some(210)
         );
         assert_eq!(
-            touch_timeout_end(30, 320, &[80, 125, 260], 90, &trajectory),
+            touch_timeout_end(30, 320, &[80, 125, 260], 90, 60, &trajectory),
             Some(211)
         );
         assert_eq!(
-            touch_timeout_end(30, 300, &[120, 210, 300], 90, &trajectory),
+            touch_timeout_end(30, 300, &[120, 210, 300], 90, 60, &trajectory),
             None
         );
         assert_eq!(
-            touch_timeout_end(30, 220, &[80, 125], 120, &trajectory),
+            touch_timeout_end(30, 220, &[80, 125], 120, 60, &trajectory),
             None
         );
-        assert_eq!(touch_timeout_end(30, 120, &[], 90, &trajectory), None);
+        assert_eq!(touch_timeout_end(30, 120, &[], 90, 60, &trajectory), None);
     }
 
     #[test]
@@ -2181,6 +2207,7 @@ mod tests {
         let tuned = PrimaryRallySettings {
             min_trajectory_seconds: 7.0,
             merge_gap_seconds: 1.0,
+            camera_return_seconds: 1.2,
             ..PrimaryRallySettings::default()
         };
         let mask = RallyMask::from_ball_samples(&samples, 450, tuned).unwrap();
@@ -2192,6 +2219,7 @@ mod tests {
         let serialized = serde_json::to_value(&mask).unwrap();
         assert_eq!(serialized["min_trajectory_seconds"], 7.0);
         assert_eq!(serialized["merge_gap_seconds"], 1.0);
+        assert_eq!(serialized["camera_return_seconds"], 1.2);
         assert_eq!(serialized["stationary_ball_ms"], 1000);
         assert_eq!(
             merge_rally_intervals(&[(30, 100), (175, 245)], 1.0).len(),

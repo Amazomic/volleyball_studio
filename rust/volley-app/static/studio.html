@@ -711,6 +711,11 @@
                   </label>
                 </div>
                 <div>
+                  <label class="field-label analysis-setting-help" for="studio-gpu-rally-camera-return-seconds" tabindex="0" data-analysis-hint="Если мяч вышел за край кадра и вернулся в течение этого времени, розыгрыш продолжается. Ноль отключает это правило." aria-description="Если мяч вышел за край кадра и вернулся в течение этого времени, розыгрыш продолжается. Ноль отключает это правило." data-analysis-hint-en="Keep the rally going if the ball leaves the frame and returns within this time. Zero disables this rule.">Возврат мяча в кадр, с
+                    <input id="studio-gpu-rally-camera-return-seconds" type="number" min="0" max="10" step="0.1" value="2" data-default="2">
+                  </label>
+                </div>
+                <div>
                   <label class="field-label analysis-setting-help" for="studio-gpu-rally-stationary-ms" tabindex="0" data-analysis-hint="Если мяч остаётся в небольшой области указанное время, удержание завершает розыгрыш и запрещает объединение через эту паузу." aria-description="Если мяч остаётся в небольшой области указанное время, удержание завершает розыгрыш и запрещает объединение через эту паузу." data-analysis-hint-en="When the ball stays within a small area for this long, the hold ends the rally and blocks merging across it.">Неподвижный мяч, мс
                     <input id="studio-gpu-rally-stationary-ms" type="number" min="200" max="10000" step="100" value="1000" data-default="1000">
                   </label>

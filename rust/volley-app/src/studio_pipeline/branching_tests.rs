@@ -177,6 +177,7 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
             "schema":"volley-primary-rally-mask/1",
             "min_trajectory_seconds":request.gpu.primary_rallies.min_trajectory_seconds,
             "merge_gap_seconds":request.gpu.primary_rallies.merge_gap_seconds,
+            "camera_return_seconds":request.gpu.primary_rallies.camera_return_seconds,
             "stationary_ball_ms":request.gpu.primary_rallies.stationary_ball_ms,
             "padding_before_ms":request.gpu.primary_rallies.padding_before_ms,
             "padding_after_ms":request.gpu.primary_rallies.padding_after_ms,

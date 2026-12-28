@@ -1817,7 +1817,11 @@ fn sustained_direction_reversal(
     if !coherent(left, before)
         || !coherent(right, after)
         || dot(incoming, before) <= 0.0
-        || dot(outgoing, after) <= 0.0
+        || (dot(outgoing, after) <= 0.0
+            && !(outgoing == [0.0, 0.0]
+                && angle >= 120.0
+                && dot(velocity(contact, right[1]), after) > 0.0
+                && dot(velocity(contact, right[2]), after) > 0.0))
         || incoming[0].hypot(incoming[1]) > 4.0 * speed_before.max(speed_after)
         || outgoing[0].hypot(outgoing[1]) > 4.0 * speed_before.max(speed_after)
     {
@@ -2408,6 +2412,26 @@ mod tests {
             })
             .collect();
         assert!(sustained_lateral_impulses(&points, DirectionBreakConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn one_repeated_position_at_a_sharp_reversal_keeps_the_contact() {
+        let points: Vec<_> = (0..14)
+            .map(|frame| {
+                let t = if frame <= 6 {
+                    frame as f64
+                } else {
+                    13.0 - frame as f64
+                };
+                BallObservation {
+                    frame,
+                    x: 100. + t * 10.,
+                    y: 100. + t * 20.,
+                }
+            })
+            .collect();
+        let impact = sustained_direction_reversal(&points, 6, Default::default()).unwrap();
+        assert_eq!(impact.frame, 6);
     }
 
     #[test]

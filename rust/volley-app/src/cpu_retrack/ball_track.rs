@@ -17,7 +17,7 @@ pub(crate) const CONTINUOUS_MIN_SECONDS: f64 = 1.5;
 pub(crate) const CONTINUOUS_MERGE_SECONDS: f64 = 4.0;
 pub(crate) const MIN_RALLY_FRAMES: u64 = 5 * 30;
 pub(crate) const MIN_CONFIRMED_GROUNDED_RALLY_FRAMES: u64 = 45;
-pub(crate) const MOVEMENT_FILTER_VERSION: &str = "stationary_ball_min_rally_5s_v6";
+pub(crate) const MOVEMENT_FILTER_VERSION: &str = "stationary_ball_min_rally_5s_v7";
 
 pub(crate) fn movement_filter_supported(version: Option<&str>) -> bool {
     matches!(
@@ -161,9 +161,26 @@ pub(crate) fn stationary_ball_intervals(
     Ok(regions)
 }
 
-const CAMERA_RETURN_FRAMES: usize = 2 * 30;
+pub(crate) const DEFAULT_CAMERA_RETURN_SECONDS: f64 = 2.0;
 
-pub(crate) fn camera_return(points: &[Option<[f64; 2]>], exit: usize) -> Option<usize> {
+pub(crate) fn return_during_hold(
+    points: &[Option<[f64; 2]>],
+    start: usize,
+    duration: usize,
+    return_frames: usize,
+) -> Option<usize> {
+    (start.saturating_sub(3)..=(start + duration).min(points.len().saturating_sub(1))).find_map(
+        |exit| {
+            camera_return(points, exit, return_frames).filter(|&entry| entry >= start + duration)
+        },
+    )
+}
+
+pub(crate) fn camera_return(
+    points: &[Option<[f64; 2]>],
+    exit: usize,
+    return_frames: usize,
+) -> Option<usize> {
     let a = points[exit]?;
     let edges = |[x, y]: [f64; 2]| [x, 1.0 - x, y, 1.0 - y];
     let (edge, nearest) = edges(a)
@@ -183,7 +200,7 @@ pub(crate) fn camera_return(points: &[Option<[f64; 2]>], exit: usize) -> Option<
     {
         return None;
     }
-    let limit = (exit + CAMERA_RETURN_FRAMES + 2).min(points.len());
+    let limit = (exit + return_frames + 2).min(points.len());
     let tail = &points[exit + 1..limit];
     let offset = if tail.first()?.is_none() {
         tail.iter().position(Option::is_some)?
@@ -200,7 +217,7 @@ pub(crate) fn camera_return(points: &[Option<[f64; 2]>], exit: usize) -> Option<
     let entry = exit + 1 + offset;
     let b = points[entry]?;
     let lateral_limit = if edge >= 2 { 0.12 } else { 0.35 };
-    if entry - exit > CAMERA_RETURN_FRAMES
+    if entry - exit > return_frames
         || distance(b) > 0.10
         || (a[1 - edge / 2] - b[1 - edge / 2]).abs() > lateral_limit
     {
@@ -218,6 +235,7 @@ pub(crate) fn camera_return(points: &[Option<[f64; 2]>], exit: usize) -> Option<
 }
 
 fn prolonged_unobserved_ball_intervals(
+    return_frames: usize,
     points: &[Option<[f64; 2]>],
     stationary_ball_ms: u32,
 ) -> Vec<(u64, u64)> {
@@ -237,11 +255,7 @@ fn prolonged_unobserved_ball_intervals(
                 .checked_sub(1)
                 .and_then(|i| points[i])
                 .is_some_and(|[x, y]| x <= 0.05 || x >= 0.95 || y <= 0.05 || y >= 0.95);
-            let threshold = if at_edge {
-                CAMERA_RETURN_FRAMES
-            } else {
-                minimum
-            };
+            let threshold = if at_edge { return_frames } else { minimum };
             if frame - start >= threshold {
                 ranges.push((start as u64, frame as u64 - 1));
             }
@@ -266,11 +280,10 @@ fn extend_camera_returns(
     points: &[Option<[f64; 2]>],
     intervals: &mut [(u64, u64)],
     barriers: &[(u64, u64)],
+    return_frames: usize,
     merge_gap_seconds: f64,
 ) {
-    let max_gap = (merge_gap_seconds * 30.0)
-        .ceil()
-        .min(CAMERA_RETURN_FRAMES as f64) as usize;
+    let max_gap = (merge_gap_seconds * 30.0).ceil().min(return_frames as f64) as usize;
     for index in 0..intervals.len() {
         let end = intervals[index].1 as usize;
         let limit = intervals
@@ -281,7 +294,7 @@ fn extend_camera_returns(
         }) else {
             continue;
         };
-        let Some(entry) = camera_return(&points[..limit], exit) else {
+        let Some(entry) = camera_return(&points[..limit], exit, return_frames) else {
             continue;
         };
         if entry - exit > max_gap
@@ -310,8 +323,33 @@ pub(crate) fn analyze_moving_ball(
     merge_gap_seconds: f64,
     stationary_ball_ms: u32,
 ) -> Result<MovingBallIntervals, String> {
-    let stationary = stationary_ball_intervals(points, stationary_ball_ms)?;
-    let unobserved = prolonged_unobserved_ball_intervals(points, stationary_ball_ms);
+    analyze_moving_ball_with_return(
+        points,
+        (DEFAULT_CAMERA_RETURN_SECONDS * 30.0) as usize,
+        min_seconds,
+        merge_gap_seconds,
+        stationary_ball_ms,
+    )
+}
+
+pub(crate) fn analyze_moving_ball_with_return(
+    points: &[Option<[f64; 2]>],
+    return_frames: usize,
+    min_seconds: f64,
+    merge_gap_seconds: f64,
+    stationary_ball_ms: u32,
+) -> Result<MovingBallIntervals, String> {
+    let mut stationary = stationary_ball_intervals(points, stationary_ball_ms)?;
+    stationary.retain(|&(start, end)| {
+        return_during_hold(
+            points,
+            start as usize,
+            (end - start) as usize,
+            return_frames,
+        )
+        .is_none()
+    });
+    let unobserved = prolonged_unobserved_ball_intervals(return_frames, points, stationary_ball_ms);
     let mut moving = points.to_vec();
     for &(start, end) in &stationary {
         moving[start as usize..=end as usize].fill(None);
@@ -348,7 +386,13 @@ pub(crate) fn analyze_moving_ball(
     barriers.extend(unobserved.iter().copied());
     let mut merged =
         merge_continuous_intervals_with_pauses(&detected, merge_gap_seconds, &barriers)?;
-    extend_camera_returns(&moving, &mut merged, &barriers, merge_gap_seconds);
+    extend_camera_returns(
+        &moving,
+        &mut merged,
+        &barriers,
+        return_frames,
+        merge_gap_seconds,
+    );
     let preliminary = merged;
     let merged = filter_short_rallies(preliminary.clone());
     Ok(MovingBallIntervals {
@@ -962,6 +1006,20 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_plateau_is_not_a_hold_only_when_the_ball_returns_in_time() {
+        let mut points = vec![Some([0.004, 0.33]); 100];
+        for i in 0..=10 {
+            points[20 - i] = Some([0.004 + 0.009 * i as f64, 0.33]);
+            points[80 + i] = Some([0.004 + 0.009 * i as f64, 0.33]);
+        }
+        assert_eq!(return_during_hold(&points, 21, 12, 60), Some(80));
+        assert_eq!(return_during_hold(&points, 21, 12, 59), None);
+        assert_eq!(return_during_hold(&points, 21, 12, 0), None);
+        points[81..].fill(Some([0.004, 0.33]));
+        assert_eq!(return_during_hold(&points, 21, 12, 60), None);
+    }
 
     #[test]
     fn short_side_return_extends_flight_only_within_two_seconds() {

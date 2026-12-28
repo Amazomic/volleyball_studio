@@ -487,7 +487,7 @@ impl StabilizedBallMotion {
     }
 }
 
-pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v43";
+pub const BALL_STABILIZER_ALGORITHM_VERSION: &str = "ball_stabilizer_v44";
 
 fn two_sided_gap_join(
     points: &[Option<[f64; 2]>],
@@ -1343,6 +1343,59 @@ fn reject_recurring_static_hotspots(
         }
     }
     rejected
+}
+
+fn restore_short_rebounds(
+    raw: &[Option<[f64; 2]>],
+    points: &mut [Option<[f64; 2]>],
+    interpolated: &mut [bool],
+    settings: BallStabilizerSettings,
+) {
+    for i in 9..points.len().saturating_sub(4) {
+        if points[i - 1..=i + 4].iter().any(Option::is_some) {
+            continue;
+        }
+        let (Some(first), Some(last), Some(next), Some(peak), Some(back), Some(tail)) = (
+            points[i - 9],
+            points[i - 2],
+            raw[i - 1],
+            raw[i],
+            raw[i + 3],
+            raw[i + 4],
+        ) else {
+            continue;
+        };
+        let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let speed = (last[1] - first[1]) / 7.0;
+        if speed < 0.02
+            || (next[1] - last[1] - speed).abs() > speed * 0.4
+            || !(0.0..=speed).contains(&(peak[1] - next[1]))
+            || (peak[0] - last[0]).abs() > 0.03
+            || distance(next, last)
+                .max(distance(peak, next))
+                .max(distance(back, tail))
+                .max(distance(peak, back) / 3.0)
+                > settings.max_step_fraction
+            || !(0.025..=speed * 3.0).contains(&(peak[1] - back[1]))
+            || peak[1] - tail[1] < 0.02
+            || distance(peak, tail) > speed * 4.0
+            || (tail[0] - back[0] - (back[0] - peak[0]) / 3.0).abs() > 0.015
+            || points[i - 9..=i - 2]
+                .windows(2)
+                .any(|w| !matches!(w, [Some(a), Some(b)] if b[1] > a[1]))
+            || (settings.max_gap_frames < 2 && raw[i + 1..i + 3].iter().all(Option::is_none))
+        {
+            continue;
+        }
+        points[i - 1..=i].copy_from_slice(&raw[i - 1..=i]);
+        points[i + 3..=i + 4].copy_from_slice(&raw[i + 3..=i + 4]);
+        for j in 1..=2 {
+            points[i + j] = Some(std::array::from_fn(|axis| {
+                peak[axis] + (back[axis] - peak[axis]) * j as f64 / 3.0
+            }));
+            interpolated[i + j] = true;
+        }
+    }
 }
 
 fn restore_supported_vertical_rebounds(
@@ -3392,6 +3445,7 @@ pub fn stabilize_ball_motion(
             flight_refined_frames.push(i);
         }
     }
+    restore_short_rebounds(&raw_points, &mut points, &mut interpolated, requested);
     flight_refined_frames.extend(estimated);
     flight_refined_frames.extend(gap_repairs);
 
@@ -4773,6 +4827,35 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(points[7], Some([0.5, 0.5]));
+    }
+
+    #[test]
+    fn steep_descent_recovers_a_short_attenuated_rebound_but_not_a_remote_track() {
+        let mut raw: Vec<_> = (0..8)
+            .map(|i| Some([0.35, 0.52 + i as f64 * 0.03]))
+            .collect();
+        raw.extend(
+            [
+                [0.354, 0.757],
+                [0.356, 0.764],
+                [0.35, 0.635],
+                [0.35, 0.656],
+                [0.323, 0.712],
+                [0.302, 0.726],
+            ]
+            .map(Some),
+        );
+        let mut points = raw.clone();
+        points[8..].fill(None);
+        let mut estimated = vec![false; raw.len()];
+        raw[13] = Some([0.8, 0.726]);
+        restore_short_rebounds(&raw, &mut points, &mut estimated, Default::default());
+        assert!(points[8..].iter().all(Option::is_none));
+        raw[13] = Some([0.302, 0.726]);
+        restore_short_rebounds(&raw, &mut points, &mut estimated, Default::default());
+        assert_eq!(&points[8..=9], &raw[8..=9]);
+        assert_eq!(&estimated[8..], &[false, false, true, true, false, false]);
+        assert!(points[10].unwrap()[1] > points[11].unwrap()[1]);
     }
 
     #[test]
