@@ -334,12 +334,20 @@ pub(super) async fn pipeline(
         "Проверка GPU/CPU профилей, подготовленного видео и подписанных идентификаторов источника",
     )?;
     let reusable = reusable_versions(app, request, status);
+    if reusable.video {
+        status["reused_stages"]["video"] = json!(true);
+    }
     if request.mode == PipelineMode::Post {
         let source_id = request
             .source_analysis_id
             .as_deref()
             .ok_or("Не выбран первичный GPU-анализ в верхней панели")?;
         let mut source = selected_gpu(app, request, &identity, source_id)?;
+        let current_range =
+            crate::video_edits::analysis_range(app, &request.project_id, &request.video);
+        status["reused_stages"]["video"] =
+            json!(current_range
+                .is_ok_and(|range| { same_preparation(&source, status, &json!(range)) }));
         stage_files::include_settings(&mut source);
         let mut scope_source = source.clone();
         scope_source["original_source"] = original_source.clone();
@@ -1544,6 +1552,7 @@ pub(super) fn reusable_versions(
                 )
         };
         ExistingVersions {
+            video: reusable.video,
             ball: reusable.ball,
             full: reusable.full.filter(|saved| matches(saved)).filter(|v| {
                 request.mode == PipelineMode::Full

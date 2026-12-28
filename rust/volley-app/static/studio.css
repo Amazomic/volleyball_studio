@@ -2121,6 +2121,7 @@ body[data-ui-theme="light"] .analysis-flow{--flow-shell:#f7f9fc;--flow-card:#fff
 .analysis-flow-node.is-complete:not(.is-active)::before,.analysis-flow-node.is-complete:not(.is-active)::after{opacity:0}
 .analysis-flow-diagram:not(:has(.analysis-flow-node.is-active)) .analysis-flow-node.is-linked-focus{outline:1px dashed var(--flow-muted);outline-offset:2px}
 .analysis-flow-node.is-reused{border-color:var(--flow-reused);border-style:dashed}
+.analysis-flow-node[data-stage-id="video"].is-reused[data-status="complete"]:not([data-plan]){border-color:#118358;background:color-mix(in srgb,#118358 20%,var(--flow-card))}
 .analysis-flow-node.is-skipped{border-color:var(--flow-skipped);border-style:dotted;color:var(--flow-muted)}
 .analysis-flow-node.is-failed{border-color:var(--flow-failed);border-style:solid;box-shadow:0 0 0 1px var(--flow-failed)}
 @property --stage-progress{syntax:"<percentage>";inherits:true;initial-value:0%}

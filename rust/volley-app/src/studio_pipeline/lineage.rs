@@ -10,6 +10,7 @@ const MAX_PIPELINES: usize = 1000;
 /// claims of valid raw evidence: CPU processors verify SHA-256 when reading.
 #[derive(Default)]
 pub(super) struct ExistingVersions {
+    pub(super) video: bool,
     pub(super) ball: Option<Value>,
     pub(super) gpu: Option<Value>,
     pub(super) full: Option<Value>,
@@ -556,6 +557,15 @@ pub(crate) fn unfinished_pipeline_videos(
     Ok(videos)
 }
 
+pub(super) fn same_preparation(saved: &Value, current: &Value, range: &Value) -> bool {
+    current["court_revision"].is_string()
+        && current["original_source"]["sha256"].is_string()
+        && saved["court_revision"] == current["court_revision"]
+        && saved["analysis_range"] == *range
+        && saved["source_identity"] == current["source_identity"]
+        && saved["original_source"] == current["original_source"]
+}
+
 pub(super) fn find_reusable(
     state: &AppState,
     request: &StartRequest,
@@ -566,9 +576,7 @@ pub(super) fn find_reusable(
 ) -> ExistingVersions {
     let mut matches = ExistingVersions::default();
     let baseline = request.baseline.as_ref();
-    if matches!(baseline, Some(AnalysisBaseline::Fresh)) {
-        return matches;
-    }
+    let fresh = matches!(baseline, Some(AnalysisBaseline::Fresh));
     let Ok(root) = folder(state, &request.project_id, false) else {
         return matches;
     };
@@ -629,19 +637,29 @@ pub(super) fn find_reusable(
             Some(AnalysisBaseline::Gpu(key)) => ["ball", "players"]
                 .iter()
                 .any(|&stage| saved["gpu_jobs"][stage] == key.as_str()),
-            Some(AnalysisBaseline::Fresh) => false,
+            Some(AnalysisBaseline::Fresh) => true,
         };
         if !selected {
+            continue;
+        }
+        if saved["id"] != id
+            || saved["schema"] != SCHEMA
+            || saved["project_id"] != request.project_id
+            || saved["video"] != request.video
+        {
+            continue;
+        }
+        matches.video |= same_preparation(&saved, current, &current["analysis_range"]);
+        if fresh {
+            if saved["court_revision"].is_string() {
+                return matches;
+            }
             continue;
         }
         let mut saved = saved;
         stage_files::include_settings(&mut saved);
         let keys = current;
-        if saved["id"] != id
-            || saved["schema"] != SCHEMA
-            || saved["project_id"] != request.project_id
-            || saved["video"] != request.video
-            || saved["analysis_range"] != json!(request.analysis_range)
+        if saved["analysis_range"] != json!(request.analysis_range)
             || saved["source_identity"] != *identity
             || saved["original_source"] != current["original_source"]
             || !stage_files::matches_stage(&saved, keys, "ball")

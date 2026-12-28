@@ -240,6 +240,30 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         inference_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         full_inference: std::sync::Arc::new(crate::inference_full::FullInferenceManager::new()),
     };
+    let mut prepared = saved.clone();
+    prepared["court_revision"] = json!("field-net");
+    prepared["analysis_range"] = json!({"start_sec":2.0,"end_sec":20.0});
+    prepared["original_source"] = json!({"sha256":"original"});
+    storage::write_json_atomic(&directory.join("status.json"), &prepared).unwrap();
+    let video_hit = |snapshot: &Value, baseline| {
+        let mut selected = request.clone();
+        selected.baseline = Some(baseline);
+        find_reusable(&state, &selected, &identity, "", false, snapshot).video
+    };
+    assert!(video_hit(&prepared, AnalysisBaseline::Fresh));
+    assert!(video_hit(&prepared, AnalysisBaseline::Run(rally.clone())));
+    for boundary in ["start_sec", "end_sec"] {
+        let mut trimmed = prepared.clone();
+        trimmed["analysis_range"][boundary] = json!(10.0);
+        assert!(!video_hit(&trimmed, AnalysisBaseline::Run(rally.clone())));
+    }
+    let mut edited = prepared.clone();
+    edited["court_revision"] = json!("changed");
+    assert!(!video_hit(&edited, AnalysisBaseline::Fresh));
+    edited = prepared.clone();
+    edited["original_source"]["sha256"] = json!("replacement");
+    assert!(!video_hit(&edited, AnalysisBaseline::Fresh));
+    storage::write_json_atomic(&directory.join("status.json"), &saved).unwrap();
     let with_baseline = |baseline| {
         let mut selected = request.clone();
         selected.baseline = Some(baseline);

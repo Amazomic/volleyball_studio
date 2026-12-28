@@ -19,6 +19,7 @@ fn preview_digest(repo: &Path, file: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Reuse {
+    video: bool,
     ball: bool,
     trajectory: bool,
     contacts: bool,
@@ -34,6 +35,7 @@ struct Reuse {
 impl Reuse {
     fn hit(&self, id: &str) -> bool {
         match id {
+            "video" => self.video,
             "ball" => self.ball,
             "ball_stabilizer" => self.trajectory,
             "touch_detector" => self.contacts,
@@ -51,9 +53,6 @@ impl Reuse {
 }
 
 fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Result<Reuse, ApiError> {
-    if matches!(request.baseline, Some(AnalysisBaseline::Fresh)) {
-        return Ok(Reuse::default());
-    }
     let id = &request.project_id;
     let video = &request.video;
     let path = projects::canonical_source(app, video)?;
@@ -69,6 +68,12 @@ fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Resul
     let court = crate::video_edits::court_snapshot(app, id, video)?.map(|c| c.revision);
     let mut status = json!({"source_identity":{"bytes":bytes,"mtime_ns":mtime_ns},"original_source":proof,
         "analysis_range":request.analysis_range,"court_revision":court,"profile":{"gpu":request.gpu,"post":request.post}});
+    if matches!(request.baseline, Some(AnalysisBaseline::Fresh)) {
+        return Ok(Reuse {
+            video: reusable_versions(app, &request, &status).video,
+            ..Default::default()
+        });
+    }
     stage_files::record_with(&app.repository_root, &request.gpu, &mut status, |file| {
         preview_digest(&app.repository_root, file)
     });
@@ -89,6 +94,7 @@ fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Resul
                 saved["spatial_reconstruction"]["calibration_revision"] == s.revision
             });
         return Ok(Reuse {
+            video: versions.video,
             ball: true,
             trajectory: true,
             contacts: true,
@@ -101,7 +107,10 @@ fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Resul
             spatial,
         });
     }
-    let mut result = Reuse::default();
+    let mut result = Reuse {
+        video: versions.video,
+        ..Default::default()
+    };
     if let Some(cache) = cached_ball(app, &request, &status, versions.ball.as_ref()) {
         let folder = projects::project_root(app)
             .join(id)
@@ -170,6 +179,18 @@ mod tests {
         let fresh = summary(&[Reuse::default()], false);
         assert!(fresh["stages"].get("pose").is_none());
         assert_eq!(fresh["stages"]["ball"]["action"], "compute");
+        let prepared = Reuse {
+            video: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            summary(std::slice::from_ref(&prepared), false)["stages"]["video"]["action"],
+            "reuse"
+        );
+        assert_eq!(
+            summary(&[prepared, Reuse::default()], false)["stages"]["video"]["action"],
+            "compute"
+        );
         let grouped = summary(
             &[
                 Reuse {
