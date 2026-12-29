@@ -221,11 +221,7 @@ pub(super) fn gpu_lineage_valid(
     }
     true
 }
-pub(super) fn reusable_tracking(
-    project: &Path,
-    request: &StartRequest,
-    saved: &Value,
-) -> Option<Value> {
+fn reusable_boxes(project: &Path, request: &StartRequest, saved: &Value) -> Option<Value> {
     let fusion = saved["analysis_id"].as_str()?;
     let replay = saved["primary_tracking"]["replay_id"]
         .as_str()
@@ -242,7 +238,6 @@ pub(super) fn reusable_tracking(
         settings.min_track_observations,
         fusion_manifest["player_sampling_period_frames"].as_u64(),
     );
-    let pose_ready = track["pose_refinement_policy"] == cpu_retrack::POSE_REFINEMENT_POLICY;
     (track["schema"] == "volley-native-cpu-tracking/1"
         && track["state"] == "provisional_tracklets_rebuilt"
         && track["replay_id"] == replay
@@ -261,13 +256,18 @@ pub(super) fn reusable_tracking(
         && track["track_association_version"] == cpu_retrack::TRACK_ASSOCIATION_VERSION
         && track["settings"] == json!(settings)
         && track["interpolate_players"] == request.post.interpolate_players
-        && track["interpolate_pose"] == request.post.interpolate_pose
         && track["interpolated_positions_version"]
             == if request.post.interpolate_players {
                 cpu_retrack::PLAYER_INTERPOLATION_VERSION
             } else {
                 "disabled_v1"
-            }
+            })
+    .then_some(track)
+}
+
+fn poses_match(track: &Value, request: &StartRequest) -> bool {
+    let pose_ready = track["pose_refinement_policy"] == cpu_retrack::POSE_REFINEMENT_POLICY;
+    track["interpolate_pose"] == request.post.interpolate_pose
         && pose_ready == request.gpu.pose_enabled
         && (!pose_ready
             || (track["refined_pose_model_sha256"] == volley_inference::pose::MODEL_SHA256
@@ -275,8 +275,35 @@ pub(super) fn reusable_tracking(
                     == cpu_retrack::pose_sampling_contract(
                         request.post.ball_stabilizer,
                         request.gpu.pose_sampling(),
-                    ))))
-    .then_some(track)
+                    )))
+}
+
+pub(super) fn reusable_tracking(
+    project: &Path,
+    request: &StartRequest,
+    saved: &Value,
+) -> Option<Value> {
+    reusable_boxes(project, request, saved).filter(|track| poses_match(track, request))
+}
+
+pub(super) fn cached_crops(
+    app: &AppState,
+    request: &StartRequest,
+    current: &Value,
+    saved: &Value,
+) -> cpu_retrack::CachedCrops {
+    if !request.gpu.pose_enabled
+        || !stage_files::matches_stage(saved, current, "boxes")
+        || !stage_files::matches_stage(saved, current, "fusion")
+    {
+        return Default::default();
+    }
+    let project = projects::project_root(app).join(&request.project_id);
+    let Some(track) = reusable_boxes(&project, request, saved) else {
+        return Default::default();
+    };
+    let pose = stage_files::matches_stage(saved, current, "pose") && poses_match(&track, request);
+    cpu_retrack::cached_crops(&project, track, pose)
 }
 
 pub(super) fn reusable_touches(
@@ -652,15 +679,17 @@ pub(super) fn find_reusable(
         {
             continue;
         }
-        matches.video |= same_preparation(&saved, current, &current["analysis_range"]);
+        let prepared = same_preparation(&saved, current, &current["analysis_range"]);
         if fresh {
+            matches.video |= prepared;
             if saved["court_revision"].is_string() {
                 return matches;
             }
             continue;
         }
         let mut saved = saved;
-        stage_files::include_settings(&mut saved);
+        stage_files::prepare_comparison(&mut saved, current);
+        matches.video |= prepared && stage_files::matches_stage(&saved, current, "video");
         let keys = current;
         if saved["analysis_range"] != json!(request.analysis_range)
             || saved["source_identity"] != *identity

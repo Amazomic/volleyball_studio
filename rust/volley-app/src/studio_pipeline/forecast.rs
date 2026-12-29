@@ -25,6 +25,8 @@ struct Reuse {
     contacts: bool,
     rallies: bool,
     players: bool,
+    boxes: bool,
+    pose: bool,
     tracking: bool,
     touches: bool,
     published: bool,
@@ -42,7 +44,9 @@ impl Reuse {
             "rallies" | "serve_detector" | "net_detector" | "sand_detector"
             | "under_net_detector" | "ball_hold_detector" => self.rallies,
             "players" => self.players,
-            "boxes" | "pose" | "tracking" => self.tracking,
+            "boxes" => self.boxes,
+            "pose" => self.pose,
+            "tracking" => self.tracking,
             "touches" => self.touches,
             "rally_score" | "publish" => self.published,
             "identity" => self.identity,
@@ -87,6 +91,12 @@ fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Resul
             let (t, c, r) = cached_cpu(app, &request, &status, saved);
             (t.is_some(), c.is_some(), r.is_some())
         };
+        let (boxes, pose) = if tracking {
+            (true, true)
+        } else {
+            let crops = cached_crops(app, &request, &status, saved);
+            (crops.has_plan(), crops.has_pose())
+        };
         let spatial = published
             && stage_files::matches_stage(saved, &status, "spatial_reconstruction")
             && saved["spatial_reconstruction"]["coordinates_state"] == "ready"
@@ -100,6 +110,8 @@ fn estimate(app: &AppState, mut request: StartRequest, changed: &Value) -> Resul
             contacts: true,
             rallies: true,
             players: true,
+            boxes,
+            pose,
             tracking,
             touches,
             published,
@@ -174,6 +186,17 @@ pub(crate) async fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pose_changes_do_not_invalidate_saved_rosters() {
+        let cached = Reuse {
+            boxes: true,
+            ..Default::default()
+        };
+        assert!(cached.hit("boxes"));
+        assert!(!cached.hit("pose"));
+        assert!(!cached.hit("tracking"));
+    }
+
     #[test]
     fn forecast_requires_reuse_for_the_whole_project() {
         let fresh = summary(&[Reuse::default()], false);

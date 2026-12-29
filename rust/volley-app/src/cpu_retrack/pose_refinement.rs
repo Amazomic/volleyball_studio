@@ -287,6 +287,7 @@ pub(super) fn restore_partial_crops(
 }
 
 pub(crate) struct Refinement {
+    pub crops: super::CachedCrops,
     pub threads: usize,
     pub memory_mb: u64,
     pub ball_stabilizer: volley_core::ball_interpolation::BallStabilizerSettings,

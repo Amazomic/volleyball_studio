@@ -350,7 +350,6 @@ pub(super) async fn pipeline(
         status["reused_stages"]["video"] =
             json!(current_range
                 .is_ok_and(|range| { same_preparation(&source, status, &json!(range)) }));
-        stage_files::include_settings(&mut source);
         let mut scope_source = source.clone();
         scope_source["original_source"] = original_source.clone();
         let (primary, primary_mask) =
@@ -385,6 +384,7 @@ pub(super) async fn pipeline(
         status["pose_frame_progress"] = source["pose_frame_progress"].clone();
         status["profile"]["gpu"] = json!(gpu);
         tokio::task::block_in_place(|| stage_files::record(&app.repository_root, &gpu, status));
+        stage_files::prepare_comparison(&mut source, status);
         stage_files::inherit_primary(status, &source);
         status["gpu_model_stack"] = source["gpu_model_stack"].clone();
         status["gpu_reused"] = json!(true);
@@ -453,6 +453,7 @@ pub(super) async fn pipeline(
         return Ok(());
     }
     let mut cached_tracking = None;
+    let mut crops = cpu_retrack::CachedCrops::default();
     let mut cached_touches = None;
     let mut cached_rallies = None;
     if request.mode.allows_gpu_execution() {
@@ -461,6 +462,9 @@ pub(super) async fn pipeline(
             let rebuild_fusion = !hit("fusion");
             (cached_tracking, cached_touches, cached_rallies) =
                 cached_cpu(app, request, status, &existing);
+            if cached_tracking.is_none() {
+                crops = cached_crops(app, request, status, &existing);
+            }
             status["analysis_id"] = existing["analysis_id"].clone();
             status["gpu_jobs"] = existing["gpu_jobs"].clone();
             status["gpu_rally_mask"] = existing["gpu_rally_mask"].clone();
@@ -472,9 +476,11 @@ pub(super) async fn pipeline(
             let metrics = cached_stage_results(&existing, true);
             for (hit, stages) in [
                 (
-                    cached_tracking.is_some(),
-                    &["boxes", "pose", "tracking"][..],
+                    cached_tracking.is_some() || crops.has_plan(),
+                    &["boxes"][..],
                 ),
+                (cached_tracking.is_some() || crops.has_pose(), &["pose"][..]),
+                (cached_tracking.is_some(), &["tracking"][..]),
                 (cached_touches.is_some(), &["touches"][..]),
                 (cached_rallies.is_some(), &["rally_score", "publish"][..]),
             ] {
@@ -486,7 +492,7 @@ pub(super) async fn pipeline(
                     }
                 }
             }
-            if cached_tracking.is_some() {
+            if cached_tracking.is_some() || crops.has_pose() {
                 status["pose_frame_progress"] = existing["pose_frame_progress"].clone();
             }
             if cached_touches.is_some() {
@@ -862,8 +868,10 @@ pub(super) async fn pipeline(
             ball_stabilizer: request.post.ball_stabilizer,
             sampling: request.gpu.pose_sampling(),
             early: early_poses,
+            crops,
         });
-    let pose_permit = if let Some(refinement) = &refine_pose {
+    let pose_permit = if let Some(refinement) = refine_pose.as_ref().filter(|r| !r.crops.has_pose())
+    {
         let plan =
             preparation::plan_for(app, &request.project_id, &request.video).map_err(reason)?;
         let native = volley_media::probe(&plan.source)?;

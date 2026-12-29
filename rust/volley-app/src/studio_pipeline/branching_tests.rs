@@ -344,6 +344,25 @@ async fn gpu_settings_and_source_are_branch_keys_while_cpu_settings_are_subbranc
         .join(&replay)
         .join("manifest.json");
     let current_track = storage::read_json(&replay_manifest).unwrap().unwrap();
+    let mut with_plan = current_track.clone();
+    with_plan["stable_plan_file"] = json!("stable_frames.jsonl");
+    with_plan["stable_plan_totals"] = json!({"frames":100});
+    with_plan["pose_refinement_input_sha256"] = json!(sha);
+    storage::write_json_atomic(&replay_manifest, &with_plan).unwrap();
+    let mut pose_request = request.clone();
+    pose_request.gpu.pose_enabled = true;
+    let mut pose_change = current.clone();
+    pose_change["stage_checksums"]["pose"] = json!("old");
+    assert!(!cached_crops(&state, &pose_request, &pose_change, &saved).has_plan());
+    fs::write(
+        replay_manifest.with_file_name("stable_frames.jsonl"),
+        b"stable",
+    )
+    .unwrap();
+    let crops = cached_crops(&state, &pose_request, &pose_change, &saved);
+    assert!(crops.has_plan() && !crops.has_pose());
+    pose_change["stage_checksums"]["boxes"] = json!("old");
+    assert!(!cached_crops(&state, &pose_request, &pose_change, &saved).has_plan());
     let mut previous_track = current_track.clone();
     previous_track["track_association_version"] = json!("direct_rally_roster_v40");
     storage::write_json_atomic(&replay_manifest, &previous_track).unwrap();

@@ -1,0 +1,264 @@
+{
+  "revision": "dcf0ee196f51f24cf4299d5fb69ed2a9f2318f26",
+  "versions": {
+    "video": [
+      "original_display_30fps_v1"
+    ],
+    "ball": [
+      "vballnet_v4c_grayscale_seq9_v1"
+    ],
+    "ball_stabilizer": [
+      "ball_stabilizer_v45"
+    ],
+    "touch_detector": [
+      "piecewise_ballistic_motion_v33"
+    ],
+    "serve_detector": [
+      "opening_strike_v10"
+    ],
+    "net_detector": [
+      "stabilized_tape_stall_independent_floor_v6"
+    ],
+    "sand_detector": [
+      "court_ball_roll_v28"
+    ],
+    "under_net_detector": [
+      "calibrated_under_net_crossing_v2"
+    ],
+    "ball_hold_detector": [
+      "stabilized_airborne_ball_hold_v2"
+    ],
+    "rallies": [
+      "stationary_ball_min_rally_5s_v7",
+      "serve_plus_two_non_surface_breaks_v1",
+      "ground_ends_rally_v10"
+    ],
+    "players": [
+      "rfdetr_original30_direct_model_pixels_v1"
+    ],
+    "fusion": [
+      "raw_candidates_fused_v1"
+    ],
+    "boxes": [
+      "direct_rally_roster_v45",
+      "bounded_same_track_shared_gap_v3"
+    ],
+    "pose": [
+      "stable_track_pose_attachment_v8"
+    ],
+    "tracking": [
+      "measured_pose_attached_to_stable_track_id_v1"
+    ],
+    "touches": [
+      "vballnet_touch_detector_v10",
+      "serve_strike_position_v25",
+      "incoming_flight_side_v13_td002_occlusion",
+      "pose_joint_trajectory_17_v22_or_unknown_touch",
+      "vballnet_local_artifacts_v1"
+    ],
+    "rally_score": [
+      "projected_landing_v16",
+      "measured_ankles_near_net_v1"
+    ],
+    "publish": [
+      "primary_detector_contacts_v6"
+    ],
+    "spatial_reconstruction": [
+      "spatial_preview_v25_smoothed_ball_size"
+    ],
+    "identity": [
+      "track_photo_consensus_v1"
+    ],
+    "cache": [
+      "stage_keys_v2"
+    ]
+  },
+  "files": {
+    "video": {
+      "volley-media/src/preparation.rs": "6bd8067de7da06a57a16815e0d8576218aca697dbdcdffa2716f806a908d20a2",
+      "volley-app/src/preparation.rs": "b57ef5dd17bec7820207386fc44576779feeaccc233cce354a38310377eb4af5",
+      "volley-media/src/frame_windows.rs": "670a11cacc8938ab15255554e71f5e054860b5142c5ea83cf671e1256b8a1351"
+    },
+    "ball": {
+      "volley-inference/src/lib.rs": "882fb082ad54d839999c8beb004985c600e9143931dc33966b9ec33865252091",
+      "volley-inference/src/decode.rs": "bc50a06603a65fcd13e6702e74f7a255e77b6574441398fcc7721a54f44a770a",
+      "volley-inference/src/gpu_preprocess.rs": "f7575b104b88cb1ed9ff05003332f6f7e23d692cd231c97a9ecf46fd355044f4",
+      "volley-inference/src/gpu_preprocess.cu": "52d6fa806c076d85f572ea66f25945fc51cd91aaa408347cc14d45594a17d247",
+      "volley-inference/src/cuda_input.rs": "9e61f4db5d31d8af34a180606e5a10bb88df823afe53f38da234528093c585ef",
+      "volley-media/src/nvdec.rs": "7e53e541f3cb0d0021bb1095a1ac274d437a5ab66e0a1a59cb8e121a223542b4",
+      "volley-media/src/raw_decoder.rs": "141994dc0d3fb59640641a13a6e9fc4af210f86c65b4d9f749b45408206ae5aa",
+      "volley-media/src/raw_decoder/shared.rs": "c88d35c702b99008afb4732dee9c1c2293740ac4836beda8b74aa69e35572cb2",
+      "volley-media/src/raw_decoder/shared/backend.rs": "13ece6ad98204ff084135926d7fd9f95d8e7076644d15e6431ee22d192a7c1c6",
+      "volley-app/src/inference_stream.rs": "cf3c43b7167729be66fef17a8280dce642b3f0b18f7133dffab2eaab54a29b18",
+      "volley-app/src/inference_full.rs": "279f5fbbf1753f21b80e8a1a1b849d103d8e613b29ea94e7e19a9d7fd2254b50",
+      "volley-app/src/inference_full/joint.rs": "816e924a99bb5af2459872bea2ab3b4396470e26036811a14d69d6a7405ad12c",
+      "volley-app/src/inference_full/joint/zero_copy.rs": "4b9ac1c6d328f234359afac322215c610bb7a56ae549fbb4d57360a6740017ec"
+    },
+    "ball_stabilizer": {
+      "volley-app/src/cpu_touches/ball_replay.rs": "1dd9ff906646277508ff6ae127b2bee7588c390a79bd5baaa6fde61f6747d950",
+      "volley-app/src/cpu_retrack/ball_track.rs": "fa27df724ac440bb02e7b2d5ce0f4abd04a8c6a1086f42631f71c60a5838d628",
+      "volley-core/src/ball_interpolation.rs": "d1aadbb7a721a8c0991baedd1f9b0612f63b7b0683c2b7fc3bbf402767327877",
+      "volley-core/src/ball_interpolation/flight_estimation.rs": "9ee3fe363ce163a53a49c64b63eb5bba84b96e15ed19e1e87989bb5aa3410760",
+      "volley-core/src/motion.rs": "4758256e832cbf651588fdab1de5643d399ed0d19fb092ce31d96e0c78aef2db"
+    },
+    "touch_detector": {
+      "volley-app/src/cpu_touches/primary_contacts.rs": "827122a8357c12cd59e20c3d9f92ebcfb09c909c0cad810a33e02fd492a6b82a",
+      "volley-core/src/motion/touch_detector.rs": "899a739db0fa4e311a5dc351eef7868f5678f2a354d8adff85cc3852674c936a",
+      "volley-core/src/touch_pipeline.rs": "7f1b95d8f76b76d30b3c73e44c3c249350bec55c413a6937fb4a21814379cbcd",
+      "volley-core/src/touch_pipeline/geometry.rs": "eb30b3a3a1ac8b5277a01001fef7cee1c8c328d68ce9b0f24e78ecedd68e7dce",
+      "volley-core/src/touch_pipeline/ball_continuity.rs": "a75a9f2486e002cf048a4968df0630af7f7fe3cd682bbcf3348c2585e7666c86",
+      "volley-core/src/touch_pipeline/ball_continuity/leading_ball.rs": "3a84c5195612b82ee813b4e88eeda3f426125ddef3280b0de61cfc874a8f4853"
+    },
+    "serve_detector": {
+      "volley-core/src/rally_reconstruction/serve_flight.rs": "208afe0911c33c8e63f61ba23f54429f955d0799770410a812fd6645dcf53d1a",
+      "volley-core/src/court_geometry.rs": "b06adf6a29d863b3952556fb0e4869138221b6004723f476fcffea4e6850ec91"
+    },
+    "net_detector": {
+      "volley-app/src/cpu_touches/ground_stage.rs": "bcf31c3c1aa402dfcbf6617d0eb2a27d2cc1e85263ba3d02cd43c7a182f44ee7",
+      "volley-core/src/motion.rs": "4758256e832cbf651588fdab1de5643d399ed0d19fb092ce31d96e0c78aef2db",
+      "volley-core/src/court_geometry.rs": "b06adf6a29d863b3952556fb0e4869138221b6004723f476fcffea4e6850ec91",
+      "volley-core/src/rally_reconstruction.rs": "6a1d9448f04d8e9e96d275e36a9e94336f4e784630ddb0778ae263ce12427eb1"
+    },
+    "sand_detector": {
+      "volley-app/src/cpu_touches/ground_stage.rs": "bcf31c3c1aa402dfcbf6617d0eb2a27d2cc1e85263ba3d02cd43c7a182f44ee7",
+      "volley-core/src/motion/ground_detector.rs": "ea008668e95f723440f4b3aaa8d751e4a57053252ae16c4567b0b669e478d42a",
+      "volley-core/src/court_geometry.rs": "b06adf6a29d863b3952556fb0e4869138221b6004723f476fcffea4e6850ec91"
+    },
+    "under_net_detector": {
+      "volley-core/src/rally_reconstruction/under_net.rs": "e80d00a2c511ee12679e83cba5232390981b5ef1bf2702d3ea5992fe336c0e50",
+      "volley-core/src/court_geometry.rs": "b06adf6a29d863b3952556fb0e4869138221b6004723f476fcffea4e6850ec91"
+    },
+    "ball_hold_detector": {
+      "volley-core/src/rally_reconstruction/ball_hold.rs": "cedb5232fa57ac54db5a2f3ac9b25a2b888c0b77d803627804e7ab0a00d5bf4a"
+    },
+    "rallies": {
+      "volley-app/src/inference_full/joint/rally_mask.rs": "1322cd5fcb9017faa02b0658e377e4c05acbfdff12a3bc09247a8e2ba22a892c",
+      "volley-core/src/rally_reconstruction.rs": "6a1d9448f04d8e9e96d275e36a9e94336f4e784630ddb0778ae263ce12427eb1",
+      "volley-app/src/studio_pipeline/primary_scope.rs": "6572af76a04f01db38bdaf90bc076ddcfdcc5d0c29f879f05d3c2ca20bac36fa"
+    },
+    "players": {
+      "volley-inference/src/person.rs": "8f8bb963007fb5dc65f620ab928abe8dfedb3c2e31dabfae49ae363d4097c611",
+      "volley-inference/src/gpu_preprocess.rs": "f7575b104b88cb1ed9ff05003332f6f7e23d692cd231c97a9ecf46fd355044f4",
+      "volley-inference/src/gpu_preprocess.cu": "52d6fa806c076d85f572ea66f25945fc51cd91aaa408347cc14d45594a17d247",
+      "volley-inference/src/cuda_input.rs": "9e61f4db5d31d8af34a180606e5a10bb88df823afe53f38da234528093c585ef",
+      "volley-app/src/inference_full/joint/zero_copy.rs": "4b9ac1c6d328f234359afac322215c610bb7a56ae549fbb4d57360a6740017ec"
+    },
+    "fusion": {
+      "volley-core/src/fusion.rs": "a8bece52a83a832c0e6bdbb093218f5454d818e18e0dad55cbc52ce24b2a7875",
+      "volley-app/src/inference_fusion.rs": "f0683c355273b00d28532880eb3f744151b207f39fd43c51ab3429bff4fb6ad4",
+      "volley-app/src/inference_evidence.rs": "9a91e514ad6b6a206eb8350f11b132d68dceb313c4fe1161bd5e354c1a2ee3d7"
+    },
+    "boxes": {
+      "volley-app/src/rally_handoff.rs": "a9f44c0404537b97c49283dc20a0c6d244d9badd30b253719ac60921e34bde56",
+      "volley-core/src/tracker.rs": "77195919e48adb109f70e87c522f02a96d28a18613f97b3e0ac9b8e467f82f01",
+      "volley-core/src/tracker/association.rs": "fa1c4fbdc370c06a9fdd31df72cbb6c8b1ab9497577a500336c65d9bd0affbd1",
+      "volley-core/src/tracker/bytetrack.rs": "6576d8cb3ac874f091ec16e3bba82d9457f87fedc1062138e86ef6e505bb35b3",
+      "volley-core/src/tracker/confirmation.rs": "baedd098fb574b6bae050cbd73e53c5bc338102ea575634a3fa39d16698d3c32",
+      "volley-app/src/cpu_retrack/gap_interpolation.rs": "1e782247fb0f6bda5072336855a97df0fc63b1416b6b95ecf69f2536114e3edf",
+      "volley-app/src/cpu_retrack/occlusion.rs": "856c0ea72b106389ba47dfb2e774800ba95e0268b7a05e29e931d8049fdd78ca",
+      "volley-app/src/cpu_retrack/track_stitch.rs": "b350e4503bc2a15b9f4dc8bc1d721700aebd9868d336204b603a0686f57afdbc"
+    },
+    "pose": {
+      "volley-inference/src/pose.rs": "2167a43a6e409ec566c25b55bdfc8c83de1a34859914a700814b9e11f7e8d291",
+      "volley-app/src/pose_inference.rs": "486895db522138340fb8cc0612e298e605130fec153fb7d87aac73089603db91",
+      "volley-app/src/pose_inference/stream.rs": "02acb4d04e4f15823a99e250c0dff3bbc8268bc887b1f6227e29c8933ba9b019",
+      "volley-app/src/cpu_retrack/pose_refinement.rs": "d01e472d4f6f6a541a32686f48b5233d1cd5b4432d255873fa85fe6120a17f85",
+      "volley-app/src/cpu_retrack/pose_refinement/early.rs": "4b29892d8f326d1caa5989052fa3bc20e66beb5348ca58bd6c1c91d7e463efcf"
+    },
+    "tracking": {
+      "volley-app/src/cpu_retrack.rs": "564320adbdeeedb0139f3a42d0041dd35bd1d3817c5646ca72407b6c053a22e2",
+      "volley-app/src/cpu_retrack/pose_source.rs": "08aeca6e1218d9d58e8a9ea62f5d8b6c01444f4082e6a6b4944fac22d1600991",
+      "volley-core/src/tracker/pose_matching.rs": "f7df7b51dbcfce2566c8dfd6dadb2f346463106b44abb762563ff12b89d19b38"
+    },
+    "touches": {
+      "volley-app/src/court_touch.rs": "fbbd8aed904d3470d9c5119987b18286aa271b52810e1e665bb62bd95400af50",
+      "volley-app/src/cpu_touches.rs": "99d4e9296590fe96b594c982b3b4e4e388267aab9bc44f36f5f40b9fbf97473b",
+      "volley-app/src/cpu_touches/ball_replay.rs": "1dd9ff906646277508ff6ae127b2bee7588c390a79bd5baaa6fde61f6747d950",
+      "volley-app/src/cpu_touches/contact_sequence.rs": "5b7c13fd309d199c8e85753e31b5b01cc7b6bd08775d30ce0cddb9fc4f7be51a",
+      "volley-app/src/cpu_touches/ground_stage.rs": "bcf31c3c1aa402dfcbf6617d0eb2a27d2cc1e85263ba3d02cd43c7a182f44ee7",
+      "volley-app/src/cpu_touches/pose_attribution.rs": "bb10338d0a0a0ca79e1ed1da21e0bd7e3d90c1e6682f9d984f5a9e1b305cfb17",
+      "volley-app/src/cpu_touches/primary_contacts.rs": "827122a8357c12cd59e20c3d9f92ebcfb09c909c0cad810a33e02fd492a6b82a",
+      "volley-app/src/cpu_touches/publication.rs": "3688d727688511009eeccfb67e0e76eb9f4e71a2ea9f171072c279ac54089b0c",
+      "volley-app/src/cpu_touches/serve.rs": "e580faf62628e8217ba96a7bc7b771f003848e082a9b679adeb7cd6a5e68d4d4",
+      "volley-app/src/cpu_touches/stream.rs": "975fa579339e4679f08bdf3f1e4e46505e1e8099f3f267905b05e781357a5f16",
+      "volley-core/src/pose_classification.rs": "6a09e493d3a5447141e83d79c2fe9e2c3c29b0cd188d0d57a2114b298bcc8fdb",
+      "volley-core/src/pose_contact.rs": "d32deda54bea98b817ba108b464f821ce81e8131289d8725580adac7a28a70cc",
+      "volley-core/src/touch_pipeline/attribution.rs": "8451f605557b749f3684b38e8aea67e5669e8e5c2e4e212cba6161d6d47c97a6",
+      "volley-core/src/touch_pipeline/player_gap.rs": "9cea6e55f94ccd225f9aef71f60a7da7b86331f9fad0613d279eb7193ee957cc",
+      "volley-core/src/touch_pipeline/pose_motion.rs": "3527e2a2f3c4a0d571ecbe8f4d3e487c20f274062f53f4b8a2d1e7c10d3e4bc0",
+      "volley-core/src/rally_contact_context.rs": "ecacd88f9466d97507968b49c911723baf037d9826a8bb1bed2ee3b0de56c014"
+    },
+    "rally_score": {
+      "volley-core/src/rally_score.rs": "60b7f59ecc72f433724327f5afef96e7916320cb1e330dda6b672b0b094c0161",
+      "volley-app/src/cpu_rallies.rs": "511e183cb148872b1765653da7ac2c4e7211b03c9d98a57c4d8fa6a37ef8db15"
+    },
+    "publish": {
+      "volley-app/src/cpu_rallies.rs": "511e183cb148872b1765653da7ac2c4e7211b03c9d98a57c4d8fa6a37ef8db15",
+      "volley-app/src/native_rally_evidence.rs": "c2a6300dfbc2f99dd968c65a93d4e46970045f531fff2041db2cdbda2d997fcd"
+    },
+    "spatial_reconstruction": {
+      "volley-app/src/native_preview_overlay.rs": "a4ad4fe09bc141d5b94d67204bb5085bae140e06da48059ec4fe714f9979ee98",
+      "volley-app/src/native_preview_overlay/team_sides.rs": "df55ed316fadc88c5dd32765df26d25981b4b3629381cf96371de6cc891e3551",
+      "volley-app/src/native_preview_overlay/continuity.rs": "910e1e3eb164f3af0df5b1e6a6ef51b70a3ffcfda764af386658d60d1498e517",
+      "volley-core/src/ball_flight.rs": "3877603952646b74624a65c1741ba40be9831f15bc1e599977e38bfe99132b70",
+      "volley-core/src/court_geometry.rs": "b06adf6a29d863b3952556fb0e4869138221b6004723f476fcffea4e6850ec91"
+    },
+    "identity": {
+      "volley-app/src/native_player_tracks/reid_handlers.rs": "a0b3092773c25992daa7be99d2c8ce7f7a978ef7210e421e977784855789f87d",
+      "volley-app/src/native_player_tracks/photos.rs": "1dfde1b31eb6d4b478725be37ae4e20a58c3a49537dcfd801c29eea746d63e9e",
+      "volley-app/src/native_player_tracks/trajectory.rs": "a0668081e6bb40110e4f61d86c3652d9513dd24032fe76ba38edeeb6bdc57105",
+      "volley-inference/src/reid_openvino.rs": "c626791423ecf3e3af4bf9eca9284aaced4a866f33438e23d4f03a536609951b",
+      "volley-core/src/reid.rs": "c68d21afa9b5e4ebc63cfe7ac28b9a0a19e683044986cc8575dc29dc94d092c7",
+      "volley-core/src/reid/tracklet_stitch.rs": "186f232f709986f2723e4da5563d1fc644fa73af96f23c7b0a20d978b75ac0e3",
+      "volley-app/src/reid_native.rs": "6d07d0324d12346ba316aeecfa9f9f528badb01e9579fafd20b887b6b73a2dfd",
+      "volley-app/src/native_reid_cache.rs": "fca562a43c2c5d2578a5b66232dc67c3c8a512cd7b18432547bb43264550ff87",
+      "volley-app/src/native_player_tracks.rs": "e895595df2586267114ddb29d5b624cbf38fd3d149eae32bd7611882e706001e",
+      "volley-app/src/native_player_tracks/assignments.rs": "b5ee8355e99b3882627f7f5554cf153ec93e3d84ffe8e846d066cccb81ca2f4f",
+      "volley-app/src/native_player_tracks/embedding_jobs.rs": "b2337faff510345de30ef7c3d06edb89c8f7ffbd865faeb66ed653d53b990448",
+      "volley-app/src/native_player_tracks/photo_comparison.rs": "0286fa7cb81b53d868f8cabeb27c04682c7817499216ed43c4ebfed82c30bcc6",
+      "volley-app/src/native_player_tracks/reference_store.rs": "a17f9b69645f4c342aab13be822f42349c908024445ebb2d53bac1cae65f6a82",
+      "volley-app/src/native_player_tracks/reference_refresh.rs": "f40e86a104f68179515bbdb3368f7e67a9c533caa2f7a6538bfb6d20841f6c8a",
+      "volley-app/src/native_player_tracks/shared_crops.rs": "1a4a4c164a9f225fdd3313257e3f0bacb53b8ba30cb97b9b77b1bd2e589cae50",
+      "volley-app/src/native_player_tracks/source_index.rs": "a269d06f94a625803094f93b288720f26b9414db96c619bd7f1442deec8bda90",
+      "volley-app/src/native_player_tracks/photo_samples.rs": "d4dba6d80b4a436a1a456fb62d6e101f0375af759cb57213f81e2f876ec8a8c6",
+      "volley-app/src/native_player_tracks/continuity.rs": "08dd4abaf97af8dc2f79cd98b770c5392e58c4f19b3ee35487bbb09f7a69d620"
+    },
+    "cache": {
+      "volley-app/src/studio_pipeline/lineage.rs": "5f88c577e25aca9fdc24275f8c45ba6e1fb8757270600bbafe843b439f6c3b24",
+      "volley-app/src/studio_pipeline/execution.rs": "a8856c8f12f6e14ae979439ac32b014d9be94a400565cdc449a6b42012db873e",
+      "volley-app/src/studio_pipeline/stage_files.rs": "a7a6ee37fdee54a3b8694b6038599d3e0d313027c4e4cf71aed283aacf716613"
+    }
+  },
+  "previous": [
+    {
+      "revision": "7a4550eaf3cc3612a78b91f4b71cff603dc27c30",
+      "files": {
+        "volley-app/src/cpu_retrack.rs": "6a8da5eb28f0b4f1b695cab32f8c404dd6477136a09cef2597d608a02dc839f6",
+        "volley-app/src/cpu_retrack/track_stitch.rs": "43bf99ff53472e24fa4af5b84f53592fb8ea3e19bc02f00e8870e76a70a6b2cf"
+      },
+      "versions": {
+        "boxes": [
+          "direct_rally_roster_v44",
+          "bounded_same_track_shared_gap_v3"
+        ]
+      }
+    },
+    {
+      "revision": "bc5562c9030b18a7b6f742674597ef5beab4927b",
+      "files": {
+        "volley-app/src/cpu_retrack.rs": "6a8da5eb28f0b4f1b695cab32f8c404dd6477136a09cef2597d608a02dc839f6",
+        "volley-app/src/cpu_retrack/track_stitch.rs": "43bf99ff53472e24fa4af5b84f53592fb8ea3e19bc02f00e8870e76a70a6b2cf",
+        "volley-app/src/inference_full.rs": "718448b73b9f9aba39805b4e0ce1343bd8fc4077536a58539fa89bb23d02ac1c",
+        "volley-app/src/inference_full/joint.rs": "6ad1f8429608b6bbe68c6c74d717f070f0fb70de94a28514ca74ea5bebffcb47",
+        "volley-app/src/studio_pipeline/execution.rs": "b24036b281e4a8712373457b0a72fdc98746b3243a5394e7a8d6729ca917253b",
+        "volley-app/src/studio_pipeline/primary_scope.rs": "b376d66af8bff2414a5d0ba0ea1d0f7d0a2ca6c1c1b08d0553e0e751761f0693"
+      },
+      "versions": {
+        "boxes": [
+          "direct_rally_roster_v44",
+          "bounded_same_track_shared_gap_v3"
+        ]
+      }
+    }
+  ]
+}

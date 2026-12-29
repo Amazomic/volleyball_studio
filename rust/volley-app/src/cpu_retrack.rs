@@ -948,6 +948,56 @@ pub(crate) fn confirmation_threshold(requested: u64, sample_period: Option<u64>)
     }
 }
 
+#[derive(Default)]
+pub(crate) struct CachedCrops {
+    plan: Option<Value>,
+    pose: Option<pose_source::Snapshot>,
+}
+
+impl CachedCrops {
+    pub(crate) fn has_plan(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    pub(crate) fn has_pose(&self) -> bool {
+        self.pose.is_some()
+    }
+}
+
+pub(crate) fn cached_crops(project: &Path, track: Value, reuse_pose: bool) -> CachedCrops {
+    let Some(id) = track["replay_id"].as_str().filter(|id| opaque_id(id)) else {
+        return CachedCrops::default();
+    };
+    let folder = project.join("native_cpu_replays").join(id);
+    let plan = track["stable_plan_file"] == "stable_frames.jsonl"
+        && track["stable_plan_totals"].is_object()
+        && track["pose_refinement_input_sha256"]
+            .as_str()
+            .is_some_and(volley_core::contracts::sha256)
+        && storage::safe_folder(&folder).is_ok()
+        && safe_file(&folder, "stable_frames.jsonl", MAX_INPUT_BYTES).is_ok();
+    let pose = || {
+        let settings = serde_json::from_value(track["settings"].clone()).ok()?;
+        pose_source::locate_refined(
+            project,
+            track["source_fusion_id"].as_str()?,
+            track["source_fusion_sha256"].as_str()?,
+            track["player_frame_scope_sha256"].as_str(),
+            Some((&settings, track["interpolate_players"].as_bool()?)),
+            Some(&track["pose_sampling"]),
+            track["court_revision"].as_str(),
+        )
+        .ok()
+        .flatten()
+        .filter(|snapshot| track["refined_pose_sha256"] == snapshot.sha)
+    };
+    let pose = reuse_pose.then(pose).flatten();
+    CachedCrops {
+        plan: plan.then_some(track),
+        pose,
+    }
+}
+
 pub(crate) fn has_refined_pose(
     project: &Path,
     fusion_id: &str,
@@ -1153,18 +1203,26 @@ fn process_inner(
     let requested_sampling = refinement
         .as_ref()
         .map(|r| pose_sampling_contract(r.ball_stabilizer, r.sampling));
-    let saved_refined = pose_source::locate_refined(
-        &project_root,
-        &req.fusion_id,
-        expected,
-        player_scope
-            .as_ref()
-            .map(|scope| scope.mask_sha256.as_str()),
-        Some((&settings, req.interpolate_players)),
-        requested_sampling.as_ref(),
-        court_revision,
-    )
-    .map_err(storage::bad_request)?;
+    let cached = refinement.as_mut().map(|r| std::mem::take(&mut r.crops));
+    let (cached_plan, saved_refined) = if let Some(crops) = cached {
+        (crops.plan, crops.pose)
+    } else {
+        (
+            None,
+            pose_source::locate_refined(
+                &project_root,
+                &req.fusion_id,
+                expected,
+                player_scope
+                    .as_ref()
+                    .map(|scope| scope.mask_sha256.as_str()),
+                Some((&settings, req.interpolate_players)),
+                requested_sampling.as_ref(),
+                court_revision,
+            )
+            .map_err(storage::bad_request)?,
+        )
+    };
     let root = project_root.join("native_cpu_replays");
     match fs::symlink_metadata(&root) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
@@ -1196,7 +1254,6 @@ fn process_inner(
                 .map_err(|e| e.to_string())
             })
             .transpose()?;
-        let assembled = completed.is_some();
         let (mut digest, mut totals, track_count, assembled_pose) = if let Some(completed) =
             completed
         {
@@ -1215,22 +1272,29 @@ fn process_inner(
                     .ok_or("Missing completed rally scope")?,
                 cancel,
             )?;
-            copy_stable_plan(
-                &part,
-                &directory.join("stable_frames.jsonl"),
-                frames,
-                &digest,
-                cancel,
-            )?;
             (digest, totals, track_count, Some((pose_sha, sampled)))
-        } else if let Some(record) = saved_manifest
+        } else if let Some(record) = cached_plan
             .as_ref()
+            .or(saved_manifest.as_ref())
             .filter(|record| record["stable_plan_file"] == "stable_frames.jsonl")
         {
-            let snapshot = saved_refined
-                .as_ref()
-                .ok_or("Missing saved rally snapshot")?;
-            let stable = safe_file(&snapshot.folder, "stable_frames.jsonl", MAX_INPUT_BYTES)?;
+            let id = record["replay_id"]
+                .as_str()
+                .filter(|id| opaque_id(id))
+                .ok_or("Invalid saved plan owner")?;
+            if record["source_fusion_id"] != req.fusion_id
+                || record["source_fusion_sha256"] != expected
+                || record["court_revision"].as_str() != court_revision
+                || record["player_frame_scope_sha256"].as_str()
+                    != player_scope
+                        .as_ref()
+                        .map(|scope| scope.mask_sha256.as_str())
+            {
+                return Err("Saved rally plan inputs changed".into());
+            }
+            let folder = root.join(id);
+            storage::safe_folder(&folder)?;
+            let stable = safe_file(&folder, "stable_frames.jsonl", MAX_INPUT_BYTES)?;
             let digest = record["pose_refinement_input_sha256"]
                 .as_str()
                 .ok_or("Missing saved rally plan digest")?
@@ -1291,7 +1355,16 @@ fn process_inner(
             )?;
             (digest, totals, track_count, None)
         };
-        let stable_plan_totals = assembled.then(|| json!(totals));
+        if refine_pose {
+            copy_stable_plan(
+                &part,
+                &directory.join("stable_frames.jsonl"),
+                frames,
+                &digest,
+                cancel,
+            )?;
+        }
+        let stable_plan_totals = refine_pose.then(|| json!(totals));
         on_pose(TrackingProgress::BoxesReady(totals.tentative_tracks))?;
         if !refine_pose {
             on_pose(TrackingProgress::FinalPass)?;

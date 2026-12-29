@@ -1,10 +1,6 @@
 use super::*;
 
-type Stage = (
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-);
+type Stage = (&'static str, &'static str, &'static [&'static str]);
 const STAGES: &[Stage] = include!(concat!(env!("OUT_DIR"), "/stages.rs"));
 
 pub(super) const GRAPH: &[(&str, u8, &str)] = include!(concat!(env!("OUT_DIR"), "/graph.rs"));
@@ -34,14 +30,66 @@ fn model_files(gpu: &GpuProfile) -> [(&'static str, &'static str); 7] {
     ]
 }
 
-fn sources() -> Value {
+mod legacy;
+
+fn algorithms() -> Value {
+    use volley_core::{
+        ball_interpolation, court_geometry, motion, pose_classification, rally_reconstruction,
+        rally_score, touch_pipeline,
+    };
+    json!({
+        "video": ["original_display_30fps_v1"],
+        "ball": ["vballnet_v4c_grayscale_seq9_v1"],
+        "ball_stabilizer": [ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION],
+        "touch_detector": [touch_pipeline::TRAJECTORY_DETECTOR_VERSION],
+        "serve_detector": [rally_reconstruction::serve_flight::SERVE_FLIGHT_VERSION],
+        "net_detector": [motion::TERMINAL_NET_RETURN_VERSION],
+        "sand_detector": [motion::GROUND_DETECTOR_VERSION],
+        "under_net_detector": [rally_reconstruction::under_net::UNDER_NET_VERSION],
+        "ball_hold_detector": [rally_reconstruction::ball_hold::BALL_HOLD_VERSION],
+        "rallies": [cpu_retrack::ball_track::MOVEMENT_FILTER_VERSION, inference_full::GAMEPLAY_CONTACT_FILTER_VERSION, "ground_ends_rally_v10"],
+        "players": ["rfdetr_original30_direct_model_pixels_v1"],
+        "fusion": ["raw_candidates_fused_v1"],
+        "boxes": [cpu_retrack::TRACK_ASSOCIATION_VERSION, cpu_retrack::PLAYER_INTERPOLATION_VERSION],
+        "pose": [cpu_retrack::POSE_REFINEMENT_POLICY],
+        "tracking": ["measured_pose_attached_to_stable_track_id_v1"],
+        "touches": ["vballnet_touch_detector_v10", cpu_touches::INITIAL_SERVE_ATTRIBUTION_VERSION, crate::court_touch::TOUCH_SIDE_ATTRIBUTION_VERSION, pose_classification::ACTION_PREDICTION_POLICY_VERSION, cpu_retrack::ball_track::LOCAL_POLICY],
+        "rally_score": [rally_score::RALLY_SCORE_VERSION, court_geometry::TEAM_SIDE_VERSION],
+        "publish": ["primary_detector_contacts_v6"],
+        "spatial_reconstruction": [crate::native_preview_overlay::SPATIAL_CACHE_VERSION],
+        "identity": ["track_photo_consensus_v1"],
+        "cache": ["stage_keys_v2"]
+    })
+}
+
+fn algorithm_inputs(versions: &Value) -> Value {
+    let mut inputs = json!({});
+    for &(id, _, _) in STAGES {
+        inputs[id][format!("algorithm/{id}")] = versions[id].clone();
+    }
+    inputs
+}
+
+fn stage_inputs() -> Value {
+    algorithm_inputs(&algorithms())
+}
+
+fn catalog_files(inputs: &Value) -> Value {
     let mut files = json!({});
     for &(id, _, paths) in STAGES {
-        for &(name, hash) in paths {
-            files[id][name] = json!(hash);
+        for &path in paths {
+            files[id][path] = Value::Null;
+        }
+        for path in inputs[id]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|name| name.starts_with("models/"))
+        {
+            files[id][path] = Value::Null;
         }
     }
-    files
+    names(&card_files(files))
 }
 
 pub(crate) async fn catalog(
@@ -55,11 +103,11 @@ pub(crate) async fn catalog(
         gpu.gpu_memory_limit_mb = memory;
     }
     gpu.pose_enabled = params.get("pose").is_none_or(|s| s != "false");
-    let mut files = sources();
+    let mut files = stage_inputs();
     for (stage, file) in model_files(&gpu) {
         files[stage][format!("models/{file}")] = Value::Null;
     }
-    Json(names(&card_files(files)))
+    Json(catalog_files(&files))
 }
 
 fn names(files: &Value) -> Value {
@@ -82,7 +130,7 @@ pub(super) fn record_with(
     status: &mut Value,
     digest: impl Fn(&str) -> Option<String>,
 ) {
-    let mut files = sources();
+    let mut files = stage_inputs();
     for (stage, file) in model_files(gpu) {
         if stage == "pose" && !gpu.pose_enabled {
             continue;
@@ -106,9 +154,26 @@ fn card_files(mut files: Value) -> Value {
 }
 
 fn record_files(files: Value, status: &mut Value) {
+    status["stage_files"] = catalog_files(&files);
+    let mut versions = json!({});
+    let mut models = json!({});
+    for &(id, _, _) in STAGES {
+        versions[id] = files[id][format!("algorithm/{id}")].clone();
+        for (path, hash) in files[id].as_object().unwrap() {
+            if path.starts_with("models/") {
+                models[id][path] = hash.clone();
+            }
+        }
+    }
+    status["stage_algorithm_versions"] = versions;
+    status["stage_model_digests"] = models;
+    record_keys(files, status);
+}
+
+fn record_keys(files: Value, status: &mut Value) {
     status["stage_cache_keys"] = checksums(&files);
     let cards = card_files(files);
-    status["stage_files"] = names(&cards);
+
     record_cards(&cards, GRAPH, status);
     status["stage_settings_version"] = Value::Null;
     include_settings(status);
@@ -204,6 +269,8 @@ pub(crate) fn clear_deleted(
             "stage_checksums",
             "stage_cache_keys",
             "stage_settings_version",
+            "stage_algorithm_versions",
+            "stage_model_digests",
             "stage_files",
             "stage_phases",
         ] {
@@ -307,6 +374,11 @@ fn cache_keys(status: &Value) -> &Value {
         .unwrap_or(&status["stage_checksums"])
 }
 
+pub(super) fn prepare_comparison(saved: &mut Value, current: &Value) {
+    include_settings(saved);
+    legacy::compare(saved, current);
+}
+
 pub(super) fn inherit_primary(status: &mut Value, source: &Value) {
     for &(id, phase, parent) in GRAPH {
         if phase != 1 {
@@ -380,13 +452,13 @@ pub(super) fn matches_stage(saved: &Value, current: &Value, stage: &str) -> bool
 
 #[cfg(test)]
 pub(super) fn test_keys() -> Value {
-    checksums(&sources())
+    checksums(&stage_inputs())
 }
 
 pub(crate) fn spatial_key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
-        checksums(&sources())["spatial_reconstruction"]
+        checksums(&stage_inputs())["spatial_reconstruction"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -397,13 +469,84 @@ pub(crate) fn spatial_key() -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn stage_keys_track_algorithm_versions_independently_of_the_source_catalog() {
+        let mut status = json!({});
+        record_files(stage_inputs(), &mut status);
+        assert_eq!(
+            status["stage_algorithm_versions"]["boxes"][0],
+            cpu_retrack::TRACK_ASSOCIATION_VERSION
+        );
+        assert_eq!(
+            status["stage_algorithm_versions"]["ball_stabilizer"][0],
+            volley_core::ball_interpolation::BALL_STABILIZER_ALGORITHM_VERSION
+        );
+        for &(id, _, _) in STAGES {
+            assert!(
+                status["stage_algorithm_versions"][id]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty()),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_algorithm_invalidates_only_itself_and_its_descendants() {
+        let mut saved =
+            json!({"profile":{"gpu":GpuProfile::default(),"post":PostProfile::default()}});
+        record_files(stage_inputs(), &mut saved);
+        for &(changed, _, _) in STAGES {
+            let mut versions = algorithms();
+            versions[changed] = json!(["new_algorithm"]);
+            let mut current = saved.clone();
+            record_files(algorithm_inputs(&versions), &mut current);
+            let mut affected = BTreeSet::from([changed]);
+            for &(id, parents, _) in STAGES {
+                if parents
+                    .split_whitespace()
+                    .any(|parent| affected.contains(parent))
+                {
+                    affected.insert(id);
+                }
+                assert_eq!(
+                    matches_stage(&saved, &current, id),
+                    !affected.contains(id),
+                    "changed {changed}, checking {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn court_revision_is_a_rally_input_and_model_weights_are_local_to_the_detector() {
+        let mut saved = json!({"court_revision":"a","profile":{"gpu":GpuProfile::default(),"post":PostProfile::default()}});
+        let mut inputs = stage_inputs();
+        inputs["players"]["models/players.onnx"] = json!("a".repeat(64));
+        record_files(inputs.clone(), &mut saved);
+        let mut edited = saved.clone();
+        edited["court_revision"] = json!("b");
+        record_files(inputs.clone(), &mut edited);
+        for id in ["video", "ball", "ball_stabilizer", "touch_detector"] {
+            assert!(matches_stage(&saved, &edited, id), "{id}");
+        }
+        assert!(!matches_stage(&saved, &edited, "rallies"));
+        assert!(!matches_stage(&saved, &edited, "players"));
+        let mut changed = saved.clone();
+        inputs["players"]["models/players.onnx"] = json!("b".repeat(64));
+        record_files(inputs, &mut changed);
+        assert!(matches_stage(&saved, &changed, "rallies"));
+        assert!(!matches_stage(&saved, &changed, "players"));
+        assert!(!matches_stage(&saved, &changed, "boxes"));
+    }
+
+    #[test]
     fn settings_invalidate_only_dependent_stages() {
         let mut status =
             json!({"profile":{"gpu":GpuProfile::default(),"post":PostProfile::default()}});
-        record_files(sources(), &mut status);
+        record_files(stage_inputs(), &mut status);
         let mut changed = status.clone();
         changed["profile"]["post"]["interpolate_players"] = json!(false);
-        record_files(sources(), &mut changed);
+        record_files(stage_inputs(), &mut changed);
         assert!(matches_stage(&status, &changed, "players"));
         assert_ne!(
             status["stage_checksums"]["boxes"],
@@ -416,7 +559,7 @@ mod tests {
         assert!(!matches_stage(&status, &changed, "publish"));
         changed = status.clone();
         changed["profile"]["post"]["auto_assign_threshold_percent"] = json!(80);
-        record_files(sources(), &mut changed);
+        record_files(stage_inputs(), &mut changed);
         assert!(matches_stage(&status, &changed, "publish"));
         assert!(!matches_stage(&status, &changed, "identity"));
     }
@@ -425,9 +568,9 @@ mod tests {
     fn legacy_settings_and_all_profile_fields_are_checked() {
         let mut current =
             json!({"profile":{"gpu":GpuProfile::default(),"post":PostProfile::default()}});
-        record_files(sources(), &mut current);
+        record_files(stage_inputs(), &mut current);
         let mut legacy = json!({});
-        record_files(sources(), &mut legacy);
+        record_files(stage_inputs(), &mut legacy);
         legacy["profile"] = current["profile"].clone();
         include_settings(&mut legacy);
         assert!(matches_stage(&legacy, &current, "identity"));
@@ -435,7 +578,7 @@ mod tests {
             for field in current["profile"][group].as_object().unwrap().keys() {
                 let mut changed = current.clone();
                 changed["profile"][group][field] = Value::Null;
-                record_files(sources(), &mut changed);
+                record_files(stage_inputs(), &mut changed);
                 assert_ne!(
                     changed["stage_checksums"], current["stage_checksums"],
                     "{group}.{field}"
@@ -482,7 +625,7 @@ mod tests {
         graph.retain(|(id, _, _)| *id != "pose");
         graph.push(("fusion", 2, "fusion"));
         let mut changed = json!({});
-        record_cards(&card_files(sources()), &graph, &mut changed);
+        record_cards(&card_files(stage_inputs()), &graph, &mut changed);
         assert!(changed["stage_checksums"]["pose"].is_null());
         assert!(changed["stage_checksums"]["fusion"].is_string());
         assert_eq!(
@@ -497,10 +640,10 @@ mod tests {
 
     #[test]
     fn unchanged_card_still_requires_all_current_inputs() {
-        let mut files = sources();
+        let mut files = stage_inputs();
         let mut old = json!({});
         record_files(files.clone(), &mut old);
-        files["serve_detector"]["changed.rs"] = json!("new");
+        files["serve_detector"]["algorithm/serve_detector"] = json!(["new"]);
         let mut current = json!({});
         record_files(files, &mut current);
         assert_ne!(
@@ -523,7 +666,8 @@ mod tests {
 
     #[test]
     fn catalog_has_sources_for_each_graph_stage() {
-        let files = sources();
+        let files = stage_inputs();
+        let catalog = catalog_files(&files);
         let keys = checksums(&files);
         let ui = include_str!("../../static/studio_tabs.js");
         let graph = ui
@@ -535,6 +679,11 @@ mod tests {
             .0;
         for line in graph.lines().filter(|l| l.contains("[\"")) {
             let id = line.split('"').nth(1).unwrap();
+            let sources = catalog[id].as_array().unwrap();
+            assert!(!sources.is_empty(), "{id}");
+            assert!(!sources
+                .iter()
+                .any(|s| s == "volley-core/src/court_geometry.rs"));
             assert!(
                 files[id].as_object().is_some_and(|paths| !paths.is_empty()),
                 "{id}"

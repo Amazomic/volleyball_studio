@@ -49,7 +49,6 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn stage_manifest() {
-    use sha2::{Digest, Sha256};
     println!("cargo:rerun-if-changed=static/studio_tabs.js");
     let ui = fs::read_to_string("static/studio_tabs.js").unwrap();
     let graph = ui
@@ -67,10 +66,10 @@ fn stage_manifest() {
     ("ball", "video", "volley-inference/src/lib.rs volley-inference/src/decode.rs volley-inference/src/gpu_preprocess.rs volley-inference/src/gpu_preprocess.cu volley-inference/src/cuda_input.rs volley-media/src/nvdec.rs volley-media/src/raw_decoder.rs volley-media/src/raw_decoder/shared.rs volley-media/src/raw_decoder/shared/backend.rs volley-app/src/inference_stream.rs volley-app/src/inference_full.rs volley-app/src/inference_full/joint.rs volley-app/src/inference_full/joint/zero_copy.rs"),
     ("ball_stabilizer", "ball", "volley-app/src/cpu_touches/ball_replay.rs volley-app/src/cpu_retrack/ball_track.rs volley-core/src/ball_interpolation.rs volley-core/src/ball_interpolation/flight_estimation.rs volley-core/src/motion.rs"),
     ("touch_detector", "ball_stabilizer", "volley-app/src/cpu_touches/primary_contacts.rs volley-core/src/motion/touch_detector.rs volley-core/src/touch_pipeline.rs volley-core/src/touch_pipeline/geometry.rs volley-core/src/touch_pipeline/ball_continuity.rs volley-core/src/touch_pipeline/ball_continuity/leading_ball.rs"),
-    ("serve_detector", "ball_stabilizer", "volley-core/src/rally_reconstruction/serve_flight.rs volley-core/src/court_geometry.rs"),
-    ("net_detector", "touch_detector", "volley-app/src/cpu_touches/ground_stage.rs volley-core/src/motion.rs volley-core/src/court_geometry.rs volley-core/src/rally_reconstruction.rs"),
-    ("sand_detector", "touch_detector", "volley-app/src/cpu_touches/ground_stage.rs volley-core/src/motion/ground_detector.rs volley-core/src/court_geometry.rs"),
-    ("under_net_detector", "ball_stabilizer", "volley-core/src/rally_reconstruction/under_net.rs volley-core/src/court_geometry.rs"),
+    ("serve_detector", "ball_stabilizer", "volley-core/src/rally_reconstruction/serve_flight.rs"),
+    ("net_detector", "touch_detector", "volley-app/src/cpu_touches/ground_stage.rs volley-core/src/motion.rs volley-core/src/rally_reconstruction.rs"),
+    ("sand_detector", "touch_detector", "volley-app/src/cpu_touches/ground_stage.rs volley-core/src/motion/ground_detector.rs"),
+    ("under_net_detector", "ball_stabilizer", "volley-core/src/rally_reconstruction/under_net.rs"),
     ("ball_hold_detector", "ball_stabilizer", "volley-core/src/rally_reconstruction/ball_hold.rs"),
     ("rallies", "serve_detector net_detector sand_detector under_net_detector ball_hold_detector", "volley-app/src/inference_full/joint/rally_mask.rs volley-core/src/rally_reconstruction.rs volley-app/src/studio_pipeline/primary_scope.rs"),
     ("players", "rallies", "volley-inference/src/person.rs volley-inference/src/gpu_preprocess.rs volley-inference/src/gpu_preprocess.cu volley-inference/src/cuda_input.rs volley-app/src/inference_full/joint/zero_copy.rs"),
@@ -81,7 +80,7 @@ fn stage_manifest() {
     ("touches", "tracking", "volley-app/src/court_touch.rs volley-app/src/cpu_touches.rs volley-app/src/cpu_touches/ball_replay.rs volley-app/src/cpu_touches/contact_sequence.rs volley-app/src/cpu_touches/ground_stage.rs volley-app/src/cpu_touches/pose_attribution.rs volley-app/src/cpu_touches/primary_contacts.rs volley-app/src/cpu_touches/publication.rs volley-app/src/cpu_touches/serve.rs volley-app/src/cpu_touches/stream.rs volley-core/src/pose_classification.rs volley-core/src/pose_contact.rs volley-core/src/touch_pipeline/attribution.rs volley-core/src/touch_pipeline/player_gap.rs volley-core/src/touch_pipeline/pose_motion.rs volley-core/src/rally_contact_context.rs"),
     ("rally_score", "touches", "volley-core/src/rally_score.rs volley-app/src/cpu_rallies.rs"),
     ("publish", "rally_score", "volley-app/src/cpu_rallies.rs volley-app/src/native_rally_evidence.rs"),
-    ("spatial_reconstruction", "publish", "volley-app/src/native_preview_overlay.rs volley-app/src/native_preview_overlay/team_sides.rs volley-app/src/native_preview_overlay/continuity.rs volley-core/src/ball_flight.rs volley-core/src/court_geometry.rs"),
+    ("spatial_reconstruction", "publish", "volley-app/src/native_preview_overlay.rs volley-app/src/native_preview_overlay/team_sides.rs volley-app/src/native_preview_overlay/continuity.rs volley-core/src/ball_flight.rs"),
     ("identity", "publish", "volley-app/src/native_player_tracks/reid_handlers.rs volley-app/src/native_player_tracks/photos.rs volley-app/src/native_player_tracks/trajectory.rs volley-inference/src/reid_openvino.rs volley-core/src/reid.rs volley-core/src/reid/tracklet_stitch.rs volley-app/src/reid_native.rs volley-app/src/native_reid_cache.rs volley-app/src/native_player_tracks.rs volley-app/src/native_player_tracks/assignments.rs volley-app/src/native_player_tracks/embedding_jobs.rs volley-app/src/native_player_tracks/photo_comparison.rs volley-app/src/native_player_tracks/reference_store.rs volley-app/src/native_player_tracks/reference_refresh.rs volley-app/src/native_player_tracks/shared_crops.rs volley-app/src/native_player_tracks/source_index.rs volley-app/src/native_player_tracks/photo_samples.rs volley-app/src/native_player_tracks/continuity.rs"),
     ("cache", "", "volley-app/src/studio_pipeline/lineage.rs volley-app/src/studio_pipeline/execution.rs volley-app/src/studio_pipeline/stage_files.rs"),
     ] {
@@ -90,9 +89,8 @@ fn stage_manifest() {
         data.push_str(&format!("({stage:?},{dependencies:?},&["));
         for source in sources.split_whitespace() {
             let path = Path::new("..").join(source);
-            println!("cargo:rerun-if-changed={}", path.display());
-            let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{source}: {e}"));
-            data.push_str(&format!("({source:?},\"{:x}\"),", Sha256::digest(bytes)));
+            assert!(path.is_file(), "Missing stage source: {source}");
+            data.push_str(&format!("{source:?},"));
         }
         data.push_str("]),");
     }
