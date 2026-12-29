@@ -205,6 +205,9 @@ pub(super) async fn pipeline(
     let mut early_poses = None;
     let shared_reid_crops =
         crate::native_player_tracks::SharedReidCrops::new(request.post.reid_buffer_mib)?;
+    let reid_capture = (request.mode == PipelineMode::Full
+        && request.post.reid_buffer_mib != Some(0))
+    .then(|| shared_reid_crops.clone());
     log_native(
         path,
         "Проверка исходного видео",
@@ -627,9 +630,7 @@ pub(super) async fn pipeline(
                             cancelled: cancel.clone(),
                             progress: rally_progress.clone(),
                             checkpoint_root: path.parent().map(Path::to_path_buf),
-                            reid_crops: (request.mode == PipelineMode::Full
-                                && request.post.reid_buffer_mib > 0)
-                                .then(|| shared_reid_crops.clone()),
+                            reid_crops: reid_capture.clone(),
                         }),
                         cancel,
                         |fraction, processed, total, data| {
@@ -868,6 +869,7 @@ pub(super) async fn pipeline(
             ball_stabilizer: request.post.ball_stabilizer,
             sampling: request.gpu.pose_sampling(),
             early: early_poses,
+            reid_crops: reid_capture,
             crops,
         });
     let pose_permit = if let Some(refinement) = refine_pose.as_ref().filter(|r| !r.crops.has_pose())
@@ -1225,21 +1227,23 @@ pub(super) async fn pipeline(
         auto_threshold_percent: Some(request.post.auto_assign_threshold_percent),
         reid_device: request.post.reid_device,
     };
-    let identity = crate::native_player_tracks::compare_primary_reid(
-        app.clone(),
-        headers,
-        reid_request.clone(),
-        &shared_reid_crops,
-    );
-    tokio::pin!(identity);
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
-    let comparison = loop {
-        tokio::select! {
-            result = &mut identity => break result,
-            _ = tick.tick() => {
-                if let Some(snapshot) = crate::native_player_tracks::refresh_progress_snapshot(&refresh_id) {
-                    if record_reid_progress(status, snapshot, epoch_ms()) {
-                        save(path, status)?;
+    let comparison = {
+        let identity = crate::native_player_tracks::compare_primary_reid(
+            app.clone(),
+            headers,
+            reid_request.clone(),
+            &shared_reid_crops,
+        );
+        tokio::pin!(identity);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                result = &mut identity => break result,
+                _ = tick.tick() => {
+                    if let Some(snapshot) = crate::native_player_tracks::refresh_progress_snapshot(&refresh_id) {
+                        if record_reid_progress(status, snapshot, epoch_ms()) {
+                            save(path, status)?;
+                        }
                     }
                 }
             }
@@ -1252,6 +1256,7 @@ pub(super) async fn pipeline(
         epoch_ms(),
     );
     status["reid_shared_crops"] = shared_reid_crops.stats();
+    drop(shared_reid_crops);
     save(path, status)?;
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());

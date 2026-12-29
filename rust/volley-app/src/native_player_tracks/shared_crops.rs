@@ -2,16 +2,24 @@ use super::*;
 use volley_inference::reid_openvino::{bgr24_to_nchw, HEIGHT, WIDTH};
 
 const CROP_BYTES: usize = WIDTH * HEIGHT * 3;
-pub(crate) const DEFAULT_REID_BUFFER_MIB: u32 = 512;
+const DEFAULT_REID_BUFFER_MIB: u32 = 512;
 pub(crate) const MAX_REID_BUFFER_MIB: u32 = 4096;
 type CropKey = (u64, [u32; 4]);
 type CropPlan = BTreeMap<u64, Vec<[f64; 4]>>;
+
+fn automatic_limit_mib(free_mib: Option<u32>) -> u32 {
+    free_mib.map_or(DEFAULT_REID_BUFFER_MIB, |free| {
+        (free / 4).min(MAX_REID_BUFFER_MIB)
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct SharedReidCrops(Arc<Mutex<Buffer>>);
 
 #[derive(Default)]
 struct Buffer {
+    automatic: bool,
+    free_vram_mib: Option<u32>,
     limit_mib: u32,
     capacity: usize,
     source: Option<(PathBuf, (u64, u128), u64)>,
@@ -21,14 +29,16 @@ struct Buffer {
 }
 
 impl SharedReidCrops {
-    pub(crate) fn new(limit_mib: u32) -> Result<Self, String> {
+    pub(crate) fn new(limit: impl Into<Option<u32>>) -> Result<Self, String> {
+        let limit = limit.into();
+        let limit_mib = limit.unwrap_or_default();
         if limit_mib > MAX_REID_BUFFER_MIB {
             return Err("ReID crop buffer limit exceeds 4096 MiB".into());
         }
-        let capacity = (u64::from(limit_mib) * 1024 * 1024 / CROP_BYTES as u64) as usize;
         Ok(Self(Arc::new(Mutex::new(Buffer {
+            automatic: limit.is_none(),
             limit_mib,
-            capacity,
+            capacity: capacity(limit_mib),
             ..Buffer::default()
         }))))
     }
@@ -42,6 +52,11 @@ impl SharedReidCrops {
         if buffer.source.is_some() {
             return Err("ReID crop buffer already bound".into());
         }
+        if buffer.automatic {
+            buffer.free_vram_mib = volley_inference::gpu_preprocess::free_memory_mib().ok();
+            buffer.limit_mib = automatic_limit_mib(buffer.free_vram_mib);
+            buffer.capacity = capacity(buffer.limit_mib);
+        }
         buffer.source = Some((source.to_path_buf(), stamp, offset.to_bits()));
         Ok(())
     }
@@ -49,7 +64,8 @@ impl SharedReidCrops {
     pub(crate) fn stats(&self) -> Value {
         self.0.lock().map_or(Value::Null, |buffer| {
             json!({"bound":buffer.source.is_some(),"captured":buffer.crops.len(),"hits":buffer.hits,"misses":buffer.misses,
-                "bytes":buffer.crops.len()*CROP_BYTES,"capacity":buffer.capacity,"limit_mib":buffer.limit_mib})
+                "bytes":buffer.crops.len()*CROP_BYTES,"capacity":buffer.capacity,"limit_mib":buffer.limit_mib,
+                "automatic":buffer.automatic,"free_vram_mib":buffer.free_vram_mib})
         })
     }
 
@@ -133,15 +149,19 @@ impl SharedReidCrops {
     }
 }
 
+fn capacity(limit_mib: u32) -> usize {
+    (u64::from(limit_mib) * 1024 * 1024 / CROP_BYTES as u64) as usize
+}
+
 pub(crate) fn plan_shared_reid_crops(
     tracked: &Path,
     sha: &str,
     frames: u64,
-    rally: (u64, u64),
+    rallies: &[(u64, u64)],
     offset: u64,
 ) -> Result<CropPlan, String> {
     let windows = crate::native_rally_evidence::RallyWindows {
-        intervals: vec![rally],
+        intervals: rallies.to_vec(),
         contexts: BTreeMap::new(),
     };
     let (scoped, full) = source_index::scan_with_scope(tracked, sha, frames, Some(&windows))?;
@@ -237,6 +257,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_reid_limit_uses_quarter_of_free_vram() {
+        assert_eq!(automatic_limit_mib(Some(10400)), 2600);
+        assert_eq!(automatic_limit_mib(Some(1027)), 256);
+        assert_eq!(automatic_limit_mib(Some(0)), 0);
+        assert_eq!(automatic_limit_mib(Some(24576)), 4096);
+        assert_eq!(automatic_limit_mib(None), 512);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn automatic_reid_buffer_reads_free_cuda_memory_on_bind() {
+        let shared = SharedReidCrops::new(None).unwrap();
+        shared.bind(&std::env::current_exe().unwrap(), 0.0).unwrap();
+        let stats = shared.stats();
+        println!("{stats}");
+        let free = stats["free_vram_mib"].as_u64().unwrap();
+        assert_eq!(stats["automatic"], true);
+        assert_eq!(stats["limit_mib"], (free / 4).min(4096));
+        assert_eq!(stats["bytes"], 0);
+    }
+
+    #[test]
     fn planned_crops_cover_verified_samples_and_exclude_interpolations() {
         let root = std::env::temp_dir().join(format!("volley-reid-plan-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
@@ -255,7 +297,7 @@ mod tests {
         }
         fs::write(&path, &raw).unwrap();
         let sha = format!("{:x}", Sha256::digest(&raw));
-        let plan = plan_shared_reid_crops(&path, &sha, 18, (4, 15), 100).unwrap();
+        let plan = plan_shared_reid_crops(&path, &sha, 18, &[(4, 15)], 100).unwrap();
         let windows = crate::native_rally_evidence::RallyWindows {
             intervals: vec![(4, 15)],
             contexts: BTreeMap::new(),
@@ -267,7 +309,7 @@ mod tests {
             assert!(plan[&(100 + photo.frame)].contains(&photo.bbox));
         }
         assert!(!plan.contains_key(&103));
-        assert!(plan_shared_reid_crops(&path, &"0".repeat(64), 18, (4, 15), 100).is_err());
+        assert!(plan_shared_reid_crops(&path, &"0".repeat(64), 18, &[(4, 15)], 100).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

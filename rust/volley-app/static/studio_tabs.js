@@ -183,6 +183,7 @@
   const inputValue=(id)=>{
     const input=$(id),raw=input.value.trim(),value=Number(raw);
     const low=Number(input.min),high=Number(input.max);
+    if(id==="studio-post-reid-buffer"&&!raw&&input.checkValidity())return null;
     if(!raw||!Number.isFinite(value)||value<low||value>high||
         (input.step==="1"&&!Number.isSafeInteger(value))||!input.checkValidity()){
       throw Error(input.labels?.[0]?.textContent?.trim()+": недопустимое значение");
@@ -295,6 +296,7 @@
       const row=saved?.fields?.[input.id];
       if(Array.isArray(row)&&row.length===2&&
           (row[0]===input.dataset.default||
+           (input.id==="studio-post-reid-buffer"&&row[0]==="512"&&input.dataset.default==="")||
            (input.id==="studio-gpu-threads"&&row[0]==="8"&&input.dataset.default==="0")||
            (input.id==="studio-post-ball-stabilizer-gap"&&row[0]==="15"&&input.dataset.default==="10")||
            (input.id==="studio-post-max-gap"&&row[0]==="90"&&input.dataset.default==="120"))&&typeof row[1]==="string"&&

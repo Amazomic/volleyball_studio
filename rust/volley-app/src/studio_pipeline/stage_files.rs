@@ -577,7 +577,11 @@ mod tests {
         for group in ["gpu", "post"] {
             for field in current["profile"][group].as_object().unwrap().keys() {
                 let mut changed = current.clone();
-                changed["profile"][group][field] = Value::Null;
+                changed["profile"][group][field] = if field == "reid_buffer_mib" {
+                    json!(512)
+                } else {
+                    Value::Null
+                };
                 record_files(stage_inputs(), &mut changed);
                 assert_ne!(
                     changed["stage_checksums"], current["stage_checksums"],

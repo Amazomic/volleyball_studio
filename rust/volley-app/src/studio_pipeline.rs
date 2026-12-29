@@ -138,7 +138,7 @@ pub struct PostProfile {
     auto_assign_threshold_percent: u8,
     #[serde(default)]
     reid_device: volley_inference::reid_openvino::ReidDevice,
-    reid_buffer_mib: u32,
+    reid_buffer_mib: Option<u32>,
 }
 fn default_pose_classification() -> bool {
     true
@@ -166,7 +166,7 @@ impl Default for PostProfile {
             pose_classification: true,
             auto_assign_threshold_percent: default_auto_assign_threshold_percent(),
             reid_device: Default::default(),
-            reid_buffer_mib: crate::native_player_tracks::DEFAULT_REID_BUFFER_MIB,
+            reid_buffer_mib: None,
         }
     }
 }
@@ -386,7 +386,10 @@ fn decode_profiles(mut gpu: Value, mut post: Value) -> Result<(GpuProfile, PostP
         }
     }
     let post: PostProfile = serde_json::from_value(post).map_err(|e| e.to_string())?;
-    if post.reid_buffer_mib > crate::native_player_tracks::MAX_REID_BUFFER_MIB {
+    if post
+        .reid_buffer_mib
+        .is_some_and(|limit| limit > crate::native_player_tracks::MAX_REID_BUFFER_MIB)
+    {
         return Err("ReID crop buffer must be between 0 and 4096 MiB".into());
     }
     Ok((

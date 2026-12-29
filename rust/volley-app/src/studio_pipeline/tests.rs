@@ -1916,14 +1916,15 @@ fn profiles_have_golden_defaults_and_reject_invalid_cpu_thresholds() {
     assert_eq!(manual.gpu.cpu_threads, 12);
     assert_eq!(manual.gpu.gpu_memory_limit_mb, 4096);
     assert_eq!(profile.post.auto_assign_threshold_percent, 65);
-    assert_eq!(profile.post.reid_buffer_mib, 512);
-    for value in [0, 528, 4096] {
+    assert_eq!(profile.post.reid_buffer_mib, None);
+    assert_eq!(json!(profile.post)["reid_buffer_mib"], Value::Null);
+    for value in [0, 512, 528, 4096] {
         let custom: StartRequest = serde_json::from_value(json!({
             "project_id":"abc123def456","video":"match.mp4",
             "post":{"reid_buffer_mib":value}
         }))
         .unwrap();
-        assert_eq!(custom.post.reid_buffer_mib, value);
+        assert_eq!(custom.post.reid_buffer_mib, Some(value));
     }
     for value in [json!(-1), json!(4097), json!(512.5), json!("512")] {
         assert!(serde_json::from_value::<StartRequest>(json!({

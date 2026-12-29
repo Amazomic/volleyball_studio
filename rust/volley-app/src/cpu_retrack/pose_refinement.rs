@@ -287,6 +287,7 @@ pub(super) fn restore_partial_crops(
 }
 
 pub(crate) struct Refinement {
+    pub reid_crops: Option<crate::native_player_tracks::SharedReidCrops>,
     pub crops: super::CachedCrops,
     pub threads: usize,
     pub memory_mb: u64,
@@ -732,6 +733,46 @@ fn decode_pose_frames(
         None => decode_original_frames_in_range(original, expected_frames, range, cancelled, host),
     }
 }
+
+fn decode_refinement_frames(
+    source: &Source<'_>,
+    shared: Option<&crate::native_player_tracks::SharedReidCrops>,
+    cancelled: &AtomicBool,
+    mut consume: impl FnMut(u64, PoseFrame<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut plan = BTreeMap::new();
+    if let Some(cache) = shared {
+        let offset = source.range.map_or(0.0, |range| range.start_sec);
+        match cache.bind(source.original, offset).and_then(|_| {
+            crate::native_player_tracks::plan_shared_reid_crops(
+                source.replay,
+                source.replay_sha,
+                source.frames,
+                &source.scope.rallies,
+                0,
+            )
+        }) {
+            Ok(boxes) => plan = boxes,
+            Err(error) => eprintln!("Shared ReID crop plan unavailable: {error}"),
+        }
+    }
+    decode_pose_frames(
+        source.original,
+        source.decoded_frames,
+        source.range,
+        None,
+        cancelled,
+        |index, frame| {
+            if let (Some(cache), Some(boxes)) = (shared, plan.remove(&index)) {
+                if let Err(error) = frame.capture_reid(cache, index, &boxes) {
+                    eprintln!("Shared ReID crop unavailable: {error}");
+                }
+            }
+            consume(index, frame)
+        },
+    )
+}
+
 fn estimate_group(
     engine: &mut PoseEngine,
     frame: PoseFrame<'_>,
@@ -804,11 +845,9 @@ pub(super) fn refine(
     let total = pose_frame_total(&source, measure, cancelled)?;
     let mut processed = 0;
     on_frames(processed, total)?;
-    decode_pose_frames(
-        source.original,
-        source.decoded_frames,
-        source.range,
-        None,
+    decode_refinement_frames(
+        &source,
+        settings.reid_crops.as_ref(),
         cancelled,
         |index, frame| {
             if index >= source.frames {
@@ -1190,6 +1229,85 @@ pub(super) fn attach(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replay_pose_decoder_captures_reid_across_rallies_in_trimmed_video() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("reid-replay-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let video = root.join("original.mp4");
+        let replay = root.join("tracked.jsonl");
+        assert!(std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=30:duration=2",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1"
+            ])
+            .arg(&video)
+            .status()
+            .unwrap()
+            .success());
+        let mut rows = Vec::new();
+        for frame in 0..30 {
+            let players = if frame == 3 || frame == 23 {
+                vec![json!({"track_id":frame,"is_verified_athlete":false,
+                    "detection":{"frame_index":frame,"class_name":"player","score":0.95,
+                    "bbox_xyxy_norm":[0.2,0.2,0.5,0.8],"query_index":0}})]
+            } else {
+                Vec::new()
+            };
+            serde_json::to_writer(
+                &mut rows,
+                &json!({"frame_index":frame,"selected_ball":null,
+                "tracked_players":players,"interpolated_track_ids":[],"track_ids_provisional":true,
+                "confirmed_athlete_identities":false,"touches_confirmed":false}),
+            )
+            .unwrap();
+            rows.push(b'\n');
+        }
+        fs::write(&replay, &rows).unwrap();
+        let source = Source {
+            project_root: &root,
+            original: &video,
+            replay: &replay,
+            replay_sha: &format!("{:x}", Sha256::digest(&rows)),
+            frames: 30,
+            decoded_frames: 30,
+            range: Some(AnalysisRange {
+                start_sec: 0.5,
+                end_sec: 1.5,
+            }),
+            scope: &PlayerFrameScope {
+                selected: vec![(0, 29)],
+                rallies: vec![(1, 9), (20, 28)],
+                ball_job_id: String::new(),
+                mask_sha256: String::new(),
+            },
+        };
+        let shared = crate::native_player_tracks::SharedReidCrops::new(1).unwrap();
+        let mut seen = Vec::new();
+        decode_refinement_frames(
+            &source,
+            Some(&shared),
+            &AtomicBool::new(false),
+            |index, _| {
+                seen.push(index);
+                Ok(())
+            },
+        )
+        .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(seen, (0..30).collect::<Vec<_>>());
+        assert_eq!(shared.stats()["bound"], true);
+        assert_eq!(shared.stats()["captured"], 2);
+    }
+
     #[test]
     #[ignore = "requires NVIDIA NVDEC and CUDA preprocessing"]
     fn pose_zero_copy_preserves_trimmed_sparse_frames() {

@@ -322,7 +322,7 @@ fn build_local_plan(
             &tracked,
             &digest,
             frames,
-            (window.start - window.left, window.end - window.left),
+            &[(window.start - window.left, window.end - window.left)],
             window.left,
         )
         .unwrap_or_else(|error| {

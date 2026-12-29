@@ -69,6 +69,19 @@ fn ensure() -> Result<&'static DriverApi, String> {
     try_init_driver().ok_or_else(|| "CUDA driver is unavailable".into())
 }
 
+pub fn free_memory_mib() -> Result<u32, String> {
+    let driver = ensure()?;
+    let (mut free, mut total) = (0, 0);
+    cuda(
+        unsafe { (driver.cuMemGetInfo_v2)(&mut free, &mut total) },
+        "Query free CUDA memory",
+    )?;
+    if total == 0 || free > total {
+        return Err("Invalid CUDA memory report".into());
+    }
+    u32::try_from(free / (1024 * 1024)).map_err(|e| e.to_string())
+}
+
 fn compile_ptx() -> Result<Vec<u8>, String> {
     static COMPILED_PTX: OnceLock<Mutex<Option<Vec<u8>>>> = OnceLock::new();
     let mut cached = COMPILED_PTX
